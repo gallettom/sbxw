@@ -190,6 +190,14 @@ const TOOLS = [
             required: ["question"],
           },
         },
+        ticket: {
+          type: "string",
+          description:
+            "Only for the lead, while it reads a Planned ticket no thread works on yet and before the person " +
+            "approves a plan: the ticket the whole round is about (\"T-14\"). When its issue's tracker allows it, " +
+            "the person may then publish your questions on the issue instead of answering them; the result then " +
+            "says so, and the ticket goes back to Backlog: leave it out of your plan. Leave this out for any other round.",
+        },
         timeout_seconds: {
           type: "number",
           description: "How long to wait before returning a request id. Default 600, max 600.",
@@ -1958,9 +1966,22 @@ function outcomeResult(res) {
 
 /// Open a request (its id comes back at once), then wait on it. A failed
 /// open is retried with the same client key, so it is never two requests.
-async function openAndWait(kind, question, timeout, ctx) {
-  const opened = await relay.openRequest(kind, question, THREAD, ctx.signal);
-  return waitFor(opened.id, timeout, ctx);
+async function openAndWait(kind, question, timeout, ctx, extra) {
+  const opened = await relay.openRequest(kind, question, THREAD, ctx.signal, extra);
+  const out = await waitFor(opened.id, timeout, ctx);
+  // sbxw ignored the ticket the round named: say why, before the outcome.
+  if (opened && typeof opened.ticket_note === "string" && opened.ticket_note) {
+    out.content = [{ type: "text", text: `[sbxw] ${opened.ticket_note}` }, ...(out.content || [])];
+  }
+  return out;
+}
+
+/// The round's questions as sbxw may offer them for publishing on an
+/// issue: each title and question, never a recommendation.
+function roundQuestions(questions) {
+  return questions
+    .filter((q) => q && String(q.question || "").trim())
+    .map((q) => ({ title: String(q.title || "").trim(), question: String(q.question || "").trim() }));
 }
 
 /// Wait on `id`. A wait that fails still names the request and says how to
@@ -2008,7 +2029,9 @@ async function callTool(name, args, ctx) {
     const round = askRound(String(args.intro || ""), qs);
     if (!round) return textResult("No questions given.", true);
     const timeout = clampTimeout(args.timeout_seconds == null ? relay.MAX_TIMEOUT : args.timeout_seconds, relay.MAX_TIMEOUT);
-    return openAndWait("ask", round, timeout, ctx);
+    const ticket = args.ticket == null ? "" : String(args.ticket).trim();
+    const extra = ticket ? { ticket, questions: roundQuestions(qs) } : undefined;
+    return openAndWait("ask", round, timeout, ctx, extra);
   }
 
   if (name === "check_sandbox_question") {

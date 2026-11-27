@@ -72,6 +72,42 @@ fn shot_count<S: serde::Serializer>(shots: &[Shot], s: S) -> Result<S::Ok, S::Er
     s.serialize_u64(shots.len() as u64)
 }
 
+/// The ticket a round of questions is about (`ask_user_questions`'s
+/// `ticket`), as the daemon checked it when the round opened: whether the
+/// person may publish the round on the ticket's issue instead of answering.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TicketAsk {
+    pub sandbox: String,
+    pub n: u32,
+    /// `T-14`.
+    pub num: String,
+    /// The issue (`owner/repo#12`), when the ticket has one.
+    pub key: String,
+    pub url: String,
+    /// "Ask on the issue" is offered.
+    pub offered: bool,
+    /// Why it is not, one sentence for the person.
+    pub why_not: Option<String>,
+    /// The text offered for publishing: the round's questions, numbered,
+    /// titles and questions only (never the lead's recommendations).
+    pub draft: String,
+    /// The fixed first line the published comment starts with.
+    pub head: String,
+}
+
+/// The text offered for publishing a round on an issue, from its questions
+/// as the tool sent them (`title`, `question`): numbered, bounded.
+pub fn ticket_draft(questions: &[(String, String)]) -> String {
+    let mut out = vec![];
+    for (i, (title, q)) in questions.iter().filter(|(_, q)| !q.trim().is_empty()).take(12).enumerate() {
+        let title = crate::tickets::clean(title, 120, false);
+        let q = crate::tickets::clean(q, 3000, true);
+        out.push(if title.is_empty() { format!("{}. {q}", i + 1) } else { format!("{}. {title}\n{q}", i + 1) });
+    }
+    crate::tickets::clean(&out.join("\n\n"), crate::tracker::MAX_PUBLISH - 200, true)
+}
+
 /// A request and everything that has happened to it. Serialized whole for the
 /// browser and the island — images as a count, never as pixels.
 #[derive(Clone, Serialize, Debug, PartialEq)]
@@ -111,6 +147,12 @@ pub struct RelayRequest {
     /// When the person was reminded of it (`REMIND_AFTER_MS`), once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reminded_ms: Option<u64>,
+    /// A round about a ticket the daemon accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<TicketAsk>,
+    /// Why the ticket the round named was ignored (for the asker).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket_note: Option<String>,
 }
 
 /// The whole request as `state/relay.json` keeps it, images included: what
@@ -143,6 +185,10 @@ struct Stored {
     returned_ms: Option<u64>,
     #[serde(default)]
     reminded_ms: Option<u64>,
+    #[serde(default)]
+    ticket: Option<TicketAsk>,
+    #[serde(default)]
+    ticket_note: Option<String>,
 }
 
 impl From<&RelayRequest> for Stored {
@@ -164,6 +210,8 @@ impl From<&RelayRequest> for Stored {
             delivered: r.delivered,
             returned_ms: r.returned_ms,
             reminded_ms: r.reminded_ms,
+            ticket: r.ticket.clone(),
+            ticket_note: r.ticket_note.clone(),
         }
     }
 }
@@ -187,6 +235,8 @@ impl From<Stored> for RelayRequest {
             delivered: s.delivered,
             returned_ms: s.returned_ms,
             reminded_ms: s.reminded_ms,
+            ticket: s.ticket,
+            ticket_note: s.ticket_note,
         }
     }
 }
@@ -348,6 +398,7 @@ pub fn agent_view_part(req: &RelayRequest, part: usize) -> serde_json::Value {
         "answer_part": part,
         "answer_parts": parts,
         "images": images,
+        "ticket_note": req.ticket_note,
         // The first again, alone, for a relay CLI from before images were a list.
         "image": images.first(),
     })
@@ -454,9 +505,23 @@ impl RelayBook {
             delivered: false,
             returned_ms: None,
             reminded_ms: None,
+            ticket: None,
+            ticket_note: None,
         };
         self.requests.insert(req.id.clone(), req.clone());
         (req, true)
+    }
+
+    /// The ticket a round is about, or why the one it named was ignored;
+    /// also how `offered` follows the source's checkbox while it is open.
+    pub fn set_ticket(&mut self, id: &str, ticket: Option<TicketAsk>, note: Option<String>) -> Option<RelayRequest> {
+        let r = self.requests.get_mut(id)?;
+        if r.ticket != ticket || r.ticket_note != note {
+            r.ticket = ticket;
+            r.ticket_note = note;
+            self.dirty = true;
+        }
+        Some(r.clone())
     }
 
     pub fn get(&self, id: &str) -> Option<&RelayRequest> {

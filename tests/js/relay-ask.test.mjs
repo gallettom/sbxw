@@ -200,6 +200,32 @@ test('ask_user_questions opens a round for the person, in its thread', async () 
   d.server.close();
 });
 
+test('ask_user_questions with a ticket sends it and the questions without recommendations; a ticket sbxw ignored is said first', async () => {
+  const d = await fakeDaemon((url) => {
+    if (url === '/api/relay/open') return [200, { id: 'r-11', state: 'pending', ticket_note: 'ticket T-14 was ignored: only the lead asks about a ticket' }];
+    if (url === '/api/relay/wait') return [200, { id: 'r-11', kind: 'ask', state: 'approved', answer: 'Q1 : yes', answer_part: 1, answer_parts: 1, images: [] }];
+    return [200, { ok: true }];
+  });
+  const s = server(sandbox(d.port));
+  const r = await s.call('ask_user_questions', {
+    ticket: 'T-14',
+    questions: [{ title: 'Browsers', question: 'Which browsers?', recommendation: 'Chrome and Safari' }, { question: '  ' }],
+  });
+  assert.equal(r.content[0].text, '[sbxw] ticket T-14 was ignored: only the lead asks about a ticket');
+  assert.match(r.content.at(-1).text, /Q1 : yes/);
+  const open = d.seen[0].body;
+  assert.equal(open.ticket, 'T-14');
+  assert.deepEqual(open.questions, [{ title: 'Browsers', question: 'Which browsers?' }]);
+  assert.ok(!JSON.stringify(open.questions).includes('Chrome'), 'no recommendation in what may be published');
+  await until(d, '/api/relay/ack');
+  // Without a ticket, neither field is sent.
+  await s.call('ask_user_questions', { questions: [{ question: 'Plain?' }] });
+  const plain = d.seen.filter((x) => x.path === '/api/relay/open').at(-1).body;
+  assert.ok(!('ticket' in plain) && !('questions' in plain));
+  s.end();
+  d.server.close();
+});
+
 test('check_sandbox_question reads a part of a long answer and says how to read the next', async () => {
   const d = await fakeDaemon((url) => {
     if (url === '/api/relay/wait') return [200, { id: 'r-11', kind: 'ask', state: 'approved', answer: 'Q5 : the middle part', answer_part: 2, answer_parts: 3, images: [] }];

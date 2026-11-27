@@ -15,6 +15,8 @@
 //   {op: "probe", tracker}                         -> {tools, identity, via, ops}
 //   {op: "list", tracker, repo, label, page}       -> {issues, next_page}
 //   {op: "comment", tracker, key, comment_id, body} -> {comment_id}
+//   {op: "post", tracker, key, body}               -> {comment_id}
+//   {op: "comments", tracker, key, since}          -> {comments: [{id, author, created_at, body}]}
 //   {op: "label", tracker, key, add, remove_prefix} -> {labels}
 //   {op: "close", tracker, key}                    -> {}
 //   {op: "fetch", tracker, url, max_bytes}         -> {path, name, bytes}
@@ -49,6 +51,11 @@ const TITLE_CHARS = 500;
 const LABEL_CHARS = 100;
 const MAX_LABELS = 100;
 const COMMENT_CHARS = 65000;
+// What a comment read from an issue keeps; the daemon bounds it again.
+const READ_COMMENT_CHARS = 8000;
+const COMMENTS_PER_PAGE = 100;
+const MAX_COMMENT_PAGES = 10;
+const MAX_COMMENTS_READ = 100;
 const PER_PAGE = 50;
 const MAX_PAGE = 40;
 const MAX_ISSUES = 100;
@@ -443,6 +450,13 @@ const GITHUB = {
     comment_create: [
       { tool: 'add_issue_comment', need: ['body'], args: p => ({ ...ghKey(p), body: p.body }) },
     ],
+    // An issue's comments, oldest first. UNTESTED against the real server:
+    // the names are the ones its versions are known or likely to use.
+    comments: [
+      { tool: 'issue_read', need: ['method'], args: p => ({ method: 'get_comments', ...ghKey(p), perPage: COMMENTS_PER_PAGE, per_page: COMMENTS_PER_PAGE, page: p.page, since: p.since }) },
+      { tool: 'get_issue_comments', args: p => ({ ...ghKey(p), perPage: COMMENTS_PER_PAGE, per_page: COMMENTS_PER_PAGE, page: p.page, since: p.since }) },
+      { tool: 'list_issue_comments', args: p => ({ ...ghKey(p), perPage: COMMENTS_PER_PAGE, per_page: COMMENTS_PER_PAGE, page: p.page, since: p.since }) },
+    ],
     // The official server is not known to update a comment: these names are
     // guesses kept so a future version is picked up; else `unsupported`.
     comment_update: [
@@ -651,6 +665,71 @@ async function opComment(sess, req) {
   return { comment_id: id };
 }
 
+// A new comment, whatever comment sbxw keeps on the issue: the text the
+// person published. Never an edit.
+async function opPost(sess, req) {
+  const k = sess.adapter.parseKey(req.key);
+  if (typeof req.body !== 'string' || !req.body.trim()) throw new TrackerError('unsupported', 'body must be a non-empty string');
+  if (req.comment_id !== undefined) throw new TrackerError('unsupported', 'post makes a new comment: no comment_id');
+  const d = await sess.run('comment_create', { ...k, body: cut(req.body, COMMENT_CHARS) });
+  const id = commentId(d);
+  // Posted either way: an id the tool did not say is not a reason to post again.
+  return { comment_id: id };
+}
+
+const ISO = /^\d{4}-\d\d-\d\dT[\d:.]{5,15}(Z|[+-]\d\d:?\d\d)?$/;
+
+function commentAuthor(c) {
+  const l = c && ((c.user && c.user.login) || (c.author && (c.author.login || c.author)) || c.login);
+  return typeof l === 'string' && /^[A-Za-z0-9._-]{1,39}(\[bot\])?$/.test(l) ? l : '';
+}
+
+// One comment from a tool's answer, in the contract's shape, or null.
+function normComment(c) {
+  if (!c || typeof c !== 'object') return null;
+  const raw = c.id ?? c.databaseId;
+  const id = (typeof raw === 'number' && Number.isFinite(raw)) || (typeof raw === 'string' && /^[A-Za-z0-9_=-]{1,100}$/.test(raw)) ? String(raw) : commentId(c);
+  if (!id) return null;
+  const at = str(c.created_at) || str(c.createdAt);
+  return { id, author: commentAuthor(c), created_at: ISO.test(at) ? at : '', body: cut(str(c.body), READ_COMMENT_CHARS) };
+}
+
+function commentList(d) {
+  return Array.isArray(d) ? d
+    : Array.isArray(d && d.comments) ? d.comments
+      : Array.isArray(d && d.items) ? d.items
+        : Array.isArray(d && d.nodes) ? d.nodes
+          : d && d.comments && Array.isArray(d.comments.nodes) ? d.comments.nodes : null;
+}
+
+// The issue's comments made at or after `since` (one with no time is kept:
+// the daemon dedupes by id), oldest first, bounded.
+async function opComments(sess, req) {
+  const k = sess.adapter.parseKey(req.key);
+  const since = typeof req.since === 'string' && ISO.test(req.since) ? req.since : null;
+  if (!since) throw new TrackerError('unsupported', 'since must be an ISO time');
+  const from = Date.parse(since);
+  const out = [];
+  const seen = new Set();
+  for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
+    const d = await sess.run('comments', { ...k, page, since });
+    const list = commentList(d);
+    if (!list) throw new TrackerError('unsupported', 'the comments tool answered in a shape this script does not read');
+    let fresh = 0;
+    for (const raw of list) {
+      const c = normComment(raw);
+      if (!c || seen.has(c.id)) continue;
+      seen.add(c.id);
+      fresh++;
+      if (c.created_at && Date.parse(c.created_at) < from) continue;
+      if (out.length < MAX_COMMENTS_READ) out.push(c);
+    }
+    // A short page, or one with nothing new (a tool that takes no page).
+    if (list.length < COMMENTS_PER_PAGE || !fresh || out.length >= MAX_COMMENTS_READ) break;
+  }
+  return { comments: out };
+}
+
 async function opLabel(sess, req) {
   const k = sess.adapter.parseKey(req.key);
   if (!okLabel(req.add)) throw new TrackerError('unsupported', 'add must be a label of 1 to 50 characters, no quote or control character');
@@ -790,7 +869,7 @@ function parseRequest(arg) {
   return req;
 }
 
-const OPS = { probe: opProbe, list: opList, comment: opComment, label: opLabel, close: opClose, fetch: opFetch };
+const OPS = { probe: opProbe, list: opList, comment: opComment, post: opPost, comments: opComments, label: opLabel, close: opClose, fetch: opFetch };
 
 async function handle(req, o = {}) {
   const op = OPS[req.op];
@@ -833,5 +912,5 @@ async function main() {
 
 if (typeof module !== 'undefined' && (require.main === module || process.argv[1] === '-')) main();
 if (typeof module !== 'undefined') {
-  module.exports = { McpClient, Session, GITHUB, fitArgs, classify, extractAttachments, normIssue, readIssueList, safeName, scrub, parseRequest, readGateway };
+  module.exports = { McpClient, Session, GITHUB, fitArgs, classify, extractAttachments, normIssue, readIssueList, normComment, safeName, scrub, parseRequest, readGateway };
 }

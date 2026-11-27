@@ -9,10 +9,20 @@
 //! the tracker's MCP server is loaded. This module is pure: it builds the
 //! requests, reads the answers (as data), and writes the texts.
 //!
-//! What goes to the tracker is fixed here and nowhere else: one comment
-//! starting with `[sbxw]` and one `sbxw:` label per column, written from
-//! the column, a branch name and a commit hash. Never a ticket's words, never
-//! an agent's.
+//! What goes to the tracker is decided here and nowhere else:
+//!
+//! * fixed text: one comment starting with `[sbxw]` and one `sbxw:` label
+//!   per column (and the two clarification states of a Backlog ticket),
+//!   written from the column, a branch name and a commit hash only;
+//! * and, only with the source's "Agents may ask questions on the issue"
+//!   ticked, two texts the person reads, edits and sends themselves each
+//!   time: the lead's question about a Planned ticket ([`QUESTION_HEAD`]) and
+//!   the summary of the work once merged ([`SUMMARY_HEAD`]). Each is a new
+//!   comment under a fixed first line, masked for personal data by the
+//!   daemon, and never sent without the person's click.
+//!
+//! Nothing an agent writes reaches the tracker by any other way, and nothing
+//! at all once a plan is approved.
 //!
 //! Tracker-neutral but for [`Tracker`]: GitLab and Jira come later through
 //! the same requests.
@@ -34,6 +44,28 @@ pub const DEFAULT_LABEL: &str = "sbxw";
 pub const LABEL_PREFIX: &str = "sbxw:";
 /// What every comment sbxw writes starts with.
 pub const COMMENT_PREFIX: &str = "[sbxw]";
+/// What a comment of sbxw's, fixed or published by the person, starts with:
+/// any other is someone's answer.
+pub const OWN_PREFIX: &str = "[sbxw";
+/// The label of a Backlog ticket whose question waits on the issue.
+pub const LABEL_CLARIFY: &str = "sbxw:needs-clarification";
+/// The label of a Backlog ticket whose question was answered on the issue.
+pub const LABEL_WAITING: &str = "sbxw:waiting-for-plan";
+/// The first line of a question the person publishes; `{sandbox}` is the
+/// sandbox's name.
+pub const QUESTION_HEAD: &str = "[sbxw agent] Question from the lead of {sandbox}:";
+/// The first line of a summary the person publishes.
+pub const SUMMARY_HEAD: &str = "[sbxw agent] Summary of the work:";
+/// Characters of a text the person publishes, its first line included.
+pub const MAX_PUBLISH: usize = 8000;
+/// Characters of one issue comment kept.
+pub const MAX_COMMENT: usize = 4000;
+/// Characters of a comment's author.
+pub const MAX_AUTHOR: usize = 40;
+/// Comments kept of one round of questions.
+pub const MAX_COMMENTS: usize = 30;
+/// Tickets whose issue comments one sync reads at most.
+pub const MAX_COMMENT_READS: usize = 20;
 
 /// How often a source is polled.
 pub const POLL_MS: u64 = 5 * 60 * 1000;
@@ -158,11 +190,15 @@ pub struct Source {
     pub repo: String,
     pub label: String,
     pub auto_close: bool,
+    /// "Agents may ask questions on the issue": the person may publish the
+    /// lead's question on a Planned ticket's issue, and a summary once it is
+    /// merged. Off by default.
+    pub ask_on_issue: bool,
 }
 
 impl Default for Source {
     fn default() -> Self {
-        Source { tracker: Tracker::Github, repo: String::new(), label: DEFAULT_LABEL.into(), auto_close: false }
+        Source { tracker: Tracker::Github, repo: String::new(), label: DEFAULT_LABEL.into(), auto_close: false, ask_on_issue: false }
     }
 }
 
@@ -174,6 +210,7 @@ pub struct SourceDraft {
     pub repo: Option<String>,
     pub label: Option<String>,
     pub auto_close: Option<bool>,
+    pub ask_on_issue: Option<bool>,
 }
 
 impl SourceDraft {
@@ -187,7 +224,7 @@ impl SourceDraft {
         if label.starts_with(LABEL_PREFIX) {
             return Err(format!("labels starting with {LABEL_PREFIX} are sbxw's own: pick another filter label"));
         }
-        Ok(Source { tracker, repo, label, auto_close: self.auto_close.unwrap_or(false) })
+        Ok(Source { tracker, repo, label, auto_close: self.auto_close.unwrap_or(false), ask_on_issue: self.ask_on_issue.unwrap_or(false) })
     }
 }
 
@@ -353,6 +390,14 @@ pub fn list(s: &Source, page: Value) -> Value {
 pub fn comment(t: Tracker, key: &str, comment_id: Option<&str>, body: &str) -> Value {
     json!({ "op": "comment", "tracker": t, "key": key, "comment_id": comment_id, "body": body })
 }
+/// A new comment, never an edit of sbxw's own: a text the person publishes.
+pub fn post(t: Tracker, key: &str, body: &str) -> Value {
+    json!({ "op": "post", "tracker": t, "key": key, "body": body })
+}
+/// The issue's comments made at or after `since_ms`.
+pub fn comments(t: Tracker, key: &str, since_ms: u64) -> Value {
+    json!({ "op": "comments", "tracker": t, "key": key, "since": iso(since_ms) })
+}
 pub fn label(t: Tracker, key: &str, add: &str) -> Value {
     json!({ "op": "label", "tracker": t, "key": key, "add": add, "remove_prefix": LABEL_PREFIX })
 }
@@ -361,6 +406,22 @@ pub fn close(t: Tracker, key: &str) -> Value {
 }
 pub fn fetch(t: Tracker, url: &str) -> Value {
     json!({ "op": "fetch", "tracker": t, "url": url, "max_bytes": MAX_ATTACHMENT })
+}
+
+/// Unix milliseconds as `2026-11-27T10:00:00Z` (Hinnant's `civil_from_days`).
+pub fn iso(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
 /// Where the script writes a fetched file: a path under it, checked before
@@ -452,11 +513,77 @@ impl Issue {
     }
 }
 
+/// One comment of an issue, as sbxw keeps it: data from the tracker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IssueComment {
+    pub id: String,
+    pub author: String,
+    /// When it was made, as the tracker said it.
+    pub at: String,
+    pub text: String,
+}
+
+impl IssueComment {
+    /// A comment as the script lists it, cleaned and bounded; `None` when it
+    /// has no id or no text.
+    pub fn cleaned(v: &Value) -> Option<IssueComment> {
+        let id = comment_id(v.get("id")?)?;
+        // A login as trackers make them; anything else is "someone".
+        let author = v.get("author").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let author = if author.len() <= MAX_AUTHOR && author.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '[' | ']')) { author } else { String::new() };
+        let at = tickets::clean(v.get("created_at").and_then(Value::as_str).unwrap_or(""), 40, false);
+        let text = tickets::clean(v.get("body").and_then(Value::as_str).unwrap_or(""), MAX_COMMENT, true);
+        (!text.is_empty()).then(|| IssueComment { id, author: if author.is_empty() { "someone".into() } else { author }, at, text })
+    }
+
+    /// sbxw's own: its fixed comment, or a text the person published.
+    pub fn is_own(&self) -> bool {
+        self.text.trim_start().starts_with(OWN_PREFIX)
+    }
+}
+
+/// The comments of a `comments` answer that are someone's answer: cleaned,
+/// not sbxw's own, not `skip` (the question's own id), in the order given.
+pub fn answers(v: &Value, skip: Option<&str>) -> Vec<IssueComment> {
+    v.get("comments")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(IssueComment::cleaned).filter(|c| !c.is_own() && Some(c.id.as_str()) != skip).collect())
+        .unwrap_or_default()
+}
+
+/// What the person publishes on an issue: `head` as its first line, then
+/// their text (a copy of the head they left at its start is not doubled),
+/// cleaned and bounded. Refused when nothing is left to say.
+pub fn published(head: &str, text: &str) -> Result<String, String> {
+    let t = tickets::clean(text, MAX_PUBLISH, true);
+    let t = t.strip_prefix(head).unwrap_or(&t).trim();
+    if t.is_empty() {
+        return Err("nothing to publish: write the text first".into());
+    }
+    let body = format!("{head}\n\n{t}");
+    Ok(tickets::clean(&body, MAX_PUBLISH, true))
+}
+
+/// The first line of the lead's question for sandbox `sandbox`.
+pub fn question_head(sandbox: &str) -> String {
+    QUESTION_HEAD.replace("{sandbox}", &tickets::clean(sandbox, 80, false))
+}
+
 // ── Write-backs ───────────────────────────────────────────────────────────
 
-/// The state label for a column; Backlog has none (nothing to say yet).
+/// The state label for a column; Backlog has none (nothing to say yet),
+/// but for a ticket waiting on a question asked on its issue (see
+/// [`state_label_of`]).
 pub fn state_label(c: Column) -> Option<&'static str> {
+    state_label_of(c, &[])
+}
+
+/// [`state_label`] with the card's marks: Backlog's two clarification states.
+pub fn state_label_of(c: Column, marks: &[Mark]) -> Option<&'static str> {
     match c {
+        Column::Backlog if marks.contains(&Mark::NeedsClarification) => Some(LABEL_CLARIFY),
+        Column::Backlog if marks.contains(&Mark::WaitingForPlan) => Some(LABEL_WAITING),
         Column::Backlog => None,
         Column::Planned => Some("sbxw:planned"),
         Column::Progress => Some("sbxw:in-progress"),
@@ -484,6 +611,8 @@ fn short(commit: Option<&str>) -> Option<String> {
 pub fn comment_text(c: Column, marks: &[Mark], thread: Option<&str>, commit: Option<&str>) -> Option<String> {
     let on = branch(thread).map(|b| format!(" on branch {b}")).unwrap_or_default();
     let text = match c {
+        Column::Backlog if marks.contains(&Mark::NeedsClarification) => "waiting for clarification on this issue".to_string(),
+        Column::Backlog if marks.contains(&Mark::WaitingForPlan) => "answered on the issue, waiting for a plan".to_string(),
         Column::Backlog => return None,
         Column::Planned => "planned in sbxw".to_string(),
         Column::Progress if marks.contains(&Mark::Blocked) => format!("in progress{on}, waiting for an answer"),
@@ -508,12 +637,29 @@ pub fn closes(c: Column, marks: &[Mark]) -> bool {
     c == Column::Merged && !marks.iter().any(|m| matches!(m, Mark::Dismissed | Mark::BranchGone))
 }
 
+/// What a write-back does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteKind {
+    /// A column change: sbxw's own comment edited (or made), its label set.
+    #[default]
+    State,
+    /// The lead's question the person published: a new comment.
+    Question,
+    /// The summary the person published: a new comment.
+    Summary,
+}
+
 /// One write-back waiting: what to set on one issue.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WriteBack {
     pub n: u32,
     pub key: String,
+    pub kind: WriteKind,
+    /// For a question: the relay request it answered (its round's name).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ref_id: String,
     pub column: Column,
     pub label: String,
     pub comment: String,
@@ -523,8 +669,8 @@ pub struct WriteBack {
     /// Not tried before this.
     pub next_ms: u64,
     pub error: Option<ErrorKind>,
-    /// The steps already done (`comment`, `label`), so a retry does not do
-    /// them twice.
+    /// The steps already done (`comment`, `label`, `close`, `post`), so a
+    /// retry does not do them twice.
     pub done: Vec<String>,
 }
 
@@ -548,12 +694,13 @@ pub struct Sync {
 }
 
 impl Sync {
-    /// Queues a write-back; a full queue drops the oldest item of a ticket
-    /// that has a newer one queued, never a ticket's last.
+    /// Queues a write-back; a full queue drops the oldest column change of a
+    /// ticket that has a newer one queued, never a ticket's last, and never
+    /// a text the person published.
     pub fn push(&mut self, w: WriteBack) {
         self.queue.push(w);
         while self.queue.len() > MAX_QUEUE {
-            let Some(i) = (0..self.queue.len()).find(|&i| self.queue[i + 1..].iter().any(|x| x.n == self.queue[i].n)) else { break };
+            let Some(i) = (0..self.queue.len()).find(|&i| self.queue[i].kind == WriteKind::State && self.queue[i + 1..].iter().any(|x| x.n == self.queue[i].n && x.kind == WriteKind::State)) else { break };
             self.queue.remove(i);
         }
     }
