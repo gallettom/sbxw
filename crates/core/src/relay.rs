@@ -966,6 +966,12 @@ mod tests {
     fn a_book_read_back_keeps_its_open_requests_and_never_reuses_an_id() {
         let mut b = RelayBook::new();
         let a = b.open("a", Some("t1"), RelayKind::Ask, "Q1?", 1);
+        // A round about a ticket keeps it, and the text offered to publish
+        // holds the questions only.
+        let draft = ticket_draft(&[("Browsers".into(), "Which ones?".into()), ("".into(), " ".into()), ("".into(), "Mobile too?".into())]);
+        assert_eq!(draft, "1. Browsers\nWhich ones?\n\n2. Mobile too?");
+        let ta = TicketAsk { sandbox: "a".into(), n: 14, num: "T-14".into(), key: "acme/web#3".into(), offered: true, draft, ..Default::default() };
+        assert!(b.set_ticket(&a.id, Some(ta.clone()), None).is_some());
         let s = b.open("a", None, RelayKind::Screenshot, "show", 2);
         b.approve(&s.id, Some("see"), vec![shot("AAAA")], 3).unwrap();
         b.mark_returned(&s.id, 4);
@@ -973,6 +979,7 @@ mod tests {
         let mut back = RelayBook::parse_lenient(&b.to_json()).unwrap();
         assert!(!back.take_dirty());
         assert_eq!(back.list(), b.list(), "everything, the images and the delivery state included");
+        assert_eq!(back.get(&a.id).unwrap().ticket.as_ref(), Some(&ta), "the ticket too");
         assert!(back.check_asker(&a.id, "a", Some(Some("t1"))).is_ok(), "the waiting thread finds its request");
         let next = back.open("a", None, RelayKind::Question, "q", 5);
         assert!(next.id != a.id && next.id != s.id, "{} reused", next.id);
