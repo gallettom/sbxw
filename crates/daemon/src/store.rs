@@ -300,6 +300,17 @@ pub struct LeadRecord {
     /// The last time a live terminal of the daemon was bound to it: a lead
     /// left unbound for [`LEAD_UNBOUND_MAX_MS`] after that is dropped.
     pub bound_ms: u64,
+    /// The agent process that leads (`<pid>:<start>`, as the hooks and the
+    /// relay server report it): a conversation resumed in a second process
+    /// keeps its `session_id`, so the session alone cannot tell the lead
+    /// from a copy of it. `None` until known (a record from before this
+    /// field, a hook that does not say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<String>,
+    /// That process's Claude Code session name, when known: its threads'
+    /// `SendMessage` address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// How long a lead stays on disk with no terminal bound to it.

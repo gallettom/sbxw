@@ -95,7 +95,7 @@ A session that cannot be typed into says why, in `unanswerable`:
 | `reason` | What is true | What to do |
 |---|---|---|
 | `background` | a Claude Code background session: no terminal | nothing; read it, or use its own window |
-| `no_terminal` | sbxw holds no terminal for the sandbox's main session (never opened in sbxw, or the daemon restarted since: a restart ends sbxw's terminals, not always the sessions in them) | open the sandbox's terminal in sbxw, or answer in its terminal |
+| `no_terminal` | sbxw holds no terminal for the sandbox's main session (never opened in sbxw, or the daemon restarted since: a restart ends sbxw's terminals, not always the sessions in them; such a session lives on, and a resume in a new terminal is a second process of the same conversation: see "One lead per sandbox" in threads-and-lead.md) | open the sandbox's terminal in sbxw, or answer in its terminal |
 | `remote` | it came in over SSH or Claude Desktop; sbxw's terminal is another session's | answer in its own window |
 | `old_hook` | several sessions, one reported by a hook older than v3, whose dead records are never retired | `sbxw up <sandbox>` |
 | `several_sessions` | `sessions` sessions in the main checkout (`tty` of them from a terminal), none identifiably sbxw's | close the others, or answer in its terminal |

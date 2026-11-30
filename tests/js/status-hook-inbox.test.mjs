@@ -73,7 +73,7 @@ for (const name of ['PostToolUse', 'UserPromptSubmit', 'SessionStart', 'Stop']) 
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(answerFor(name)));
     });
-    const r = await run(d.port, event(name), { SBXW_THREAD: 'api' });
+    const r = await run(d.port, event(name), { SBXW_THREAD: 'api', SBXW_ATTACH: 'ab12' });
     d.server.close();
     assert.equal(r.status, 0, r.err);
     const printed = JSON.parse(r.out);
@@ -81,7 +81,8 @@ for (const name of ['PostToolUse', 'UserPromptSubmit', 'SessionStart', 'Stop']) 
     const want = answerFor(name);
     delete want.sbxw_inbox;
     assert.deepEqual(printed, want);
-    assert.equal(d.hooks[0].hook_version, 5);
+    assert.equal(d.hooks[0].hook_version, 6);
+    assert.equal(d.hooks[0].sbxw_attach, 'ab12', 'v6: the attach that started the agent');
     assert.deepEqual(d.acks.map((a) => a.body), [{ session_id: 's-1', ids: ['m-1', 'm-2'] }]);
     assert.equal(d.acks[0].auth, 'Bearer sbxw_testtoken');
   });

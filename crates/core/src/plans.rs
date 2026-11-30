@@ -790,6 +790,23 @@ impl PlanBook {
         })
     }
 
+    /// The lead of `sandbox` is now the session named `name` (it moved to
+    /// another process): every open plan of the sandbox that named another
+    /// one names it. Returns the plans changed.
+    pub fn set_lead_name(&mut self, sandbox: &str, name: &str, now: u64) -> Vec<Plan> {
+        let Some(name) = lead_address(Some(name)) else { return Vec::new() };
+        self.plans
+            .values_mut()
+            .filter(|p| p.sandbox == sandbox && !p.closed && matches!(p.state, PlanState::Pending | PlanState::Approved))
+            .filter(|p| p.lead.as_deref() != Some(name.as_str()))
+            .map(|p| {
+                p.lead = Some(name.clone());
+                p.updated_ms = now;
+                p.clone()
+            })
+            .collect()
+    }
+
     /// Team mode on again in `sandbox`: the approved plans its end closed come
     /// back to the sandbox's lead, oldest first. Only `end_lead` sets `closed`,
     /// so a closed plan is always one whose lead ended, never one the person

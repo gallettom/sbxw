@@ -110,6 +110,11 @@ pub struct Message {
     pub offered_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offered_to: Option<String>,
+    /// Only the hook of this agent process (`<pid>:<start>`) is offered it:
+    /// two processes can run the same conversation (a resume beside a copy
+    /// that lives on), and a message for the lead is for one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<String>,
 }
 
 impl Message {
@@ -198,6 +203,7 @@ impl Book {
             offers: 0,
             offered_ms: 0,
             offered_to: None,
+            proc: None,
         });
         Ok(id)
     }
@@ -214,8 +220,13 @@ impl Book {
     /// The recipients with a message `session`-independent offerable now:
     /// never offered, or offered more than [`REOFFER_MS`] ago.
     pub fn waiting(&self, now: u64) -> Vec<(String, To)> {
+        self.waiting_where(now, |_| true)
+    }
+
+    /// [`Self::waiting`], counting only the messages `f` keeps.
+    pub fn waiting_where(&self, now: u64, f: impl Fn(&Message) -> bool) -> Vec<(String, To)> {
         let mut out: Vec<(String, To)> = vec![];
-        for m in &self.messages {
+        for m in self.messages.iter().filter(|m| f(m)) {
             if (m.offers == 0 || now.saturating_sub(m.offered_ms) >= REOFFER_MS) && !out.iter().any(|(s, t)| s == &m.sandbox && t == &m.to) {
                 out.push((m.sandbox.clone(), m.to.clone()));
             }
@@ -228,13 +239,20 @@ impl Book {
     /// offered (a `Stop` hook that already kept the agent going once).
     /// `None` when nothing is offerable, or the session id is not one.
     pub fn offer(&mut self, sandbox: &str, to: &To, session: &str, now: u64, budget: usize, fresh_only: bool) -> Option<Offer> {
+        self.offer_to_proc(sandbox, to, session, None, now, budget, fresh_only)
+    }
+
+    /// [`Self::offer`] to the hook of agent process `proc`: a message
+    /// addressed to a process ([`Message::proc`]) goes only to that one's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn offer_to_proc(&mut self, sandbox: &str, to: &To, session: &str, proc: Option<&str>, now: u64, budget: usize, fresh_only: bool) -> Option<Offer> {
         if !valid_session(session) {
             return None;
         }
         let picked: Vec<usize> = (0..self.messages.len())
             .filter(|&i| {
                 let m = &self.messages[i];
-                m.sandbox == sandbox && &m.to == to && m.offerable(session, now, fresh_only)
+                m.sandbox == sandbox && &m.to == to && m.offerable(session, now, fresh_only) && (m.proc.is_none() || m.proc.as_deref() == proc)
             })
             .collect();
         if picked.is_empty() {
@@ -263,6 +281,30 @@ impl Book {
             !mine
         });
         gone
+    }
+
+    /// Address message `id` to agent process `proc` only.
+    pub fn set_proc(&mut self, id: &str, proc: &str) {
+        if let Some(m) = self.messages.iter_mut().find(|m| m.id == id) {
+            m.proc = Some(proc.to_string());
+        }
+    }
+
+    /// The messages of `sandbox`'s main session waiting for process `from`
+    /// (or for none) go to process `to` instead (the lead moved), but for
+    /// those whose key is `keep`. Returns how many moved.
+    pub fn readdress_main(&mut self, sandbox: &str, from: Option<&str>, to: &str, keep: &str) -> usize {
+        let mut n = 0;
+        for m in self.messages.iter_mut().filter(|m| m.sandbox == sandbox && m.to == To::Main && m.key.as_deref() != Some(keep)) {
+            if m.proc.as_deref() == from || m.proc.is_none() {
+                m.proc = Some(to.to_string());
+                m.offers = 0;
+                m.offered_ms = 0;
+                m.offered_to = None;
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Remove the messages `f` picks (a team note read by its tool meanwhile).
@@ -391,6 +433,20 @@ mod tests {
         assert!(b.offer("app", &a, "s2", 20 + REOFFER_MS, 9_500, false).is_some());
         assert_eq!(b.ack("app", "s2", &["m-1".into()]).len(), 1);
         assert!(b.pending("app", &a).is_empty());
+        // Addressed to one agent process: a second process of the same
+        // conversation (same session id) is not offered it, nor a hook that
+        // does not say its process; moved to the lead's next process, the
+        // line kept for the old one stays.
+        let lead = b.add("app", To::Main, Kind::Notice, "sbxw", "for the lead", None, 30).unwrap();
+        b.set_proc(&lead, "100:1");
+        let old = b.add("app", To::Main, Kind::Notice, "sbxw", "you no longer lead", Some("lead-moved:100:1"), 30).unwrap();
+        b.set_proc(&old, "100:1");
+        assert!(b.offer_to_proc("app", &To::Main, "s1", Some("200:2"), 31, 9_500, false).is_none());
+        assert!(b.offer("app", &To::Main, "s1", 31, 9_500, false).is_none());
+        assert_eq!(b.readdress_main("app", Some("100:1"), "200:2", "lead-moved:100:1"), 1);
+        assert_eq!(b.offer_to_proc("app", &To::Main, "s1", Some("200:2"), 32, 9_500, false).unwrap().ids, [lead.clone()]);
+        assert_eq!(b.offer_to_proc("app", &To::Main, "s1", Some("100:1"), 32, 9_500, false).unwrap().ids, [old.clone()]);
+        assert_eq!(b.waiting_where(32, |m| m.proc.as_deref() == Some("300:3")), vec![]);
     }
 
     #[test]

@@ -413,7 +413,7 @@ async fn the_shown_session_is_the_terminals_one_or_the_entry_is_read_only() {
 async fn restarted_lead(app: &Arc<App>, dir: &std::path::Path, name: &str) -> SandboxRef {
     let (sb, _) = plain(app, dir, name).await;
     let now = crate::app::now_ms();
-    app.lead_recs.lock().unwrap().insert(sb.clone(), crate::store::LeadRecord { since_ms: now, session_id: Some("s1".into()), bound_ms: now });
+    app.lead_recs.lock().unwrap().insert(sb.clone(), crate::store::LeadRecord { since_ms: now, session_id: Some("s1".into()), bound_ms: now, ..Default::default() });
     sb
 }
 

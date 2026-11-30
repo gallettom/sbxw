@@ -118,6 +118,12 @@ pub const INTENTS: &[Spec] = &[
     a("plan_approve", "Approve a plan and start its threads", &[("id", Arg::Str, true)], "Opens the core's dialog with the draft as it stands and the sessions it starts; Approve there starts the threads."),
     a("plan_merge", "Merge a plan's threads", &[("id", Arg::Str, true)], "Opens the core's dialog with the lead's merge order and note; Merge there merges each thread in order, stopping at the first failure."),
     a("plan_merge_abandon", "Abandon a plan's proposed merge", &[("id", Arg::Str, true)], "Opens the core's dialog; Abandon merge there withdraws the merge proposed (or failed): nothing is merged, closed or deleted, and the lead is told. Refused while merging, or while a CI branch is being built."),
+    a(
+        "session_end_copy",
+        "End an old copy of a sandbox's main session",
+        &[("sandbox", Arg::Str, true), ("proc", Arg::Str, true)],
+        "Opens the core's dialog for a main session of a leading sandbox that is not the lead's and has no terminal (`data.lead_states.<sandbox>.others`): End session there has the daemon stop that one process (TERM, never a forced kill).",
+    ),
     a("thread_close", "Close a thread with its worktree", &[("sandbox", Arg::Str, true), ("thread", Arg::Str, true)], "Reads what closing would lose (uncommitted files, commits), then the core's dialog; Close there stops the session and removes its worktree."),
 ];
 
@@ -301,6 +307,25 @@ fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
                 c = c.line("The plan waiting for your approval will be refused.");
             }
             Ok(vec![c.labels("End Team mode", "Cancel").into_action()])
+        }
+        "session_end_copy" => {
+            let sb = q.req("sandbox");
+            let proc = q.req("proc");
+            let copy = model::old_copies(ctx.data, sb).into_iter().find(|o| o["proc"] == proc).ok_or_else(|| format!("{sb} has no old session {proc} to end"))?;
+            let name = copy["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!("\"{n}\"")).unwrap_or_else(|| "with no name".into());
+            let since = crate::feat::board::model::clock(copy["since_ms"].as_u64().unwrap_or(0));
+            let last = crate::feat::board::model::clock(copy["event_ms"].as_u64().unwrap_or(0));
+            let mut c = Confirm::new(
+                format!("End the old session {name} of {sb}?"),
+                Call::post(format!("{}/sessions/end", sb_path(sb)), json!({ "proc": proc }), format!("end the old session of {sb}")).then(&["lead_states"]).tag(&format!("copy-end:{sb}")),
+            )
+            .line(format!("Session {name} (process {proc}) runs a copy of {sb}'s main conversation with no terminal: sbxw has known it since {since} UTC, it last spoke at {last} UTC."))
+            .line("It does not lead: the session in sbxw's terminal does, and this one was told so.")
+            .line("Nothing else is lost: only that copy's unsaved turn, if one is under way.")
+            .line("sbxw sends it a stop signal (TERM) and waits 5 seconds. It is never killed by force: if it still runs then, you are told.")
+            .labels("End session", "Cancel");
+            c.danger = true;
+            Ok(vec![c.into_action()])
         }
         "plan_review" => {
             let id = q.req("id");
@@ -989,6 +1014,11 @@ fn on_answer(ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action>
             Some(e) => vec![Action::error(format!("Team mode for {rest}: {e}"))],
             None => vec![Action::notice(format!("Team mode for {rest}: it turns on once the main session confirms it leads (after its current work, if it is busy)"))],
         },
+        "copy-end" => match (err, body["ended"].as_str()) {
+            (Some(e), _) => vec![Action::error(format!("The old session of {rest} was not ended: {e}"))],
+            (None, Some("ended")) => vec![Action::notice(format!("The old session of {rest} ended"))],
+            (None, _) => vec![Action::error(format!("The old session of {rest} was sent the stop signal and still runs 5 seconds later. sbxw did nothing more."))],
+        },
         "lead-cancel" => match err {
             Some(e) => vec![Action::error(format!("Cancel Team mode for {rest}: {e}"))],
             None => vec![Action::notice(format!("Team mode for {rest} cancelled"))],
@@ -1014,6 +1044,32 @@ fn on_data(ctx: &Ctx, key: &str, old: &J, new: &J) -> Vec<Action> {
     }
     if key == "lead_states" {
         out.extend(lead_fell_back(old, new));
+        out.extend(copies_appeared(old, new));
+    }
+    out
+}
+
+/// An old copy of a leading sandbox's main session appeared (the person
+/// resumed the lead's conversation in a new terminal while the old one ran
+/// on with none): said once, with what to do. Once per copy: the next reads
+/// list it already.
+fn copies_appeared(old: &J, new: &J) -> Vec<Action> {
+    let mut out = vec![];
+    for (sb, st) in new.as_object().into_iter().flatten() {
+        for c in model::copies_of(st) {
+            if model::copies_of(&old[sb.as_str()]).iter().any(|o| o["proc"] == c["proc"]) {
+                continue;
+            }
+            let name = c["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!("\"{n}\", ")).unwrap_or_default();
+            let since = crate::feat::board::model::clock(c["since_ms"].as_u64().unwrap_or(0));
+            out.push(Action::Notice {
+                text: format!(
+                    "Two Claude sessions run in {sb}'s main checkout. The one in sbxw's terminal leads; the other ({name}no terminal, since {since} UTC) was told to stop leading. End it with its Old copy button if you no longer need it."
+                ),
+                error: true,
+                then: Some(("session_end_copy".into(), json!({ "sandbox": sb, "proc": c["proc"] }))),
+            });
+        }
     }
     out
 }
@@ -1233,6 +1289,20 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
             "unled" => extra(on_session(sb, None), "lead", TEAM_UNLED, Some("people"), "amber", "A plan is under way and no session leads it. Click to resume lead: the main session takes the open plans back", Some(("lead_start", json!({ "sandbox": sb })))),
             _ => extra(on_session(sb, None), "lead", TEAM_OFF, Some("people"), "muted", "Team mode: make this session plan the work into threads, have you approve the plan, and follow them", Some(("lead_start", json!({ "sandbox": sb })))),
         });
+        // Old copies of the lead's session, with no terminal: shown, each
+        // with the dialog that ends it.
+        for c in model::old_copies(ctx.data, sb) {
+            let name = c["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" \"{n}\"")).unwrap_or_default();
+            out.push(extra(
+                on_session(sb, None),
+                "lead_copy",
+                "Old copy",
+                Some("flag"),
+                "amber",
+                &format!("Another Claude session{name} runs this conversation with no terminal. It does not lead (it was told so). Click to end it"),
+                Some(("session_end_copy", json!({ "sandbox": sb, "proc": c["proc"] }))),
+            ));
+        }
         // Each session's own controls.
         for x in list.iter().filter(|x| x.running || x.thread.is_none()) {
             let t = x.thread.as_deref();

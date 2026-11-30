@@ -202,11 +202,14 @@ impl App {
                 Spawn::sbx(sbxw_sbx::Sbx::kit_add_args(&sandbox.name, &kit))
             }
             SessionKind::Agent if cfg.web_shell.is_empty() => {
-                let env = if self.store.get(&sandbox).remote_control {
+                let mut env = if self.store.get(&sandbox).remote_control {
                     remote::without_auth_env(cfg.env_pairs())
                 } else {
                     cfg.env_pairs()
                 };
+                // Which agent process this attach starts: its hook says it
+                // back, and that one is the terminal's (svc::lead).
+                env.push(format!("{}={}", crate::svc::lead::ATTACH_ENV, self.note_attach(&sandbox)));
                 // Claude in Chrome: only with sbx's own setting on, read now
                 // so switching it off takes effect at the next attach.
                 let rec = self.store.get(&sandbox);

@@ -2139,7 +2139,15 @@ name pill (shell/bar.rs `take_team`), one look per state
 
 The word shows under `pane-<n>-team-word`. "Team on" never comes from a
 plan alone. A state that falls back to off with a `reason` says it once
-as a notice ("Team mode for X did not start: ..."). The Threads panel
+as a notice ("Team mode for X did not start: ...").
+
+**One lead.** A leading sandbox's state lists in `others` its main
+sessions that are not the lead's process (`model::old_copies`: those with
+no terminal). Each draws an amber `lead_copy` extra ("Old copy") on the
+main session, whose press is `session_end_copy`; the first read that lists
+one says it once as a notice ("Two Claude sessions run in X's main
+checkout. ..."), whose click opens the same dialog. The terminal's session
+is never offered. The Threads panel
 draws the same states (`lead-end`, `lead-cancel`, `lead-resume`,
 `lead-start`).
 
@@ -2169,6 +2177,7 @@ draws the same states (`lead-end`, `lead-cancel`, `lead-resume`,
 | `plan_merge` | `id` | approval | The core's dialog: order, note, base, distillate, whether threads close; refused while a shared plan's files are claimed, and while `merge_status.can_merge` is false, with its `why_not`. In `merged_ci` it says the click is a fast-forward to the tested tip of the CI branch; it posts the same route and body |
 | `plan_merge_abandon` | `id` | approval | The core's dialog, then the merge is withdrawn: nothing merged, closed or deleted. Refused while merging, while a CI branch is being built, once merged or abandoned |
 | `thread_close` | `sandbox`, `thread` | approval | Reads what closing loses; the dialog needs uncommitted files discarded explicitly; its panes go once closed |
+| `session_end_copy` | `sandbox`, `proc` | approval | The core's dialog names the old copy (its name, since when, no terminal) and says its turn under way is lost; End session posts `POST /api/sandboxes/{sandbox}/sessions/end`: TERM, a 5 s wait, never a forced kill, and the answer says whether it ended |
 
 ### relay
 

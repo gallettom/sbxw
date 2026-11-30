@@ -718,7 +718,7 @@ async function callTeamTool(name, args) {
   if (name === "team_note") {
     const res = await relay.request(
       "/api/team/note",
-      { from: relay.me, thread: THREAD || undefined, to: String(args.to || ""), kind: String(args.kind || ""), text: String(args.text || "") },
+      { from: relay.me, thread: THREAD || undefined, to: String(args.to || ""), kind: String(args.kind || ""), text: String(args.text || ""), ...callerIds() },
       15000,
     );
     const told = Array.isArray(res.told) && res.told.length ? ` ${res.told.join(", ")} told.` : " Nobody's session is open to tell now: they read it when they next call read_team_notes.";
@@ -730,7 +730,7 @@ async function callTeamTool(name, args) {
     return textResult(`Sent (note ${res.note}). It is on the team's Board.${told}${unsure}`, false);
   }
   if (name === "read_team_notes") {
-    const res = await relay.request("/api/team/notes", { from: relay.me, thread: THREAD || undefined }, 15000);
+    const res = await relay.request("/api/team/notes", { from: relay.me, thread: THREAD || undefined, ...callerIds() }, 15000);
     const notes = Array.isArray(res.notes) ? res.notes : [];
     if (!notes.length) return textResult("No team note for you since the last read.", false);
     const lines = notes.map((n) => `--- ${n.kind} from ${n.from} (to ${n.to}) ---\n${n.text}\n--- end ---`);
@@ -1048,6 +1048,16 @@ function sessionName() {
   return entry ? entry.name.trim() : "";
 }
 
+/// Who calls, for the lead's tools: this server's Claude process
+/// (`<pid>:<start>`, read from /proc as status-hook.js reads it, never from a
+/// tool's arguments) and its session name. sbxw lets only the lead's process
+/// act as lead: a resumed copy of its conversation in another process is
+/// refused. Absent fields when /proc cannot be read.
+function callerIds() {
+  if (THREAD) return {};
+  return { agent_proc: agentProc() || undefined, session_name: sessionName() || undefined };
+}
+
 /// What a plan says of its test command: proposed, approved by the user, or
 /// not approved and why; and the queue's counts once approved.
 function testsLines(p) {
@@ -1215,6 +1225,7 @@ async function callPlanTool(name, args) {
         test_command: String(args.test_command || "").trim() || undefined,
         test_timeout_minutes: typeof args.test_timeout_minutes === "number" ? args.test_timeout_minutes : undefined,
         lead: sessionName() || undefined,
+        ...callerIds(),
         timeout,
       },
       (timeout + 10) * 1000,
@@ -1225,13 +1236,13 @@ async function callPlanTool(name, args) {
     const id = planId();
     if (!id) return textResult("No plan id given, and none proposed from this session.", true);
     const timeout = clampTimeout(args.timeout_seconds, relay.MAX_TIMEOUT);
-    const res = await relay.request("/api/plans/wait", { from: relay.me, id, timeout }, (timeout + 10) * 1000);
+    const res = await relay.request("/api/plans/wait", { from: relay.me, id, timeout, ...callerIds() }, (timeout + 10) * 1000);
     return textResult(planText(res), false);
   }
   if (name === "plan_status") {
     const id = planId();
     if (!id) return textResult("No plan id given, and none proposed from this session.", true);
-    const res = await relay.request("/api/plans/status", { from: relay.me, id }, 15000);
+    const res = await relay.request("/api/plans/status", { from: relay.me, id, ...callerIds() }, 15000);
     return textResult(planText(res), false);
   }
   if (name === "propose_merge") {
@@ -1244,6 +1255,7 @@ async function callPlanTool(name, args) {
         from: relay.me,
         id,
         order,
+        ...callerIds(),
         note: String(args.note || ""),
         distillate: Array.isArray(args.distillate)
           ? args.distillate.map((d) => ({ kind: String((d && d.kind) || ""), text: String((d && d.text) || "") }))
@@ -1265,7 +1277,7 @@ async function callPlanTool(name, args) {
     // No text of the agent's goes with it: the daemon decides from the
     // sandbox's token and whether this is a thread's server.
     try {
-      const res = await relay.request("/api/lead/ack", { from: relay.me, thread: THREAD || undefined }, 15000);
+      const res = await relay.request("/api/lead/ack", { from: relay.me, thread: THREAD || undefined, ...callerIds() }, 15000);
       return textResult(String((res && res.text) || "Confirmed: you lead this sandbox."), false);
     } catch (e) {
       return textResult(String((e && e.message) || e), true);
@@ -1276,7 +1288,7 @@ async function callPlanTool(name, args) {
     if (!id) return textResult("No plan id given, and none proposed from this session.", true);
     const res = await relay.request(
       "/api/plans/mark_done",
-      { from: relay.me, id, thread: String(args.thread || "").trim(), note: String(args.note || "") },
+      { from: relay.me, id, thread: String(args.thread || "").trim(), note: String(args.note || ""), ...callerIds() },
       15000,
     );
     return textResult(planText(res), false);

@@ -7,6 +7,7 @@
 use super::error::{ok, ok_with, ApiError, ApiResult};
 use super::guard::Agent;
 use crate::app::App;
+use crate::svc::lead::Caller;
 use crate::svc::relay::wait_bound;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -317,6 +318,12 @@ async fn reply(State(app): S, Agent(me): Agent, Json(b): Json<ReplyBody>) -> Api
 
 #[derive(Deserialize)]
 struct ProposeBody {
+    /// The calling session's agent process and name, from its relay server
+    /// (svc::lead: only the lead's process may act as lead).
+    #[serde(default)]
+    agent_proc: Option<String>,
+    #[serde(default)]
+    session_name: Option<String>,
     #[serde(default)]
     summary: String,
     threads: Vec<PlanThread>,
@@ -337,7 +344,7 @@ struct ProposeBody {
 }
 
 async fn propose(State(app): S, Agent(me): Agent, Json(b): Json<ProposeBody>) -> ApiResult {
-    app.require_leading(&me, None)?;
+    app.require_leading_from(&me, None, Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
     let tests = sbxw_core::testq::PlanTests::proposed(b.test_command.as_deref(), b.test_timeout_minutes)?;
     let plan = app.plan_propose_with_tests(&me, &b.summary, b.threads, b.variant, &b.justification, b.lead.as_deref(), tests).await?;
     let plan = app.plan_wait(&plan.id, &me, wait_bound(b.timeout)).await?;
@@ -413,20 +420,26 @@ async fn tests_list(State(app): S, Agent(me): Agent, Json(b): Json<TestsListBody
 
 #[derive(Deserialize)]
 struct PlanIdBody {
+    /// The calling session's agent process and name, from its relay server
+    /// (svc::lead: only the lead's process may act as lead).
+    #[serde(default)]
+    agent_proc: Option<String>,
+    #[serde(default)]
+    session_name: Option<String>,
     id: String,
     #[serde(default)]
     timeout: Option<u64>,
 }
 
 async fn plan_wait(State(app): S, Agent(me): Agent, Json(b): Json<PlanIdBody>) -> ApiResult {
-    app.require_leading(&me, Some(&b.id))?;
+    app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
     app.plan_led(&b.id, &me)?;
     let plan = app.plan_wait(&b.id, &me, wait_bound(b.timeout)).await?;
     Ok(ok_with(json!({ "plan": app.plan_view(&plan), "ticket_notes": app.ticket_link_notes(&plan) })))
 }
 
 async fn plan_status(State(app): S, Agent(me): Agent, Json(b): Json<PlanIdBody>) -> ApiResult {
-    app.require_leading(&me, Some(&b.id))?;
+    app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
     // Main may have moved under a CI run: looked at before answering.
     app.ci_watch(Some(&[me.to_string()])).await;
     let plan = app.plan_led(&b.id, &me)?;
@@ -435,6 +448,12 @@ async fn plan_status(State(app): S, Agent(me): Agent, Json(b): Json<PlanIdBody>)
 
 #[derive(Deserialize)]
 struct MergeProposeBody {
+    /// The calling session's agent process and name, from its relay server
+    /// (svc::lead: only the lead's process may act as lead).
+    #[serde(default)]
+    agent_proc: Option<String>,
+    #[serde(default)]
+    session_name: Option<String>,
     id: String,
     /// A shared plan's may be empty: it merges every thread.
     #[serde(default)]
@@ -446,13 +465,19 @@ struct MergeProposeBody {
 }
 
 async fn propose_merge(State(app): S, Agent(me): Agent, Json(b): Json<MergeProposeBody>) -> ApiResult {
-    app.require_leading(&me, Some(&b.id))?;
+    app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
     let plan = app.plan_propose_merge_checked(&b.id, &me, b.order, &b.note, b.distillate).await?;
     Ok(ok_with(json!({ "plan": app.plan_view(&plan) })))
 }
 
 #[derive(Deserialize)]
 struct MarkDoneBody {
+    /// The calling session's agent process and name, from its relay server
+    /// (svc::lead: only the lead's process may act as lead).
+    #[serde(default)]
+    agent_proc: Option<String>,
+    #[serde(default)]
+    session_name: Option<String>,
     id: String,
     thread: String,
     #[serde(default)]
@@ -462,13 +487,19 @@ struct MarkDoneBody {
 /// The lead marks a thread it reviewed done: the plan id is its capability,
 /// as for `propose_merge`.
 async fn mark_done(State(app): S, Agent(me): Agent, Json(b): Json<MarkDoneBody>) -> ApiResult {
-    app.require_leading(&me, Some(&b.id))?;
+    app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
     let plan = app.plan_mark_done(&b.id, &me, &b.thread, &b.note)?;
     Ok(ok_with(json!({ "plan": app.plan_view(&plan) })))
 }
 
 #[derive(Deserialize, Default)]
 struct LeadAckBody {
+    /// The calling session's agent process and name, from its relay server
+    /// (svc::lead: only the lead's process may act as lead).
+    #[serde(default)]
+    agent_proc: Option<String>,
+    #[serde(default)]
+    session_name: Option<String>,
     /// `SBXW_THREAD` of the calling session: a thread is refused.
     #[serde(default)]
     thread: Option<String>,
@@ -479,7 +510,8 @@ struct LeadAckBody {
 /// the daemon acts on. A refusal is 409 with a fixed text for the agent.
 async fn lead_ack(State(app): S, Agent(me): Agent, body: Option<Json<LeadAckBody>>) -> ApiResult {
     let b = body.map(|Json(b)| b).unwrap_or_default();
-    let text = app.lead_ack(&me, b.thread.as_deref()).map_err(ApiError::conflict)?;
+    let caller = Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref());
+    let text = app.lead_ack_from(&me, b.thread.as_deref(), caller).map_err(ApiError::conflict)?;
     Ok(ok_with(json!({ "text": text })))
 }
 

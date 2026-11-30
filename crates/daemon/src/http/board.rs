@@ -44,6 +44,9 @@ pub fn ui_routes() -> Router<Arc<App>> {
 
 #[derive(Deserialize, Default)]
 struct Body {
+    /// The calling session's agent process, from its relay server.
+    #[serde(default)]
+    agent_proc: Option<String>,
     #[serde(default)]
     thread: Option<String>,
     #[serde(default)]
@@ -174,6 +177,9 @@ async fn approve_extension(State(app): S, Agent(me): Agent, Json(b): Json<Body>)
 
 #[derive(Deserialize)]
 struct TeamNoteBody {
+    /// The calling session's agent process, from its relay server.
+    #[serde(default)]
+    agent_proc: Option<String>,
     #[serde(default)]
     thread: Option<String>,
     to: String,
@@ -189,6 +195,10 @@ fn thread_name(raw: &Option<String>) -> Result<Option<ThreadName>, ApiError> {
 /// timeline, the addressees told a note waits.
 async fn team_note(State(app): S, Agent(me): Agent, Json(b): Json<TeamNoteBody>) -> ApiResult {
     let thread = thread_name(&b.thread)?;
+    // The lead's side: only the lead's process writes as the lead.
+    if thread.is_none() {
+        app.lead_note_check(&me, crate::svc::lead::Caller::new(b.agent_proc.as_deref(), None)).map_err(ApiError::conflict)?;
+    }
     let (note, told, unsure) = app.team_note(&me, thread.as_ref(), &b.to, &b.kind, &b.text).map_err(ApiError::bad)?;
     Ok(ok_with(json!({ "note": note, "told": told, "unsure": unsure })))
 }
@@ -199,7 +209,7 @@ async fn team_notes(State(app): S, Agent(me): Agent, Json(b): Json<Body>) -> Api
     // The lead's side only: a thread reads its notes while Team is off, as
     // it goes on working.
     if thread.is_none() {
-        app.require_leading(&me, None).map_err(ApiError::bad)?;
+        app.require_leading_from(&me, None, crate::svc::lead::Caller::new(b.agent_proc.as_deref(), None)).map_err(ApiError::bad)?;
     }
     let notes = app.team_notes_read(&me, thread.as_ref()).map_err(ApiError::bad)?;
     Ok(ok_with(json!({ "notes": notes })))
