@@ -36,7 +36,7 @@ const fnSource = (src, name) => {
   return src.slice(a, src.indexOf('\n}\n', a) + 2);
 };
 test('the escaping and Markdown code equals its source in assets/js/chat-core.js', () => {
-  for (const name of ['chatEscape', 'chatInline', 'chatMarkdown', 'chatBlock']) {
+  for (const name of ['chatEscape', 'chatInline', 'chatLinks', 'chatFences', 'chatMarkdown', 'chatBlock']) {
     assert.equal(fnSource(coreSrc, name), fnSource(chatSrc, name), `${name} drifted: copy it again from chat-core.js`);
   }
 });
