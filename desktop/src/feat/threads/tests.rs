@@ -743,6 +743,34 @@ fn each_lead_state_draws_its_own_pill_and_a_plan_with_no_lead_is_not_team_on() {
     // Resume lead is the Team button's very call.
     let acts = run(&d, "lead_start", json!({ "sandbox": "web-app" })).unwrap();
     assert!(matches!(&acts[..], [Action::Call(c)] if c.path == "/api/sandboxes/web-app/lead" && c.then.contains(&"lead_states".to_string())), "{acts:?}");
+    // One lead: an old copy of the lead's session, with no terminal, shows
+    // on the main session with the dialog that ends it; the terminal's
+    // session never does.
+    // The daemon's own answer (lead-copy.json, written by its lead_tests).
+    let mut d = fixture("basic");
+    d["lead_states"] = fixture("lead-copy")["lead_states"].clone();
+    // A session a terminal shows, as the daemon would list it beside.
+    let term = json!({ "proc": "200:2", "name": "main-b", "session_id": "s1", "since_ms": 1, "event_ms": 1, "terminal": true });
+    d["lead_states"]["web-app"]["others"].as_array_mut().unwrap().push(term);
+    let main = Place::Session { sandbox: "web-app".into(), thread: None };
+    let copies: Vec<Extra> = extras(&Ctx { data: &d }).into_iter().filter(|e| e.place == main && e.id == "lead_copy").collect();
+    assert_eq!(copies.len(), 1, "the terminal's session is no copy: {copies:?}");
+    assert_eq!(copies[0].intent, Some(("session_end_copy".into(), json!({ "sandbox": "web-app", "proc": "100:1" }))));
+    assert!(matches!(spec("session_end_copy").risk, Risk::Approval(_)), "ending a session needs the person's approval");
+    let c = confirm(run(&d, "session_end_copy", json!({ "sandbox": "web-app", "proc": "100:1" })).unwrap());
+    assert!(c.danger && c.title.contains("\"main-a\"") && c.title.contains("web-app"), "{}", c.title);
+    assert_eq!((c.call.path.as_str(), &c.call.body), ("/api/sandboxes/web-app/sessions/end", &json!({ "proc": "100:1" })));
+    let text = c.lines.join(" ");
+    assert!(text.contains("no terminal") && text.contains("01:00 UTC") && text.contains("process 100:1"), "{text}");
+    assert!(text.contains("Nothing else is lost: only that copy's unsaved turn"), "{text}");
+    assert!(text.contains("never killed by force"), "{text}");
+    assert!(run(&d, "session_end_copy", json!({ "sandbox": "web-app", "proc": "200:2" })).is_err(), "never the terminal's session");
+    let said = |r: Result<(u16, J), String>| on_answer(&Ctx { data: &d }, &c.call, r).into_iter().find_map(|a| if let Action::Notice { text, error, .. } = a { Some((text, error)) } else { None });
+    assert_eq!(said(Ok((200, json!({ "ok": true, "ended": "ended" })))), Some(("The old session of web-app ended".to_string(), false)));
+    assert!(said(Ok((200, json!({ "ok": true, "ended": "still_running" })))).is_some_and(|(t, e)| e && t.contains("still runs 5 seconds later")));
+    // Off: no copy is offered.
+    d["lead_states"] = json!({});
+    assert!(!extras(&Ctx { data: &d }).iter().any(|e| e.id == "lead_copy"));
 }
 
 #[test]
@@ -785,6 +813,16 @@ fn a_dropped_lead_clears_team_on_and_a_fallback_says_its_reason_once() {
     // A lead that ended with a reason.
     let acts = on_data(&Ctx { data: &d }, "lead_states", &json!({ "web-app": { "state": "leading" } }), &json!({ "web-app": { "reason": "its terminal closed" } }));
     assert!(acts.iter().any(|a| matches!(a, Action::Notice { text, .. } if text == "Team mode for web-app ended: its terminal closed")), "{acts:?}");
+    // A second interactive main session of a leading sandbox is said once,
+    // with what to do (the notice opens the End session dialog).
+    let two = fixture("lead-copy")["lead_states"].clone();
+    let one = json!({ "web-app": { "state": "leading" } });
+    let notices = |old: &J, new: &J| on_data(&Ctx { data: &d }, "lead_states", old, new).into_iter().filter_map(|a| if let Action::Notice { text, then, .. } = a { Some((text, then)) } else { None }).collect::<Vec<_>>();
+    let n = notices(&one, &two);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].0.starts_with("Two Claude sessions run in web-app's main checkout. The one in sbxw's terminal leads"), "{}", n[0].0);
+    assert_eq!(n[0].1, Some(("session_end_copy".into(), json!({ "sandbox": "web-app", "proc": "100:1" }))));
+    assert!(notices(&two, &two).is_empty(), "once");
 }
 
 #[test]

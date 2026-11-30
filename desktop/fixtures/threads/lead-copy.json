@@ -1,0 +1,22 @@
+{
+  "daemon": {
+    "lead_states": {
+      "web-app": {
+        "name": "main-b",
+        "others": [
+          {
+            "event_ms": 7200000,
+            "name": "main-a",
+            "proc": "100:1",
+            "session_id": "s1",
+            "since_ms": 3600000,
+            "terminal": false
+          }
+        ],
+        "reason": "",
+        "since_ms": 1,
+        "state": "leading"
+      }
+    }
+  }
+}

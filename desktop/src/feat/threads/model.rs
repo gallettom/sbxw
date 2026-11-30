@@ -273,6 +273,21 @@ pub fn lead_state(data: &J, sandbox: &str) -> &'static str {
     }
 }
 
+/// The main sessions of a lead state (`/api/lead-states`, one sandbox's)
+/// that are not the lead's and have no terminal: old copies of its
+/// conversation, the ones the person can end.
+pub fn copies_of(state: &J) -> Vec<J> {
+    if !matches!(state["state"].as_str(), Some("waiting" | "activating" | "leading")) {
+        return vec![];
+    }
+    state["others"].as_array().into_iter().flatten().filter(|o| o["terminal"] != true && o["proc"].as_str().is_some_and(|p| !p.is_empty())).cloned().collect()
+}
+
+/// [`copies_of`] `sandbox`'s state in `data.lead_states`.
+pub fn old_copies(data: &J, sandbox: &str) -> Vec<J> {
+    copies_of(&data["lead_states"][sandbox])
+}
+
 /// The main session of `sandbox` really leads: "Team on" in the pane bar,
 /// the Threads panel and the Leads only filter (`App::leaders`). A plan
 /// under way is not enough ([`team_state`] calls that "unled").

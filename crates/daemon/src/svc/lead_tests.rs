@@ -306,19 +306,19 @@ async fn a_resumed_copy_takes_the_lead_and_the_old_one_is_refused_and_told() {
     use sbxw_core::inbox::To;
     use sbxw_core::plans::{PlanThread, ThreadState, Variant};
     let (d, app) = app();
-    let sb = SandboxRef::parse("lo").unwrap();
-    app.store.update(&sb, |r| r.token = Some("tok-lo".into())).unwrap();
+    let sb = SandboxRef::parse("web-app").unwrap();
+    app.store.update(&sb, |r| r.token = Some("tok-web-app".into())).unwrap();
     let n1 = app.note_attach(&sb);
-    let first = main_pty(&app, &sb, &d.path().join("lo.typed")).await;
+    let first = main_pty(&app, &sb, &d.path().join("web-app.typed")).await;
     hook(&app, &sb, pev("s1", "SessionStart", "100:1", Some(&n1), "main-a"));
     app.lead_request(&sb).await.unwrap();
-    let (st, v) = agent_post(&app, "lo", "/api/lead/ack", json!({"agent_proc": "100:1", "session_name": "main-a"})).await;
+    let (st, v) = agent_post(&app, "web-app", "/api/lead/ack", json!({"agent_proc": "100:1", "session_name": "main-a"})).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(app.store.get(&sb).lead.and_then(|r| r.proc).as_deref(), Some("100:1"), "the lead is a process, on disk");
     let t = |n: &str| PlanThread { name: n.into(), goal: "g".into(), scope: String::new(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
     {
         let mut b = app.plans.lock().unwrap();
-        b.propose("p-lo".into(), "lo", "s", vec![t("api")], Variant::Split, "one", Some("main-a"), 1).unwrap();
+        b.propose("p-lo".into(), "web-app", "s", vec![t("api")], Variant::Split, "one", Some("main-a"), 1).unwrap();
         b.approve("p-lo", vec![t("api")], None, None, 2).unwrap();
     }
     // The terminal goes (a restart, a lost pane); its agent lives on. The
@@ -326,20 +326,20 @@ async fn a_resumed_copy_takes_the_lead_and_the_old_one_is_refused_and_told() {
     first.kill();
     gone(&app, &sb).await;
     let n2 = app.note_attach(&sb);
-    main_pty(&app, &sb, &d.path().join("lo.typed")).await;
-    let (st, v) = agent_post(&app, "lo", "/api/hook", from(pev("s1", "SessionStart", "200:2", Some(&n2), "main-b"), "resume")).await;
+    main_pty(&app, &sb, &d.path().join("web-app.typed")).await;
+    let (st, v) = agent_post(&app, "web-app", "/api/hook", from(pev("s1", "SessionStart", "200:2", Some(&n2), "main-b"), "resume")).await;
     assert_eq!(st, StatusCode::OK);
     assert!(v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").contains("lead_ack"), "the terminal's session is given the lead: {v}");
-    assert_eq!(state(&app, "lo"), Some(LeadPhase::Activating));
+    assert_eq!(state(&app, "web-app"), Some(LeadPhase::Activating));
     // The old copy is told, through its own hook only.
-    let (_, v) = agent_post(&app, "lo", "/api/hook", pev("s1", "UserPromptSubmit", "200:2", Some(&n2), "main-b")).await;
+    let (_, v) = agent_post(&app, "web-app", "/api/hook", pev("s1", "UserPromptSubmit", "200:2", Some(&n2), "main-b")).await;
     assert!(!v.to_string().contains("You no longer lead"), "{v}");
-    let (_, v) = agent_post(&app, "lo", "/api/hook", pev("s1", "UserPromptSubmit", "100:1", Some(&n1), "main-a")).await;
+    let (_, v) = agent_post(&app, "web-app", "/api/hook", pev("s1", "UserPromptSubmit", "100:1", Some(&n1), "main-a")).await;
     assert!(v.to_string().contains("You no longer lead this sandbox"), "{v}");
     // The terminal's confirms and leads; the old copy is refused every lead tool.
-    let (st, v) = agent_post(&app, "lo", "/api/lead/ack", json!({"agent_proc": "200:2", "session_name": "main-b"})).await;
+    let (st, v) = agent_post(&app, "web-app", "/api/lead/ack", json!({"agent_proc": "200:2", "session_name": "main-b"})).await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(app.leading(), vec!["lo".to_string()]);
+    assert_eq!(app.leading(), vec!["web-app".to_string()]);
     let old = json!({"agent_proc": "100:1"});
     for (path, mut body) in [
         ("/api/lead/ack", json!({})),
@@ -351,29 +351,50 @@ async fn a_resumed_copy_takes_the_lead_and_the_old_one_is_refused_and_told() {
         ("/api/team/notes", json!({})),
     ] {
         body["agent_proc"] = old["agent_proc"].clone();
-        let (st, v) = agent_post(&app, "lo", path, body).await;
+        let (st, v) = agent_post(&app, "web-app", path, body).await;
         assert_ne!(st, StatusCode::OK, "{path}");
         assert!(v["error"].as_str().unwrap_or("").contains("another session of this sandbox leads now: do not lead"), "{path}: {v}");
     }
     // A caller that does not say its process, while two run: refused too.
-    let (_, v) = agent_post(&app, "lo", "/api/plans/status", json!({"id": "p-lo"})).await;
+    let (_, v) = agent_post(&app, "web-app", "/api/plans/status", json!({"id": "p-lo"})).await;
     assert_eq!(v["error"], super::NOT_THE_LEAD);
     // team_note as lead: the old copy is told why; the lead's goes.
     let note = |p: &str| json!({"to": "team", "kind": "info", "text": "n", "agent_proc": p});
-    let (st, v) = agent_post(&app, "lo", "/api/team/note", note("100:1")).await;
+    let (st, v) = agent_post(&app, "web-app", "/api/team/note", note("100:1")).await;
     assert_eq!((st, v["error"].as_str()), (StatusCode::CONFLICT, Some(super::NOTE_NOT_THE_LEAD)));
-    let (st, v) = agent_post(&app, "lo", "/api/team/note", note("200:2")).await;
+    let (st, v) = agent_post(&app, "web-app", "/api/team/note", note("200:2")).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     // The thread was told who leads now, by sbxw, and its report names it.
-    let told: Vec<String> = app.inbox.lock().unwrap().pending("lo", &To::Thread("api".into())).iter().map(|m| m.text.clone()).collect();
+    let told: Vec<String> = app.inbox.lock().unwrap().pending("web-app", &To::Thread("api".into())).iter().map(|m| m.text.clone()).collect();
     assert!(told.iter().any(|t| t.contains("lead is now the Claude session named \"main-b\"")), "{told:?}");
     let lead = app.plan_report(&sb, &sbxw_core::ThreadName::parse("api").unwrap(), ThreadState::Working, "w").unwrap();
     assert_eq!(lead.as_deref(), Some("main-b"), "a report reaches the session that leads now");
     // The person sees the old copy, with no terminal.
-    let st = app.lead_states().get("lo").cloned().unwrap();
+    let st = app.lead_states().get("web-app").cloned().unwrap();
     assert_eq!(st.name.as_deref(), Some("main-b"));
     let others: Vec<(&str, Option<&str>, bool)> = st.others.iter().map(|o| (o.proc.as_str(), o.name.as_deref(), o.terminal)).collect();
     assert_eq!(others, vec![("100:1", Some("main-a"), false)]);
+    // The desktop draws it from this very answer: GET /api/lead-states,
+    // written as desktop/fixtures/threads/lead-copy.json (its clock fields
+    // fixed) and checked against it. `SBXW_WRITE_LEAD_FIXTURE=1 cargo test
+    // -p sbxw-daemon a_resumed_copy` rewrites it.
+    use tower::ServiceExt;
+    let req = Request::builder().uri("/api/lead-states").header("host", "127.0.0.1:7681").body(Body::empty()).unwrap();
+    let res = crate::testing::signed_in(app.clone()).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut states: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let st = &mut states["web-app"];
+    st["since_ms"] = json!(1);
+    for (o, (since, last)) in st["others"].as_array_mut().unwrap().iter_mut().zip([(3_600_000u64, 7_200_000u64)]) {
+        o["since_ms"] = json!(since);
+        o["event_ms"] = json!(last);
+    }
+    let text = serde_json::to_string_pretty(&json!({ "daemon": { "lead_states": states } })).unwrap() + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/fixtures/threads/lead-copy.json");
+    if std::env::var_os("SBXW_WRITE_LEAD_FIXTURE").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), text, "{} is not the route's answer: rewrite it with SBXW_WRITE_LEAD_FIXTURE=1", path.display());
 }
 
 #[tokio::test]
