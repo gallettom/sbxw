@@ -54,9 +54,9 @@ function sandbox(port) {
   return home;
 }
 
-function call(home, name, args) {
+function call(home, name, args, env = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [join(home, 'relay-mcp.js')], { cwd: home, env: { ...process.env, HOME: home, SBXW_THREAD: '' } });
+    const p = spawn(process.execPath, [join(home, 'relay-mcp.js')], { cwd: home, env: { ...process.env, HOME: home, SBXW_THREAD: '', ...env } });
     let out = '';
     p.stdout.on('data', (c) => {
       out += c;
@@ -145,8 +145,20 @@ test("team_note's answer names who may not be able to read it", async () => {
   const d = await fakeDaemon((url) => [200, url === '/api/team/note' ? { ok: true, note: 7, told: ['a', 'b'], unsure: ['b'] } : { ok: true }]);
   const home = sandbox(d.port);
   const r = await call(home, 'team_note', { to: 'team', kind: 'info', text: 'x' });
-  d.server.close();
   const text = r.content[0].text;
   assert.match(text, /Sent \(note 7\)\. It is on the team's Board\. a, b told\. b may not be able to read team notes: send it by SendMessage too\./);
+  // callerIds(): a main session names its agent process; a thread's server
+  // (SBXW_THREAD set) sends neither agent_proc nor session_name.
+  try {
+  const main = d.seen.find((x) => x.path === '/api/team/note').body;
+  assert.match(main.agent_proc, /^\d+:\d+$/, 'a main session sends its agent process');
+  await call(sandbox(d.port), 'team_note', { to: 'team', kind: 'info', text: 'y' }, { SBXW_THREAD: 'pages' });
+  await call(sandbox(d.port), 'read_team_notes', {}, { SBXW_THREAD: 'pages' });
+  const threads = d.seen.filter((x) => x.body.thread === 'pages');
+  assert.equal(threads.length, 2, 'both calls reached the daemon as the thread');
+  for (const t of threads) assert.ok(!('agent_proc' in t.body) && !('session_name' in t.body), `${t.path}: a thread sends no caller ids`);
+  } finally {
+    d.server.close();
+  }
 });
 
