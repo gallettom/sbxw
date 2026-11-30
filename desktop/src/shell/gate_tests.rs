@@ -547,95 +547,96 @@ fn dictation_notice(rt: &rune::Runtime<App>) -> String {
     rt.state.dictation.notice.as_ref().map(|n| n.2.clone()).unwrap_or_default()
 }
 
+/// Rule (the keyboard gate, docs/security.md): dictated words reach the
+/// focused terminal only and never press Enter; a cover or a focus change
+/// during the capture, or the gate closed when they arrive, drops them; F9
+/// under a layer starts nothing and types nothing; without voice F9 stays
+/// the program's key. One block per window, each failure named by its case.
 #[test]
-fn dictated_words_reach_the_focused_terminal_only_and_never_press_enter() {
-    let (mut rt, rx, rx2) = voice_window();
-    f9(&mut rt, true);
-    assert!(rt.state.dictation.on.as_ref().is_some_and(|t| t.term.is_some()), "recording into pane 1: {} focused {}", dictation_notice(&rt), rt.state.focused);
-    assert_eq!(sent(&rx), b"", "F9 itself is not sent to the program");
-    f9(&mut rt, false);
-    let got = String::from_utf8(sent(&rx)).unwrap();
-    assert!(got.contains("please send the report to [email] today"), "{got:?}");
-    assert!(!got.contains('\r') && !got.contains('\n'), "no Enter: {got:?}");
-    assert_eq!(sent(&rx2), b"", "the other terminal gets nothing");
-}
-
-#[test]
-fn a_cover_or_a_focus_change_during_the_capture_drops_the_words() {
-    type Cover = fn(&mut App);
-    let covers: [(&str, Cover); 5] = [
-        ("a modal", |s| s.open_modal("templates", J::Null)),
-        ("the palette", |s| s.palette_open()),
-        ("Jarvis's proposal", |s| s.jarvis.shown = Some("p1".into())),
-        ("the Sessions base view", |s| s.feats.base = Some("monitor".into())),
-        ("an overlay", |s| s.feats.overlay = Some(("commits".into(), J::Null))),
-    ];
-    for (what, cover) in covers {
-        let (mut rt, rx, _rx2) = voice_window();
+fn dictation_reaches_the_focused_terminal_only_while_the_gate_is_open() {
+    let mut bad = vec![];
+    bad.extend(crate::test_support::row("dictated_words_reach_the_focused_terminal_only_and_never_press_enter", || {
+        let (mut rt, rx, rx2) = voice_window();
         f9(&mut rt, true);
-        assert!(rt.state.dictation.on.is_some(), "{what}: recording");
-        rt.update(move |s, _| cover(s));
+        assert!(rt.state.dictation.on.as_ref().is_some_and(|t| t.term.is_some()), "recording into pane 1: {} focused {}", dictation_notice(&rt), rt.state.focused);
+        assert_eq!(sent(&rx), b"", "F9 itself is not sent to the program");
+        f9(&mut rt, false);
+        let got = String::from_utf8(sent(&rx)).unwrap();
+        assert!(got.contains("please send the report to [email] today"), "{got:?}");
+        assert!(!got.contains('\r') && !got.contains('\n'), "no Enter: {got:?}");
+        assert_eq!(sent(&rx2), b"", "the other terminal gets nothing");
+    }));
+    bad.extend(crate::test_support::row("a_cover_or_a_focus_change_during_the_capture_drops_the_words", || {
+        type Cover = fn(&mut App);
+        let covers: [(&str, Cover); 5] = [
+            ("a modal", |s| s.open_modal("templates", J::Null)),
+            ("the palette", |s| s.palette_open()),
+            ("Jarvis's proposal", |s| s.jarvis.shown = Some("p1".into())),
+            ("the Sessions base view", |s| s.feats.base = Some("monitor".into())),
+            ("an overlay", |s| s.feats.overlay = Some(("commits".into(), J::Null))),
+        ];
+        for (what, cover) in covers {
+            let (mut rt, rx, _rx2) = voice_window();
+            f9(&mut rt, true);
+            assert!(rt.state.dictation.on.is_some(), "{what}: recording");
+            rt.update(move |s, _| cover(s));
+            settle(&mut rt, 2);
+            f9(&mut rt, false);
+            assert_eq!(sent(&rx), b"", "{what}: nothing typed");
+            assert!(rt.state.dictation.on.is_none() && rt.state.dictation.pending.is_none(), "{what}");
+            assert!(dictation_notice(&rt).contains("cancelled"), "{what}: {}", dictation_notice(&rt));
+        }
+        // The keyboard moves to the other pane meanwhile.
+        let (mut rt, rx, rx2) = voice_window();
+        f9(&mut rt, true);
+        rt.update(|s, tx| {
+            s.focused = 1;
+            tx.focus("grid-2", false);
+        });
         settle(&mut rt, 2);
         f9(&mut rt, false);
-        assert_eq!(sent(&rx), b"", "{what}: nothing typed");
-        assert!(rt.state.dictation.on.is_none() && rt.state.dictation.pending.is_none(), "{what}");
-        assert!(dictation_notice(&rt).contains("cancelled"), "{what}: {}", dictation_notice(&rt));
-    }
-    // The keyboard moves to the other pane meanwhile.
-    let (mut rt, rx, rx2) = voice_window();
-    f9(&mut rt, true);
-    rt.update(|s, tx| {
-        s.focused = 1;
-        tx.focus("grid-2", false);
-    });
-    settle(&mut rt, 2);
-    f9(&mut rt, false);
-    assert_eq!(sent(&rx), b"");
-    assert_eq!(sent(&rx2), b"", "not the pane that got the keyboard either");
-}
-
-#[test]
-fn the_gate_closed_when_the_words_arrive_drops_them() {
-    let (mut rt, rx, _rx2) = voice_window();
-    f9(&mut rt, true);
-    // Released, then a dialog before the words are typed: the words find
-    // the gate closed (the capture was over, so nothing cancelled it).
-    rt.update(|s, _| {
-        s.dictate_stop();
-        let f = App::feature_of("network").unwrap();
-        let c = crate::feat::Confirm::new("Save a secret", crate::feat::Call::post("/api/x", serde_json::json!({}), "x"));
-        s.feature_actions(f, "network", vec![c.into_action()]);
-    });
-    settle(&mut rt, 4);
-    assert_eq!(sent(&rx), b"", "nothing under the dialog");
-    assert!(dictation_notice(&rt).starts_with("Not typed:"), "{}", dictation_notice(&rt));
-}
-
-#[test]
-fn f9_under_a_layer_starts_nothing_and_types_nothing() {
-    let (mut rt, rx, _rx2) = voice_window();
-    rt.update(|s, _| s.open_modal("templates", J::Null));
-    rt.frame(0.02);
-    rt.update(|_, tx| tx.focus("grid-1", false));
-    f9(&mut rt, true);
-    f9(&mut rt, false);
-    assert!(rt.state.dictation.on.is_none());
-    assert_eq!(sent(&rx), b"");
-}
-
-#[test]
-fn without_voice_f9_stays_the_programs_key() {
-    let (mut rt, rx) = window();
-    rt.update(|s, tx| {
-        let r = s.wiring.term_reserved;
-        s.panes[0].term.as_mut().unwrap().keys.reserved = r;
-        tx.focus("grid-1", false);
-    });
-    rt.frame(0.02);
-    rt.key(KeyEvent { key: F9, mods: rune::Mods::default() });
-    rt.frame(0.02);
-    assert_eq!(sent(&rx), b"\x1b[20~", "a daemon without voice: F9 goes to the program");
-    assert!(rt.state.dictation.on.is_none());
+        assert_eq!(sent(&rx), b"");
+        assert_eq!(sent(&rx2), b"", "not the pane that got the keyboard either");
+    }));
+    bad.extend(crate::test_support::row("the_gate_closed_when_the_words_arrive_drops_them", || {
+        let (mut rt, rx, _rx2) = voice_window();
+        f9(&mut rt, true);
+        // Released, then a dialog before the words are typed: the words find
+        // the gate closed (the capture was over, so nothing cancelled it).
+        rt.update(|s, _| {
+            s.dictate_stop();
+            let f = App::feature_of("network").unwrap();
+            let c = crate::feat::Confirm::new("Save a secret", crate::feat::Call::post("/api/x", serde_json::json!({}), "x"));
+            s.feature_actions(f, "network", vec![c.into_action()]);
+        });
+        settle(&mut rt, 4);
+        assert_eq!(sent(&rx), b"", "nothing under the dialog");
+        assert!(dictation_notice(&rt).starts_with("Not typed:"), "{}", dictation_notice(&rt));
+    }));
+    bad.extend(crate::test_support::row("f9_under_a_layer_starts_nothing_and_types_nothing", || {
+        let (mut rt, rx, _rx2) = voice_window();
+        rt.update(|s, _| s.open_modal("templates", J::Null));
+        rt.frame(0.02);
+        rt.update(|_, tx| tx.focus("grid-1", false));
+        f9(&mut rt, true);
+        f9(&mut rt, false);
+        assert!(rt.state.dictation.on.is_none());
+        assert_eq!(sent(&rx), b"");
+    }));
+    bad.extend(crate::test_support::row("without_voice_f9_stays_the_programs_key", || {
+        let (mut rt, rx) = window();
+        rt.update(|s, tx| {
+            let r = s.wiring.term_reserved;
+            s.panes[0].term.as_mut().unwrap().keys.reserved = r;
+            tx.focus("grid-1", false);
+        });
+        rt.frame(0.02);
+        rt.key(KeyEvent { key: F9, mods: rune::Mods::default() });
+        rt.frame(0.02);
+        assert_eq!(sent(&rx), b"\x1b[20~", "a daemon without voice: F9 goes to the program");
+        assert!(rt.state.dictation.on.is_none());
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// Sessions (the base view) has no head band: both columns start at the
@@ -692,52 +693,58 @@ fn mic(rt: &mut rune::Runtime<App>, n: usize) {
     settle(rt, 4);
 }
 
+/// Rule (the keyboard gate): the pane's microphone types masked words into
+/// its own terminal only, follows the gates, and says why it is off. One
+/// block per window.
 #[test]
-fn the_pane_microphone_types_masked_words_into_its_terminal_only() {
-    let (mut rt, rx, rx2) = voice_window();
-    // Pane 2's microphone: pane 2 gets the keyboard, and records.
-    mic(&mut rt, 2);
-    assert!(rt.state.dictation.on.as_ref().is_some_and(|t| t.term.as_ref().is_some_and(|(p, _)| *p == 1) && !t.held), "recording into pane 2 by a press: {}", dictation_notice(&rt));
-    assert_eq!(rt.state.focused, 1);
-    assert_eq!(rt.state.pane_dictate_state(1), super::dictate::PaneDictate::Recording);
-    assert!(matches!(rt.state.pane_dictate_state(0), super::dictate::PaneDictate::Off(_)), "one capture at a time");
-    // Pressed again: stopped, the words typed there, never Enter.
-    mic(&mut rt, 2);
-    settle(&mut rt, 4);
-    assert!(rt.state.dictation.on.is_none() && rt.state.dictation.pending.is_none(), "{}", dictation_notice(&rt));
-    let got = String::from_utf8(sent(&rx2)).unwrap();
-    assert!(got.contains("please send the report to [email] today"), "{got:?} {}", dictation_notice(&rt));
-    assert!(!got.contains('\r') && !got.contains('\n'), "no Enter: {got:?}");
-    assert_eq!(sent(&rx), b"", "the other terminal gets nothing");
+fn the_pane_microphone_types_into_its_terminal_only_and_follows_the_gates() {
+    let mut bad = vec![];
+    bad.extend(crate::test_support::row("the_pane_microphone_types_masked_words_into_its_terminal_only", || {
+        let (mut rt, rx, rx2) = voice_window();
+        // Pane 2's microphone: pane 2 gets the keyboard, and records.
+        mic(&mut rt, 2);
+        assert!(rt.state.dictation.on.as_ref().is_some_and(|t| t.term.as_ref().is_some_and(|(p, _)| *p == 1) && !t.held), "recording into pane 2 by a press: {}", dictation_notice(&rt));
+        assert_eq!(rt.state.focused, 1);
+        assert_eq!(rt.state.pane_dictate_state(1), super::dictate::PaneDictate::Recording);
+        assert!(matches!(rt.state.pane_dictate_state(0), super::dictate::PaneDictate::Off(_)), "one capture at a time");
+        // Pressed again: stopped, the words typed there, never Enter.
+        mic(&mut rt, 2);
+        settle(&mut rt, 4);
+        assert!(rt.state.dictation.on.is_none() && rt.state.dictation.pending.is_none(), "{}", dictation_notice(&rt));
+        let got = String::from_utf8(sent(&rx2)).unwrap();
+        assert!(got.contains("please send the report to [email] today"), "{got:?} {}", dictation_notice(&rt));
+        assert!(!got.contains('\r') && !got.contains('\n'), "no Enter: {got:?}");
+        assert_eq!(sent(&rx), b"", "the other terminal gets nothing");
+    }));
+    bad.extend(crate::test_support::row("the_pane_microphone_follows_the_gates_and_says_why_it_is_off", || {
+        use super::dictate::PaneDictate;
+        // A modal over the panes: disabled, nothing records, nothing typed.
+        let (mut rt, rx, _rx2) = voice_window();
+        assert_eq!(rt.state.pane_dictate_state(0), PaneDictate::Ready);
+        rt.update(|s, _| s.open_modal("templates", J::Null));
+        settle(&mut rt, 2);
+        assert!(matches!(rt.state.pane_dictate_state(0), PaneDictate::Off(w) if w.contains("open over the panes")));
+        rt.update(|s, _| s.dictate_pane_press(0));
+        settle(&mut rt, 2);
+        assert!(rt.state.dictation.on.is_none());
+        assert_eq!(sent(&rx), b"");
+        // Voice not installed: the reason F9 would get.
+        let (mut rt, _rx, _rx2) = voice_window();
+        rt.update(|s, _| s.jarvis.voice.as_mut().unwrap()["ready"] = false.into());
+        assert!(matches!(rt.state.pane_dictate_state(0), PaneDictate::Off(w) if w.contains("voice is not installed")));
+        // Recording, then the keyboard leaves the pane: cancelled, as with F9.
+        let (mut rt, rx, rx2) = voice_window();
+        mic(&mut rt, 1);
+        assert!(rt.state.dictation.on.is_some());
+        rt.update(|s, tx| {
+            s.focused = 1;
+            tx.focus("grid-2", false);
+        });
+        settle(&mut rt, 2);
+        assert!(rt.state.dictation.on.is_none() && dictation_notice(&rt).contains("cancelled"), "{}", dictation_notice(&rt));
+        assert_eq!(sent(&rx), b"");
+        assert_eq!(sent(&rx2), b"");
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-#[test]
-fn the_pane_microphone_follows_the_gates_and_says_why_it_is_off() {
-    use super::dictate::PaneDictate;
-    // A modal over the panes: disabled, nothing records, nothing typed.
-    let (mut rt, rx, _rx2) = voice_window();
-    assert_eq!(rt.state.pane_dictate_state(0), PaneDictate::Ready);
-    rt.update(|s, _| s.open_modal("templates", J::Null));
-    settle(&mut rt, 2);
-    assert!(matches!(rt.state.pane_dictate_state(0), PaneDictate::Off(w) if w.contains("open over the panes")));
-    rt.update(|s, _| s.dictate_pane_press(0));
-    settle(&mut rt, 2);
-    assert!(rt.state.dictation.on.is_none());
-    assert_eq!(sent(&rx), b"");
-    // Voice not installed: the reason F9 would get.
-    let (mut rt, _rx, _rx2) = voice_window();
-    rt.update(|s, _| s.jarvis.voice.as_mut().unwrap()["ready"] = false.into());
-    assert!(matches!(rt.state.pane_dictate_state(0), PaneDictate::Off(w) if w.contains("voice is not installed")));
-    // Recording, then the keyboard leaves the pane: cancelled, as with F9.
-    let (mut rt, rx, rx2) = voice_window();
-    mic(&mut rt, 1);
-    assert!(rt.state.dictation.on.is_some());
-    rt.update(|s, tx| {
-        s.focused = 1;
-        tx.focus("grid-2", false);
-    });
-    settle(&mut rt, 2);
-    assert!(rt.state.dictation.on.is_none() && dictation_notice(&rt).contains("cancelled"), "{}", dictation_notice(&rt));
-    assert_eq!(sent(&rx), b"");
-    assert_eq!(sent(&rx2), b"");
-}

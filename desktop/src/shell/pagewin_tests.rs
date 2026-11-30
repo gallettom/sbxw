@@ -477,189 +477,194 @@ fn an_idle_page_window_costs_no_frames() {
     assert!(!r.win_frames(0, 5));
 }
 
-/// A confirmation raised by what was done in the page window (here a file
-/// dropped on its pane, through the drops dialog) is drawn there alone: the main
-/// window says where it is and draws no copy of it.
+/// Rule: a confirmation or a copy offer raised in a page window is drawn
+/// there alone and answered there only; closing that window cancels it.
+/// One block per rig, each failure named by its case.
 #[test]
-fn a_confirmation_raised_in_a_page_window_is_drawn_there_alone() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    let id = r.move_out(0);
-    let files = dropped("drawn");
-    assert!(r.run_from(id, move |a| a.pane_drop(0, &files)), "taken: {:?}", w::with(|h| h.gate().cloned()));
-    r.settle();
-    assert_eq!(w::with(|h| h.dialog_owner()), Some(Win::Page(id)), "it belongs to the page window: {:?}", r.rt.state.notice);
-    assert!(r.drawn_win(0, "cf-dialog") && r.drawn_win(0, "cf-confirm"));
-    assert!(!r.drawn_main("cf-dialog"), "no copy in the main window");
-    assert!(r.drawn_main("cwin-elsewhere"), "the main window says where it is");
-    assert!(r.app(|a| a.feats.dialog.as_ref().and_then(|d| d.confirm.as_ref()).is_some_and(|c| c.title.contains("into web-app"))), "for the window's pane");
-    // Its button brings that window to the front.
-    w::take_done();
-    r.tap_main("cwin-elsewhere-show");
-    assert_eq!(w::take_done(), vec![Native::Focus(Win::Page(id))]);
-}
-
-/// No key or press in the main window answers the page window's
-/// confirmation, and no answer forged from another window is taken; its
-/// own Cancel answers it, and sends nothing.
-#[test]
-fn only_the_page_window_answers_its_confirmation() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    let id = r.move_out(0);
-    let files = dropped("answer");
-    r.run_from(id, move |a| a.pane_drop(0, &files));
-    r.settle();
-    let ident = r.app(|a| a.feats.dialog.as_ref().map(Dialog::identity)).expect("up");
-    for k in [Key::Escape, Key::Enter, Key::Text(" ".into()), Key::Tab] {
-        r.main(|rt| {
-            rt.key(KeyEvent { key: k.clone(), mods: Mods::default() });
-            rt.frame(0.03);
-        });
+fn a_page_windows_confirmation_and_copy_offer_are_answered_there_alone() {
+    let mut bad = vec![];
+    // A confirmation raised by what was done in the page window (here a file
+    // dropped on its pane, through the drops dialog) is drawn there alone: the main
+    // window says where it is and draws no copy of it.
+    bad.extend(crate::test_support::row("a_confirmation_raised_in_a_page_window_is_drawn_there_alone", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let id = r.move_out(0);
+        let files = dropped("drawn");
+        assert!(r.run_from(id, move |a| a.pane_drop(0, &files)), "taken: {:?}", w::with(|h| h.gate().cloned()));
         r.settle();
-    }
-    r.tap_main("cwin-elsewhere-scrim");
-    assert_eq!(r.app(|a| a.feats.dialog.as_ref().map(Dialog::identity)).as_deref(), Some(ident.as_str()), "the main window's keys and presses answered nothing");
-    assert!(!w::with(|h| h.post(Win::Main, ToPrimary::Answer { confirm: true, dialog: ident.clone() })), "not from the main window");
-    assert!(!w::with(|h| h.post(Win::Canvas, ToPrimary::Answer { confirm: true, dialog: ident.clone() })), "not from another window");
-    r.tap_win(0, "cf-cancel");
-    r.settle();
-    assert!(r.app(|a| a.feats.dialog.is_none()), "cancelled in its own window");
-    assert!(!r.drawn_win(0, "cf-dialog") && !r.drawn_main("cwin-elsewhere"));
+        assert_eq!(w::with(|h| h.dialog_owner()), Some(Win::Page(id)), "it belongs to the page window: {:?}", r.rt.state.notice);
+        assert!(r.drawn_win(0, "cf-dialog") && r.drawn_win(0, "cf-confirm"));
+        assert!(!r.drawn_main("cf-dialog"), "no copy in the main window");
+        assert!(r.drawn_main("cwin-elsewhere"), "the main window says where it is");
+        assert!(r.app(|a| a.feats.dialog.as_ref().and_then(|d| d.confirm.as_ref()).is_some_and(|c| c.title.contains("into web-app"))), "for the window's pane");
+        // Its button brings that window to the front.
+        w::take_done();
+        r.tap_main("cwin-elsewhere-show");
+        assert_eq!(w::take_done(), vec![Native::Focus(Win::Page(id))]);
+    }));
+    // No key or press in the main window answers the page window's
+    // confirmation, and no answer forged from another window is taken; its
+    // own Cancel answers it, and sends nothing.
+    bad.extend(crate::test_support::row("only_the_page_window_answers_its_confirmation", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let id = r.move_out(0);
+        let files = dropped("answer");
+        r.run_from(id, move |a| a.pane_drop(0, &files));
+        r.settle();
+        let ident = r.app(|a| a.feats.dialog.as_ref().map(Dialog::identity)).expect("up");
+        for k in [Key::Escape, Key::Enter, Key::Text(" ".into()), Key::Tab] {
+            r.main(|rt| {
+                rt.key(KeyEvent { key: k.clone(), mods: Mods::default() });
+                rt.frame(0.03);
+            });
+            r.settle();
+        }
+        r.tap_main("cwin-elsewhere-scrim");
+        assert_eq!(r.app(|a| a.feats.dialog.as_ref().map(Dialog::identity)).as_deref(), Some(ident.as_str()), "the main window's keys and presses answered nothing");
+        assert!(!w::with(|h| h.post(Win::Main, ToPrimary::Answer { confirm: true, dialog: ident.clone() })), "not from the main window");
+        assert!(!w::with(|h| h.post(Win::Canvas, ToPrimary::Answer { confirm: true, dialog: ident.clone() })), "not from another window");
+        r.tap_win(0, "cf-cancel");
+        r.settle();
+        assert!(r.app(|a| a.feats.dialog.is_none()), "cancelled in its own window");
+        assert!(!r.drawn_win(0, "cf-dialog") && !r.drawn_main("cwin-elsewhere"));
+    }));
+    // Closing the page window cancels its own confirmation, never confirms it.
+    bad.extend(crate::test_support::row("closing_a_page_window_cancels_its_confirmation", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let id = r.move_out(0);
+        let files = dropped("answer");
+        r.run_from(id, move |a| a.pane_drop(0, &files));
+        r.settle();
+        assert!(r.app(|a| a.feats.dialog.is_some()));
+        r.rt.state.notice = None;
+        r.win(0, |pt| pt.update(|s, tx| pw::page_closed(s, tx)));
+        let queued = w::with(|h| h.take_for_primary());
+        assert!(queued.iter().any(|(f, m)| *f == Win::Page(id) && matches!(m, ToPrimary::Answer { confirm: false, .. })), "{queued:?}");
+        assert!(!queued.iter().any(|(_, m)| matches!(m, ToPrimary::Answer { confirm: true, .. })));
+        // Run as the primary would.
+        for (f, m) in queued {
+            w::with(|h| h.post(f, m));
+        }
+        r.settle();
+        assert!(r.app(|a| a.feats.dialog.is_none()), "cancelled");
+        assert!(r.rt.state.notice.as_ref().is_none_or(|n| !n.0.contains("/tmp/sbxw-uploads")), "nothing uploaded");
+        assert_eq!(r.main_names(), [vec!["docs"], vec!["web-app"]]);
+    }));
+    // A long copy asked by a page window's program is offered in that window:
+    // the main window shows where; Copy there copies it.
+    bad.extend(crate::test_support::row("a_page_windows_copy_offer_is_answered_there", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let id = r.move_out(0);
+        let text = "x".repeat(approval::OSC_COPY_QUIET_MAX + 10);
+        let osc = format!("\x1b]52;c;{}\x07", b64(text.as_bytes()));
+        r.events["web-app"].send(TermEvent::Output(osc.into_bytes())).unwrap();
+        r.settle();
+        assert_eq!(w::with(|h| h.copy_owner()), Some(Win::Page(id)));
+        assert!(r.drawn_win(0, "copy-offer-copy"));
+        assert!(!r.drawn_main("copy-offer") && r.drawn_main("cwin-elsewhere"));
+        // The main window's keys do not answer it.
+        r.main(|rt| {
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        });
+        assert!(r.rt.state.copy_offer.is_some());
+        assert!(!w::with(|h| h.post(Win::Main, ToPrimary::CopyAnswer { copy: true })));
+        r.tap_win(0, "copy-offer-copy");
+        r.settle();
+        assert!(r.rt.state.copy_offer.is_none());
+        assert!(r.rt.state.notice.as_ref().is_some_and(|n| n.0.starts_with("Copied")), "{:?}", r.rt.state.notice);
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// A gate of the main window (here the palette) holds every page window:
-/// its scrim says where, a press on its bar or a key into its terminal
-/// reaches nothing, a drop is refused, and no input it posts is taken.
+/// Rule: a gate in the main window holds every page window (a scrim says
+/// where), a page window refuses terminal keys while the main window holds
+/// the keyboard, and its microphone is disabled and dictates nothing. One
+/// block per rig.
 #[test]
-fn a_gate_in_the_main_window_holds_every_page_window() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    let id = r.move_out(0);
-    r.main(|rt| rt.update(|s, _| s.palette_open()));
-    r.settle();
-    assert!(r.drawn_win(0, "cwin-scrim") && r.drawn_win(0, "cwin-gate-show"));
-    assert!(r.win(0, |pt| pt.state.shown_gate().is_some_and(|g| g.owner == Win::Main)));
-    bytes(&r.inputs["web-app"]);
-    r.type_win(0, "z");
-    assert!(bytes(&r.inputs["web-app"]).is_empty(), "no key reached the terminal under the scrim");
-    let refused = w::with(|h| h.refused);
-    assert!(!r.run_from(id, |a| a.remove_pane(0)), "its input is refused");
-    assert!(w::with(|h| h.refused) > refused);
-    r.settle();
-    assert_eq!(r.win_names(0), ["web-app"], "nothing ran");
-    // Its button shows the main window.
-    w::take_done();
-    r.tap_win(0, "cwin-gate-show");
-    assert_eq!(w::take_done(), vec![Native::FocusPrimary]);
-    // Gone: the window takes keys again.
-    r.main(|rt| rt.update(|s, _| s.palette_close()));
-    r.settle();
-    r.type_win(0, "z");
-    assert_eq!(bytes(&r.inputs["web-app"]), b"z");
-}
-
-/// While the main window holds the keyboard for Jarvis's proposal
-/// (`held_focus`), every page window refuses terminal keys through its
-/// keyboard gate, its grid's lens included.
-#[test]
-fn a_page_window_refuses_terminal_keys_while_the_main_window_holds_the_keyboard() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    r.move_out(0);
-    // The main window's turn ends holding the keyboard (its poll would give
-    // it back at once with no proposal up: only the hold is under test).
-    r.rt.update(|s, _| {
-        w::primary_enter(s);
-        s.held_focus = Some(Some("grid-1".into()));
-        w::primary_leave(s);
-    });
-    r.win_frames(0, 3);
-    assert!(r.win(0, |pt| !pt.state.terminal_may_take_keys(Some("grid-1")) && pt.state.covered()));
-    bytes(&r.inputs["web-app"]);
-    r.type_win(0, "q");
-    r.win(0, |pt| {
-        // The input method's text: refused by the same gate.
-        let ime = rune::Ime::Commit("é".into());
-        let took = pt.state.on_ime(&ime, Some("grid-1"));
-        assert!(!took);
-    });
-    assert!(bytes(&r.inputs["web-app"]).is_empty(), "no key reached the terminal");
-    r.rt.update(|s, _| {
-        w::primary_enter(s);
-        s.held_focus = None;
-        w::primary_leave(s);
-    });
-    r.win_frames(0, 3);
-    r.type_win(0, "q");
-    assert_eq!(bytes(&r.inputs["web-app"]), b"q");
-}
-
-/// Closing the page window cancels its own confirmation, never confirms it.
-#[test]
-fn closing_a_page_window_cancels_its_confirmation() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    let id = r.move_out(0);
-    let files = dropped("answer");
-    r.run_from(id, move |a| a.pane_drop(0, &files));
-    r.settle();
-    assert!(r.app(|a| a.feats.dialog.is_some()));
-    r.rt.state.notice = None;
-    r.win(0, |pt| pt.update(|s, tx| pw::page_closed(s, tx)));
-    let queued = w::with(|h| h.take_for_primary());
-    assert!(queued.iter().any(|(f, m)| *f == Win::Page(id) && matches!(m, ToPrimary::Answer { confirm: false, .. })), "{queued:?}");
-    assert!(!queued.iter().any(|(_, m)| matches!(m, ToPrimary::Answer { confirm: true, .. })));
-    // Run as the primary would.
-    for (f, m) in queued {
-        w::with(|h| h.post(f, m));
-    }
-    r.settle();
-    assert!(r.app(|a| a.feats.dialog.is_none()), "cancelled");
-    assert!(r.rt.state.notice.as_ref().is_none_or(|n| !n.0.contains("/tmp/sbxw-uploads")), "nothing uploaded");
-    assert_eq!(r.main_names(), [vec!["docs"], vec!["web-app"]]);
-}
-
-/// A long copy asked by a page window's program is offered in that window:
-/// the main window shows where; Copy there copies it.
-#[test]
-fn a_page_windows_copy_offer_is_answered_there() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    let id = r.move_out(0);
-    let text = "x".repeat(approval::OSC_COPY_QUIET_MAX + 10);
-    let osc = format!("\x1b]52;c;{}\x07", b64(text.as_bytes()));
-    r.events["web-app"].send(TermEvent::Output(osc.into_bytes())).unwrap();
-    r.settle();
-    assert_eq!(w::with(|h| h.copy_owner()), Some(Win::Page(id)));
-    assert!(r.drawn_win(0, "copy-offer-copy"));
-    assert!(!r.drawn_main("copy-offer") && r.drawn_main("cwin-elsewhere"));
-    // The main window's keys do not answer it.
-    r.main(|rt| {
-        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
-    });
-    assert!(r.rt.state.copy_offer.is_some());
-    assert!(!w::with(|h| h.post(Win::Main, ToPrimary::CopyAnswer { copy: true })));
-    r.tap_win(0, "copy-offer-copy");
-    r.settle();
-    assert!(r.rt.state.copy_offer.is_none());
-    assert!(r.rt.state.notice.as_ref().is_some_and(|n| n.0.starts_with("Copied")), "{:?}", r.rt.state.notice);
-}
-
-/// Dictation stays the main window's: a page window's microphone is drawn
-/// disabled, saying so, and a press on it (or the action forged) starts nothing.
-#[test]
-fn a_page_windows_microphone_is_disabled_and_dictates_nothing() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    let id = r.move_out(0);
-    let state = r.main(|rt| {
-        let mut st = None;
-        rt.update(|s, _| st = s.in_window(id, |a| a.pane_dictate_state(0)));
-        st.unwrap()
-    });
-    assert_eq!(state, PaneDictate::Off("Dictation works in the main window.".into()));
-    if r.drawn_win(0, "pane-1-dictate") {
-        r.tap_win(0, "pane-1-dictate");
-    }
-    r.run_from(id, |a| a.dictate_pane_press(0));
-    r.settle();
-    assert!(r.rt.state.dictation.on.is_none() && r.rt.state.dictation.pane_ask.is_none(), "no dictation started");
-    // The main window's own pane can still dictate (its gate as before).
-    assert_ne!(r.rt.state.pane_dictate_state(0), PaneDictate::Off("Dictation works in the main window.".into()));
+fn the_main_windows_gates_hold_every_page_window() {
+    let mut bad = vec![];
+    // A gate of the main window (here the palette) holds every page window:
+    // its scrim says where, a press on its bar or a key into its terminal
+    // reaches nothing, a drop is refused, and no input it posts is taken.
+    bad.extend(crate::test_support::row("a_gate_in_the_main_window_holds_every_page_window", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let id = r.move_out(0);
+        r.main(|rt| rt.update(|s, _| s.palette_open()));
+        r.settle();
+        assert!(r.drawn_win(0, "cwin-scrim") && r.drawn_win(0, "cwin-gate-show"));
+        assert!(r.win(0, |pt| pt.state.shown_gate().is_some_and(|g| g.owner == Win::Main)));
+        bytes(&r.inputs["web-app"]);
+        r.type_win(0, "z");
+        assert!(bytes(&r.inputs["web-app"]).is_empty(), "no key reached the terminal under the scrim");
+        let refused = w::with(|h| h.refused);
+        assert!(!r.run_from(id, |a| a.remove_pane(0)), "its input is refused");
+        assert!(w::with(|h| h.refused) > refused);
+        r.settle();
+        assert_eq!(r.win_names(0), ["web-app"], "nothing ran");
+        // Its button shows the main window.
+        w::take_done();
+        r.tap_win(0, "cwin-gate-show");
+        assert_eq!(w::take_done(), vec![Native::FocusPrimary]);
+        // Gone: the window takes keys again.
+        r.main(|rt| rt.update(|s, _| s.palette_close()));
+        r.settle();
+        r.type_win(0, "z");
+        assert_eq!(bytes(&r.inputs["web-app"]), b"z");
+    }));
+    // While the main window holds the keyboard for Jarvis's proposal
+    // (`held_focus`), every page window refuses terminal keys through its
+    // keyboard gate, its grid's lens included.
+    bad.extend(crate::test_support::row("a_page_window_refuses_terminal_keys_while_the_main_window_holds_the_keyboard", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        r.move_out(0);
+        // The main window's turn ends holding the keyboard (its poll would give
+        // it back at once with no proposal up: only the hold is under test).
+        r.rt.update(|s, _| {
+            w::primary_enter(s);
+            s.held_focus = Some(Some("grid-1".into()));
+            w::primary_leave(s);
+        });
+        r.win_frames(0, 3);
+        assert!(r.win(0, |pt| !pt.state.terminal_may_take_keys(Some("grid-1")) && pt.state.covered()));
+        bytes(&r.inputs["web-app"]);
+        r.type_win(0, "q");
+        r.win(0, |pt| {
+            // The input method's text: refused by the same gate.
+            let ime = rune::Ime::Commit("é".into());
+            let took = pt.state.on_ime(&ime, Some("grid-1"));
+            assert!(!took);
+        });
+        assert!(bytes(&r.inputs["web-app"]).is_empty(), "no key reached the terminal");
+        r.rt.update(|s, _| {
+            w::primary_enter(s);
+            s.held_focus = None;
+            w::primary_leave(s);
+        });
+        r.win_frames(0, 3);
+        r.type_win(0, "q");
+        assert_eq!(bytes(&r.inputs["web-app"]), b"q");
+    }));
+    // Dictation stays the main window's: a page window's microphone is drawn
+    // disabled, saying so, and a press on it (or the action forged) starts nothing.
+    bad.extend(crate::test_support::row("a_page_windows_microphone_is_disabled_and_dictates_nothing", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let id = r.move_out(0);
+        let state = r.main(|rt| {
+            let mut st = None;
+            rt.update(|s, _| st = s.in_window(id, |a| a.pane_dictate_state(0)));
+            st.unwrap()
+        });
+        assert_eq!(state, PaneDictate::Off("Dictation works in the main window.".into()));
+        if r.drawn_win(0, "pane-1-dictate") {
+            r.tap_win(0, "pane-1-dictate");
+        }
+        r.run_from(id, |a| a.dictate_pane_press(0));
+        r.settle();
+        assert!(r.rt.state.dictation.on.is_none() && r.rt.state.dictation.pane_ask.is_none(), "no dictation started");
+        // The main window's own pane can still dictate (its gate as before).
+        assert_ne!(r.rt.state.pane_dictate_state(0), PaneDictate::Off("Dictation works in the main window.".into()));
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// Quitting with a page window open: the state file's layout already holds
@@ -689,175 +694,182 @@ fn quitting_with_a_page_window_open_is_clean() {
     w::reset();
 }
 
-/// The way out: the pager's menu, the palette and the chord, and none of
-/// them in Leads only or for a page with nothing open.
+/// Rule: the pager's menu, the palette, the chord and the pager's button
+/// all move the page out, to the same place. One block per rig.
 #[test]
-fn the_pager_menu_the_palette_and_the_chord_move_the_page_out() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    r.main(|rt| rt.update(|s, _| s.pager_menu = Some("per".into())));
-    r.tap_main("pager-to-window");
-    assert_eq!(r.app(|a| a.windowed.len()), 1, "from the pager's menu");
-    let cmds = r.main(|rt| rt.state.palette_cmds());
-    assert!(cmds.iter().any(|c| c.id == "page-to-window" && c.label == "Move Page to New Window"));
-    assert!(cmds.iter().any(|c| c.id.ends_with("-back") && c.label == "Move Page Back to Main Window"));
-    // The chord, in the main window: the other page.
-    let chord = if cfg!(target_os = "macos") { Mods { logo: true, cmd: true, shift: true, ..Default::default() } } else { Mods { ctrl: true, shift: true, ..Default::default() } };
-    let took = r.main(|rt| {
-        let mut took = false;
-        // As main.rs hands the window's keys over (its `on_key`).
-        rt.update(|s, tx| took = s.on_key(&KeyEvent { key: Key::Command('M'), mods: chord }, tx));
-        took
-    });
-    assert!(took);
-    r.settle();
-    assert_eq!(r.app(|a| a.windowed.len()), 2, "from the chord");
-    assert_eq!(r.main_names(), [vec![String::new()]]);
-    // Nothing open on the page: refused.
-    assert_eq!(r.main(|rt| {
-        let mut got = Some(0);
-        rt.update(|s, _| got = s.move_page_out(0));
-        got
-    }), None);
-}
-
-/// The pager's button after the tabs: labelled, the chord in its tooltip,
-/// the menus' own press (the page moves to a window); disabled with the
-/// menu row's reason where that row is (a page with no terminal).
-#[test]
-fn the_pagers_button_moves_the_page_out_where_the_menu_would() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    let el = |r: &mut Rig| r.main(|rt| {
-        rt.frame(0.03);
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pager-to-window-now") && !e.exiting).expect("the button is drawn")
-    });
-    let e = el(&mut r);
-    assert_eq!((e.role, e.label.as_deref()), ("button", Some("Move page to new window")));
-    assert!(e.path.contains("pager"), "in the pager's row: {}", e.path);
-    assert!(!e.inert && e.opacity > 0.99);
-    assert!(r.app(|a| a.pager_drawn("pager-to-window-now")));
-    let why = r.app(|a| a.page_movable());
-    let (help, keys) = super::pager::to_window_help(why.as_deref());
-    assert_eq!(help, "Move this page to a new window");
-    assert_eq!(keys, super::pagewin::back_keys());
-    assert_eq!(keys.concat(), if cfg!(target_os = "macos") { "⌘⇧M" } else { "CtrlShiftM" });
-    r.tap_main("pager-to-window-now");
-    assert_eq!(r.app(|a| a.windowed.len()), 1, "the page moved to a window");
-    assert_eq!(r.main_names(), [vec!["docs".to_string()]]);
-    // A new empty page: the menu row is disabled, so is the button.
-    r.main(|rt| rt.update(|s, _| {
-        s.run_intent("test", Intent::Pages(PageOp::New));
-        s.push_data();
+fn every_way_to_move_a_page_out_moves_it_to_one_window() {
+    let mut bad = vec![];
+    // The way out: the pager's menu, the palette and the chord, and none of
+    // them in Leads only or for a page with nothing open.
+    bad.extend(crate::test_support::row("the_pager_menu_the_palette_and_the_chord_move_the_page_out", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        r.main(|rt| rt.update(|s, _| s.pager_menu = Some("per".into())));
+        r.tap_main("pager-to-window");
+        assert_eq!(r.app(|a| a.windowed.len()), 1, "from the pager's menu");
+        let cmds = r.main(|rt| rt.state.palette_cmds());
+        assert!(cmds.iter().any(|c| c.id == "page-to-window" && c.label == "Move Page to New Window"));
+        assert!(cmds.iter().any(|c| c.id.ends_with("-back") && c.label == "Move Page Back to Main Window"));
+        // The chord, in the main window: the other page.
+        let chord = if cfg!(target_os = "macos") { Mods { logo: true, cmd: true, shift: true, ..Default::default() } } else { Mods { ctrl: true, shift: true, ..Default::default() } };
+        let took = r.main(|rt| {
+            let mut took = false;
+            // As main.rs hands the window's keys over (its `on_key`).
+            rt.update(|s, tx| took = s.on_key(&KeyEvent { key: Key::Command('M'), mods: chord }, tx));
+            took
+        });
+        assert!(took);
+        r.settle();
+        assert_eq!(r.app(|a| a.windowed.len()), 2, "from the chord");
+        assert_eq!(r.main_names(), [vec![String::new()]]);
+        // Nothing open on the page: refused.
+        assert_eq!(r.main(|rt| {
+            let mut got = Some(0);
+            rt.update(|s, _| got = s.move_page_out(0));
+            got
+        }), None);
     }));
-    r.settle();
-    let why = r.app(|a| a.page_movable());
-    assert_eq!(why.as_deref(), Some("This page shows no terminal"));
-    assert_eq!(super::pager::to_window_help(why.as_deref()), ("This page shows no terminal".to_string(), vec![]));
-    let e = el(&mut r);
-    assert!(e.opacity < 0.99, "the disabled recipe: {}", e.opacity);
-    let (x, y) = r.main(|rt| rt.find("pager-to-window-now").unwrap());
-    r.main(|rt| {
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(0.03);
-    });
-    r.settle();
-    assert_eq!(r.app(|a| a.windowed.len()), 1, "a disabled button moves nothing");
+    // The pager's button after the tabs: labelled, the chord in its tooltip,
+    // the menus' own press (the page moves to a window); disabled with the
+    // menu row's reason where that row is (a page with no terminal).
+    bad.extend(crate::test_support::row("the_pagers_button_moves_the_page_out_where_the_menu_would", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let el = |r: &mut Rig| r.main(|rt| {
+            rt.frame(0.03);
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pager-to-window-now") && !e.exiting).expect("the button is drawn")
+        });
+        let e = el(&mut r);
+        assert_eq!((e.role, e.label.as_deref()), ("button", Some("Move page to new window")));
+        assert!(e.path.contains("pager"), "in the pager's row: {}", e.path);
+        assert!(!e.inert && e.opacity > 0.99);
+        assert!(r.app(|a| a.pager_drawn("pager-to-window-now")));
+        let why = r.app(|a| a.page_movable());
+        let (help, keys) = super::pager::to_window_help(why.as_deref());
+        assert_eq!(help, "Move this page to a new window");
+        assert_eq!(keys, super::pagewin::back_keys());
+        assert_eq!(keys.concat(), if cfg!(target_os = "macos") { "⌘⇧M" } else { "CtrlShiftM" });
+        r.tap_main("pager-to-window-now");
+        assert_eq!(r.app(|a| a.windowed.len()), 1, "the page moved to a window");
+        assert_eq!(r.main_names(), [vec!["docs".to_string()]]);
+        // A new empty page: the menu row is disabled, so is the button.
+        r.main(|rt| rt.update(|s, _| {
+            s.run_intent("test", Intent::Pages(PageOp::New));
+            s.push_data();
+        }));
+        r.settle();
+        let why = r.app(|a| a.page_movable());
+        assert_eq!(why.as_deref(), Some("This page shows no terminal"));
+        assert_eq!(super::pager::to_window_help(why.as_deref()), ("This page shows no terminal".to_string(), vec![]));
+        let e = el(&mut r);
+        assert!(e.opacity < 0.99, "the disabled recipe: {}", e.opacity);
+        let (x, y) = r.main(|rt| rt.find("pager-to-window-now").unwrap());
+        r.main(|rt| {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.03);
+        });
+        r.settle();
+        assert_eq!(r.app(|a| a.windowed.len()), 1, "a disabled button moves nothing");
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// A session closed elsewhere (its thread ended) closes its pane in the page
-/// window too, the window's page re-tiling; a stopped sandbox's terminals
-/// there close as the main window's do.
+/// Rule: a session shown in a page window stays one view: closed
+/// elsewhere, its pane closes there; opened again, it is focused there; the
+/// main window never opens a second view of it. One block per rig.
 #[test]
-fn a_session_closed_elsewhere_closes_its_pane_in_a_page_window() {
-    let mut r = Rig::new(&["web-app", "api", "docs"], 2);
-    r.move_out(0);
-    r.main(|rt| rt.update(|s, _| s.close_panes("api", None)));
-    r.settle();
-    assert_eq!(r.win_names(0), ["web-app"], "its pane went, the page re-tiled");
-    r.main(|rt| rt.update(|s, _| s.run_intent("test", Intent::StopSandbox { sandbox: "web-app".into() })));
-    r.settle();
-    assert!(r.win(0, |pt| pt.state.page.as_ref().unwrap().panes[0].term.is_none()), "its terminal closed");
-}
-
-/// One view per terminal: the sidebar's open (its row's `open_terminal`,
-/// through the screens' intents path) for a session shown in a page window
-/// focuses that window and pane, and adds no pane in the main window; so
-/// does the palette's open into a spare pane, and a start. Back in the main
-/// window, the same open runs there as before.
-#[test]
-fn opening_a_session_shown_in_a_page_window_focuses_it_there() {
-    let mut r = Rig::new(&["web-app", "api", "docs"], 2);
-    let id = r.move_out(0);
-    // The window's focus is on api; the main window has docs alone.
-    r.win(0, |pt| pt.state.page.as_mut().unwrap().focused = 1);
-    r.settle();
-    let main_panes = r.rt.state.panes.len();
-    w::take_done();
-    let open = |sb: &str, extra: serde_json::Value| {
-        let mut args = serde_json::json!({ "sandbox": sb });
-        if let (Some(a), Some(e)) = (args.as_object_mut(), extra.as_object()) {
-            a.extend(e.clone());
-        }
-        crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": "open_terminal", "args": args })).unwrap()
-    };
-    let list = open("web-app", serde_json::json!({}));
-    r.main(|rt| rt.update(|s, _| s.intents("sandboxes", list)));
-    r.settle();
-    assert_eq!(r.rt.state.panes.len(), main_panes, "no pane added in the main window");
-    assert_eq!(r.main_names(), [vec!["docs"]]);
-    assert!(w::take_done().contains(&Native::Focus(Win::Page(id))), "its window to the front");
-    assert_eq!(r.win(0, |pt| pt.state.page.as_ref().unwrap().focused), 0, "and its pane focused");
-    // The palette's open into a spare pane, and a start: the same.
-    r.main(|rt| rt.update(|s, _| s.run_cmd(palette::Run::Intents(vec![("open_terminal".into(), serde_json::json!({ "sandbox": "api", "pane": "spare" }))]))));
-    r.settle();
-    assert_eq!((r.rt.state.panes.len(), r.win(0, |pt| pt.state.page.as_ref().unwrap().focused)), (main_panes, 1));
-    r.main(|rt| rt.update(|s, _| s.run_intent("test", Intent::StartSandbox { sandbox: "web-app".into(), pane: PaneTarget::Spare })));
-    r.settle();
-    assert_eq!((r.rt.state.panes.len(), r.win(0, |pt| pt.state.page.as_ref().unwrap().focused)), (main_panes, 0));
-    assert_eq!(r.generations().len(), 3, "no terminal opened");
-    // A bash of web-app is another session: it opens in the main window.
-    let list = open("web-app", serde_json::json!({ "mode": "bash" }));
-    r.main(|rt| rt.update(|s, _| s.intents("sandboxes", list)));
-    r.settle();
-    assert!(r.rt.state.panes.iter().any(|p| p.sandbox.as_deref() == Some("web-app") && p.mode == Mode::Bash));
-    // Back: the open runs in the main window as before.
-    r.win(0, |pt| pt.state.back());
-    r.settle();
-    w::take_done();
-    let list = open("api", serde_json::json!({}));
-    r.main(|rt| rt.update(|s, _| s.intents("sandboxes", list)));
-    r.settle();
-    assert!(!w::take_done().iter().any(|n| matches!(n, Native::Focus(Win::Page(_)))));
-    let f = r.rt.state.focused;
-    assert_eq!(r.rt.state.panes[f].sandbox.as_deref(), Some("api"), "opened in the main window's focused pane");
-}
-
-/// The reverse: a page window cannot get a second view of a session shown
-/// in the main window (its pane's mode switch, which opens the other
-/// session of the sandbox): the main window's pane is focused instead.
-#[test]
-fn a_page_window_never_opens_a_second_view_of_a_main_window_session() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    // The main window's docs pane shows web-app's shell.
-    r.rt.update(|s, _| {
-        let i = s.panes.iter().position(|p| p.sandbox.as_deref() == Some("docs")).unwrap();
-        s.panes[i].sandbox = Some("web-app".into());
-        s.panes[i].mode = Mode::Bash;
-    });
-    let id = r.move_out(0);
-    w::take_done();
-    // From the window's bar: switch its web-app agent pane to the shell.
-    r.run_from(id, |a| a.switch_mode(0));
-    r.settle();
-    assert!(r.win(0, |pt| pt.state.page.as_ref().unwrap().panes[0].mode == Mode::Agent), "the window kept its view");
-    let gen = |p: &Pane| p.term.as_ref().map(|t| t.fit_key().rsplit_once("-g").unwrap().1.to_string());
-    let mut gens: Vec<String> = r.rt.state.panes.iter().filter_map(gen).collect();
-    gens.extend(r.win(0, |pt| pt.state.page.as_ref().unwrap().panes.iter().filter_map(gen).collect::<Vec<_>>()));
-    assert_eq!(gens.len(), 2, "no terminal opened: {gens:?}");
-    assert!(w::take_done().contains(&Native::FocusPrimary), "the main window to the front");
-    let f = r.rt.state.focused;
-    assert_eq!((r.rt.state.panes[f].sandbox.as_deref(), r.rt.state.panes[f].mode), (Some("web-app"), Mode::Bash));
-    assert!(r.rt.state.notice.as_ref().is_some_and(|n| n.0.contains("shows in the main window")), "{:?}", r.rt.state.notice);
+fn a_session_in_a_page_window_stays_one_view() {
+    let mut bad = vec![];
+    // A session closed elsewhere (its thread ended) closes its pane in the page
+    // window too, the window's page re-tiling; a stopped sandbox's terminals
+    // there close as the main window's do.
+    bad.extend(crate::test_support::row("a_session_closed_elsewhere_closes_its_pane_in_a_page_window", || {
+        let mut r = Rig::new(&["web-app", "api", "docs"], 2);
+        r.move_out(0);
+        r.main(|rt| rt.update(|s, _| s.close_panes("api", None)));
+        r.settle();
+        assert_eq!(r.win_names(0), ["web-app"], "its pane went, the page re-tiled");
+        r.main(|rt| rt.update(|s, _| s.run_intent("test", Intent::StopSandbox { sandbox: "web-app".into() })));
+        r.settle();
+        assert!(r.win(0, |pt| pt.state.page.as_ref().unwrap().panes[0].term.is_none()), "its terminal closed");
+    }));
+    // One view per terminal: the sidebar's open (its row's `open_terminal`,
+    // through the screens' intents path) for a session shown in a page window
+    // focuses that window and pane, and adds no pane in the main window; so
+    // does the palette's open into a spare pane, and a start. Back in the main
+    // window, the same open runs there as before.
+    bad.extend(crate::test_support::row("opening_a_session_shown_in_a_page_window_focuses_it_there", || {
+        let mut r = Rig::new(&["web-app", "api", "docs"], 2);
+        let id = r.move_out(0);
+        // The window's focus is on api; the main window has docs alone.
+        r.win(0, |pt| pt.state.page.as_mut().unwrap().focused = 1);
+        r.settle();
+        let main_panes = r.rt.state.panes.len();
+        w::take_done();
+        let open = |sb: &str, extra: serde_json::Value| {
+            let mut args = serde_json::json!({ "sandbox": sb });
+            if let (Some(a), Some(e)) = (args.as_object_mut(), extra.as_object()) {
+                a.extend(e.clone());
+            }
+            crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": "open_terminal", "args": args })).unwrap()
+        };
+        let list = open("web-app", serde_json::json!({}));
+        r.main(|rt| rt.update(|s, _| s.intents("sandboxes", list)));
+        r.settle();
+        assert_eq!(r.rt.state.panes.len(), main_panes, "no pane added in the main window");
+        assert_eq!(r.main_names(), [vec!["docs"]]);
+        assert!(w::take_done().contains(&Native::Focus(Win::Page(id))), "its window to the front");
+        assert_eq!(r.win(0, |pt| pt.state.page.as_ref().unwrap().focused), 0, "and its pane focused");
+        // The palette's open into a spare pane, and a start: the same.
+        r.main(|rt| rt.update(|s, _| s.run_cmd(palette::Run::Intents(vec![("open_terminal".into(), serde_json::json!({ "sandbox": "api", "pane": "spare" }))]))));
+        r.settle();
+        assert_eq!((r.rt.state.panes.len(), r.win(0, |pt| pt.state.page.as_ref().unwrap().focused)), (main_panes, 1));
+        r.main(|rt| rt.update(|s, _| s.run_intent("test", Intent::StartSandbox { sandbox: "web-app".into(), pane: PaneTarget::Spare })));
+        r.settle();
+        assert_eq!((r.rt.state.panes.len(), r.win(0, |pt| pt.state.page.as_ref().unwrap().focused)), (main_panes, 0));
+        assert_eq!(r.generations().len(), 3, "no terminal opened");
+        // A bash of web-app is another session: it opens in the main window.
+        let list = open("web-app", serde_json::json!({ "mode": "bash" }));
+        r.main(|rt| rt.update(|s, _| s.intents("sandboxes", list)));
+        r.settle();
+        assert!(r.rt.state.panes.iter().any(|p| p.sandbox.as_deref() == Some("web-app") && p.mode == Mode::Bash));
+        // Back: the open runs in the main window as before.
+        r.win(0, |pt| pt.state.back());
+        r.settle();
+        w::take_done();
+        let list = open("api", serde_json::json!({}));
+        r.main(|rt| rt.update(|s, _| s.intents("sandboxes", list)));
+        r.settle();
+        assert!(!w::take_done().iter().any(|n| matches!(n, Native::Focus(Win::Page(_)))));
+        let f = r.rt.state.focused;
+        assert_eq!(r.rt.state.panes[f].sandbox.as_deref(), Some("api"), "opened in the main window's focused pane");
+    }));
+    // The reverse: a page window cannot get a second view of a session shown
+    // in the main window (its pane's mode switch, which opens the other
+    // session of the sandbox): the main window's pane is focused instead.
+    bad.extend(crate::test_support::row("a_page_window_never_opens_a_second_view_of_a_main_window_session", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        // The main window's docs pane shows web-app's shell.
+        r.rt.update(|s, _| {
+            let i = s.panes.iter().position(|p| p.sandbox.as_deref() == Some("docs")).unwrap();
+            s.panes[i].sandbox = Some("web-app".into());
+            s.panes[i].mode = Mode::Bash;
+        });
+        let id = r.move_out(0);
+        w::take_done();
+        // From the window's bar: switch its web-app agent pane to the shell.
+        r.run_from(id, |a| a.switch_mode(0));
+        r.settle();
+        assert!(r.win(0, |pt| pt.state.page.as_ref().unwrap().panes[0].mode == Mode::Agent), "the window kept its view");
+        let gen = |p: &Pane| p.term.as_ref().map(|t| t.fit_key().rsplit_once("-g").unwrap().1.to_string());
+        let mut gens: Vec<String> = r.rt.state.panes.iter().filter_map(gen).collect();
+        gens.extend(r.win(0, |pt| pt.state.page.as_ref().unwrap().panes.iter().filter_map(gen).collect::<Vec<_>>()));
+        assert_eq!(gens.len(), 2, "no terminal opened: {gens:?}");
+        assert!(w::take_done().contains(&Native::FocusPrimary), "the main window to the front");
+        let f = r.rt.state.focused;
+        assert_eq!((r.rt.state.panes[f].sandbox.as_deref(), r.rt.state.panes[f].mode), (Some("web-app"), Mode::Bash));
+        assert!(r.rt.state.notice.as_ref().is_some_and(|n| n.0.contains("shows in the main window")), "{:?}", r.rt.state.notice);
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// The window buttons (macOS) sit on the page window's header line, at its
