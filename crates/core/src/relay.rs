@@ -94,6 +94,8 @@ pub struct TicketAsk {
     pub draft: String,
     /// The fixed first line the published comment starts with.
     pub head: String,
+    /// The person published the round on the issue (it settled so).
+    pub published: bool,
 }
 
 /// The text offered for publishing a round on an issue, from its questions

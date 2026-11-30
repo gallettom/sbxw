@@ -280,6 +280,7 @@ async fn agents_never_see_read_or_plan_a_backlog_ticket() {
     let settled = app.relay_list().into_iter().find(|x| x.id == r.id).unwrap();
     assert_eq!(settled.state, sbxw_core::relay::RelayState::Approved);
     assert!(settled.answer.as_deref().unwrap().contains("Ticket T-1 is back in Backlog"), "{:?}", settled.answer);
+    assert!(settled.ticket.as_ref().unwrap().published);
     assert!(app.relay_publish(&r.id, "again").is_err(), "a settled round publishes nothing more");
     assert_eq!(col(&app, n), Some(Column::Backlog));
     assert!(!app.tickets_agent_list(&sb()).contains("Secret backlog idea"), "back in Backlog: hidden again");

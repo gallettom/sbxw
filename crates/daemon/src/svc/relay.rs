@@ -485,7 +485,11 @@ impl App {
         }
         self.tracker_column_check(&sb);
         let answer = sbxw_core::tracker::published_answer(&key, n);
-        self.relay_settle(id, |book| book.approve(id, Some(&answer), Vec::new(), now_ms()))?;
+        let done = sbxw_core::relay::TicketAsk { published: true, ..ta.clone() };
+        self.relay_settle(id, |book| {
+            book.set_ticket(id, Some(done), req.ticket_note.clone());
+            book.approve(id, Some(&answer), Vec::new(), now_ms())
+        })?;
         tracing::info!("relay: {id} published on the issue of {} in {sb}; the ticket is back in Backlog", ta.num);
         Ok(())
     }
