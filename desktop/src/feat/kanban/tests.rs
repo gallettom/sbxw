@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::shell::{view, App, Args};
+use crate::test_support::{asked_checked as asked, find_by_key, intent, press, settle};
 use rune::Runtime;
 
 const BASIC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/kanban/basic.json");
@@ -25,11 +26,6 @@ fn data_of(path: &str, w: f64) -> J {
 
 fn data() -> J {
     data_of(BASIC, 1260.0)
-}
-
-fn asked(name: &'static str, args: J) -> Asked {
-    crate::intent::parse(&json!({ "kind": "intent", "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
-    Asked { name, args: args.as_object().cloned().unwrap_or_default() }
 }
 
 fn last_set(out: &[Action], key: &str) -> J {
@@ -285,37 +281,12 @@ fn only_a_planned_ticket_with_no_thread_moves() {
 
 // ── In the whole window ───────────────────────────────────────────────────
 
-fn settle(rt: &mut Runtime<App>) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let mut quiet = 0;
-    while quiet < 12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-        let busy = !rt.state.link_quiet();
-        quiet = if busy { 0 } else { quiet + 1 };
-        if busy {
-            assert!(std::time::Instant::now() < end, "the fixture's link never settled");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-}
-
 fn window(path: &str, w: f32, h: f32) -> Runtime<App> {
     let mut a = App::new(Args { fixture: Some(path.into()), ..Args::default() });
     a.store = crate::shell::store::Store::memory();
     let mut rt = Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
     settle(&mut rt);
     rt
-}
-
-fn intent(rt: &mut Runtime<App>, name: &str, args: J) {
-    let v = json!({ "kind": "intent", "name": name, "args": args });
-    for i in crate::intent::parse(&v).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(rt);
 }
 
 fn ui_now(rt: &Runtime<App>) -> J {
@@ -580,23 +551,10 @@ fn two_panes() -> Runtime<App> {
     rt
 }
 
-fn tap(rt: &mut Runtime<App>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} drawn"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(rt);
-}
-
 /// The top bar's button as drawn: lit (`neutral` on its tint) or quiet (`ghost`).
 fn lit(rt: &Runtime<App>) -> bool {
-    fn find<'a>(n: &'a crate::luau::Node, key: &str) -> Option<&'a crate::luau::Node> {
-        if n.key.as_deref() == Some(key) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, key))
-    }
     let top = rt.state.screens.iter().find(|s| s.name == "topbar").and_then(|s| s.last_good.clone()).expect("the top bar drawn");
-    let b = find(&top, "top-kanban").expect("the Kanban button").clone();
+    let b = find_by_key(&top, "top-kanban").expect("the Kanban button").clone();
     b.variant.as_deref() == Some("neutral")
 }
 
@@ -611,12 +569,12 @@ fn the_top_bar_button_opens_and_closes_the_kanban_from_tui_and_gui() {
     let mut rt = two_panes();
     let before = (rt.state.focused, rt.state.panes.len(), rt.state.screen_data()["app"]["overlay"].clone());
     assert!(!lit(&rt), "quiet at rest");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], SCREEN);
     assert_eq!(ui_now(&rt)["scope"], "docs", "the focused pane's sandbox");
     assert!(lit(&rt), "lit while the Kanban shows");
     assert!(rt.state.panes_covered(), "the terminals are covered");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert!(!lit(&rt));
     assert_eq!((rt.state.focused, rt.state.panes.len(), rt.state.screen_data()["app"]["overlay"].clone()), before, "pressed twice: as before");
     // (This fixture's panes have no live terminal: the keyboard's return to
@@ -625,20 +583,20 @@ fn the_top_bar_button_opens_and_closes_the_kanban_from_tui_and_gui() {
     intent(&mut rt, "board_show", json!({}));
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], "board");
     assert!(!lit(&rt), "quiet over the conversation");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], SCREEN);
     assert!(lit(&rt));
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert!(rt.state.screen_data()["app"]["overlay"].is_null());
     // GUI: over Sessions, back to Sessions, on the selected sandbox.
-    tap(&mut rt, "top-view-gui");
+    press(&mut rt, "top-view-gui");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], "monitor");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], SCREEN);
     assert_eq!(ui_now(&rt)["scope"], "web-app", "GUI: the selected sandbox");
     assert!(lit(&rt));
     assert_eq!(rt.state.feats.base.as_deref(), Some("monitor"), "Sessions stays the base under it");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], "monitor", "closes back to Sessions");
     assert!(!lit(&rt));
 }
@@ -685,7 +643,7 @@ fn the_priority_list_is_whole_inside_the_window_and_not_clipped_by_the_dialog() 
     for (w, h) in [(1284.0, 816.0), (720.0, 480.0)] {
         let mut rt = form_open(w, h);
         let field = rt.presented("kanban-form-priority").unwrap().0;
-        tap(&mut rt, "kanban-form-priority");
+        press(&mut rt, "kanban-form-priority");
         let Some((list, _)) = rt.presented("kanban-form-priority-list") else {
             bad.push(format!("{w}x{h}: no open list"));
             continue;
@@ -707,7 +665,7 @@ fn the_priority_list_is_whole_inside_the_window_and_not_clipped_by_the_dialog() 
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-fn press(rt: &mut Runtime<App>, k: rune::Key) {
+fn press_key(rt: &mut Runtime<App>, k: rune::Key) {
     rt.key(rune::KeyEvent { key: k, mods: rune::Mods::default() });
     settle(rt);
 }
@@ -721,29 +679,29 @@ fn in_the_form_arrows_and_enter_pick_and_escape_closes_the_list_only_with_focus_
     use rune::Key;
     let mut rt = form_open(1284.0, 816.0);
     let prio = |rt: &Runtime<App>| rt.state.feats.data.get(FORM_UI).map(|f| f["priority"].clone()).unwrap_or(J::Null);
-    tap(&mut rt, "kanban-form-priority");
+    press(&mut rt, "kanban-form-priority");
     assert!(rt.presented("kanban-form-priority-list").is_some());
     // Escape: the list only.
-    press(&mut rt, Key::Escape);
+    press_key(&mut rt, Key::Escape);
     assert!(rt.presented("kanban-form-priority-list").is_none(), "Escape closes the list");
     assert!(rt.presented("kanban-form-priority").is_some(), "the form stays");
     assert_eq!(focused_key(&rt).as_deref(), Some("kanban-form-priority"), "focus is back on the field");
     // Arrows and Enter pick.
-    tap(&mut rt, "kanban-form-priority");
+    press(&mut rt, "kanban-form-priority");
     let start = focused_key(&rt);
     assert!(start.as_deref().is_some_and(|k| k.starts_with("kanban-form-priority-")), "the keyboard is in the list: {start:?}");
     // The first arrow of a pointer-opened list shows the highlight, the next moves it.
-    press(&mut rt, Key::Down);
-    press(&mut rt, Key::Down);
+    press_key(&mut rt, Key::Down);
+    press_key(&mut rt, Key::Down);
     let moved = focused_key(&rt);
     assert_eq!(moved.as_deref(), Some("kanban-form-priority-p1"), "Down from {start:?}");
-    press(&mut rt, Key::Enter);
+    press_key(&mut rt, Key::Enter);
     assert!(rt.presented("kanban-form-priority-list").is_none(), "Enter closes the list (focus was {start:?}, then {moved:?}, now {:?})", focused_key(&rt));
     assert_eq!(prio(&rt).as_str(), Some("p1"));
     assert_eq!(focused_key(&rt).as_deref(), Some("kanban-form-priority"), "focus back on the field after Enter");
     assert!(rt.presented("kanban-form-save").is_some(), "the form stays");
     // A second Escape, with no list open, closes the form.
-    press(&mut rt, Key::Escape);
+    press_key(&mut rt, Key::Escape);
     assert!(rt.presented("kanban-form-save").is_none(), "a second Escape closes the form");
 }
 
@@ -759,7 +717,7 @@ fn a_confirm_opened_over_the_form_with_its_list_open_is_drawn_above_the_list() {
     rt.drop_files(vec![secret.clone()], Some((cx, cy)));
     settle(&mut rt);
     intent(&mut rt, "kanban_form", json!({ "title": "Export as PDF" }));
-    tap(&mut rt, "kanban-form-priority");
+    press(&mut rt, "kanban-form-priority");
     assert!(rt.presented("kanban-form-priority-list").is_some());
     intent(&mut rt, "kanban_save", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
