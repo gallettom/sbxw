@@ -639,6 +639,23 @@ async fn push_unsubscribe(State(app): S, Extension(d): Extension<DeviceCtx>, Jso
 /// checks its device is still paired.
 const RENEW: Duration = Duration::from_secs(60);
 
+/// Why a stream must end now, looked at again (a tick, or kicks missed):
+/// remote access off says `disabled`, a device no longer paired `revoked`,
+/// `None` while the stream may go on. The one place that spells the reasons,
+/// kick paths included, so a frame never says `revoked` for a disable.
+pub(super) fn end_reason(app: &App, device: &str) -> Option<&'static str> {
+    if !app.remote_enabled() {
+        Some(BYE_DISABLED)
+    } else if app.remote_device(device).is_none() {
+        Some(BYE_REVOKED)
+    } else {
+        None
+    }
+}
+
+const BYE_DISABLED: &str = "disabled";
+const BYE_REVOKED: &str = "revoked";
+
 async fn events(State(app): S, Extension(d): Extension<DeviceCtx>) -> Response {
     use crate::bus::Event;
     use futures_util::StreamExt;
@@ -659,25 +676,25 @@ async fn events(State(app): S, Extension(d): Extension<DeviceCtx>) -> Response {
                 _ = tx.closed() => break,
                 k = kicks.recv() => match k {
                     Ok(Kick::All) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        let _ = tx.send(bye("disabled")).await;
+                        let _ = tx.send(bye(BYE_DISABLED)).await;
                         break;
                     }
                     Ok(Kick::Device(id)) if id == d.id => {
-                        let _ = tx.send(bye("revoked")).await;
+                        let _ = tx.send(bye(BYE_REVOKED)).await;
                         break;
                     }
                     // Kicks were missed: look again rather than trust the gap.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if !app.remote_enabled() || app.remote_device(&d.id).is_none() {
-                            let _ = tx.send(bye("revoked")).await;
+                        if let Some(why) = end_reason(&app, &d.id) {
+                            let _ = tx.send(bye(why)).await;
                             break;
                         }
                     }
                     Ok(Kick::Device(_)) => {}
                 },
                 _ = tick.tick() => {
-                    if !app.remote_enabled() || app.remote_device(&d.id).is_none() {
-                        let _ = tx.send(bye("revoked")).await;
+                    if let Some(why) = end_reason(&app, &d.id) {
+                        let _ = tx.send(bye(why)).await;
                         break;
                     }
                     for l in &last {

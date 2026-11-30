@@ -417,9 +417,15 @@ async fn revoking_a_device_closes_its_stream_at_once() {
     let r = call(&router, "GET", "/r/me", Some(&token), json!({})).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "revocation is immediate");
     assert_eq!(call(&router, "GET", "/r/me", Some(&other), json!({})).await.status, StatusCode::OK, "the other device stays");
+    // What a tick (or a lag) decides: the same words as the kicks, and a
+    // disable never reads as a revoke (the flake: tick ready beside Kick::All).
+    let tablet = app.remote_devices().into_iter().find(|d| d.name == "tablet").unwrap().id;
+    assert_eq!(super::remote::end_reason(&app, &id), Some("revoked"));
+    assert_eq!(super::remote::end_reason(&app, &tablet), None);
 
     // Turning remote access off closes every stream.
     app.remote_disable().await;
+    assert_eq!(super::remote::end_reason(&app, &tablet), Some("disabled"));
     assert!(read_until(&mut theirs, "\"disabled\"").await.is_some());
 }
 
