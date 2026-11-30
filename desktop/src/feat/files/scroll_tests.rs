@@ -3,6 +3,7 @@
 //! stays in view, and a heading pressed there is brought into view.
 
 use super::*;
+pub(super) use crate::test_support::settle;
 use crate::shell::{view, App, Args};
 use rune::Runtime;
 
@@ -18,22 +19,6 @@ fn fixture_with(text: &str) -> String {
     p.to_string_lossy().to_string()
 }
 
-pub(super) fn settle(rt: &mut Runtime<App>) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
-    let mut quiet = 0;
-    while quiet < 12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-        let busy = !rt.state.link_quiet();
-        quiet = if busy { 0 } else { quiet + 1 };
-        if busy {
-            assert!(std::time::Instant::now() < end, "the fixture's link never settled");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-}
 
 pub(super) fn intent(rt: &mut Runtime<App>, name: &str, args: J) {
     for i in crate::intent::parse(&json!({ "kind": "intent", "name": name, "args": args })).unwrap() {

@@ -150,17 +150,10 @@ pub fn view<S: 'static>(n: &Node, key: String, flip: Rc<dyn Fn(&mut S, &str)>) -
 #[cfg(test)]
 mod tests {
     use crate::shell::{view, App, Args};
+    use crate::test_support::settle;
     use rune::{Key, KeyEvent, Runtime};
     use serde_json::json;
 
-    fn settle(rt: &mut Runtime<App>) {
-        for _ in 0..12 {
-            rt.frame(0.05);
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-        }
-    }
 
     fn window(w: f32, h: f32) -> Runtime<App> {
         let path = format!("{}/fixtures/shell/two-panes.json", env!("CARGO_MANIFEST_DIR"));

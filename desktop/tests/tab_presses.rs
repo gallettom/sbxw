@@ -5,6 +5,7 @@
 //!
 //! `cd desktop && cargo test --test tab_presses`
 
+mod common;
 use rune::Runtime;
 use sbxw_desktop::shell::{view, App, Args};
 use serde_json::{json, Value as J};
@@ -18,14 +19,7 @@ fn drawn(rt: &Runtime<App>) -> Vec<String> {
         .collect()
 }
 
-fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
-}
+use common::settle;
 
 /// The app on `fixture` (under `fixtures/`), opened with `open` (intents as
 /// a screen returns them).

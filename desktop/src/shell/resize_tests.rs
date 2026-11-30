@@ -9,17 +9,13 @@ use super::layout_tests::Rig;
 use super::tests::tap;
 use super::*;
 
-/// About a second of frames, each followed by the app's per-frame work as
-/// main.rs runs it (`App::poll`), so a debounced resize goes out.
+/// Frames, each followed by the app's per-frame work as main.rs runs it
+/// (`App::poll`), until the fixture's link is quiet, then about a second of
+/// the app's clock (40 frames of 30 ms: resizes are debounced on it) so a
+/// debounced resize goes out.
 fn settle(r: &mut Rig) {
-    for _ in 0..40 {
-        r.clock += 0.03;
-        r.rt.frame(0.03);
-        let c = r.clock;
-        r.rt.update(|s, tx| {
-            s.poll(c, tx);
-        });
-    }
+    let pace = crate::test_support::Pace { dt: 0.03, tick: 0.03, quiet: 40, poll_first: false };
+    crate::test_support::settle_with(&mut r.rt, &mut r.clock, pace);
 }
 
 /// Four terminals in a grid on one page; "a" leads a team.

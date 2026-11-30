@@ -185,19 +185,12 @@ fn the_picker_the_notice_and_load_name_the_same_sandbox() {
 
 mod window {
     use crate::shell::{view, App, Args};
+    use crate::test_support::settle;
     use rune::Runtime;
     use serde_json::json;
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/mcp/basic.json");
 
-    fn settle(rt: &mut Runtime<App>) {
-        for _ in 0..12 {
-            rt.frame(0.05);
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-        }
-    }
 
     fn window(w: f32, h: f32) -> Runtime<App> {
         let a = App::new(Args { fixture: Some(FIXTURE.into()), ..Args::default() });

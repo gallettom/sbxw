@@ -5,17 +5,13 @@
 //!
 //! `cd desktop && cargo test --test modal_lists`
 
+mod common;
 use rune::Runtime;
 use sbxw_desktop::shell::{view, App, Args};
 use serde_json::json;
 
 fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..16 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
+    common::settle_n(rt, 16);
 }
 
 fn window(fixture: &str, (w, h): (f32, f32), open: Option<(&str, Option<&str>)>) -> Runtime<App> {

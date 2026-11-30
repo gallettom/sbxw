@@ -624,12 +624,7 @@ mod tests {
         r.settle();
         // (The app's own loop: polls between frames, as the window does.)
         let focused = |r: &mut Rig| {
-            for _ in 0..6 {
-                r.rt.update(|s, tx| {
-                    s.poll(0.0, tx);
-                });
-                r.rt.frame(0.03);
-            }
+            crate::test_support::rest(&mut r.rt, 0.03, 6);
             let mut f = String::new();
             r.rt.update(|_, tx| f = tx.focused().unwrap_or("").to_string());
             f

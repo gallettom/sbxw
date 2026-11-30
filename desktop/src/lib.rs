@@ -41,6 +41,8 @@ pub mod switch;
 mod busy_tests;
 #[cfg(test)]
 mod approval_tree_tests;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod screen;
 pub mod shell;
 pub mod socket;

@@ -4,18 +4,12 @@
 //!
 //! `cd desktop && cargo test --test name_dialog`
 
+mod common;
 use rune::{Key, KeyEvent, Runtime};
 use sbxw_desktop::shell::{view, App, Args};
 use serde_json::json;
 
-fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
-}
+use common::settle;
 
 fn dialog() -> Runtime<App> {
     let path = format!("{}/fixtures/threads/basic.json", env!("CARGO_MANIFEST_DIR"));

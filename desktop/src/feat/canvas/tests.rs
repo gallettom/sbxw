@@ -480,12 +480,7 @@ mod window {
     }
 
     pub fn settle(rt: &mut rune::Runtime<App>, frames: usize) {
-        for _ in 0..frames {
-            rt.frame(0.05);
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-        }
+        crate::test_support::frames(rt, frames);
     }
 
     pub fn tap(rt: &mut rune::Runtime<App>, key: &str) {

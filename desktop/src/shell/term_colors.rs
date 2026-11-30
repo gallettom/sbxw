@@ -409,12 +409,7 @@ mod tests {
     }
 
     fn settle(rt: &mut Runtime<App>) {
-        for _ in 0..8 {
-            rt.frame(0.05);
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-        }
+        crate::test_support::frames(rt, 8);
     }
 
     fn press(rt: &mut Runtime<App>, key: &str) {

@@ -81,12 +81,8 @@ fn rig(panes: &[P], per: usize, sidebar: Option<f32>) -> Rig {
 
 impl Rig {
     fn settle(&mut self) {
-        for _ in 0..30 {
-            self.rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-            self.rt.frame(1.0 / 60.0);
-        }
+        let pace = crate::test_support::Pace { dt: 1.0 / 60.0, tick: 0.0, quiet: 30, poll_first: true };
+        crate::test_support::settle_with(&mut self.rt, &mut 0.0, pace);
     }
 
     /// A press in the middle of what `key` names, as a person's.

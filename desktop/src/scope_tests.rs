@@ -6,6 +6,7 @@
 //! nothing leaves the overlay or overlaps in its title row at any width.
 
 use super::*;
+use crate::test_support::settle;
 use crate::luau::Item;
 use crate::shell::{view, App, Args};
 use crate::theme::{Mode, Need};
@@ -150,14 +151,6 @@ fn the_scope_s_colours_are_the_sidebar_s_and_the_pane_header_s() {
 
 // ── In the whole window ───────────────────────────────────────────────────
 
-fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
-}
 
 fn window(fixture: &str, w: f32, h: f32) -> Runtime<App> {
     let path = format!("{}/fixtures/{fixture}.json", env!("CARGO_MANIFEST_DIR"));

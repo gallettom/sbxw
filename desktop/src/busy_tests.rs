@@ -3,6 +3,7 @@
 //! is drawn, a resting ring under Reduce Motion.
 
 use crate::shell::{view, App, Args};
+use crate::test_support::settle;
 use rune::{Key, KeyEvent, Runtime};
 
 const SCREEN: &str = r#"
@@ -19,14 +20,6 @@ return {
 }
 "#;
 
-fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
-}
 
 fn window(reduced: bool) -> Runtime<App> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

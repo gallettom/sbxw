@@ -56,15 +56,11 @@ fn tap(rt: &mut rune::Runtime<App>, key: &str) {
     rt.frame(0.016);
 }
 
-/// Frames, then the app's per-frame work as main.rs runs it (`App::poll`:
-/// the window requests, the focus hand-off, what the fixture daemon answered).
+/// Frames, each followed by the app's per-frame work as main.rs runs it
+/// (`App::poll`: the window requests, the focus hand-off, what the fixture
+/// daemon answered), the last `frames` of them with the link quiet.
 fn settle(rt: &mut rune::Runtime<App>, frames: usize) {
-    for _ in 0..frames {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
+    crate::test_support::frames(rt, frames);
 }
 
 fn ctrl_c() -> KeyEvent {

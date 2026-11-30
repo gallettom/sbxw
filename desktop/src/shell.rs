@@ -4541,12 +4541,7 @@ mod tests {
         let a = App::new(Args { fixture: Some(fixture.into()), ..Args::default() });
         let mut rt = rune::Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
         let settle = |rt: &mut rune::Runtime<App>| {
-            for _ in 0..40 {
-                rt.update(|s, tx| {
-                    s.poll(0.0, tx);
-                });
-                rt.frame(1.0 / 60.0);
-            }
+            crate::test_support::rest(rt, 1.0 / 60.0, 40);
         };
         settle(&mut rt);
         let h = |rt: &rune::Runtime<App>, sb: &str| rt.presented(&format!("sessions-block-{sb}")).map(|(r, _)| r[3]).unwrap_or(-1.0);
@@ -4787,7 +4782,8 @@ mod tests {
             // read came after the panel was closed below, docking it again
             // and narrowing the panes to a 56 pt bar (the flaky failure).
             // Wait for it, then close what it opened.
-            for _ in 0..400 {
+            let end = std::time::Instant::now() + crate::test_support::DEADLINE;
+            while std::time::Instant::now() < end {
                 if rt.state.feats.data.contains_key("relay") {
                     break;
                 }
@@ -4798,12 +4794,7 @@ mod tests {
                 rt.frame(0.016);
             }
             assert!(rt.state.feats.data.contains_key("relay"), "the fixture's requests were read");
-            for _ in 0..6 {
-                rt.update(|s, tx| {
-                    s.poll(0.0, tx);
-                });
-                rt.frame(0.016);
-            }
+            crate::test_support::rest(&mut rt, 0.016, 6);
             // The plan dialog the fixture opens, then the Requests panel.
             rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
             rt.update(|s, _| {
@@ -4887,12 +4878,7 @@ mod tests {
                     rt.frame(0.05);
                 }
                 tap(&mut rt, "pane-1-x-envfile");
-                for _ in 0..3 {
-                    rt.update(|s, tx| {
-                        s.poll(0.0, tx);
-                    });
-                    rt.frame(0.016);
-                }
+                crate::test_support::rest(&mut rt, 0.016, 3);
                 assert_eq!(rt.state.bar_menu, None);
                 assert_eq!(rt.state.feats.modal.as_ref().map(|m| m.0.as_str()), Some("envfile"));
                 assert_eq!(rt.state.feats.data.get("envfile").map(|e| e["sandbox"].clone()), Some(J::from("test-sbx")));

@@ -144,12 +144,23 @@ impl Rig {
         any
     }
 
-    /// Every window, in turns, about a second of the clock.
+    /// Every window, in turns, until the main window's link is quiet, then
+    /// 12 more turns (about a second of the clock) for what it brought.
     fn settle(&mut self) {
-        for _ in 0..12 {
+        let end = std::time::Instant::now() + crate::test_support::DEADLINE;
+        let mut quiet = 0;
+        while quiet < 12 {
             self.main_frames(1);
             for k in 0..self.wins.len() {
                 self.win_frames(k, 1);
+            }
+            match crate::test_support::pending(&self.rt.state) {
+                None => quiet += 1,
+                Some(what) => {
+                    quiet = 0;
+                    assert!(std::time::Instant::now() < end, "the windows never settled: {what}");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
             }
         }
         self.main_frames(1);
