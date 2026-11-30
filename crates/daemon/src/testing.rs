@@ -167,3 +167,16 @@ pub fn log_capture_sites() -> tracing::Dispatch {
     tracing::callsite::rebuild_interest_cache();
     keep
 }
+
+/// [`cases`] for a test that is not async (one that builds its own runtime, or
+/// none): each case runs on its own, every failure is reported together.
+pub fn cases_sync(cases: &[(&str, &dyn Fn())]) {
+    let mut bad = vec![];
+    for (name, case) in cases {
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)) {
+            let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            bad.push(format!("{name}: {msg}"));
+        }
+    }
+    assert!(bad.is_empty(), "{} of {} cases failed:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
