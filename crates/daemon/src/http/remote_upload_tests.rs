@@ -514,13 +514,11 @@ async fn names_are_the_daemon_s_own() {
 async fn the_journal_and_the_logs_hold_no_name_and_no_content() {
     let logs = Capture::default();
     let _guard = tracing::subscriber::set_default(logs.clone());
+    let _sites = crate::testing::log_capture_sites();
     let (d, app, _) = on();
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;
     let (_, file) = leader(&app, d.path(), "lead1").await;
-    // Other tests' threads may have cached a callsite's interest before this
-    // capture existed: look again, so every line reaches it.
-    tracing::callsite::rebuild_interest_cache();
     let id = id_of(&upload(&app, &router, &token, "lead1", "TOPSECRETNAME.txt", b"CONTENTSECRET 42").await);
     assert_eq!(send_msg(&app, &router, &token, "lead1", "read it", &[&id]).await.status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&typed(&file, b"TOPSECRETNAME").await).contains("TOPSECRETNAME.txt"), "the leader is told");

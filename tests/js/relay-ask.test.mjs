@@ -105,9 +105,10 @@ function server(home, thread = '') {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const paths = (d) => d.seen.map((s) => s.path);
 
-/// Waits until the fake has seen `n` calls to `path`, or fails.
+/// Waits until the fake has seen `n` calls to `path`, or fails. The bound (20 s)
+/// only stops a hang: a loaded machine does not reach it.
 async function until(d, path, n = 1) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 1000; i++) {
     if (d.seen.filter((s) => s.path === path).length >= n) return;
     await sleep(20);
   }
@@ -151,7 +152,7 @@ test('a retried open keeps its key, so the daemon sees one request', async () =>
   assert.equal(opens[0].body.client_key, opens[1].body.client_key);
   assert.match(r.content.at(-1).text, /r-8/);
   assert.match(r.content.at(-1).text, /check_sandbox_question/);
-  await sleep(100);
+  await sleep(100); // a negative wait, paid once: no ack may follow
   assert.ok(!paths(d).includes('/api/relay/ack'), 'nothing final: nothing to acknowledge');
   s.end();
   d.server.close();
@@ -246,9 +247,9 @@ test('a cancelled call aborts its wait, answers nothing and acknowledges nothing
   const { id } = s.start('ask_other_sandbox', { question: 'q?' });
   await until(d, '/api/relay/wait');
   s.write({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'user pressed Esc' } });
-  for (let i = 0; i < 50 && !d.closed.length; i++) await sleep(20);
+  for (let i = 0; i < 1000 && !d.closed.length; i++) await sleep(20);
   assert.deepEqual(d.closed, ['/api/relay/wait'], 'the wait on the daemon is abandoned');
-  await sleep(200);
+  await sleep(200); // a negative wait, paid once: no result may follow
   assert.ok(!s.lines.some((m) => m.id === id), 'no result for a cancelled call');
   assert.ok(!paths(d).includes('/api/relay/ack'), 'not acknowledged: sbxw hands the outcome on');
   // The server is still serving.

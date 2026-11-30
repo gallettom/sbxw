@@ -47,28 +47,31 @@ function tags(html) {
 }
 const names = list => list.map(t => t.replace(/\(.*$/, ''));
 
-test('the board is the daemon\'s five columns, in its order, with its counts and empty sentences', () => {
-  for (const [key, board] of Object.entries(basic.tickets_boards)) {
-    const html = kb.kbBoardHtml(board, { all: key.startsWith('all') });
-    tags(html);
-    const ids = [...html.matchAll(/data-kb-col="([^"]+)"/g)].map(m => m[1]);
-    assert.deepEqual(ids, board.columns.map(c => c.id), key);
-    assert.deepEqual(ids, ['planned', 'progress', 'test', 'ready', 'merged']);
-    const counts = [...html.matchAll(/class="kb-count">(\d+)</g)].map(m => +m[1]);
-    assert.deepEqual(counts, board.columns.map(c => c.count), `${key}: counts`);
-    for (const c of board.columns) if (!c.cards.length) assert.ok(html.includes(ctx.escHtml(c.empty)), `${key}: ${c.id} says it is empty`);
+test('the board is the daemon\'s five columns with their counts and empty sentences, and every card is in the column the daemon put it in, in its order', () => {
+  // the board is the daemon\'s five columns, in its order, with its counts and empty sentences
+  {
+    for (const [key, board] of Object.entries(basic.tickets_boards)) {
+      const html = kb.kbBoardHtml(board, { all: key.startsWith('all') });
+      tags(html);
+      const ids = [...html.matchAll(/data-kb-col="([^"]+)"/g)].map(m => m[1]);
+      assert.deepEqual(ids, board.columns.map(c => c.id), key);
+      assert.deepEqual(ids, ['planned', 'progress', 'test', 'ready', 'merged']);
+      const counts = [...html.matchAll(/class="kb-count">(\d+)</g)].map(m => +m[1]);
+      assert.deepEqual(counts, board.columns.map(c => c.count), `${key}: counts`);
+      for (const c of board.columns) if (!c.cards.length) assert.ok(html.includes(ctx.escHtml(c.empty)), `${key}: ${c.id} says it is empty`);
+    }
   }
-});
-
-test('every card is drawn in the column the daemon put it in, in its order', () => {
-  const board = basic.tickets_boards['web-app'];
-  const html = kb.kbBoardHtml(board, {});
-  for (const col of board.columns) {
-    const part = html.slice(html.indexOf(`data-kb-col="${col.id}"`)).split('<section')[0];
-    const keys = [...part.matchAll(/data-kb-card="([^"]+)"/g)].map(m => m[1]);
-    assert.deepEqual(keys, col.cards.map(c => c.key), col.id);
+  // every card is drawn in the column the daemon put it in, in its order
+  {
+    const board = basic.tickets_boards['web-app'];
+    const html = kb.kbBoardHtml(board, {});
+    for (const col of board.columns) {
+      const part = html.slice(html.indexOf(`data-kb-col="${col.id}"`)).split('<section')[0];
+      const keys = [...part.matchAll(/data-kb-card="([^"]+)"/g)].map(m => m[1]);
+      assert.deepEqual(keys, col.cards.map(c => c.key), col.id);
+    }
+    assert.equal([...html.matchAll(/data-kb-card=/g)].length, board.columns.reduce((s, c) => s + c.cards.length, 0));
   }
-  assert.equal([...html.matchAll(/data-kb-card=/g)].length, board.columns.reduce((s, c) => s + c.cards.length, 0));
 });
 
 test('a card shows its number or "thread", its title, marks, thread and age; the sandbox only in All', () => {

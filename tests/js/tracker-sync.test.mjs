@@ -49,45 +49,48 @@ function newer(calls = {}) {
   };
 }
 
-test('probe, tools listed directly, JSON answers: tools, identity, via and the tool each operation resolved to', async () => {
-  const g = await gw({ tools: newer() });
-  const a = await go(g, { op: 'probe', tracker: 'github' });
-  assert.equal(a.ok, true);
-  assert.ok(a.tools.includes('list_issues') && a.tools.includes('mcp-exec'));
-  assert.equal(a.identity, 'octo-person');
-  assert.equal(a.via, 'direct');
-  assert.deepEqual(a.ops, { identity: 'get_me', list: 'list_issues', get: 'issue_read', comments: 'issue_read', comment_create: 'add_issue_comment', comment_update: null, set_labels: 'issue_write', create_label: 'label_write', close: 'issue_write', download: null });
-  const first = g.seen[0];
-  assert.equal(first.body.method, 'initialize');
-  assert.equal(first.auth, TOKEN);
-  assert.match(first.accept, /application\/json/);
-  assert.match(first.accept, /text\/event-stream/);
-  assert.equal(g.seen[1].body.method, 'notifications/initialized');
-  assert.ok(g.seen.slice(1).every(s => s.session === 'sess-42' && s.protocol === '2025-06-18'), 'the session id and protocol are sent back');
-});
-
-test('probe through mcp-exec, event-stream answers: via says so', async () => {
-  const g = await gw({ tools: newer(), exec: true, sse: true });
-  const a = await go(g, { op: 'probe', tracker: 'github' });
-  assert.equal(a.ok, true, JSON.stringify(a));
-  assert.equal(a.via, 'mcp-exec');
-  assert.equal(a.identity, 'octo-person');
-  assert.ok(!a.tools.includes('get_me'));
-  const c = g.calls().find(x => x.name === 'mcp-exec');
-  assert.deepEqual(c.arguments, { name: 'get_me', arguments: {} });
-});
-
-test('probe with no tracker server, and with no gateway entry: missing_server', async () => {
-  const g = await gw({ tools: {} });
-  const a = await go(g, { op: 'probe', tracker: 'github' });
-  assert.equal(a.ok, false);
-  assert.equal(a.error.kind, 'missing_server');
-  assert.match(a.error.message, /mcp-exec/);
-  const none = await run({ op: 'probe', tracker: 'github' }, { home: home(g.port, null) });
-  assert.equal(none.answer.error.kind, 'missing_server');
-  const nofile = await run({ op: 'probe', tracker: 'github' });
-  assert.equal(nofile.answer.error.kind, 'missing_server');
-  assert.equal(nofile.code, 0);
+test('probe: tools listed directly or through mcp-exec, JSON or event-stream answers, and no tracker server', async () => {
+  // probe, tools listed directly, JSON answers: tools, identity, via and the tool each operation resolved to
+  {
+    const g = await gw({ tools: newer() });
+    const a = await go(g, { op: 'probe', tracker: 'github' });
+    assert.equal(a.ok, true);
+    assert.ok(a.tools.includes('list_issues') && a.tools.includes('mcp-exec'));
+    assert.equal(a.identity, 'octo-person');
+    assert.equal(a.via, 'direct');
+    assert.deepEqual(a.ops, { identity: 'get_me', list: 'list_issues', get: 'issue_read', comments: 'issue_read', comment_create: 'add_issue_comment', comment_update: null, set_labels: 'issue_write', create_label: 'label_write', close: 'issue_write', download: null });
+    const first = g.seen[0];
+    assert.equal(first.body.method, 'initialize');
+    assert.equal(first.auth, TOKEN);
+    assert.match(first.accept, /application\/json/);
+    assert.match(first.accept, /text\/event-stream/);
+    assert.equal(g.seen[1].body.method, 'notifications/initialized');
+    assert.ok(g.seen.slice(1).every(s => s.session === 'sess-42' && s.protocol === '2025-06-18'), 'the session id and protocol are sent back');
+  }
+  // probe through mcp-exec, event-stream answers: via says so
+  {
+    const g = await gw({ tools: newer(), exec: true, sse: true });
+    const a = await go(g, { op: 'probe', tracker: 'github' });
+    assert.equal(a.ok, true, JSON.stringify(a));
+    assert.equal(a.via, 'mcp-exec');
+    assert.equal(a.identity, 'octo-person');
+    assert.ok(!a.tools.includes('get_me'));
+    const c = g.calls().find(x => x.name === 'mcp-exec');
+    assert.deepEqual(c.arguments, { name: 'get_me', arguments: {} });
+  }
+  // probe with no tracker server, and with no gateway entry: missing_server
+  {
+    const g = await gw({ tools: {} });
+    const a = await go(g, { op: 'probe', tracker: 'github' });
+    assert.equal(a.ok, false);
+    assert.equal(a.error.kind, 'missing_server');
+    assert.match(a.error.message, /mcp-exec/);
+    const none = await run({ op: 'probe', tracker: 'github' }, { home: home(g.port, null) });
+    assert.equal(none.answer.error.kind, 'missing_server');
+    const nofile = await run({ op: 'probe', tracker: 'github' });
+    assert.equal(nofile.answer.error.kind, 'missing_server');
+    assert.equal(nofile.code, 0);
+  }
 });
 
 test('list: open issues with the label, pull requests and others dropped, the url built here, next_page a cursor', async () => {

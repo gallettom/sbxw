@@ -155,7 +155,7 @@ fn th(name: &str, ticket: Option<u32>) -> PlanThread {
 }
 
 #[tokio::test]
-async fn issues_are_imported_updated_removed_and_closed_upstream_marked() {
+async fn issues_are_imported_with_their_attachments_updated_removed_and_closed_upstream_marked_and_never_edited_in_sbxw() {
     let (_d, app, w) = setup();
     w.issue(1, "Fix login", &["sbxw", "bug"]);
     w.issue(2, "Add export", &["sbxw"]);
@@ -213,28 +213,36 @@ async fn issues_are_imported_updated_removed_and_closed_upstream_marked() {
     refresh(&app).await;
     assert!(by_key(&app, "acme/web#2").unwrap().closed_upstream(), "a closed issue marks it as an unlabelled one does");
     assert_eq!(col(&app, b.n), Some(Column::Planned));
-}
 
-#[tokio::test]
-async fn an_attachment_is_imported_and_one_that_fails_never_fails_the_import() {
-    let (_d, app, w) = setup();
-    w.issue(1, "With a shot", &["sbxw"]);
-    w.issues.lock().unwrap()[0]["attachments"] = json!([{ "name": "shot.png", "url": "https://github.com/user-attachments/assets/1" }]);
-    set(&app, false);
-    app.tracker_tick().await;
-    let t = by_key(&app, "acme/web#1").unwrap();
-    assert_eq!(t.files.len(), 1);
+    // An attachment is imported, and the fetched file removed from the sync
+    // sandbox (was an_attachment_is_imported_and_one_that_fails_never_fails_the_import).
+    w.issue(5, "With a shot", &["sbxw"]);
+    w.issues.lock().unwrap().last_mut().unwrap()["attachments"] = json!([{ "name": "shot.png", "url": "https://github.com/user-attachments/assets/1" }]);
+    refresh(&app).await;
+    let t = by_key(&app, "acme/web#5").unwrap();
+    assert_eq!(t.files.len(), 1, "the attachment is a file of the ticket");
     assert_eq!(t.origin.as_ref().unwrap().fetched.len(), 1);
     assert!(w.calls.lock().unwrap().iter().any(|c| c.iter().any(|x| x == "rm")), "the fetched file is removed from the sync sandbox");
-
-    w.issue(2, "Private shot", &["sbxw"]);
-    w.issues.lock().unwrap()[1]["attachments"] = json!([{ "name": "p.png", "url": "https://github.com/user-attachments/assets/2" }]);
+    // One that fails never fails the import.
+    w.issue(6, "Private shot", &["sbxw"]);
+    w.issues.lock().unwrap().last_mut().unwrap()["attachments"] = json!([{ "name": "p.png", "url": "https://github.com/user-attachments/assets/2" }]);
     *w.fail.lock().unwrap() = Some(("fetch".into(), "network".into()));
     refresh(&app).await;
-    let t = by_key(&app, "acme/web#2").expect("imported anyway");
-    assert!(t.files.is_empty());
+    *w.fail.lock().unwrap() = None;
+    let t = by_key(&app, "acme/web#6").expect("imported anyway");
+    assert!(t.files.is_empty(), "no file of a failed download");
     assert_eq!(t.origin.as_ref().unwrap().not_fetched[0].url, "https://github.com/user-attachments/assets/2");
     assert_eq!(app.tracker_source_view(&sb()).await["status"]["state"], "ok", "a download never fails the source");
+
+    // An imported ticket is not edited in sbxw, and a deleted one is not
+    // imported again (was an_imported_ticket_is_not_edited_in_sbxw).
+    let n = by_key(&app, "acme/web#6").unwrap().n;
+    let d = tickets::Draft { title: Some("changed".into()), ..Default::default() };
+    assert!(app.ticket_edit(&sb(), n, d, None).unwrap_err().contains("follows its issue"));
+    assert!(app.ticket_attach(&sb(), n, "x.txt", b"words").is_err(), "no file added to an imported ticket");
+    app.ticket_delete(&sb(), n).unwrap();
+    refresh(&app).await;
+    assert!(by_key(&app, "acme/web#6").is_none(), "a deleted ticket is not imported again");
 }
 
 #[tokio::test]
@@ -585,22 +593,6 @@ async fn removing_the_source_drops_backlog_and_keeps_the_rest() {
     assert!(app.tickets_agent_read(&sb(), &tickets::num(c)).await.unwrap().contains("> That one"));
 }
 
-#[tokio::test]
-async fn an_imported_ticket_is_not_edited_in_sbxw() {
-    let (_d, app, w) = setup();
-    w.issue(1, "A", &["sbxw"]);
-    set(&app, false);
-    app.tracker_tick().await;
-    let n = by_key(&app, "acme/web#1").unwrap().n;
-    let d = tickets::Draft { title: Some("changed".into()), ..Default::default() };
-    assert!(app.ticket_edit(&sb(), n, d, None).unwrap_err().contains("follows its issue"));
-    assert!(app.ticket_attach(&sb(), n, "x.txt", b"words").is_err());
-    // A deleted one is not imported again.
-    app.ticket_delete(&sb(), n).unwrap();
-    refresh(&app).await;
-    assert!(by_key(&app, "acme/web#1").is_none());
-}
-
 // ── Nothing of a ticket's text in the log ─────────────────────────────────
 
 struct Capture(Arc<M<String>>);
@@ -635,6 +627,7 @@ impl tracing::Subscriber for Capture {
 async fn nothing_of_a_ticket_s_text_is_logged() {
     let log = Arc::new(M::new(String::new()));
     let _g = tracing::subscriber::set_default(Capture(log.clone()));
+    let _sites = crate::testing::log_capture_sites();
     let (_d, app, w) = setup();
     w.issue(1, "Zebra title words", &["sbxw", "Llama-label"]);
     w.issues.lock().unwrap()[0]["attachments"] = json!([{ "name": "Okapi-file.png", "url": "https://github.com/user-attachments/assets/1" }]);

@@ -151,3 +151,32 @@ pub async fn cases(cases: Vec<(&str, std::pin::Pin<Box<dyn std::future::Future<O
     }
     assert!(bad.is_empty(), "{} of {n} cases failed:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// Hold this while a test captures logs with `tracing::subscriber::set_default`
+/// (call it after the `set_default`). Cause it removes: tracing computes a log
+/// site's interest, the first time any thread reaches it, from the dispatchers
+/// registered then; with only one registered (the capture) it asks the
+/// *registering thread's* default instead, which on another test's thread is
+/// none, so the site is cached as "never" and the capture sees nothing
+/// (`cargo test tracker_sync` failed 38 runs in 40). A second registered
+/// dispatcher makes tracing ask every live one, and the rebuild fixes sites
+/// cached before. The returned value must stay alive as long as the capture.
+#[must_use]
+pub fn log_capture_sites() -> tracing::Dispatch {
+    let keep = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    tracing::callsite::rebuild_interest_cache();
+    keep
+}
+
+/// [`cases`] for a test that is not async (one that builds its own runtime, or
+/// none): each case runs on its own, every failure is reported together.
+pub fn cases_sync(cases: &[(&str, &dyn Fn())]) {
+    let mut bad = vec![];
+    for (name, case) in cases {
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)) {
+            let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            bad.push(format!("{name}: {msg}"));
+        }
+    }
+    assert!(bad.is_empty(), "{} of {} cases failed:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}

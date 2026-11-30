@@ -236,6 +236,7 @@ impl tracing::Subscriber for Capture {
 async fn finding_f5_the_answer_a_phone_gives_is_logged() {
     let logs = Capture::default();
     let _guard = tracing::subscriber::set_default(logs.clone());
+    let _sites = crate::testing::log_capture_sites();
     let (d, app) = on();
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;

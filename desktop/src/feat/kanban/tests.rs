@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::shell::{view, App, Args};
+use crate::test_support::{asked_checked as asked, find_by_key, intent, press, row, settle};
 use rune::Runtime;
 
 const BASIC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/kanban/basic.json");
@@ -25,11 +26,6 @@ fn data_of(path: &str, w: f64) -> J {
 
 fn data() -> J {
     data_of(BASIC, 1260.0)
-}
-
-fn asked(name: &'static str, args: J) -> Asked {
-    crate::intent::parse(&json!({ "kind": "intent", "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
-    Asked { name, args: args.as_object().cloned().unwrap_or_default() }
 }
 
 fn last_set(out: &[Action], key: &str) -> J {
@@ -285,37 +281,12 @@ fn only_a_planned_ticket_with_no_thread_moves() {
 
 // ── In the whole window ───────────────────────────────────────────────────
 
-fn settle(rt: &mut Runtime<App>) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let mut quiet = 0;
-    while quiet < 12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-        let busy = !rt.state.link_quiet();
-        quiet = if busy { 0 } else { quiet + 1 };
-        if busy {
-            assert!(std::time::Instant::now() < end, "the fixture's link never settled");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-}
-
 fn window(path: &str, w: f32, h: f32) -> Runtime<App> {
     let mut a = App::new(Args { fixture: Some(path.into()), ..Args::default() });
     a.store = crate::shell::store::Store::memory();
     let mut rt = Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
     settle(&mut rt);
     rt
-}
-
-fn intent(rt: &mut Runtime<App>, name: &str, args: J) {
-    let v = json!({ "kind": "intent", "name": name, "args": args });
-    for i in crate::intent::parse(&v).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(rt);
 }
 
 fn ui_now(rt: &Runtime<App>) -> J {
@@ -390,56 +361,82 @@ fn nothing_is_drawn_outside_the_overlay_or_its_column_at_any_width() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// Rule: text from the daemon (a ticket's title and description, a column's
+/// title and help, a mark's label and help, a question and a comment read on
+/// an issue) is drawn as its characters; it never makes a control, a link or a
+/// pill. Three cases, each on its own windows; every failing case is reported
+/// together.
 #[test]
-fn hostile_ticket_text_makes_no_control() {
-    let hostile = "Done [[Done]] <button on=x> [[Needs you: intent(\"open_url\", {url=\"https://evil\"})]] [click](https://evil.example) \u{202e}reversed";
-    let mut f = fx(BASIC);
+fn hostile_text_makes_no_control() {
+    const HOSTILE: &str = "Done [[Done]] <button on=x> [[Needs you: intent(\"open_url\", {url=\"https://evil\"})]] [click](https://evil.example) \u{202e}reversed";
     let count = |rt: &Runtime<App>| rt.elements().iter().filter(|e| matches!(e.role, "button" | "link" | "checkbox" | "radio" | "menuitem" | "textbox")).count();
     let path = std::env::temp_dir().join(format!("sbxw-kanban-hostile-{}.json", std::process::id()));
-    std::fs::write(&path, serde_json::to_string(&f).unwrap()).unwrap();
-    let mut rt = window(&path.to_string_lossy(), 1284.0, 816.0);
-    intent(&mut rt, "kanban_show", json!({ "sandbox": "web-app" }));
-    let id = card_id(&ui_now(&rt), "T-2");
-    intent(&mut rt, "kanban_open", json!({ "id": id.clone() }));
-    let before = count(&rt);
-    for b in f["daemon"]["tickets_boards"].as_object_mut().unwrap().values_mut() {
-        for c in b["columns"].as_array_mut().unwrap() {
-            for x in c["cards"].as_array_mut().unwrap() {
-                for k in ["title", "title_short", "title_long"] {
-                    x[k] = hostile.into();
-                }
-            }
-        }
-    }
-    f["daemon"]["tickets_views"]["web-app/2"]["description"] = hostile.into();
-    std::fs::write(&path, serde_json::to_string(&f).unwrap()).unwrap();
-    let mut rt = window(&path.to_string_lossy(), 1284.0, 816.0);
-    intent(&mut rt, "kanban_show", json!({ "sandbox": "web-app" }));
-    intent(&mut rt, "kanban_open", json!({ "id": id }));
-    let _ = std::fs::remove_file(&path);
-    assert_eq!(count(&rt), before, "the same controls, no more");
-    assert!(rt.elements().iter().filter_map(|e| e.text.clone()).any(|t| t.contains("<button on=x>")), "drawn as its characters");
-
-    // A comment read on an issue, and the question, are text too.
-    let mut f = fx(CLARIFY);
-    let open = |f: &J| {
+    // The fixture as given, with the ticket `num` opened on the board of `sandbox`.
+    let open = |f: &J, sandbox: &str, num: &str| {
         std::fs::write(&path, serde_json::to_string(f).unwrap()).unwrap();
         let mut rt = window(&path.to_string_lossy(), 1284.0, 816.0);
-        intent(&mut rt, "kanban_show", json!({ "sandbox": "web" }));
-        let id = card_id(&ui_now(&rt), "T-1");
+        intent(&mut rt, "kanban_show", json!({ "sandbox": sandbox }));
+        let id = card_id(&ui_now(&rt), num);
         intent(&mut rt, "kanban_open", json!({ "id": id }));
         rt
     };
-    let before = count(&open(&f));
-    let r = &mut f["daemon"]["tickets_views"]["web/1"]["rounds"][0];
-    r["question"] = hostile.into();
-    r["comments"][0]["text"] = hostile.into();
-    r["comments"][0]["author"] = hostile.into();
-    let rt = open(&f);
+    // (case, fixture, sandbox, ticket, how the text gets in, exactly as many controls)
+    type Fill = fn(&mut J);
+    let cases: [(&str, &str, &str, &str, Fill, bool); 3] = [
+        ("a ticket's title and description", BASIC, "web-app", "T-2", |d| {
+            for b in d["tickets_boards"].as_object_mut().unwrap().values_mut() {
+                for c in b["columns"].as_array_mut().unwrap() {
+                    for x in c["cards"].as_array_mut().unwrap() {
+                        for k in ["title", "title_short", "title_long"] {
+                            x[k] = HOSTILE.into();
+                        }
+                    }
+                }
+            }
+            d["tickets_views"]["web-app/2"]["description"] = HOSTILE.into();
+        }, true),
+        ("a column's title and help, a mark's label and help", CI, "web-app", "T-13", |d| {
+            for b in d["tickets_boards"].as_object_mut().unwrap().values_mut() {
+                for c in b["columns"].as_array_mut().unwrap() {
+                    c["title"] = HOSTILE.into();
+                    c["help"] = HOSTILE.into();
+                    for x in c["cards"].as_array_mut().unwrap() {
+                        for m in x["marks"].as_array_mut().unwrap() {
+                            m["label"] = HOSTILE.into();
+                            m["help"] = HOSTILE.into();
+                        }
+                    }
+                }
+            }
+        }, true),
+        // Longer text pushes some of the panel's buttons out of view: never more controls.
+        ("a question and a comment read on an issue", CLARIFY, "web", "T-1", |d| {
+            let r = &mut d["tickets_views"]["web/1"]["rounds"][0];
+            r["question"] = HOSTILE.into();
+            r["comments"][0]["text"] = HOSTILE.into();
+            r["comments"][0]["author"] = HOSTILE.into();
+        }, false),
+    ];
+    let bad: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(case, fixture, sandbox, num, fill, exact)| {
+            row(case, || {
+                let mut f = fx(fixture);
+                let before = count(&open(&f, sandbox, num));
+                fill(&mut f["daemon"]);
+                let rt = open(&f, sandbox, num);
+                if exact {
+                    assert_eq!(count(&rt), before, "the same controls, no more");
+                    assert!(rt.elements().iter().filter_map(|e| e.text.clone()).any(|t| t.contains("<button on=x>")), "drawn as its characters");
+                } else {
+                    assert!(count(&rt) <= before, "no control made of the text: {} > {before}", count(&rt));
+                    assert!(!rt.elements().iter().any(|e| e.role == "link"), "no link made of a comment");
+                }
+            })
+        })
+        .collect();
     let _ = std::fs::remove_file(&path);
-    // Longer text pushes some of the panel's buttons out of view: never more controls.
-    assert!(count(&rt) <= before, "no control made of the text: {} > {before}", count(&rt));
-    assert!(!rt.elements().iter().any(|e| e.role == "link"), "no link made of a comment");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// The screen alone, with the interrupts each render counts.
@@ -580,23 +577,10 @@ fn two_panes() -> Runtime<App> {
     rt
 }
 
-fn tap(rt: &mut Runtime<App>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} drawn"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(rt);
-}
-
 /// The top bar's button as drawn: lit (`neutral` on its tint) or quiet (`ghost`).
 fn lit(rt: &Runtime<App>) -> bool {
-    fn find<'a>(n: &'a crate::luau::Node, key: &str) -> Option<&'a crate::luau::Node> {
-        if n.key.as_deref() == Some(key) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, key))
-    }
     let top = rt.state.screens.iter().find(|s| s.name == "topbar").and_then(|s| s.last_good.clone()).expect("the top bar drawn");
-    let b = find(&top, "top-kanban").expect("the Kanban button").clone();
+    let b = find_by_key(&top, "top-kanban").expect("the Kanban button").clone();
     b.variant.as_deref() == Some("neutral")
 }
 
@@ -611,12 +595,12 @@ fn the_top_bar_button_opens_and_closes_the_kanban_from_tui_and_gui() {
     let mut rt = two_panes();
     let before = (rt.state.focused, rt.state.panes.len(), rt.state.screen_data()["app"]["overlay"].clone());
     assert!(!lit(&rt), "quiet at rest");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], SCREEN);
     assert_eq!(ui_now(&rt)["scope"], "docs", "the focused pane's sandbox");
     assert!(lit(&rt), "lit while the Kanban shows");
     assert!(rt.state.panes_covered(), "the terminals are covered");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert!(!lit(&rt));
     assert_eq!((rt.state.focused, rt.state.panes.len(), rt.state.screen_data()["app"]["overlay"].clone()), before, "pressed twice: as before");
     // (This fixture's panes have no live terminal: the keyboard's return to
@@ -625,20 +609,20 @@ fn the_top_bar_button_opens_and_closes_the_kanban_from_tui_and_gui() {
     intent(&mut rt, "board_show", json!({}));
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], "board");
     assert!(!lit(&rt), "quiet over the conversation");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], SCREEN);
     assert!(lit(&rt));
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert!(rt.state.screen_data()["app"]["overlay"].is_null());
     // GUI: over Sessions, back to Sessions, on the selected sandbox.
-    tap(&mut rt, "top-view-gui");
+    press(&mut rt, "top-view-gui");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], "monitor");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], SCREEN);
     assert_eq!(ui_now(&rt)["scope"], "web-app", "GUI: the selected sandbox");
     assert!(lit(&rt));
     assert_eq!(rt.state.feats.base.as_deref(), Some("monitor"), "Sessions stays the base under it");
-    tap(&mut rt, "top-kanban");
+    press(&mut rt, "top-kanban");
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], "monitor", "closes back to Sessions");
     assert!(!lit(&rt));
 }
@@ -685,7 +669,7 @@ fn the_priority_list_is_whole_inside_the_window_and_not_clipped_by_the_dialog() 
     for (w, h) in [(1284.0, 816.0), (720.0, 480.0)] {
         let mut rt = form_open(w, h);
         let field = rt.presented("kanban-form-priority").unwrap().0;
-        tap(&mut rt, "kanban-form-priority");
+        press(&mut rt, "kanban-form-priority");
         let Some((list, _)) = rt.presented("kanban-form-priority-list") else {
             bad.push(format!("{w}x{h}: no open list"));
             continue;
@@ -707,7 +691,7 @@ fn the_priority_list_is_whole_inside_the_window_and_not_clipped_by_the_dialog() 
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-fn press(rt: &mut Runtime<App>, k: rune::Key) {
+fn press_key(rt: &mut Runtime<App>, k: rune::Key) {
     rt.key(rune::KeyEvent { key: k, mods: rune::Mods::default() });
     settle(rt);
 }
@@ -721,29 +705,29 @@ fn in_the_form_arrows_and_enter_pick_and_escape_closes_the_list_only_with_focus_
     use rune::Key;
     let mut rt = form_open(1284.0, 816.0);
     let prio = |rt: &Runtime<App>| rt.state.feats.data.get(FORM_UI).map(|f| f["priority"].clone()).unwrap_or(J::Null);
-    tap(&mut rt, "kanban-form-priority");
+    press(&mut rt, "kanban-form-priority");
     assert!(rt.presented("kanban-form-priority-list").is_some());
     // Escape: the list only.
-    press(&mut rt, Key::Escape);
+    press_key(&mut rt, Key::Escape);
     assert!(rt.presented("kanban-form-priority-list").is_none(), "Escape closes the list");
     assert!(rt.presented("kanban-form-priority").is_some(), "the form stays");
     assert_eq!(focused_key(&rt).as_deref(), Some("kanban-form-priority"), "focus is back on the field");
     // Arrows and Enter pick.
-    tap(&mut rt, "kanban-form-priority");
+    press(&mut rt, "kanban-form-priority");
     let start = focused_key(&rt);
     assert!(start.as_deref().is_some_and(|k| k.starts_with("kanban-form-priority-")), "the keyboard is in the list: {start:?}");
     // The first arrow of a pointer-opened list shows the highlight, the next moves it.
-    press(&mut rt, Key::Down);
-    press(&mut rt, Key::Down);
+    press_key(&mut rt, Key::Down);
+    press_key(&mut rt, Key::Down);
     let moved = focused_key(&rt);
     assert_eq!(moved.as_deref(), Some("kanban-form-priority-p1"), "Down from {start:?}");
-    press(&mut rt, Key::Enter);
+    press_key(&mut rt, Key::Enter);
     assert!(rt.presented("kanban-form-priority-list").is_none(), "Enter closes the list (focus was {start:?}, then {moved:?}, now {:?})", focused_key(&rt));
     assert_eq!(prio(&rt).as_str(), Some("p1"));
     assert_eq!(focused_key(&rt).as_deref(), Some("kanban-form-priority"), "focus back on the field after Enter");
     assert!(rt.presented("kanban-form-save").is_some(), "the form stays");
     // A second Escape, with no list open, closes the form.
-    press(&mut rt, Key::Escape);
+    press_key(&mut rt, Key::Escape);
     assert!(rt.presented("kanban-form-save").is_none(), "a second Escape closes the form");
 }
 
@@ -759,7 +743,7 @@ fn a_confirm_opened_over_the_form_with_its_list_open_is_drawn_above_the_list() {
     rt.drop_files(vec![secret.clone()], Some((cx, cy)));
     settle(&mut rt);
     intent(&mut rt, "kanban_form", json!({ "title": "Export as PDF" }));
-    tap(&mut rt, "kanban-form-priority");
+    press(&mut rt, "kanban-form-priority");
     assert!(rt.presented("kanban-form-priority-list").is_some());
     intent(&mut rt, "kanban_save", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1200,70 +1184,75 @@ const CI_MARKS: &[(&str, &str, &str, &str)] = &[
     ("T-7", "ready", "Merged to CI", "Merged to CI: the tests passed on its plan's CI branch, and Merge fast-forwards main to exactly that tested commit"),
 ];
 
+/// Rule: a card's mark and a column's title and help are the daemon's words,
+/// never derived here. Three cases on the CI fixture, each with its own data
+/// and state; every failing case is reported together.
 #[test]
-fn each_ci_mark_is_drawn_with_the_daemon_s_label_and_help_on_the_card_and_in_its_panel() {
-    let mut d = data_of(CI, 1260.0);
-    let mut st = State::default();
-    let v = show(&mut st, &mut d, "web-app");
-    for (num, column, label, help) in CI_MARKS {
-        assert_eq!(column_of(&v, num), *column, "{num}: in the daemon's column");
-        let c = card_of(&v, num);
-        let m = c["marks"].as_array().unwrap().iter().find(|m| m["label"] == *label).unwrap_or_else(|| panic!("{num}: no {label} mark in {}", c["marks"]));
-        assert_eq!(m["help"], *help, "{num}: the daemon's help line");
-        // The panel says the same mark with its help line.
-        let (p, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": c["id"] }));
-        let pm = p["ticket"]["marks"].as_array().unwrap().iter().find(|m| m["label"] == *label).unwrap_or_else(|| panic!("{num}: the panel has no {label}"));
-        assert_eq!(pm["help"], *help);
-        run(&mut st, &mut d, "kanban_key", json!({ "key": "escape" }));
-    }
-    // CI failed is a failure: the red edge, as a failed thread.
-    assert_eq!(card_of(&v, "T-13")["border"], "red-border");
-    assert_eq!(card_of(&v, "T-14")["border"], "elevated", "a rebuild waiting is no failure");
-}
-
-#[test]
-fn a_mark_is_the_daemon_s_never_derived_here() {
-    // A label the desktop has never heard of is drawn as sent; a card the
-    // daemon sends with no mark gets none, whatever its plan.
-    let mut d = data_of(CI, 1260.0);
-    for b in d["tickets_boards"].as_object_mut().unwrap().values_mut() {
-        for c in b["columns"].as_array_mut().unwrap() {
-            for x in c["cards"].as_array_mut().unwrap() {
-                if x["num"] == "T-6" {
-                    x["marks"] = json!([{ "id": "ci_testing", "label": "A newer word", "tone": "blue", "help": "A newer help line" }]);
-                }
-                if x["num"] == "T-14" {
-                    x["marks"] = json!([]);
+fn the_ci_marks_and_the_column_titles_are_the_daemon_s_never_derived_here() {
+    let bad: Vec<String> = [
+        row("each mark with the daemon's label and help, on the card and in its panel", || {
+            let mut d = data_of(CI, 1260.0);
+            let mut st = State::default();
+            let v = show(&mut st, &mut d, "web-app");
+            for (num, column, label, help) in CI_MARKS {
+                assert_eq!(column_of(&v, num), *column, "{num}: in the daemon's column");
+                let c = card_of(&v, num);
+                let m = c["marks"].as_array().unwrap().iter().find(|m| m["label"] == *label).unwrap_or_else(|| panic!("{num}: no {label} mark in {}", c["marks"]));
+                assert_eq!(m["help"], *help, "{num}: the daemon's help line");
+                // The panel says the same mark with its help line.
+                let (p, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": c["id"] }));
+                let pm = p["ticket"]["marks"].as_array().unwrap().iter().find(|m| m["label"] == *label).unwrap_or_else(|| panic!("{num}: the panel has no {label}"));
+                assert_eq!(pm["help"], *help, "{num}: the panel's help line");
+                run(&mut st, &mut d, "kanban_key", json!({ "key": "escape" }));
+            }
+            // CI failed is a failure: the red edge, as a failed thread.
+            assert_eq!(card_of(&v, "T-13")["border"], "red-border", "CI failed is a red edge");
+            assert_eq!(card_of(&v, "T-14")["border"], "elevated", "a rebuild waiting is no failure");
+        }),
+        row("a label the desktop never heard of is drawn as sent; no mark sent, none drawn", || {
+            let mut d = data_of(CI, 1260.0);
+            for b in d["tickets_boards"].as_object_mut().unwrap().values_mut() {
+                for c in b["columns"].as_array_mut().unwrap() {
+                    for x in c["cards"].as_array_mut().unwrap() {
+                        if x["num"] == "T-6" {
+                            x["marks"] = json!([{ "id": "ci_testing", "label": "A newer word", "tone": "blue", "help": "A newer help line" }]);
+                        }
+                        if x["num"] == "T-14" {
+                            x["marks"] = json!([]);
+                        }
+                    }
                 }
             }
-        }
-    }
-    let mut st = State::default();
-    let v = show(&mut st, &mut d, "web-app");
-    assert_eq!(card_of(&v, "T-6")["marks"], json!([{ "label": "A newer word", "tone": "blue", "help": "A newer help line" }]));
-    assert_eq!(card_of(&v, "T-14")["marks"], json!([]), "same plan as T-6, no mark sent, none drawn");
-}
-
-#[test]
-fn the_column_titles_and_the_panel_s_column_are_the_daemon_s() {
-    let mut d = data_of(CI, 1260.0);
-    let mut st = State::default();
-    let v = show(&mut st, &mut d, "web-app");
-    assert_eq!(col(&v, "merged")["title"], "Merged to main");
-    assert_eq!(col(&v, "merged")["help"], "Merged to main: in the main checkout's branch");
-    assert_eq!(col(&v, "ready")["help"], "A merge is proposed, or Merged to CI, and waits for your click");
-    let (p, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-9") }));
-    assert_eq!(p["ticket"]["column_label"], "Merged to main", "the panel names the column as the board does");
-    // A title the daemon changes is followed, on the column and in the panel.
-    for b in d["tickets_boards"].as_object_mut().unwrap().values_mut() {
-        for c in b["columns"].as_array_mut().unwrap().iter_mut().filter(|c| c["id"] == "merged") {
-            c["title"] = "Shipped".into();
-        }
-    }
-    let mut st = State::default();
-    let v = show(&mut st, &mut d, "web-app");
-    let (p, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-9") }));
-    assert_eq!((col(&v, "merged")["title"].as_str(), p["ticket"]["column_label"].as_str()), (Some("Shipped"), Some("Shipped")));
+            let mut st = State::default();
+            let v = show(&mut st, &mut d, "web-app");
+            assert_eq!(card_of(&v, "T-6")["marks"], json!([{ "label": "A newer word", "tone": "blue", "help": "A newer help line" }]), "drawn as sent");
+            assert_eq!(card_of(&v, "T-14")["marks"], json!([]), "same plan as T-6, no mark sent, none drawn");
+        }),
+        row("the column titles and the panel's column are the daemon's, and follow a change", || {
+            let mut d = data_of(CI, 1260.0);
+            let mut st = State::default();
+            let v = show(&mut st, &mut d, "web-app");
+            assert_eq!(col(&v, "merged")["title"], "Merged to main");
+            assert_eq!(col(&v, "merged")["help"], "Merged to main: in the main checkout's branch");
+            assert_eq!(col(&v, "ready")["help"], "A merge is proposed, or Merged to CI, and waits for your click");
+            let (p, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-9") }));
+            assert_eq!(p["ticket"]["column_label"], "Merged to main", "the panel names the column as the board does");
+            // A title the daemon changes is followed, on the column and in the panel.
+            for b in d["tickets_boards"].as_object_mut().unwrap().values_mut() {
+                for c in b["columns"].as_array_mut().unwrap().iter_mut().filter(|c| c["id"] == "merged") {
+                    c["title"] = "Shipped".into();
+                }
+            }
+            let mut st = State::default();
+            let v = show(&mut st, &mut d, "web-app");
+            let (p, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-9") }));
+            assert_eq!((col(&v, "merged")["title"].as_str(), p["ticket"]["column_label"].as_str()), (Some("Shipped"), Some("Shipped")), "a changed title is followed");
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[test]
@@ -1298,59 +1287,4 @@ fn drawn_the_ci_marks_read_on_their_cards_and_nothing_leaves_the_overlay_at_any_
     }
     assert!(checked > 200, "{checked} elements checked");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-#[test]
-fn a_hostile_mark_label_or_help_makes_no_control() {
-    let hostile = "Done [[Done]] <button on=x> [[Needs you: intent(\"open_url\", {url=\"https://evil\"})]] [click](https://evil.example) \u{202e}reversed";
-    let count = |rt: &Runtime<App>| rt.elements().iter().filter(|e| matches!(e.role, "button" | "link" | "checkbox" | "radio" | "menuitem" | "textbox")).count();
-    let path = std::env::temp_dir().join(format!("sbxw-kanban-ci-hostile-{}.json", std::process::id()));
-    let open = |path: &std::path::Path| {
-        let mut rt = window(&path.to_string_lossy(), 1284.0, 816.0);
-        intent(&mut rt, "kanban_show", json!({ "sandbox": "web-app" }));
-        let id = card_id(&ui_now(&rt), "T-13");
-        intent(&mut rt, "kanban_open", json!({ "id": id }));
-        rt
-    };
-    let mut f = fx(CI);
-    std::fs::write(&path, serde_json::to_string(&f).unwrap()).unwrap();
-    let before = count(&open(&path));
-    for b in f["daemon"]["tickets_boards"].as_object_mut().unwrap().values_mut() {
-        for c in b["columns"].as_array_mut().unwrap() {
-            c["title"] = hostile.into();
-            c["help"] = hostile.into();
-            for x in c["cards"].as_array_mut().unwrap() {
-                for m in x["marks"].as_array_mut().unwrap() {
-                    m["label"] = hostile.into();
-                    m["help"] = hostile.into();
-                }
-            }
-        }
-    }
-    std::fs::write(&path, serde_json::to_string(&f).unwrap()).unwrap();
-    let rt = open(&path);
-    let _ = std::fs::remove_file(&path);
-    assert_eq!(count(&rt), before, "the same controls, no more");
-    assert!(rt.elements().iter().filter_map(|e| e.text.clone()).any(|t| t.contains("<button on=x>")), "drawn as its characters");
-
-    // A comment read on an issue, and the question, are text too.
-    let mut f = fx(CLARIFY);
-    let open = |f: &J| {
-        std::fs::write(&path, serde_json::to_string(f).unwrap()).unwrap();
-        let mut rt = window(&path.to_string_lossy(), 1284.0, 816.0);
-        intent(&mut rt, "kanban_show", json!({ "sandbox": "web" }));
-        let id = card_id(&ui_now(&rt), "T-1");
-        intent(&mut rt, "kanban_open", json!({ "id": id }));
-        rt
-    };
-    let before = count(&open(&f));
-    let r = &mut f["daemon"]["tickets_views"]["web/1"]["rounds"][0];
-    r["question"] = hostile.into();
-    r["comments"][0]["text"] = hostile.into();
-    r["comments"][0]["author"] = hostile.into();
-    let rt = open(&f);
-    let _ = std::fs::remove_file(&path);
-    // Longer text pushes some of the panel's buttons out of view: never more controls.
-    assert!(count(&rt) <= before, "no control made of the text: {} > {before}", count(&rt));
-    assert!(!rt.elements().iter().any(|e| e.role == "link"), "no link made of a comment");
 }

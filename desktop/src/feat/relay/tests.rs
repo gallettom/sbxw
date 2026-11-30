@@ -1,5 +1,6 @@
 use super::*;
 use crate::feat::Standin;
+use crate::test_support::{asked as ask, intent as press, settle};
 
 fn fixture(name: &str) -> J {
     let raw = match name {
@@ -10,10 +11,6 @@ fn fixture(name: &str) -> J {
     };
     let v: J = serde_json::from_str(raw).unwrap();
     v["daemon"].clone()
-}
-
-fn ask(name: &'static str, args: J) -> Asked {
-    Asked { name, args: args.as_object().unwrap().clone() }
 }
 
 fn run(st: &mut State, d: &J, name: &'static str, args: J) -> Result<Vec<Action>, String> {
@@ -287,9 +284,10 @@ fn notices(a: &[Action]) -> Vec<(String, Option<(String, J)>)> {
 }
 
 /// A daemon that gives an id again (after a restart) gives a new request:
-/// announced, and nothing typed for the old one carries over.
+/// announced, and nothing typed for the old one carries over. Several new at
+/// once: one notice, naming the oldest, so it stays while it waits.
 #[test]
-fn the_announced_set_is_keyed_by_id_and_creation_time() {
+fn the_announced_set_is_keyed_by_id_and_creation_time_and_several_new_ones_are_one_notice() {
     let mut st = State::default();
     let empty = relay_data(json!([]));
     st.on_data(&Ctx { data: &empty }, "relay", &J::Null, &empty["relay"]);
@@ -307,6 +305,12 @@ fn the_announced_set_is_keyed_by_id_and_creation_time() {
     // Settled and gone: forgotten.
     st.on_data(&Ctx { data: &empty }, "relay", &again["relay"], &empty["relay"]);
     assert!(st.announced.is_empty() && st.born.is_empty(), "{:?} {:?}", st.announced, st.born);
+    // Several new at once (a fresh state, so none is known yet).
+    let mut st = State::default();
+    st.on_data(&Ctx { data: &empty }, "relay", &J::Null, &empty["relay"]);
+    let two = relay_data(json!([req("r-2", 300, json!({})), req("r-1", 100, json!({}))]));
+    let n = notices(&st.on_data(&Ctx { data: &two }, "relay", &empty["relay"], &two["relay"]));
+    assert_eq!(n, vec![("2 requests from agents wait for you".to_string(), Some(("relay_open".to_string(), json!({ "id": "r-1" }))))], "several new requests: one notice on the oldest");
 }
 
 /// The daemon's reminder (`reminded_ms`): a notice once, offering the
@@ -346,38 +350,9 @@ fn notice_due_is_a_waiting_relay_request() {
     assert!(!notice_due(open(json!({ "id": "r-1" })).as_ref(), routed.as_object().unwrap()), "out with a sandbox: not the person's");
 }
 
-/// Several at once: the notice names the oldest, so it stays while it waits.
-#[test]
-fn several_new_requests_are_one_notice_on_the_oldest() {
-    let mut st = State::default();
-    let empty = relay_data(json!([]));
-    st.on_data(&Ctx { data: &empty }, "relay", &J::Null, &empty["relay"]);
-    let two = relay_data(json!([req("r-2", 300, json!({})), req("r-1", 100, json!({}))]));
-    let n = notices(&st.on_data(&Ctx { data: &two }, "relay", &empty["relay"], &two["relay"]));
-    assert_eq!(n, vec![("2 requests from agents wait for you".to_string(), Some(("relay_open".to_string(), json!({ "id": "r-1" }))))]);
-}
-
 // ── The screen ────────────────────────────────────────────────────────────
 
 const CLARIFY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/kanban/clarify.json");
-
-/// Frames and polls until the fixture's link is quiet (bounded).
-fn settle(rt: &mut rune::Runtime<crate::shell::App>) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let mut quiet = 0;
-    while quiet < 12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-        let busy = !rt.state.link_quiet();
-        quiet = if busy { 0 } else { quiet + 1 };
-        if busy {
-            assert!(std::time::Instant::now() < end, "the fixture's link never settled");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-}
 
 /// Every key and every text of a rendered tree.
 fn walk(n: &crate::luau::Node, keys: &mut Vec<String>, texts: &mut Vec<String>) {
@@ -398,7 +373,7 @@ fn a_round_about_a_ticket_is_drawn_with_ask_on_the_issue_or_why_not() {
     let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
     h.load(SCREEN, include_str!("../../../screens/relay.luau")).unwrap();
     let d = fixture("clarify");
-    let mut draw = |st: &mut State, steps: &[(&'static str, J)]| {
+    let draw = |st: &mut State, steps: &[(&'static str, J)]| {
         for (name, args) in steps {
             run(st, &d, name, args.clone()).unwrap();
         }
@@ -428,18 +403,13 @@ fn a_round_about_a_ticket_is_drawn_with_ask_on_the_issue_or_why_not() {
     let (_, t) = draw(&mut st, &[("relay_open", json!({ "id": "r-1" }))]);
     assert!(t.iter().any(|x| x.starts_with("Published on issue acme/web#1.")), "{t:?}");
 
-    // In the App, as a press on the panel runs them (`Host::intents`, which
-    // pushes the data to the screens after): open, Ask on the issue, Back.
-    use crate::screen::Host;
+    // In the App, as a press on the panel runs them (the shared `intent`, by
+    // `Host::intents`, which pushes the data to the screens after): open, Ask
+    // on the issue, Back.
     let mut a = crate::shell::App::new(crate::shell::Args { fixture: Some(CLARIFY.into()), ..Default::default() });
     a.store = crate::shell::store::Store::memory();
     let mut rt = rune::Runtime::new(a, crate::shell::view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     settle(&mut rt);
-    let press = |rt: &mut rune::Runtime<crate::shell::App>, name: &str, args: J| {
-        let list = crate::intent::parse(&json!({ "kind": "intent", "name": name, "args": args })).unwrap();
-        rt.update(|s, _| s.intents(SCREEN, list));
-        settle(rt);
-    };
     let drawn = |rt: &rune::Runtime<crate::shell::App>| {
         let node = rt.state.screens.iter().find(|s| s.name == SCREEN).and_then(|s| s.last_good.clone()).expect("the panel drawn");
         let (mut k, mut t) = (vec![], vec![]);

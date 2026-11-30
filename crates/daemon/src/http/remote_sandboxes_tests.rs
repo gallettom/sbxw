@@ -101,6 +101,7 @@ async fn refused_as_unknown(router: &Router, token: &str, name: &str) {
 async fn a_running_plain_sandbox_is_listed_and_reached_on_the_level_1_routes() {
     let logs = Capture::default();
     let _guard = tracing::subscriber::set_default(logs.clone());
+    let _sites = crate::testing::log_capture_sites();
     let (d, app) = on();
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;

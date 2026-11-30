@@ -82,10 +82,6 @@ impl Reply {
 }
 
 async fn send(router: &Router, r: Request<Body>) -> Reply {
-    // Tests running at the same time on other threads (no subscriber there)
-    // can leave a log site's interest cached as "never"; the log test needs
-    // every site live on its thread, so look again before each request.
-    tracing::callsite::rebuild_interest_cache();
     let res = router.clone().oneshot(r).await.unwrap();
     let status = res.status();
     let headers = res.headers().clone();
@@ -1014,12 +1010,9 @@ impl tracing::Subscriber for Capture {
 async fn the_journal_and_logs_carry_no_goal_and_no_diff() {
     let logs = Capture::default();
     let _guard = tracing::subscriber::set_default(logs.clone());
+    let _sites = crate::testing::log_capture_sites();
     let w = world();
     let mut p = enrolled(&w, "phone").await;
-    // Other tests running at the same time can leave a log site's interest
-    // cached as "never" (no subscriber on their thread): look again now that
-    // this thread's capture is set.
-    tracing::callsite::rebuild_interest_cache();
     let id = pending_plan(&w, "myapp", "GOAL-TEXT-PINEAPPLE refactor the parser");
     let ch = challenge(&w, &p, "plan_refuse", &id, &format!("/r/plans/{id}"), None).await.unwrap();
     let a = assertion(&mut p, &ch, &Twist::default());

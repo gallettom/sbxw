@@ -389,6 +389,7 @@ async fn a_subscription_whose_device_is_gone_is_dropped_at_load() {
 async fn a_session_starting_to_ask_pushes_one_n_job_with_the_badge_and_nothing_else() {
     let logs = Capture::default();
     let _guard = tracing::subscriber::set_default(logs.clone());
+    let _sites = crate::testing::log_capture_sites();
     let (d, app) = on();
     let (_router, _token, id) = subscribed(&app, "Marie iPhone").await;
     let mut fake = attach(&app).await;
