@@ -377,7 +377,7 @@ fn a_round_about_a_ticket_is_drawn_with_ask_on_the_issue_or_why_not() {
     let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
     h.load(SCREEN, include_str!("../../../screens/relay.luau")).unwrap();
     let d = fixture("clarify");
-    let mut draw = |st: &mut State, steps: &[(&'static str, J)]| {
+    let draw = |st: &mut State, steps: &[(&'static str, J)]| {
         for (name, args) in steps {
             run(st, &d, name, args.clone()).unwrap();
         }

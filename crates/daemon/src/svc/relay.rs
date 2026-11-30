@@ -604,6 +604,14 @@ mod tests {
     use sbxw_core::SandboxRef;
     use std::time::Duration;
 
+    /// Waits until a wait of request `id` is parked (it registers under the
+    /// waiters lock before its first await), so what the test does next
+    /// reaches a parked asker, not an empty room.
+    async fn parked(app: &std::sync::Arc<crate::app::App>, id: &str) {
+        let held = crate::testing::until(|| app.relay_waiters.lock().unwrap().get(id).is_some_and(|p| p.waits > 0)).await;
+        assert!(held, "no wait of {id} parked");
+    }
+
     fn sb(n: &str) -> SandboxRef {
         SandboxRef::parse(n).unwrap()
     }
@@ -615,7 +623,7 @@ mod tests {
         let a = app.clone();
         let id = r.id.clone();
         let waiter = tokio::spawn(async move { a.relay_wait(&id, &sb("alpha"), Duration::from_secs(5)).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        parked(&app, &r.id).await;
         app.relay_approve(&r.id, Some("42"), &[]).unwrap();
         let got = waiter.await.unwrap().unwrap();
         assert_eq!(got.state, RelayState::Approved);
@@ -678,7 +686,7 @@ mod tests {
         let a = app.clone();
         let id = r.id.clone();
         let waiter = tokio::spawn(async move { a.relay_wait(&id, &sb("alpha"), Duration::from_secs(30)).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        parked(&app, &r.id).await;
         // The asker's call is cancelled (its client gave up, the connection dropped).
         waiter.abort();
         assert!(waiter.await.unwrap_err().is_cancelled());
@@ -694,7 +702,7 @@ mod tests {
         let a = app.clone();
         let id = r.id.clone();
         let waiter = tokio::spawn(async move { a.relay_wait(&id, &sb("alpha"), Duration::from_secs(5)).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        parked(&app, &r.id).await;
         app.relay_approve(&r.id, Some("42"), &[]).unwrap();
         assert_eq!(waiter.await.unwrap().unwrap().state, RelayState::Approved);
         assert_eq!(told(&app, &r.id), 0, "returned to the waiter, so not typed as well");
@@ -766,7 +774,7 @@ mod tests {
         let a = app.clone();
         let id = r.id.clone();
         let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(5)).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        parked(&app, &r.id).await;
         app.relay_approve(&r.id, Some("42"), &[]).unwrap();
         assert_eq!(waiter.await.unwrap().unwrap().state, RelayState::Approved);
         app.relay_tick();
@@ -789,7 +797,7 @@ mod tests {
         let a = app.clone();
         let id = r.id.clone();
         let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(5)).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        parked(&app, &r.id).await;
         app.relay_approve(&r.id, Some("42"), &[]).unwrap();
         waiter.await.unwrap().unwrap();
         assert!(app.relay_ack(&r.id, &sb("beta"), None).is_err(), "only the asker acknowledges");
@@ -806,7 +814,7 @@ mod tests {
         let a = app.clone();
         let id = r.id.clone();
         let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(30)).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        parked(&app, &r.id).await;
         waiter.abort();
         let _ = waiter.await;
         app.relay_approve(&r.id, Some("Q1 : yes"), &[]).unwrap();

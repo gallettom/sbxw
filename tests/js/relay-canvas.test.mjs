@@ -130,7 +130,7 @@ test('the relay server says hello with its agent process and tool names only', a
   const d = await fakeDaemon(() => [200, { ok: true, notes: [] }]);
   const home = sandbox(d.port);
   await call(home, 'read_team_notes', {});
-  for (let i = 0; i < 50 && !d.hellos.length; i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 1000 && !d.hellos.length; i++) await new Promise((r) => setTimeout(r, 20));
   d.server.close();
   assert.equal(d.hellos.length, 1);
   const h = d.hellos[0];
