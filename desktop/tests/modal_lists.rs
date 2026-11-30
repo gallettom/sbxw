@@ -47,10 +47,6 @@ fn lowest_select(rt: &Runtime<App>) -> Option<String> {
     best.map(|(_, k)| k)
 }
 
-fn check(fixture: &str, open: Option<(&str, Option<&str>)>) -> Vec<String> {
-    check_after(fixture, open, None)
-}
-
 /// `tab`: a key to press first (a tab of the dialog).
 fn check_after(fixture: &str, open: Option<(&str, Option<&str>)>, tab: Option<&str>) -> Vec<String> {
     let mut bad = vec![];
@@ -116,33 +112,23 @@ fn check_after(fixture: &str, open: Option<(&str, Option<&str>)>, tab: Option<&s
     bad
 }
 
+/// Rule: the lowest select of each dialog opens a list that stays whole,
+/// inside the window and not clipped by the dialog, at 1284x816 and 720x480.
+/// One row per dialog, each on a thread of its own (the windows are built
+/// there: the rows ran in parallel as tests, and still do); every failing row
+/// is reported with its fixture.
 #[test]
-fn templates_list_is_whole() {
-    let bad = check("templates/basic", None);
+fn every_dialog_s_select_list_is_whole() {
+    let rows: [(&str, Option<(&str, Option<&str>)>, Option<&str>); 5] = [
+        ("templates/basic", None, None),
+        ("threads/new-thread", None, None),
+        ("threads/plan-pending", None, None),
+        ("setup/full", Some(("setup", None)), Some("tab-hosts")),
+        ("create/workspace-remote", Some(("create", Some("remote"))), None),
+    ];
+    let bad: Vec<String> = std::thread::scope(|s| {
+        let runs: Vec<_> = rows.iter().map(|(fixture, open, tab)| (fixture, s.spawn(move || check_after(fixture, *open, *tab)))).collect();
+        runs.into_iter().flat_map(|(fixture, h)| h.join().unwrap_or_else(|_| vec![format!("{fixture}: the row panicked (its message is above)")])).collect()
+    });
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
-
-#[test]
-fn threads_new_list_is_whole() {
-    let bad = check("threads/new-thread", None);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-#[test]
-fn plans_list_is_whole() {
-    let bad = check("threads/plan-pending", None);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-#[test]
-fn setup_list_is_whole() {
-    let bad = check_after("setup/full", Some(("setup", None)), Some("tab-hosts"));
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
-#[test]
-fn create_list_is_whole() {
-    let bad = check("create/workspace-remote", Some(("create", Some("remote"))));
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
-}
-
