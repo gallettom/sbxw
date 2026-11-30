@@ -690,6 +690,7 @@ impl tracing::Subscriber for Capture {
 async fn a_message_is_typed_as_the_person_and_never_logged_or_journaled() {
     let logs = Capture::default();
     let _guard = tracing::subscriber::set_default(logs.clone());
+    let _sites = crate::testing::log_capture_sites();
     let (d, app) = on();
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;
@@ -1229,6 +1230,7 @@ async fn harness_output_never_reaches_the_phone_messages_do() {
 async fn info_logs_name_a_device_and_a_kind_only() {
     let logs = Capture::default();
     let _guard = tracing::subscriber::set_default(logs.clone());
+    let _sites = crate::testing::log_capture_sites();
     let (d, app) = on();
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;
