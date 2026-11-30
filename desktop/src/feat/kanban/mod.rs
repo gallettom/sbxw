@@ -36,12 +36,18 @@
 //!   change what sbxw writes to the tracker: each is an Approval, ONE
 //!   Confirm saying what is written outward. An older daemon (no Backlog,
 //!   404 on the source) leaves the Kanban as it was.
+//! * **Questions on the issue.** With the source's "Agents may ask
+//!   questions on the issue", a Backlog ticket's panel lists the lead's
+//!   question published on its issue and the comments read there (text), and
+//!   a merged ticket's panel offers once to post a summary: "Post on the
+//!   issue…" is an Approval (masked first, ONE Confirm showing the comment),
+//!   "Not now" is direct and remembered by the daemon.
 
 pub mod model;
 #[cfg(test)]
 mod tests;
 
-use super::{Action, Asked, Call, Confirm, Ctx, Feature, Incoming, ScreenDecl, Slot, Standin};
+use super::{Action, Asked, Call, Confirm, Ctx, Feature, Incoming, Prepare, ScreenDecl, Slot, Standin};
 use crate::client::enc;
 use crate::feat::{After, Dest, Download};
 use crate::intent::{Arg, Risk, Spec};
@@ -60,8 +66,13 @@ const TRACKERS: &[&str] = &["github"];
 /// A filter label's default.
 pub const DEFAULT_LABEL: &str = "sbxw";
 /// What sbxw writes to the tracker, said in the dialog and in both Confirms.
-pub fn writes_line(tracker: &str) -> String {
-    format!("sbxw writes one comment and one state label per issue to {tracker}, under your own account.")
+/// `ask`: "Agents may ask questions on the issue" is ticked.
+pub fn writes_line(tracker: &str, ask: bool) -> String {
+    if ask {
+        format!("sbxw writes one comment and one state label per issue to {tracker}, under your own account. With questions on the issue on, it also posts the lead's questions about a ticket and a summary once it is merged: each only when you press Send, as you edited it, masked for personal data, as a new comment starting \"[sbxw agent]\".")
+    } else {
+        format!("sbxw writes one comment and one state label per issue to {tracker}, under your own account.")
+    }
 }
 
 const KEYS: &[&str] = &["up", "down", "left", "right", "enter", "escape", "type"];
@@ -130,12 +141,34 @@ pub const INTENTS: &[Spec] = &[
     d("kanban_issue", &[("id", Arg::Text, false)], "Opens an imported card's issue in the browser (its element key; empty: the ticket open in the panel). Only an http or https link opens."),
     d("kanban_plan", &[("id", Arg::Text, false)], "Moves a Backlog ticket to Planned (its element key; empty: the ticket open in the panel). The one way out of Backlog."),
     d("kanban_source_open", &[], "Opens the ticket source dialog for the sandbox shown: the tracker, the repository, the filter label, whether merged tickets close their issue."),
-    d("kanban_source_field", &[("tracker", Arg::OneOf(TRACKERS), false), ("repo", Arg::Text, false), ("label", Arg::Text, false), ("auto_close", Arg::Bool, false)], "The source dialog's fields as the person sets them."),
+    d("kanban_source_field", &[("tracker", Arg::OneOf(TRACKERS), false), ("repo", Arg::Text, false), ("label", Arg::Text, false), ("auto_close", Arg::Bool, false), ("ask_on_issue", Arg::Bool, false)], "The source dialog's fields as the person sets them."),
     d("kanban_source_cancel", &[], "Closes the source dialog without saving."),
     d("kanban_source_refresh", &[], "Syncs the sandbox shown with its ticket source now."),
+    d("kanban_summary_text", &[("text", Arg::Text, false)], "The summary offered on the open merged ticket, as the person edits it."),
+    d("kanban_summary_decline", &[], "Not now: no summary is published on the open ticket's issue, and it is never offered again."),
+    Spec { name: "kanban_summary_post", risk: Risk::Approval("Publishes a summary on a tracker issue"), args: &[], doc: "Publishes the summary of the open merged ticket as a new comment on its issue, masked first, after one confirmation showing exactly what is posted." },
     Spec { name: "kanban_source_save", risk: Risk::Approval("Changes what sbxw writes to the tracker"), args: &[], doc: "Saves the source dialog: sbxw imports the repository's issues with the label and writes each ticket's progress back to its issue, after one confirmation saying what is written." },
     Spec { name: "kanban_source_remove", risk: Risk::Approval("Stops sbxw writing to the tracker"), args: &[], doc: "Disconnects the sandbox's ticket source, after one confirmation: imported Backlog tickets are removed; nothing is written to the tracker any more." },
 ];
+
+/// The summary's dialog, once the daemon masked the text: what it shows is
+/// what is posted, under its fixed first line.
+fn build_summary(_cx: &Ctx, asked: &Asked, masked: &J) -> Result<Confirm, String> {
+    if masked["ok"] == false {
+        return Err(format!("Not posted: the masking of personal data failed ({}).", masked["error"].as_str().unwrap_or("no reason given")));
+    }
+    let safe = masked["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("Not posted: the masking of personal data gave nothing back.")?;
+    let sb = asked.req("sandbox");
+    let n = asked.args.get("n").and_then(J::as_u64).unwrap_or(0);
+    let key = asked.s("key").unwrap_or("?");
+    let head = asked.s("head").unwrap_or("");
+    let k = masked["masked"].as_u64().unwrap_or(0);
+    let call = Call::post(format!("/api/tickets/{}/{n}/summary", enc(sb)), json!({ "text": safe }), format!("post a summary of T-{n} on {key}")).tag("kb-summary").timeout(30);
+    let c = Confirm::new(format!("Post this summary on issue {key}?"), call)
+        .line(format!("A new comment on {key}, under your account, readable by whoever sees the issue."))
+        .line(if k > 0 { format!("{k} piece{} of personal data masked before posting.", if k == 1 { "" } else { "s" }) } else { "Personal data checked: nothing to mask.".to_string() });
+    Ok(c.preview(format!("{head}\n\n{safe}"), false).labels("Post on the issue", "Cancel"))
+}
 
 /// The source dialog, open.
 #[derive(Debug, Default, Clone)]
@@ -145,6 +178,8 @@ pub struct SourceForm {
     pub repo: String,
     pub label: String,
     pub auto_close: bool,
+    /// "Agents may ask questions on the issue".
+    pub ask_on_issue: bool,
     /// The repository was filled from the sandbox's own (`detected`).
     pub detected: bool,
     /// A source is set now (Disconnect is offered).
@@ -224,6 +259,9 @@ pub struct State {
     /// every sandbox shown, or an older daemon with no sources).
     source: Option<J>,
     pub source_form: Option<SourceForm>,
+    /// The summary offered on a merged ticket, as the person edits it:
+    /// (sandbox, number, text).
+    summary: Option<(String, u32, String)>,
 }
 
 crate::feat::relay::per_thread!(STATE, State);
@@ -451,6 +489,9 @@ impl State {
                 if let Some(b) = a.b("auto_close") {
                     f.auto_close = b;
                 }
+                if let Some(b) = a.b("ask_on_issue") {
+                    f.ask_on_issue = b;
+                }
                 f.error = None;
                 return Ok(vec![self.source_ui()]);
             }
@@ -601,6 +642,23 @@ impl State {
                 return Ok(out);
             }
             "kanban_send" => return self.send(cx),
+            "kanban_summary_text" => {
+                let (sb, n, _) = self.open_ticket()?;
+                let offered = self.view.as_ref().is_some_and(|v| v["summary"]["offered"] == true);
+                if !offered {
+                    return Err("no summary is offered on this ticket".into());
+                }
+                self.summary = Some((sb, n, a.s("text").unwrap_or("").chars().take(8000).collect()));
+            }
+            "kanban_summary_decline" => {
+                let (sb, n, _) = self.open_ticket()?;
+                if !self.view.as_ref().is_some_and(|v| v["summary"]["offered"] == true) {
+                    return Err("no summary is offered on this ticket".into());
+                }
+                self.summary = None;
+                return Ok(vec![self.post(&sb, n, "summary/decline", json!({}), "not post a summary", "kb-summary-no")]);
+            }
+            "kanban_summary_post" => return self.summary_post(),
             "kanban_file" => {
                 let (sb, n, _) = self.open_ticket()?;
                 let fid = a.req("file");
@@ -655,7 +713,7 @@ impl State {
         };
         let tracker = src["tracker"].as_str().filter(|t| configured && TRACKERS.contains(t)).or_else(|| src["detected"]["tracker"].as_str().filter(|t| TRACKERS.contains(t))).unwrap_or("github");
         let label = if configured { src["label"].as_str().unwrap_or("").to_string() } else { DEFAULT_LABEL.to_string() };
-        self.source_form = Some(SourceForm { sandbox: sb, tracker: tracker.into(), repo, label, auto_close: configured && src["auto_close"] == true, detected, configured, saving: false, error: None });
+        self.source_form = Some(SourceForm { sandbox: sb, tracker: tracker.into(), repo, label, auto_close: configured && src["auto_close"] == true, ask_on_issue: configured && src["ask_on_issue"] == true, detected, configured, saving: false, error: None });
         Ok(vec![self.source_ui(), Action::OpenModal { screen: SOURCE.into(), arg: J::Null }, Action::Focus("kanban-source-repo".into())])
     }
 
@@ -673,13 +731,13 @@ impl State {
             return Err(why.into());
         }
         let tracker = model::tracker_label(&f.tracker);
-        let body = json!({ "tracker": f.tracker, "repo": repo, "label": label, "auto_close": f.auto_close });
+        let body = json!({ "tracker": f.tracker, "repo": repo, "label": label, "auto_close": f.auto_close, "ask_on_issue": f.ask_on_issue });
         let call = Call::post(format!("/api/tickets/{}/source", enc(&f.sandbox)), body, format!("set {}'s ticket source", f.sandbox)).tag("kb-src-save").quiet();
         f.saving = true;
         f.error = None;
         let mut conf = Confirm::new(format!("Connect {} to {tracker} {repo}?", f.sandbox), call)
             .line(if label.is_empty() { format!("The open issues of {repo} come in as Backlog tickets of {}.", f.sandbox) } else { format!("The open issues of {repo} labelled \"{label}\" come in as Backlog tickets of {}.", f.sandbox) })
-            .line(writes_line(&tracker));
+            .line(writes_line(&tracker, f.ask_on_issue));
         conf = conf.line(if f.auto_close { "When a ticket is merged, sbxw closes its issue.".to_string() } else { "sbxw never closes an issue: you close it.".to_string() });
         let label_btn = if f.configured { "Save" } else { "Connect" };
         Ok(vec![Action::Confirm(Box::new(conf.labels(label_btn, "Cancel")))])
@@ -887,6 +945,31 @@ impl State {
         Ok(vec![Action::Confirm(Box::new(conf))])
     }
 
+    /// "Post on the issue…": the summary masked first (the daemon masks
+    /// again), then ONE core Confirm showing what is posted, and where.
+    fn summary_post(&mut self) -> Result<Vec<Action>, String> {
+        let (sb, n, c) = self.open_ticket()?;
+        let v = self.view.as_ref().ok_or("the ticket is still being read")?;
+        if v["summary"]["offered"] != true {
+            return Err("no summary is offered on this ticket".into());
+        }
+        let text = self.summary.as_ref().filter(|(s2, n2, _)| *s2 == sb && *n2 == n).map(|(_, _, t)| t.clone()).unwrap_or_else(|| v["summary"]["text"].as_str().unwrap_or("").to_string());
+        if text.trim().is_empty() {
+            return Err("Write the summary first".into());
+        }
+        let mut asked = Asked { name: "kanban_summary_post", args: serde_json::Map::new() };
+        asked.args.insert("sandbox".into(), sb.into());
+        asked.args.insert("n".into(), n.into());
+        asked.args.insert("key".into(), c["origin"]["key"].clone());
+        asked.args.insert("head".into(), v["summary"]["head"].clone());
+        Ok(vec![Action::Prepare(Box::new(Prepare {
+            title: format!("Masking personal data before it goes to issue {}", c["origin"]["key"].as_str().unwrap_or("?")),
+            call: Call::post("/api/voice/anonymise", json!({ "text": text.trim() }), "mask personal data").quiet().timeout(30),
+            asked,
+            build: build_summary,
+        }))])
+    }
+
     fn link(&self, what: &str) -> Result<Vec<Action>, String> {
         let c = self.open_card()?;
         let sb = c["sandbox"].as_str().unwrap_or("").to_string();
@@ -1076,6 +1159,10 @@ impl State {
             }
             ("kb-send", Ok(b)) => out.push(Action::notice(if b["sent"] == "held" { "The lead waits on a question: the line is typed once it is answered" } else { "Sent to the lead: it reads the ticket with ticket_read" })),
             ("kb-dl", _) => return vec![],
+            ("kb-summary", Ok(_)) => {
+                self.summary = None;
+                out.push(Action::notice("The summary is queued for its issue"));
+            }
             (_, Ok(_)) => {}
             (_, Err(e)) => out.push(Action::error(e)),
         }
@@ -1173,7 +1260,9 @@ impl State {
             "label": f.label,
             "label_note": if f.label.trim().is_empty() { "Every open issue is imported." } else { "Only open issues with this label are imported." },
             "auto_close": f.auto_close,
-            "writes": writes_line(&tracker),
+            "ask_on_issue": f.ask_on_issue,
+            "ask_note": "The lead may ask about a Planned ticket; you choose to publish its questions on the issue (the ticket waits in Backlog for the answers), and a summary once merged. Nothing is posted without your Send.",
+            "writes": writes_line(&tracker, f.ask_on_issue),
             "configured": f.configured,
             "saving": f.saving,
             "error": f.error,
@@ -1189,7 +1278,8 @@ impl State {
         let col = if cols.iter().any(|c| c["id"] == self.col.as_str()) { self.col.clone() } else { cols.iter().find(|c| c["count"].as_u64().unwrap_or(0) > 0).and_then(|c| c["id"].as_str()).unwrap_or("planned").to_string() };
         let panel = self.open.as_deref().and_then(|id| self.card(id)).map(|c| {
             let column = self.board["columns"].as_array().and_then(|cs| cs.iter().find(|x| x["id"] == c["column"]));
-            model::panel(c, column, self.view.as_ref(), &self.previews, held(cx).as_deref())
+            let mine = model::ticket_of(c).and_then(|(sb, n)| self.summary.as_ref().filter(|(s2, n2, _)| *s2 == sb && *n2 == n).map(|(_, _, t)| t.as_str()));
+            model::panel(c, column, self.view.as_ref(), &self.previews, held(cx).as_deref(), mine)
         });
         let mut sandboxes = vec![json!({ "id": "", "label": "All sandboxes" })];
         sandboxes.extend(cx.get("sandboxes").as_array().into_iter().flatten().filter_map(|s| s["name"].as_str()).map(|n| json!({ "id": n })));
@@ -1351,7 +1441,7 @@ fn standin(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u16,
             return Some((404, json!({ "ok": false, "error": "not found" })));
         }
         let src = &mut st.data["tickets_sources"][sb.as_str()];
-        for k in ["tracker", "repo", "label", "auto_close"] {
+        for k in ["tracker", "repo", "label", "auto_close", "ask_on_issue"] {
             src[k] = body[k].clone();
         }
         src["configured"] = true.into();
@@ -1376,6 +1466,22 @@ fn standin(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u16,
         st.data["tickets_views"][format!("{sb}/{n}")] = view.clone();
         (st.publish)("tickets", json!({ "sandbox": sb, "n": n, "what": "created" }));
         return ok(json!({ "ok": true, "ticket": view }));
+    }
+    // The summary offered on a merged ticket: posted, or "Not now"; never offered again.
+    let summary = crate::feat::match_path("/api/tickets/{sandbox}/{n}/summary/decline", path).map(|c| (c, false)).or_else(|| crate::feat::match_path("/api/tickets/{sandbox}/{n}/summary", path).map(|c| (c, true)));
+    if let Some((c, sent)) = summary {
+        let k = format!("{}/{}", c[0].1, c[1].1);
+        let v = &mut st.data["tickets_views"][k.as_str()];
+        if v["summary"]["offered"] != true {
+            return Some((409, json!({ "ok": false, "error": format!("T-{} has no summary offer waiting", c[1].1) })));
+        }
+        if sent && body["text"].as_str().is_none_or(|t| t.trim().is_empty()) {
+            return Some((400, json!({ "ok": false, "error": "nothing to publish: write the text first" })));
+        }
+        v["summary"] = json!({ "state": if sent { "sent" } else { "declined" }, "offered": false, "label": if sent { "A summary was published on its issue" } else { "No summary on its issue" } });
+        let r = json!({ "ok": true, "ticket": v.clone() });
+        (st.publish)("tickets", json!({ "sandbox": c[0].1, "what": "edited" }));
+        return ok(r);
     }
     let c = crate::feat::match_path("/api/tickets/{sandbox}/{n}/{what}", path).or_else(|| crate::feat::match_path("/api/tickets/{sandbox}/{n}/files/{file}/remove", path))?;
     let (sb, n) = (c[0].1.clone(), c[1].1.clone());

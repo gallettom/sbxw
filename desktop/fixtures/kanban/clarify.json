@@ -1,0 +1,766 @@
+{
+  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue. Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+  "app": {
+    "selected": "web"
+  },
+  "daemon": {
+    "relay": {
+      "requests": [
+        {
+          "answer": "[sbxw] The person did not answer this round here: they published your questions as a comment on issue acme/web#1. Ticket T-1 is back in Backlog, waiting for clarification there: leave T-1 out of the plan. The person moves it to Planned again once it is answered; ticket_read then shows your questions and the comments received.",
+          "created_ms": 1795000000000,
+          "from": "web",
+          "id": "r-1",
+          "kind": "ask",
+          "question": "❓ **Q1 - Browsers** : Which browsers?\n\n➡️ Chrome and Safari",
+          "shot_count": 0,
+          "state": "approved",
+          "ticket": {
+            "draft": "1. Browsers\nWhich browsers?",
+            "head": "[sbxw agent] Question from the lead of web:",
+            "key": "acme/web#1",
+            "n": 1,
+            "num": "T-1",
+            "offered": true,
+            "published": true,
+            "sandbox": "web",
+            "url": "https://github.com/acme/web/issues/1",
+            "why_not": null
+          },
+          "updated_ms": 1795000000000
+        },
+        {
+          "created_ms": 1795000000000,
+          "from": "web",
+          "id": "r-2",
+          "kind": "ask",
+          "question": "❓ **Q1 - Browsers** : Which browsers?\n\n➡️ Chrome and Safari",
+          "shot_count": 0,
+          "state": "pending",
+          "ticket": {
+            "draft": "1. Browsers\nWhich browsers?",
+            "head": "[sbxw agent] Question from the lead of web:",
+            "key": "acme/web#3",
+            "n": 3,
+            "num": "T-3",
+            "offered": true,
+            "published": false,
+            "sandbox": "web",
+            "url": "https://github.com/acme/web/issues/3",
+            "why_not": null
+          },
+          "updated_ms": 1795000000000
+        },
+        {
+          "created_ms": 1795000000000,
+          "from": "web",
+          "id": "r-3",
+          "kind": "ask",
+          "question": "❓ **Q1 - Browsers** : Which browsers?\n\n➡️ Chrome and Safari",
+          "shot_count": 0,
+          "state": "pending",
+          "ticket": {
+            "draft": "1. Browsers\nWhich browsers?",
+            "head": "[sbxw agent] Question from the lead of web:",
+            "key": "",
+            "n": 4,
+            "num": "T-4",
+            "offered": false,
+            "published": false,
+            "sandbox": "web",
+            "url": "",
+            "why_not": "This ticket has no tracker issue: answer the questions here."
+          },
+          "updated_ms": 1795000000000
+        }
+      ]
+    },
+    "sandboxes": [
+      {
+        "agent": "claude",
+        "name": "web",
+        "status": "running",
+        "workspace": "/Users/me/web"
+      }
+    ],
+    "sessions": [],
+    "tickets_boards": {
+      "web": {
+        "bytes": 0,
+        "columns": [
+          {
+            "cards": [
+              {
+                "age": "now",
+                "bytes": 0,
+                "can": {
+                  "delete": true,
+                  "delete_why": "",
+                  "edit": false,
+                  "reorder": false,
+                  "reorder_why": "T-1 follows its thread: only tickets no thread works on move, inside Planned",
+                  "send": false,
+                  "send_why": "Not planned",
+                  "validate": false
+                },
+                "can_plan": true,
+                "column": "backlog",
+                "created_ms": 1795000000000,
+                "files": 0,
+                "key": "t:web:1",
+                "marks": [
+                  {
+                    "help": "Someone answered on its issue: check the answers here, then move it to Planned; the lead reads them with the ticket",
+                    "id": "waiting_for_plan",
+                    "label": "waiting for plan",
+                    "tone": "blue"
+                  }
+                ],
+                "n": 1,
+                "num": "T-1",
+                "origin": {
+                  "key": "acme/web#1",
+                  "tracker": "github",
+                  "upstream": "open",
+                  "url": "https://github.com/acme/web/issues/1"
+                },
+                "plan": null,
+                "priority": "none",
+                "sandbox": "web",
+                "source": "person",
+                "thread": null,
+                "thread_state": null,
+                "thread_tone": "neutral",
+                "title": "Fix the login redirect",
+                "title_long": "Fix the login redirect",
+                "title_short": "Fix the login redirect",
+                "updated_ms": 1795000000000,
+                "validated": false
+              }
+            ],
+            "count": 1,
+            "empty": "No issue imported.",
+            "help": "Issues imported from your tracker: no agent sees them until you plan one",
+            "id": "backlog",
+            "older": 0,
+            "title": "Backlog",
+            "tone": "neutral"
+          },
+          {
+            "cards": [
+              {
+                "age": "now",
+                "bytes": 0,
+                "can": {
+                  "delete": true,
+                  "delete_why": "",
+                  "edit": false,
+                  "reorder": true,
+                  "reorder_why": "",
+                  "send": true,
+                  "send_why": "",
+                  "validate": false
+                },
+                "column": "planned",
+                "created_ms": 1795000000000,
+                "files": 0,
+                "key": "t:web:3",
+                "marks": [],
+                "n": 3,
+                "num": "T-3",
+                "origin": {
+                  "key": "acme/web#3",
+                  "tracker": "github",
+                  "upstream": "open",
+                  "url": "https://github.com/acme/web/issues/3"
+                },
+                "plan": null,
+                "priority": "none",
+                "sandbox": "web",
+                "source": "person",
+                "thread": null,
+                "thread_state": null,
+                "thread_tone": "neutral",
+                "title": "Export as CSV",
+                "title_long": "Export as CSV",
+                "title_short": "Export as CSV",
+                "updated_ms": 1795000000000,
+                "validated": false
+              },
+              {
+                "age": "now",
+                "bytes": 0,
+                "can": {
+                  "delete": true,
+                  "delete_why": "",
+                  "edit": true,
+                  "reorder": true,
+                  "reorder_why": "",
+                  "send": true,
+                  "send_why": "",
+                  "validate": false
+                },
+                "column": "planned",
+                "created_ms": 1795000000000,
+                "files": 0,
+                "key": "t:web:4",
+                "marks": [],
+                "n": 4,
+                "num": "T-4",
+                "plan": null,
+                "priority": "none",
+                "sandbox": "web",
+                "source": "person",
+                "thread": null,
+                "thread_state": null,
+                "thread_tone": "neutral",
+                "title": "Dark mode",
+                "title_long": "Dark mode",
+                "title_short": "Dark mode",
+                "updated_ms": 1795000000000,
+                "validated": false
+              }
+            ],
+            "count": 2,
+            "empty": "No ticket planned: add one.",
+            "help": "Tickets no thread works on yet, and threads of a plan that waits for your approval",
+            "id": "planned",
+            "older": 0,
+            "title": "Planned",
+            "tone": "neutral"
+          },
+          {
+            "cards": [],
+            "count": 0,
+            "empty": "Nothing in progress.",
+            "help": "Threads starting, working or blocked",
+            "id": "progress",
+            "older": 0,
+            "title": "In progress",
+            "tone": "blue"
+          },
+          {
+            "cards": [],
+            "count": 0,
+            "empty": "Nothing waits for the lead's review.",
+            "help": "Threads that reported done: the lead reviews and checks them before proposing the merge",
+            "id": "test",
+            "older": 0,
+            "title": "In test",
+            "tone": "purple"
+          },
+          {
+            "cards": [],
+            "count": 0,
+            "empty": "No merge waits for you.",
+            "help": "A merge is proposed, or Merged to CI, and waits for your click",
+            "id": "ready",
+            "older": 0,
+            "title": "Ready to merge",
+            "tone": "amber"
+          },
+          {
+            "cards": [
+              {
+                "age": "now",
+                "bytes": 0,
+                "can": {
+                  "delete": true,
+                  "delete_why": "",
+                  "edit": false,
+                  "reorder": false,
+                  "reorder_why": "T-2 follows its thread: only tickets no thread works on move, inside Planned",
+                  "send": false,
+                  "send_why": "Already in a plan",
+                  "validate": true
+                },
+                "column": "merged",
+                "created_ms": 1795000000000,
+                "files": 0,
+                "key": "t:web:2",
+                "marks": [],
+                "n": 2,
+                "num": "T-2",
+                "origin": {
+                  "key": "acme/web#2",
+                  "tracker": "github",
+                  "upstream": "open",
+                  "url": "https://github.com/acme/web/issues/2"
+                },
+                "plan": "p-1",
+                "priority": "none",
+                "sandbox": "web",
+                "source": "person",
+                "thread": "pages",
+                "thread_state": "done",
+                "thread_tone": "green",
+                "title": "Paginate the orders list",
+                "title_long": "Paginate the orders list",
+                "title_short": "Paginate the orders list",
+                "updated_ms": 1795000000000,
+                "validated": false
+              }
+            ],
+            "count": 1,
+            "empty": "Nothing merged yet.",
+            "help": "Merged to main: in the main checkout's branch",
+            "id": "merged",
+            "older": 0,
+            "title": "Merged to main",
+            "tone": "green"
+          }
+        ],
+        "counts_line": "1 backlog · 2 planned · 0 in progress · 0 in test · 0 ready to merge · 1 merged to main",
+        "limits": {
+          "description": 8000,
+          "file_bytes": 20971520,
+          "files": 20,
+          "ticket_bytes": 104857600,
+          "title": 160
+        },
+        "now": 1795000000000,
+        "scope": "web",
+        "tickets": 4
+      }
+    },
+    "tickets_files": {},
+    "tickets_sources": {
+      "web": {
+        "ask_on_issue": true,
+        "auto_close": false,
+        "configured": true,
+        "detected": null,
+        "label": "sbxw",
+        "repo": "acme/web",
+        "status": {
+          "error": null,
+          "hint": null,
+          "last_ok_ms": 1795000000000,
+          "ops": {
+            "list": "list_issues"
+          },
+          "pending": 0,
+          "retry_at_ms": null,
+          "state": "ok",
+          "via": "direct"
+        },
+        "tracker": "github"
+      }
+    },
+    "tickets_views": {
+      "web/1": {
+        "bytes": 0,
+        "card": {
+          "age": "now",
+          "bytes": 0,
+          "can": {
+            "delete": true,
+            "delete_why": "",
+            "edit": false,
+            "reorder": false,
+            "reorder_why": "T-1 follows its thread: only tickets no thread works on move, inside Planned",
+            "send": false,
+            "send_why": "Not planned",
+            "validate": false
+          },
+          "can_plan": true,
+          "column": "backlog",
+          "created_ms": 1795000000000,
+          "files": 0,
+          "key": "t:web:1",
+          "marks": [
+            {
+              "help": "Someone answered on its issue: check the answers here, then move it to Planned; the lead reads them with the ticket",
+              "id": "waiting_for_plan",
+              "label": "waiting for plan",
+              "tone": "blue"
+            }
+          ],
+          "n": 1,
+          "num": "T-1",
+          "origin": {
+            "key": "acme/web#1",
+            "tracker": "github",
+            "upstream": "open",
+            "url": "https://github.com/acme/web/issues/1"
+          },
+          "plan": null,
+          "priority": "none",
+          "sandbox": "web",
+          "source": "person",
+          "thread": null,
+          "thread_state": null,
+          "thread_tone": "neutral",
+          "title": "Fix the login redirect",
+          "title_long": "Fix the login redirect",
+          "title_short": "Fix the login redirect",
+          "updated_ms": 1795000000000,
+          "validated": false
+        },
+        "created_ms": 1795000000000,
+        "description": "Body of Fix the login redirect",
+        "files": [],
+        "files_label": "",
+        "history": [
+          {
+            "at": 1795000000000,
+            "text": "Answered on its issue: it waits for you to plan it again",
+            "tone": "amber",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Imported from GitHub issue acme/web#1",
+            "tone": "neutral",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Moved to Planned by you",
+            "tone": "neutral",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "The lead's question published on its issue by you: back in Backlog",
+            "tone": "amber",
+            "when": "now"
+          }
+        ],
+        "link": null,
+        "n": 1,
+        "num": "T-1",
+        "origin": {
+          "closed_upstream": false,
+          "key": "acme/web#1",
+          "labels": [
+            "sbxw"
+          ],
+          "not_fetched": [],
+          "synced_ms": 1795000000000,
+          "tracker": "github",
+          "upstream": "open",
+          "url": "https://github.com/acme/web/issues/1"
+        },
+        "priority": "none",
+        "rounds": [
+          {
+            "asked_ms": 1795000000000,
+            "comments": [
+              {
+                "at": "2026-11-27T11:00:00Z",
+                "author": "alice",
+                "text": "The page they came from, or the dashboard."
+              }
+            ],
+            "comments_label": "1 comment",
+            "posted": true,
+            "question": "[sbxw agent] Question from the lead of web:\n\nWhich page should a signed-out person land on?",
+            "request": "r-1",
+            "state": "waiting",
+            "state_label": "Answered on its issue: check, then plan it",
+            "tone": "blue",
+            "when": "now"
+          }
+        ],
+        "source": "person",
+        "summary": null,
+        "title": "Fix the login redirect",
+        "updated_ms": 1795000000000,
+        "validated_ms": null
+      },
+      "web/2": {
+        "bytes": 0,
+        "card": {
+          "age": "now",
+          "bytes": 0,
+          "can": {
+            "delete": true,
+            "delete_why": "",
+            "edit": false,
+            "reorder": false,
+            "reorder_why": "T-2 follows its thread: only tickets no thread works on move, inside Planned",
+            "send": false,
+            "send_why": "Already in a plan",
+            "validate": true
+          },
+          "column": "merged",
+          "created_ms": 1795000000000,
+          "files": 0,
+          "key": "t:web:2",
+          "marks": [],
+          "n": 2,
+          "num": "T-2",
+          "origin": {
+            "key": "acme/web#2",
+            "tracker": "github",
+            "upstream": "open",
+            "url": "https://github.com/acme/web/issues/2"
+          },
+          "plan": "p-1",
+          "priority": "none",
+          "sandbox": "web",
+          "source": "person",
+          "thread": "pages",
+          "thread_state": "done",
+          "thread_tone": "green",
+          "title": "Paginate the orders list",
+          "title_long": "Paginate the orders list",
+          "title_short": "Paginate the orders list",
+          "updated_ms": 1795000000000,
+          "validated": false
+        },
+        "created_ms": 1795000000000,
+        "description": "Body of Paginate the orders list",
+        "files": [],
+        "files_label": "",
+        "history": [
+          {
+            "at": 1795000000000,
+            "text": "Imported from GitHub issue acme/web#2",
+            "tone": "neutral",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Merge proposed",
+            "tone": "amber",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Merged",
+            "tone": "green",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Moved to Planned by you",
+            "tone": "neutral",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Plan approved",
+            "tone": "blue",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Taken into a plan as thread pages",
+            "tone": "blue",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "pages: In progress",
+            "tone": "blue",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "pages: In test",
+            "tone": "blue",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "pages: Merged to main",
+            "tone": "blue",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "pages: Planned",
+            "tone": "blue",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "pages: Ready to merge",
+            "tone": "blue",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "pages: done",
+            "tone": "green",
+            "when": "now"
+          }
+        ],
+        "link": {
+          "plan": "p-1",
+          "thread": "pages"
+        },
+        "n": 2,
+        "num": "T-2",
+        "origin": {
+          "closed_upstream": false,
+          "key": "acme/web#2",
+          "labels": [
+            "sbxw"
+          ],
+          "not_fetched": [],
+          "synced_ms": 1795000000000,
+          "tracker": "github",
+          "upstream": "open",
+          "url": "https://github.com/acme/web/issues/2"
+        },
+        "priority": "none",
+        "rounds": [],
+        "source": "person",
+        "summary": {
+          "head": "[sbxw agent] Summary of the work:",
+          "label": "Post a summary of the work on its issue?",
+          "offered": true,
+          "state": "offered",
+          "text": "Orders come 50 a page, with a cursor; the list keeps its place on Back."
+        },
+        "title": "Paginate the orders list",
+        "updated_ms": 1795000000000,
+        "validated_ms": null
+      },
+      "web/3": {
+        "bytes": 0,
+        "card": {
+          "age": "now",
+          "bytes": 0,
+          "can": {
+            "delete": true,
+            "delete_why": "",
+            "edit": false,
+            "reorder": true,
+            "reorder_why": "",
+            "send": true,
+            "send_why": "",
+            "validate": false
+          },
+          "column": "planned",
+          "created_ms": 1795000000000,
+          "files": 0,
+          "key": "t:web:3",
+          "marks": [],
+          "n": 3,
+          "num": "T-3",
+          "origin": {
+            "key": "acme/web#3",
+            "tracker": "github",
+            "upstream": "open",
+            "url": "https://github.com/acme/web/issues/3"
+          },
+          "plan": null,
+          "priority": "none",
+          "sandbox": "web",
+          "source": "person",
+          "thread": null,
+          "thread_state": null,
+          "thread_tone": "neutral",
+          "title": "Export as CSV",
+          "title_long": "Export as CSV",
+          "title_short": "Export as CSV",
+          "updated_ms": 1795000000000,
+          "validated": false
+        },
+        "created_ms": 1795000000000,
+        "description": "Body of Export as CSV",
+        "files": [],
+        "files_label": "",
+        "history": [
+          {
+            "at": 1795000000000,
+            "text": "Imported from GitHub issue acme/web#3",
+            "tone": "neutral",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Moved to Planned by you",
+            "tone": "neutral",
+            "when": "now"
+          }
+        ],
+        "link": null,
+        "n": 3,
+        "num": "T-3",
+        "origin": {
+          "closed_upstream": false,
+          "key": "acme/web#3",
+          "labels": [
+            "sbxw"
+          ],
+          "not_fetched": [],
+          "synced_ms": 1795000000000,
+          "tracker": "github",
+          "upstream": "open",
+          "url": "https://github.com/acme/web/issues/3"
+        },
+        "priority": "none",
+        "rounds": [],
+        "source": "person",
+        "summary": null,
+        "title": "Export as CSV",
+        "updated_ms": 1795000000000,
+        "validated_ms": null
+      },
+      "web/4": {
+        "bytes": 0,
+        "card": {
+          "age": "now",
+          "bytes": 0,
+          "can": {
+            "delete": true,
+            "delete_why": "",
+            "edit": true,
+            "reorder": true,
+            "reorder_why": "",
+            "send": true,
+            "send_why": "",
+            "validate": false
+          },
+          "column": "planned",
+          "created_ms": 1795000000000,
+          "files": 0,
+          "key": "t:web:4",
+          "marks": [],
+          "n": 4,
+          "num": "T-4",
+          "plan": null,
+          "priority": "none",
+          "sandbox": "web",
+          "source": "person",
+          "thread": null,
+          "thread_state": null,
+          "thread_tone": "neutral",
+          "title": "Dark mode",
+          "title_long": "Dark mode",
+          "title_short": "Dark mode",
+          "updated_ms": 1795000000000,
+          "validated": false
+        },
+        "created_ms": 1795000000000,
+        "description": "",
+        "files": [],
+        "files_label": "",
+        "history": [
+          {
+            "at": 1795000000000,
+            "text": "Created by you",
+            "tone": "neutral",
+            "when": "now"
+          }
+        ],
+        "link": null,
+        "n": 4,
+        "num": "T-4",
+        "origin": null,
+        "priority": "none",
+        "rounds": [],
+        "source": "person",
+        "summary": null,
+        "title": "Dark mode",
+        "updated_ms": 1795000000000,
+        "validated_ms": null
+      }
+    }
+  }
+}

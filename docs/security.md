@@ -1215,12 +1215,19 @@ workspace for the same reason.)
 A tracker source (see [Tracker sources](threads-and-lead.md#tracker-sources))
 is off unless you set it for a sandbox. When it is on:
 
-- **What leaves the machine:** only fixed texts. One comment per issue
-  starting with `[sbxw]` and one `sbxw:` state label, written by
-  `sbxw_core::tracker` from the column, a branch name (`sbxw/<thread>`, only
-  when the thread's name is lower-case letters, digits and dashes) and a
-  commit hash; with auto-close on, the close of the issue after a merge.
-  Never a ticket's words, an agent's text, a file or a path.
+- **What leaves the machine:** fixed texts, and two texts you approve each
+  time. The fixed ones: one comment per issue starting with `[sbxw]` and
+  one `sbxw:` state label, written by `sbxw_core::tracker` from the column
+  (and a Backlog ticket's two clarification states), a branch name
+  (`sbxw/<thread>`, only when the thread's name is lower-case letters,
+  digits and dashes) and a commit hash; with auto-close on, the close of the
+  issue after a merge. Only with the source's "Agents may ask questions on
+  the issue" ticked (off by default), also: the lead's questions about a
+  Planned ticket, and a summary of the work once merged, each published
+  only when you press Send, as you edited it, masked for personal data
+  first, as a new comment under a fixed first line starting `[sbxw agent]`.
+  Nothing else an agent writes, no file and no path; and nothing at all
+  from an agent once a plan is approved.
 - **Under whose name:** your own GitHub account, through the GitHub MCP
   server you registered and signed in to in Setup, MCP. The daemon holds no
   token and makes no HTTPS call: a script with no agent runs with `node` in
@@ -1233,7 +1240,10 @@ is off unless you set it for a sandbox. When it is on:
   GitHub's; attachments pass the same checks as a file you attach (no
   archives, no programs, 8 MB each). An imported ticket waits in Backlog,
   where no agent can list, read or plan it, until you move it to Planned:
-  an issue anyone can label does not reach an agent without you. A paired
+  an issue anyone can label does not reach an agent without you. Comments
+  read back on an issue after a question (by anyone) wait the same way,
+  in Backlog, until you plan the ticket again; the agent then reads them
+  quoted, as data. A paired
   phone reads the Backlog column as it reads the others (titles, the issue's
   key and link), and cannot move a ticket out of it.
 - **Turning a source off** discards the write-backs it still had queued:

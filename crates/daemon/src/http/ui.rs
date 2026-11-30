@@ -154,6 +154,8 @@ pub fn routes() -> Router<Arc<App>> {
             post(relay_approve).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
         )
         .route("/api/relay/:id/deny", post(relay_deny))
+        // "Ask on the issue": the person's act; no agent route reaches it.
+        .route("/api/relay/:id/publish", post(relay_publish))
         // Files.
         .route("/api/fs", get(fs_browse))
         .route("/api/fs/pick", post(fs_pick))
@@ -1564,6 +1566,18 @@ struct DenyBody {
 
 async fn relay_deny(State(app): S, Path(id): Path<String>, Json(b): Json<DenyBody>) -> ApiResult {
     app.relay_deny(&id, b.note.as_deref())?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct RelayPublishBody {
+    text: String,
+}
+
+/// The person publishes a round about a ticket on its issue instead of
+/// answering it (`App::relay_publish`).
+async fn relay_publish(State(app): S, Path(id): Path<String>, Json(b): Json<RelayPublishBody>) -> ApiResult {
+    app.relay_publish(&id, &b.text).map_err(ApiError::conflict)?;
     Ok(ok())
 }
 

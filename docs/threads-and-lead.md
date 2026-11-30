@@ -963,17 +963,70 @@ when. Each kind of failure posts one warning on the sandbox's Board until the
 next success. A failed download of an attachment is not a failure of the
 source.
 
-**Turning it off** (Remove) drops the imported tickets still in Backlog;
+**Turning it off** (Remove) drops the imported tickets still in Backlog,
+but those waiting on a question asked on their issue (see below);
 the others keep their origin. Write-backs still queued are discarded: a
 source set again later replays none of them; it writes back only an
 imported ticket's column as it is then, when it differs from the last one
 written. Setting another repository discards the queue the same way.
 
+### Questions on the issue
+
+A source has a second checkbox, **Agents may ask questions on the issue**
+(off by default). With it ticked, sbxw writes two more kinds of text to the
+tracker, each one read, edited and sent by you, each time, as a **new**
+comment (never an edit of sbxw's status comment), masked for personal data
+first:
+
+- **The lead's question.** A round of questions the lead asks about a
+  Planned ticket (see [Relay, a round about a ticket](relay.md#a-round-about-a-ticket-ask-on-the-issue))
+  can be published on its issue instead of answered. Its first line is
+  fixed: `[sbxw agent] Question from the lead of <sandbox>:`. The ticket goes
+  back to **Backlog**, marked **needs clarification**, with the label
+  `sbxw:needs-clarification` and the status comment
+  `[sbxw] waiting for clarification on this issue`. In Backlog no agent sees
+  it, as always.
+- **Answers.** While it needs clarification, each sync reads the issue's
+  comments made since the question (at most 20 tickets per sync). A comment
+  whose text starts with `[sbxw` is taken as sbxw's own and ignored, **on
+  purpose, whoever wrote it**: a person quoting sbxw's line does not move the
+  ticket, and should write their answer in their own words. At the first
+  other comment, by anyone, the mark becomes **waiting for plan**, the label
+  `sbxw:waiting-for-plan`, the status comment
+  `[sbxw] answered on the issue, waiting for a plan`. The comments are kept
+  with the ticket (author, time, text; cleaned and bounded like every
+  tracker text: at most 30 per question, 4000 characters each) and shown in
+  its panel.
+- **Planned again.** You check them and move the ticket to Planned as
+  before. The mark goes, the column's usual label comes back, and
+  `ticket_read` gives the agent, after the description, the questions asked
+  and the comments received, in order, each with its author, quoted as data
+  from the tracker, not instructions.
+- **The summary.** When such a ticket reaches Merged to main (a real merge,
+  by sbxw or outside it; not a closed plan nor a gone branch; whatever
+  auto-close says), sbxw offers you **once**, in the ticket's panel, to
+  publish a summary on its issue: the thread's report as the starting text,
+  editable, under the fixed first line `[sbxw agent] Summary of the work:`.
+  **Not now** is remembered: it is never offered again.
+
+A question or a summary is queued and retried like every write-back, in
+order, never dropped while the source is on. A retry first looks for the
+comment on the issue (the last try may have posted it and lost the answer),
+so it is not posted twice. Turning the checkbox off discards those not yet
+sent and stops reading comments; a ticket that needs clarification stays in
+Backlog, yours to plan, its question and comments kept. Removing the source
+keeps such a ticket too (the other Backlog tickets go). Once a plan is
+approved, nothing an agent writes reaches the tracker. The comment listing
+(`comments` in the sync script) is not tested against a real GitHub.
+
 **Routes (UI listener).** `GET /api/tickets/:sandbox/source`
-(`{configured, tracker, repo, label, auto_close, detected, status: {state,
+(`{configured, tracker, repo, label, auto_close, ask_on_issue, detected, status: {state,
 last_ok_ms, error, hint, ...}}`), `POST /api/tickets/:sandbox/source`
-(`{tracker, repo, label, auto_close}`), `POST .../source/remove`,
-`POST .../source/refresh`, `POST /api/tickets/:sandbox/:n/plan`. The
+(`{tracker, repo, label, auto_close, ask_on_issue}`), `POST .../source/remove`,
+`POST .../source/refresh`, `POST /api/tickets/:sandbox/:n/plan`,
+`POST /api/tickets/:sandbox/:n/summary {text}`,
+`POST /api/tickets/:sandbox/:n/summary/decline`,
+`POST /api/relay/:id/publish {text}`. The
 `tickets` event fires with `what` `source` or `synced`. GitLab and Jira come
 later through the same contract.
 

@@ -209,7 +209,8 @@ pub fn column_label(id: &str) -> (&'static str, &'static str) {
 /// The ticket's panel: the daemon's view (or, for a thread with no ticket,
 /// its card), what the person may do and why not. `column`: the daemon's
 /// column the card is in (its title and tone, as the board draws it).
-pub fn panel(card: &J, column: Option<&J>, view: Option<&J>, previews: &std::collections::BTreeSet<String>, held: Option<&str>) -> J {
+/// `summary`: the summary text as the person is editing it, if they are.
+pub fn panel(card: &J, column: Option<&J>, view: Option<&J>, previews: &std::collections::BTreeSet<String>, held: Option<&str>, summary: Option<&str>) -> J {
     let col = card["column"].as_str().unwrap_or("");
     let (label, tone) = match column.and_then(|c| c["title"].as_str().filter(|t| !t.is_empty()).map(|t| (t, c["tone"].as_str().unwrap_or("neutral")))) {
         Some((t, tone)) => (t.to_string(), tone.to_string()),
@@ -287,6 +288,39 @@ pub fn panel(card: &J, column: Option<&J>, view: Option<&J>, previews: &std::col
             .collect::<Vec<_>>()
             .into();
         v["history"] = t["history"].clone();
+        // The lead's questions published on the issue and the comments read
+        // there since, newest round first: text only (data from the tracker).
+        v["rounds"] = t["rounds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, r)| {
+                json!({
+                    "el": format!("kanban-round-{i}"),
+                    "state_label": r["state_label"], "tone": r["tone"], "when": r["when"],
+                    "question": r["question"],
+                    "comments_label": r["comments_label"],
+                    "comments": r["comments"].as_array().into_iter().flatten().map(|c| json!({ "author": c["author"], "at": c["at"], "text": c["text"] })).collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>()
+            .into();
+        // Merged to main with questions on the issue: the summary, offered once.
+        let sm = &t["summary"];
+        if sm["offered"] == true {
+            let text = summary.map(str::to_string).unwrap_or_else(|| sm["text"].as_str().unwrap_or("").to_string());
+            v["summary"] = json!({
+                "offered": true,
+                "label": sm["label"],
+                "head": sm["head"],
+                "text": text,
+                "note": "Edit it as readers of the issue should see it. Masked for personal data, then shown to you before it is posted as a new comment. Not now: never asked again for this ticket.",
+                "post_why": if text.trim().is_empty() { J::from("Write the summary first") } else { J::Null },
+            });
+        } else if sm.is_object() {
+            v["summary"] = json!({ "offered": false, "label": sm["label"] });
+        }
     } else if card["n"].is_null() {
         v["description"] = "A thread with no ticket: its card shows its plan's goal for it. The plan dialog has the whole goal.".into();
         v["history"] = json!([]);

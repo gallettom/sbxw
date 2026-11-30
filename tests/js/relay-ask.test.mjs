@@ -175,9 +175,10 @@ test('a wait that fails still names the request and says how to pick it up', asy
   d.server.close();
 });
 
-test('ask_user_questions opens a round for the person, in its thread', async () => {
+test('ask_user_questions opens a round for the person, in its thread; a ticket goes with its questions', async () => {
+  let note;
   const d = await fakeDaemon((url) => {
-    if (url === '/api/relay/open') return [200, { id: 'r-10', state: 'pending' }];
+    if (url === '/api/relay/open') return [200, { id: 'r-10', state: 'pending', ticket_note: note }];
     if (url === '/api/relay/wait') return [200, { id: 'r-10', kind: 'ask', state: 'approved', answer: 'Q1 : yes\nQ2 : 8081', answer_part: 1, answer_parts: 1, images: [] }];
     return [200, { ok: true }];
   });
@@ -196,6 +197,18 @@ test('ask_user_questions opens a round for the person, in its thread', async () 
   assert.match(open.question, /❓ \*\*Q1 - Port\*\* : Which port\?/);
   assert.equal(d.seen[1].body.timeout, 600, 'a round waits 10 minutes by default');
   assert.deepEqual(d.seen.at(-1).body, { id: 'r-10', thread: 'api' });
+  assert.ok(!('ticket' in open) && !('questions' in open), 'no ticket: neither field is sent');
+  // With a ticket: it is sent with the questions, never a recommendation;
+  // a ticket sbxw ignored is said before the outcome.
+  note = 'ticket T-14 was ignored: only the lead asks about a ticket';
+  const t = await s.call('ask_user_questions', {
+    ticket: 'T-14',
+    questions: [{ title: 'Browsers', question: 'Which browsers?', recommendation: 'Chrome and Safari' }, { question: '  ' }],
+  });
+  assert.equal(t.content[0].text, `[sbxw] ${note}`);
+  const withTicket = d.seen.filter((x) => x.path === '/api/relay/open').at(-1).body;
+  assert.equal(withTicket.ticket, 'T-14');
+  assert.deepEqual(withTicket.questions, [{ title: 'Browsers', question: 'Which browsers?' }]);
   s.end();
   d.server.close();
 });

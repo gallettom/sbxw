@@ -41,6 +41,8 @@ pub fn ui_routes() -> Router<Arc<App>> {
         .route("/api/tickets/:sandbox/:n/delete", post(delete))
         .route("/api/tickets/:sandbox/:n/send", post(send))
         .route("/api/tickets/:sandbox/:n/plan", post(plan))
+        .route("/api/tickets/:sandbox/:n/summary", post(summary))
+        .route("/api/tickets/:sandbox/:n/summary/decline", post(summary_decline))
         .route("/api/tickets/:sandbox/source", get(source).post(set_source))
         .route("/api/tickets/:sandbox/source/remove", post(remove_source))
         .route("/api/tickets/:sandbox/source/refresh", post(refresh_source))
@@ -181,6 +183,26 @@ async fn send(State(app): S, Path((sb, n)): Path<(String, String)>) -> ApiResult
 async fn plan(State(app): S, Path((sb, n)): Path<(String, String)>) -> ApiResult {
     let sb = sandbox(&sb)?;
     let t = app.ticket_plan(&sb, number(&n)?).map_err(ApiError::conflict)?;
+    Ok(ok_with(json!({ "ticket": t })))
+}
+
+#[derive(Deserialize)]
+struct SummaryBody {
+    text: String,
+}
+
+/// The person publishes the summary offered on a merged ticket's issue.
+/// The UI's route only.
+async fn summary(State(app): S, Path((sb, n)): Path<(String, String)>, Json(b): Json<SummaryBody>) -> ApiResult {
+    let sb = sandbox(&sb)?;
+    let t = app.ticket_summary(&sb, number(&n)?, Some(&b.text)).map_err(ApiError::conflict)?;
+    Ok(ok_with(json!({ "ticket": t })))
+}
+
+/// "Not now": the summary is never offered again for this ticket.
+async fn summary_decline(State(app): S, Path((sb, n)): Path<(String, String)>) -> ApiResult {
+    let sb = sandbox(&sb)?;
+    let t = app.ticket_summary(&sb, number(&n)?, None).map_err(ApiError::conflict)?;
     Ok(ok_with(json!({ "ticket": t })))
 }
 

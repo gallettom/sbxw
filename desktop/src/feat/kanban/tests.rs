@@ -419,6 +419,27 @@ fn hostile_ticket_text_makes_no_control() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(count(&rt), before, "the same controls, no more");
     assert!(rt.elements().iter().filter_map(|e| e.text.clone()).any(|t| t.contains("<button on=x>")), "drawn as its characters");
+
+    // A comment read on an issue, and the question, are text too.
+    let mut f = fx(CLARIFY);
+    let open = |f: &J| {
+        std::fs::write(&path, serde_json::to_string(f).unwrap()).unwrap();
+        let mut rt = window(&path.to_string_lossy(), 1284.0, 816.0);
+        intent(&mut rt, "kanban_show", json!({ "sandbox": "web" }));
+        let id = card_id(&ui_now(&rt), "T-1");
+        intent(&mut rt, "kanban_open", json!({ "id": id }));
+        rt
+    };
+    let before = count(&open(&f));
+    let r = &mut f["daemon"]["tickets_views"]["web/1"]["rounds"][0];
+    r["question"] = hostile.into();
+    r["comments"][0]["text"] = hostile.into();
+    r["comments"][0]["author"] = hostile.into();
+    let rt = open(&f);
+    let _ = std::fs::remove_file(&path);
+    // Longer text pushes some of the panel's buttons out of view: never more controls.
+    assert!(count(&rt) <= before, "no control made of the text: {} > {before}", count(&rt));
+    assert!(!rt.elements().iter().any(|e| e.role == "link"), "no link made of a comment");
 }
 
 /// The screen alone, with the interrupts each render counts.
@@ -807,6 +828,8 @@ fn the_form_renders_within_the_budgets_with_a_long_description_and_ten_files() {
 // ── Ticket sources: Backlog, imported tickets, the source and its dialog ──
 
 const BACKLOG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/kanban/backlog.json");
+/// Written by the daemon from a live run (sbxw-daemon's clarify fixture test).
+const CLARIFY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/kanban/clarify.json");
 const SRC_OFF: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/kanban/source-off.json");
 const SRC_SYNCING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/kanban/source-syncing.json");
 const SRC_FAILED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/kanban/source-failed.json");
@@ -871,7 +894,7 @@ fn ui_of(st: &State, d: &J) -> J {
 }
 
 #[test]
-fn an_imported_ticket_is_read_only_and_opens_its_issue() {
+fn an_imported_ticket_is_read_only_and_opens_its_issue_and_shows_its_questions_and_summary() {
     let mut d = data_of(BACKLOG, 1260.0);
     let mut st = State::default();
     let v = show(&mut st, &mut d, "web-app");
@@ -893,6 +916,51 @@ fn an_imported_ticket_is_read_only_and_opens_its_issue() {
     // A person's ticket has no issue.
     let v = ui_of(&st, &d);
     assert!(st.act(&Ctx { data: &d }, &asked("kanban_issue", json!({ "id": card_id(&v, "T-1") }))).is_err());
+
+    // Asked on its issue and answered there (the daemon's own answer): the
+    // mark, the question and the comments as text, and Move to Planned.
+    let mut d = data_of(CLARIFY, 1260.0);
+    let mut st = State::default();
+    let v = show(&mut st, &mut d, "web");
+    assert_eq!(column_of(&v, "T-1"), "backlog");
+    assert!(card_of(&v, "T-1")["marks"].as_array().unwrap().iter().any(|m| m["label"] == "waiting for plan"));
+    let (v, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-1") }));
+    let t = &v["ticket"];
+    assert_eq!(t["plan"], true, "the person plans it again");
+    let r = &t["rounds"][0];
+    assert_eq!(r["question"], "[sbxw agent] Question from the lead of web:\n\nWhich page should a signed-out person land on?");
+    assert_eq!(r["comments"][0], json!({ "author": "alice", "at": "2026-11-27T11:00:00Z", "text": "The page they came from, or the dashboard." }));
+    assert!(t["summary"].is_null());
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_summary_post", json!({}))).is_err(), "no summary offered on it");
+    // Merged, with the summary offered once: the thread's report to start
+    // from, edited, masked, then ONE Confirm; "Not now" is remembered.
+    for spec_name in ["kanban_summary_post"] {
+        assert!(spec(spec_name).is_some_and(|s| matches!(s.risk, Risk::Approval(_))), "{spec_name} is an Approval");
+    }
+    let v = ui_of(&st, &d);
+    let (v, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-2") }));
+    let sm = &v["ticket"]["summary"];
+    assert_eq!((sm["offered"].as_bool(), sm["head"].as_str()), (Some(true), Some("[sbxw agent] Summary of the work:")));
+    assert_eq!(sm["text"], "Orders come 50 a page, with a cursor; the list keeps its place on Back.");
+    let (v, _) = run(&mut st, &mut d, "kanban_summary_text", json!({ "text": "Orders come 50 a page. Thanks Jeanne Martin." }));
+    assert_eq!(v["ticket"]["summary"]["text"], "Orders come 50 a page. Thanks Jeanne Martin.", "the person's edit is kept");
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_summary_post", json!({}))).unwrap();
+    let out = crate::shell::admit(spec("kanban_summary_post").unwrap().risk, "kanban_summary_post", out).expect("only the core's dialog");
+    let [Action::Prepare(p)] = out.as_slice() else { panic!("{out:?}") };
+    assert_eq!(p.call.path, "/api/voice/anonymise");
+    let mut raw = d.clone();
+    let (_, masked) = crate::feat::answer_from(&mut raw, "POST", "/api/voice/anonymise", &p.call.body, &mut |_, _| {});
+    let c = (p.build)(&Ctx { data: &d }, &p.asked, &masked).unwrap();
+    assert_eq!(c.call.path, "/api/tickets/web/2/summary");
+    assert_eq!(c.call.body, json!({ "text": "Orders come 50 a page. Thanks Personne A." }));
+    assert_eq!(c.preview.as_ref().unwrap().text, "[sbxw agent] Summary of the work:\n\nOrders come 50 a page. Thanks Personne A.");
+    assert!(c.title.contains("acme/web#2"));
+    assert!((p.build)(&Ctx { data: &d }, &p.asked, &json!({ "ok": false, "error": "rules" })).unwrap_err().contains("Not posted"));
+    // Not now: posted to its route, and the offer is gone.
+    let (v, _) = run(&mut st, &mut d, "kanban_summary_decline", json!({}));
+    assert_eq!(v["ticket"]["summary"]["offered"], false);
+    assert_eq!(v["ticket"]["summary"]["label"], "No summary on its issue");
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_summary_decline", json!({}))).is_err(), "once");
 }
 
 #[test]
@@ -972,15 +1040,18 @@ fn save_and_disconnect_ask_first_and_post_their_route() {
     let out = st.act(&Ctx { data: &d }, &asked("kanban_source_field", json!({ "repo": "not a repo" }))).unwrap();
     assert!(last_set(&out, SOURCE_UI)["save_why"].as_str().unwrap().contains("owner/name"));
     assert!(st.act(&Ctx { data: &d }, &asked("kanban_source_save", json!({}))).unwrap_err().contains("owner/name"));
-    let out = st.act(&Ctx { data: &d }, &asked("kanban_source_field", json!({ "repo": "acme/web-app", "auto_close": true }))).unwrap();
+    assert_eq!(f["ask_on_issue"], false, "questions on the issue: off by default");
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_source_field", json!({ "repo": "acme/web-app", "auto_close": true, "ask_on_issue": true }))).unwrap();
     assert!(last_set(&out, SOURCE_UI)["save_why"].is_null());
+    let w = last_set(&out, SOURCE_UI)["writes"].as_str().unwrap().to_string();
+    assert!(w.contains("the lead's questions") && w.contains("only when you press Send") && w.contains("[sbxw agent]"), "the dialog says the truth with the checkbox on: {w}");
     let out = st.act(&Ctx { data: &d }, &asked("kanban_source_save", json!({}))).unwrap();
     // The core's own rule: an Approval answers with its one Confirm, or nothing runs.
     let out = crate::shell::admit(spec("kanban_source_save").unwrap().risk, "kanban_source_save", out).expect("only the core's dialog");
     let c = confirm_of(&out);
     assert_eq!(c.call.path, "/api/tickets/web-app/source");
-    assert_eq!(c.call.body, json!({ "tracker": "github", "repo": "acme/web-app", "label": "sbxw", "auto_close": true }));
-    assert!(c.lines.iter().any(|l| l.contains("one comment and one state label per issue") && l.contains("your own account")), "{:?}", c.lines);
+    assert_eq!(c.call.body, json!({ "tracker": "github", "repo": "acme/web-app", "label": "sbxw", "auto_close": true, "ask_on_issue": true }));
+    assert!(c.lines.iter().any(|l| l.contains("one comment and one state label per issue") && l.contains("your own account") && l.contains("only when you press Send")), "{:?}", c.lines);
     assert!(c.lines.iter().any(|l| l.contains("closes its issue")));
     // Confirmed: the dialog closes, the source and the board are read again.
     let (v, after) = drive(&mut st, &mut d, vec![Action::Call(c.call)]);
@@ -1062,6 +1133,31 @@ fn six_columns_fit_the_overlay_and_the_source_dialog_keeps_save_in_view() {
                 assert!(rt.presented("kanban-issue").is_some(), "Open in GitHub at {w}");
             }
             bad.extend(outside(&rt, &format!("backlog {state} at {w}")).1);
+        }
+    }
+    // Questions on the issue (the daemon's own answer): the rounds and the
+    // summary offer in the panel, whole inside the overlay.
+    for (w, h) in [(1900.0, 950.0), (1284.0, 816.0), (720.0, 600.0)] {
+        for (num, want) in [("T-1", "kanban-rounds"), ("T-2", "kanban-summary-offer")] {
+            let mut rt = window(CLARIFY, w, h);
+            if w < 1000.0 {
+                rt.update(|s, _| s.toggle_sidebar());
+                settle(&mut rt);
+            }
+            intent(&mut rt, "kanban_show", json!({ "sandbox": "web" }));
+            let id = card_id(&ui_now(&rt), num);
+            intent(&mut rt, "kanban_open", json!({ "id": id }));
+            if rt.presented(want).is_none() {
+                bad.push(format!("{num} at {w}: {want} not drawn"));
+            }
+            if num == "T-2" && rt.presented("kanban-summary-post").is_none() {
+                bad.push(format!("{num} at {w}: no Post on the issue"));
+            }
+            let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+            if num == "T-1" && !texts.iter().any(|t| t == "The page they came from, or the dashboard.") {
+                bad.push(format!("{num} at {w}: the comment is not drawn"));
+            }
+            bad.extend(outside(&rt, &format!("clarify {num} at {w}")).1);
         }
     }
     for (w, h) in [(1284.0, 816.0), (720.0, 480.0)] {
@@ -1236,4 +1332,25 @@ fn a_hostile_mark_label_or_help_makes_no_control() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(count(&rt), before, "the same controls, no more");
     assert!(rt.elements().iter().filter_map(|e| e.text.clone()).any(|t| t.contains("<button on=x>")), "drawn as its characters");
+
+    // A comment read on an issue, and the question, are text too.
+    let mut f = fx(CLARIFY);
+    let open = |f: &J| {
+        std::fs::write(&path, serde_json::to_string(f).unwrap()).unwrap();
+        let mut rt = window(&path.to_string_lossy(), 1284.0, 816.0);
+        intent(&mut rt, "kanban_show", json!({ "sandbox": "web" }));
+        let id = card_id(&ui_now(&rt), "T-1");
+        intent(&mut rt, "kanban_open", json!({ "id": id }));
+        rt
+    };
+    let before = count(&open(&f));
+    let r = &mut f["daemon"]["tickets_views"]["web/1"]["rounds"][0];
+    r["question"] = hostile.into();
+    r["comments"][0]["text"] = hostile.into();
+    r["comments"][0]["author"] = hostile.into();
+    let rt = open(&f);
+    let _ = std::fs::remove_file(&path);
+    // Longer text pushes some of the panel's buttons out of view: never more controls.
+    assert!(count(&rt) <= before, "no control made of the text: {} > {before}", count(&rt));
+    assert!(!rt.elements().iter().any(|e| e.role == "link"), "no link made of a comment");
 }

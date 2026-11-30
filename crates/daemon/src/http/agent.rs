@@ -221,6 +221,19 @@ struct OpenBody {
     /// answers the same request.
     #[serde(default)]
     client_key: Option<String>,
+    /// `ask_user_questions`' ticket ("T-14"), checked by the daemon.
+    #[serde(default)]
+    ticket: Option<serde_json::Value>,
+    /// Its questions (title, question), for the text offered to publish.
+    #[serde(default)]
+    questions: Vec<QuestionBody>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct QuestionBody {
+    title: String,
+    question: String,
 }
 
 /// Open a request and answer its id at once; `wait` parks on it. A Mac
@@ -230,7 +243,14 @@ async fn open(State(app): S, Agent(me): Agent, Json(b): Json<OpenBody>) -> ApiRe
         return Err(ApiError::bad("a virtual Mac request is opened with the mac tools"));
     }
     let thread = thread_of(b.thread)?;
-    let req = app.relay_open_keyed(&me, thread.as_ref(), b.kind, &b.question, b.client_key.as_deref())?;
+    let ticket = match &b.ticket {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        Some(_) => Some("?".to_string()),
+    };
+    let questions: Vec<(String, String)> = b.questions.into_iter().take(12).map(|q| (q.title, q.question)).collect();
+    let req = app.relay_open_about(&me, thread.as_ref(), b.kind, &b.question, b.client_key.as_deref(), ticket.as_deref(), &questions)?;
     Ok(Json(agent_view(&req)))
 }
 

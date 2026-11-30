@@ -1,7 +1,8 @@
 -- A sandbox's ticket source (feat/kanban/), a dialog over the window: the
 -- tracker (GitHub only for now, shown so the choice is visible), the
 -- repository (filled from the sandbox's own when the daemon detected it),
--- the filter label, whether a merged ticket closes its issue, and one line
+-- the filter label, whether a merged ticket closes its issue, whether the
+-- lead's questions may be published on an issue, and one line
 -- saying what sbxw writes to the tracker. Save and Disconnect each go
 -- through the core's confirmation (an Approval): what sbxw writes outward is
 -- the person's decision. The fields scroll in the dialog's body; Cancel and
@@ -35,6 +36,9 @@ return {
       input{ id = "kanban-source-label", value = f.label or "", placeholder = "sbxw", on = "label", on_submit = "save" },
       nz(f.label_note) and note(f.label_note) or false }
     kids[#kids + 1] = checkbox{ "Close the issue when its ticket is merged", value = f.auto_close == true, on = "auto_close", key = "kanban-source-close" }
+    kids[#kids + 1] = column{ gap = 4, w = "full",
+      checkbox{ "Agents may ask questions on the issue", value = f.ask_on_issue == true, on = "ask_on_issue", key = "kanban-source-ask" },
+      nz(f.ask_note) and note(f.ask_note) or false }
     kids[#kids + 1] = row{ gap = 8, w = "full", px = 8, py = 8, radius = "sm", fill = "surface-alt", key = "kanban-source-writes",
       icon{ "info", size = 12, color = "text-muted" },
       text{ f.writes or "", size = "xs", color = "text-muted", wrap = true, grow = 1 } }
@@ -54,6 +58,7 @@ return {
     repo = function(_, _, t) return intent("kanban_source_field", { repo = t or "" }) end,
     label = function(_, _, t) return intent("kanban_source_field", { label = t or "" }) end,
     auto_close = function(_, _, on) return intent("kanban_source_field", { auto_close = on == true }) end,
+    ask_on_issue = function(_, _, on) return intent("kanban_source_field", { ask_on_issue = on == true }) end,
     save = function() return intent("kanban_source_save", {}) end,
     remove = function() return intent("kanban_source_remove", {}) end,
     cancel = function() return intent("kanban_source_cancel", {}) end,

@@ -2205,7 +2205,8 @@ crate. The phone's push is the daemon's (`svc/remote_push.rs`).
 **Data.** `data.relay` (`GET /api/relay`, read again on each `relay` event:
 `{requests}`, each `{id, from, from_thread?, kind: question|screenshot|ask|mac,
 question, to?, answer?, shot_count, state: pending|routed|answered|approved|denied,
-note?, created_ms, reminded_ms?}`); `data.sessions` (threads' key) for `AskUserQuestion`;
+note?, created_ms, reminded_ms?, ticket?}`, `ticket` on a round about a ticket:
+`{num, key, url, offered, why_not, draft, head, published}`); `data.sessions` (threads' key) for `AskUserQuestion`;
 `data.relay_ui`, set by the core: `current`, `closed`, `rounds` (by id:
 `{intro, questions: [{id, title, body, rec}]}`), `forms` (by id: answers),
 `own`, `review`, `caption` (by id: what was typed), `shots` (by id: `{n,
@@ -2214,7 +2215,25 @@ bytes), `max_shots`, `picks` and `sending` (by session key
 `sandbox::thread`), `local` (rounds found in a followed session, shown as
 requests with `local = true`), `follow` (`{target, follow, choosing}`),
 `voice` (`{id, index}`: the round answered by voice), `waited` (ids of the
-requests waiting whose reminder came).
+requests waiting whose reminder came), `issue` (by id, a round about a
+ticket: `{num, key, offered, why_not, head, editing, text}`).
+
+**Ask on the issue.** A round the lead asked about a ticket (`ticket` from
+the daemon) shows one line under who asks (`relay-issue-<id>`): "About
+ticket T-n, issue owner/repo#12" and **Ask on the issue**
+(`relay-issue-open-<id>`) when the daemon offers it, else the daemon's
+reason (no tracker issue, ticket sync off, the source's checkbox off) and no
+button. Ask on the issue replaces the answer fields with the text to
+publish (`relay-issue-edit-<id>`): its fixed first line apart
+(`relay-issue-head-<id>`, not in the field), the field
+(`relay-issue-text-<id>`) starting from the daemon's `draft` (the questions,
+never the recommendations), "Back to answering" (`relay-issue-back-<id>`)
+and "Publish on the issue…" (`relay-publish-<id>`). Publishing masks the
+text first, then ONE Confirm shows the comment as it will be posted (first
+line included), where, and that the ticket goes back to Backlog and the lead
+is told; Confirm posts `/api/relay/:id/publish`. A published round reads
+"Published on issue …" once settled. Fixture:
+`fixtures/kanban/clarify.json`, written by the daemon (see Kanban).
 
 **Pictures.** Dropped on the panel, pasted (⌘V on macOS while the panel is
 shown and no terminal has the keyboard), or read with "Paste from
@@ -2228,7 +2247,9 @@ before decoding), scaled to 1600 px, PNG else JPEG; six at most, 6 MB each,
 | `relay_later` | `id` | direct | Puts it aside (it stays in the list), or closes a settled one |
 | `relay_route` | `id`, `to` | approval | The dialog shows the question and the target; sends it to that running sandbox (a round: for a draft). Never a screenshot, a Mac request, the asker, or a stopped sandbox |
 | `relay_deny` | `id` | direct | Refuses; a round from a followed session is set aside |
-| `relay_set` | `id`, `field` (`own`, `review`, `caption`, `answer`), `value`, `index` | direct | What the person typed; give it on every edit |
+| `relay_set` | `id`, `field` (`own`, `review`, `caption`, `answer`, `issue`), `value`, `index` | direct | What the person typed; give it on every edit (`issue`: only once Ask on the issue is open) |
+| `relay_issue` | `id`, `on` | direct | Opens the text to publish on the round's ticket's issue (only when the daemon offers it), or goes back to answering |
+| `relay_publish` | `id` | approval | Masks the text (`/api/voice/anonymise`, nothing sent if it fails), then the dialog shows the comment with its fixed first line, the issue, and what follows; `POST /api/relay/:id/publish` |
 | `relay_use_rec`, `relay_clear` | `id`, `index` / `id` | direct | A recommendation into an answer; a round's answers emptied |
 | `relay_send` | `id` | approval | The dialog shows exactly what leaves (the text; the pictures' count, sizes and weight) and to whom; a round is masked first (`/api/voice/anonymise`, nothing sent if it fails). A round from a followed session is typed into it (`/api/chat/push`) |
 | `relay_shot_paste`, `relay_shot_choose` | `id` | direct | Reads the clipboard's picture; the file dialog (not in this build: a notice says to drop or paste) |
@@ -2771,8 +2792,11 @@ GitHub only, shown so the choice is visible), repository
 (`kanban-source-repo`, `owner/name`, filled from `detected` when the daemon
 found one), filter label (`kanban-source-label`, `sbxw` by default),
 "Close the issue when its ticket is merged" (`kanban-source-close`, off by
-default), one line saying what sbxw writes to the tracker (one comment and
-one state label per issue, under the person's own account), Disconnect
+default), "Agents may ask questions on the issue" (`kanban-source-ask`, off
+by default, with a note), one line saying what sbxw writes to the tracker
+(one comment and one state label per issue, under the person's own account;
+with the checkbox on, also the lead's questions and a summary, each only on
+the person's Send, masked, as a new comment starting `[sbxw agent]`), Disconnect
 (`kanban-source-remove`, only when a source is set), Cancel and Save
 (Connect the first time). Save and Disconnect are Approvals: one Confirm
 each, saying what is written outward; Disconnect's, in red, says the
@@ -2787,6 +2811,26 @@ today's column words ("Merged to main") and a card with each CI mark (T-6
 CI testing, T-13 CI failed, T-14 CI rebuild waits in In test, T-7 and T-8
 Merged to CI in Ready to merge), the daemon's label and help copied from
 `crates/core/src/tickets.rs`.
+
+**Questions on the issue.** Marks `needs clarification` (amber) and
+`waiting for plan` (blue) come from the daemon on a Backlog card whose
+question was published on its issue; it keeps "Move to Planned". Its panel
+lists the rounds (`kanban-rounds`, `kanban-round-<i>`, newest first): the
+round's state, the question as published, and each comment read on the
+issue with its author and time, all as text. A merged ticket of such a
+source shows, once, the summary offer in its panel (`kanban-summary-offer`):
+the fixed first line apart (`kanban-summary-head`), a field
+(`kanban-summary-text`) starting from the thread's report, "Not now"
+(`kanban-summary-no`, `kanban_summary_decline`, remembered by the daemon)
+and "Post on the issue…" (`kanban-summary-post`, `kanban_summary_post`, an
+Approval: masked first, then ONE Confirm showing the comment, then
+`POST /api/tickets/:sb/:n/summary`). The ticket's panel is where the person
+already looks at a merged ticket, so the offer adds no notice, badge or
+dialog of its own. Fixture: `fixtures/kanban/clarify.json`, written by
+sbxw-daemon's `the_desktops_clarify_fixture_is_the_daemons_answer` from a
+live run with a fake tracker (times fixed): T-1 waiting for plan with a
+comment, T-2 merged with its summary offered, T-3 Planned with a round
+offered for its issue, T-4 the person's own with a round that is not.
 
 | Intent | Args | Effect |
 |---|---|---|

@@ -26,6 +26,8 @@ struct World {
     no_server: M<bool>,
     /// Every sbx call (argv).
     calls: M<Vec<Vec<String>>>,
+    /// The issue's comments, as the `comments` op lists them; `post` adds.
+    comments: M<Vec<Value>>,
 }
 
 impl World {
@@ -87,6 +89,13 @@ fn answer(w: Arc<World>) -> impl Fn(&[String]) -> Output + Send + Sync + 'static
                     "probe" => json!({ "ok": true, "tools": ["issue_read"], "identity": "someone", "via": "direct", "ops": { "list": "list_issues" } }),
                     "list" => json!({ "ok": true, "issues": w.issues.lock().unwrap().clone(), "next_page": null }),
                     "comment" => json!({ "ok": true, "comment_id": req["comment_id"].as_str().unwrap_or("c-77") }),
+                    "post" => {
+                        let mut g = w.comments.lock().unwrap();
+                        let id = format!("{}", 500 + g.len());
+                        g.push(json!({ "id": id, "author": "the-person", "created_at": "2026-11-27T10:00:00Z", "body": req["body"] }));
+                        json!({ "ok": true, "comment_id": id })
+                    }
+                    "comments" => json!({ "ok": true, "comments": w.comments.lock().unwrap().clone() }),
                     "fetch" => json!({ "ok": true, "path": "/tmp/sbxw-tracker/x1/shot.png", "name": "shot.png", "bytes": 72 }),
                     _ => json!({ "ok": true }),
                 };
@@ -115,6 +124,17 @@ fn sb() -> SandboxRef {
 
 fn set(app: &App, auto_close: bool) {
     app.tracker_source_set(&sb(), SourceDraft { repo: Some("acme/web".into()), auto_close: Some(auto_close), ..Default::default() }).unwrap();
+}
+
+/// The source with "Agents may ask questions on the issue" on or off.
+fn set_ask(app: &App, auto_close: bool, ask: bool) {
+    app.tracker_source_set(&sb(), SourceDraft { repo: Some("acme/web".into()), auto_close: Some(auto_close), ask_on_issue: Some(ask), ..Default::default() }).unwrap();
+}
+
+/// The lead opens a round about ticket `n`; returns the request.
+fn lead_asks(app: &Arc<App>, n: u32) -> sbxw_core::relay::RelayRequest {
+    let q = [("Browsers".to_string(), "Which browsers?".to_string())];
+    app.relay_open_about(&sb(), None, sbxw_core::relay::RelayKind::Ask, "❓ **Q1 - Browsers** : Which browsers?\n\n➡️ Chrome and Safari", Some(&format!("k-{n}-{}", now_ms())), Some(&tickets::num(n)), &q).unwrap()
 }
 
 fn col(app: &App, n: u32) -> Option<Column> {
@@ -239,6 +259,62 @@ async fn agents_never_see_read_or_plan_a_backlog_ticket() {
     app.ticket_plan(&sb(), n).unwrap();
     assert!(app.tickets_agent_list(&sb()).contains("Secret backlog idea"));
     assert!(app.tickets_agent_read(&sb(), &tickets::num(n)).await.unwrap().contains("From GitHub issue acme/web#5"));
+    app.tracker_tick().await;
+
+    // The lead asks about it. A thread may not: its round is an ordinary one, saying why.
+    let thread = sbxw_core::ThreadName::parse("idea").unwrap();
+    let r = app.relay_open_about(&sb(), Some(&thread), sbxw_core::relay::RelayKind::Ask, "Q?", None, Some("T-1"), &[]).unwrap();
+    assert!(r.ticket.is_none() && r.ticket_note.as_deref().unwrap().contains("only the lead asks about a ticket"));
+    let r = app.relay_open_about(&sb(), None, sbxw_core::relay::RelayKind::Ask, "Q?", None, Some("T-99"), &[]).unwrap();
+    assert!(r.ticket_note.as_deref().unwrap().contains("no ticket T-99"));
+    // The checkbox off: offered no, with why; publishing is refused.
+    let r = lead_asks(&app, n);
+    let ta = r.ticket.clone().unwrap();
+    assert!(!ta.offered && ta.why_not.as_deref().unwrap().contains("Agents may ask questions on the issue"));
+    assert_eq!(ta.draft, "1. Browsers\nWhich browsers?", "the questions only, no recommendation");
+    assert!(app.relay_publish(&r.id, &ta.draft).is_err());
+    // Ticked: the open round says so at once.
+    set_ask(&app, false, true);
+    assert!(app.relay_list().iter().find(|x| x.id == r.id).unwrap().ticket.as_ref().unwrap().offered);
+    app.relay_publish(&r.id, "Which browsers?").unwrap();
+    let settled = app.relay_list().into_iter().find(|x| x.id == r.id).unwrap();
+    assert_eq!(settled.state, sbxw_core::relay::RelayState::Approved);
+    assert!(settled.answer.as_deref().unwrap().contains("Ticket T-1 is back in Backlog"), "{:?}", settled.answer);
+    assert!(settled.ticket.as_ref().unwrap().published);
+    assert!(app.relay_publish(&r.id, "again").is_err(), "a settled round publishes nothing more");
+    assert_eq!(col(&app, n), Some(Column::Backlog));
+    assert!(!app.tickets_agent_list(&sb()).contains("Secret backlog idea"), "back in Backlog: hidden again");
+    assert!(app.tickets_agent_read(&sb(), &tickets::num(n)).await.is_err());
+    app.tracker_tick().await;
+    let posts = w.ops("post");
+    assert_eq!(posts.len(), 1, "posted once, as a new comment");
+    assert_eq!(posts[0]["body"], "[sbxw agent] Question from the lead of web:\n\nWhich browsers?");
+    assert!(posts[0].get("comment_id").is_none());
+    assert_eq!(w.ops("label").last().unwrap()["add"], "sbxw:needs-clarification");
+    assert_eq!(w.ops("comment").last().unwrap()["body"], "[sbxw] waiting for clarification on this issue");
+    assert_eq!(w.ops("comment").last().unwrap()["comment_id"], "c-77", "sbxw's status comment edited, never the question");
+    // A sync: only sbxw's own comments so far (and a person quoting sbxw): no answer.
+    w.comments.lock().unwrap().push(json!({ "id": "600", "author": "carol", "body": "[sbxw] quoted by a person: ignored on purpose" }));
+    refresh(&app).await;
+    assert_eq!(by_key(&app, "acme/web#5").unwrap().clarify_mark(), Some(tickets::Mark::NeedsClarification));
+    // Someone answers.
+    w.comments.lock().unwrap().push(json!({ "id": "601", "author": "alice", "created_at": "2026-11-27T11:00:00Z", "body": "Chrome only" }));
+    refresh(&app).await;
+    assert_eq!(by_key(&app, "acme/web#5").unwrap().clarify_mark(), Some(tickets::Mark::WaitingForPlan));
+    app.tracker_tick().await;
+    assert_eq!(w.ops("label").last().unwrap()["add"], "sbxw:waiting-for-plan");
+    assert!(!app.tickets_agent_list(&sb()).contains("Secret backlog idea"));
+    // Planned again: the usual label, and the lead reads the question and the answer.
+    app.ticket_plan(&sb(), n).unwrap();
+    app.tracker_tick().await;
+    assert_eq!(w.ops("label").last().unwrap()["add"], "sbxw:planned");
+    let read = app.tickets_agent_read(&sb(), &tickets::num(n)).await.unwrap();
+    assert!(read.contains("> Which browsers?") && read.contains("Comment by alice") && read.contains("> Chrome only"), "{read}");
+    assert!(!read.contains("quoted by a person"));
+    assert_eq!(w.ops("post").len(), 1, "still once");
+    let polls = w.ops("comments").len();
+    refresh(&app).await;
+    assert_eq!(w.ops("comments").len(), polls, "no comment read once it is planned");
 }
 
 /// Drives one planned imported ticket through every column; returns the
@@ -246,7 +322,7 @@ async fn agents_never_see_read_or_plan_a_backlog_ticket() {
 async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, String)>, usize) {
     let (_d, app, w) = setup();
     w.issue(9, "Paginate", &["sbxw"]);
-    set(&app, auto_close);
+    set_ask(&app, auto_close, true);
     app.tracker_tick().await;
     let n = by_key(&app, "acme/web#9").unwrap().n;
     app.ticket_plan(&sb(), n).unwrap();
@@ -257,7 +333,7 @@ async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, S
     let p = app.plans.lock().unwrap().approve("p-1", vec![th("pages", None)], None, None, now + 1).unwrap();
     app.tickets_follow(&p);
     app.tracker_tick().await;
-    let p = app.plans.lock().unwrap().set_thread(SANDBOX, "pages", ThreadState::Done, "", false, now_ms()).unwrap();
+    let p = app.plans.lock().unwrap().set_thread(SANDBOX, "pages", ThreadState::Done, "Pages of 50, with a cursor.", false, now_ms()).unwrap();
     app.tickets_follow(&p);
     app.tracker_tick().await;
     if outside {
@@ -290,6 +366,23 @@ async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, S
     assert!(ids[1..].iter().all(|i| i == "c-77"), "{ids:?}");
     assert_eq!(by_key(&app, "acme/web#9").unwrap().origin.unwrap().comment_id.as_deref(), Some("c-77"));
     assert!(app.tracker_with(SANDBOX, |x| x.queue.is_empty()));
+    // Merged to main: the summary is offered once, whatever auto-close says,
+    // with the thread's report; nothing is sent before the person's click.
+    let v = app.ticket_view(&sb(), n).unwrap();
+    assert_eq!((v["summary"]["offered"].as_bool(), v["summary"]["text"].as_str()), (Some(true), Some("Pages of 50, with a cursor.")), "{}", v["summary"]);
+    assert!(w.ops("post").is_empty());
+    if outside {
+        app.ticket_summary(&sb(), n, None).unwrap();
+        assert_eq!(app.ticket_view(&sb(), n).unwrap()["summary"]["state"], "declined");
+    } else {
+        app.ticket_summary(&sb(), n, Some("Pages of 50.")).unwrap();
+        app.tracker_tick().await;
+        assert_eq!(w.ops("post").len(), 1);
+        assert_eq!(w.ops("post")[0]["body"], "[sbxw agent] Summary of the work:\n\nPages of 50.");
+    }
+    assert!(app.ticket_summary(&sb(), n, Some("again")).is_err(), "once");
+    refresh(&app).await;
+    assert_eq!(w.ops("post").len(), usize::from(!outside), "never offered nor sent again");
     (comments.into_iter().zip(labels).collect(), w.ops("close").len())
 }
 
@@ -348,6 +441,30 @@ async fn the_queue_survives_a_failure_and_a_restart_and_is_never_dropped() {
     assert_eq!(w.ops("comment").len(), 1, "the comment already sent is not sent twice");
     assert_eq!(w.ops("label").len(), 2);
     assert_eq!(again.tracker_source_view(&sb()).await["status"]["state"], "ok");
+
+    // A published question whose post fails is retried; one the tracker
+    // took though its answer was lost is looked up, never posted twice.
+    set_ask(&again, false, true);
+    w.issue(2, "B", &["sbxw"]);
+    refresh(&again).await;
+    let m = by_key(&again, "acme/web#2").unwrap().n;
+    again.ticket_plan(&sb(), m).unwrap();
+    again.tracker_tick().await;
+    *w.fail.lock().unwrap() = Some(("post".into(), "network".into()));
+    let r = lead_asks(&again, m);
+    again.relay_publish(&r.id, "Which browsers?").unwrap();
+    again.tracker_tick().await;
+    let q = again.tracker_with(SANDBOX, |x| x.queue.clone());
+    assert_eq!((q[0].kind, q[0].attempts), (tracker::WriteKind::Question, 1));
+    // The tracker had it after all.
+    w.comments.lock().unwrap().push(json!({ "id": "777", "author": "the-person", "body": q[0].comment }));
+    *w.fail.lock().unwrap() = None;
+    let _ = again.tracker_update(SANDBOX, |x| x.queue[0].next_ms = 0);
+    again.tracker_tick().await;
+    assert!(again.tracker_with(SANDBOX, |x| x.queue.is_empty()));
+    assert_eq!(w.ops("post").len(), 1, "the failed try only: found, not posted again");
+    let t = by_key(&again, "acme/web#2").unwrap();
+    assert_eq!(t.open_round().unwrap().comment_id.as_deref(), Some("777"));
 }
 
 #[tokio::test]
@@ -439,6 +556,33 @@ async fn removing_the_source_drops_backlog_and_keeps_the_rest() {
     let _ = app.tracker_update(SANDBOX, |x| x.push(WriteBack { n: b, key: "acme/web#2".into(), ..Default::default() }));
     app.tracker_source_set(&sb(), SourceDraft { repo: Some("acme/other".into()), ..Default::default() }).unwrap();
     assert!(app.tracker_with(SANDBOX, |x| x.queue.is_empty()), "nothing queued for the old repository is sent");
+    // A third waits for clarification on its issue, with the checkbox on.
+    *w.fail.lock().unwrap() = None;
+    w.issue(3, "C", &["sbxw"]);
+    set_ask(&app, false, true);
+    refresh(&app).await;
+    let c = by_key(&app, "acme/web#3").unwrap().n;
+    app.ticket_plan(&sb(), c).unwrap();
+    app.tracker_tick().await;
+    let r = lead_asks(&app, c);
+    app.relay_publish(&r.id, "Which?").unwrap();
+    app.tracker_tick().await;
+    w.comments.lock().unwrap().push(json!({ "id": "700", "author": "alice", "body": "That one" }));
+    refresh(&app).await;
+    assert_eq!(by_key(&app, "acme/web#3").unwrap().clarify_mark(), Some(tickets::Mark::WaitingForPlan));
+    // The checkbox off: nothing more is read or written for it.
+    let (reads, writes) = (w.ops("comments").len(), w.requests.lock().unwrap().len());
+    set_ask(&app, false, false);
+    w.comments.lock().unwrap().push(json!({ "id": "701", "author": "bob", "body": "Later answer" }));
+    refresh(&app).await;
+    assert_eq!(w.ops("comments").len(), reads, "no comment read");
+    assert!(w.requests.lock().unwrap()[writes..].iter().all(|r| matches!(r["op"].as_str(), Some("probe" | "list"))), "nothing written");
+    app.tracker_source_remove(&sb()).unwrap();
+    // Disconnected: it stays in Backlog, plannable, its answer kept and read once planned.
+    let t = by_key(&app, "acme/web#3").unwrap();
+    assert_eq!((col(&app, c), t.open_round().unwrap().comments.len()), (Some(Column::Backlog), 1));
+    app.ticket_plan(&sb(), c).unwrap();
+    assert!(app.tickets_agent_read(&sb(), &tickets::num(c)).await.unwrap().contains("> That one"));
 }
 
 #[tokio::test]
@@ -505,4 +649,111 @@ async fn nothing_of_a_ticket_s_text_is_logged() {
     for secret in ["Zebra", "Body of", "Llama", "Okapi", "nope"] {
         assert!(!text.contains(secret), "{secret} logged:\n{text}");
     }
+}
+
+/// Every number of a time (`*_ms`, `at`, `now`) set to one fixed time, and
+/// a history's steps in a fixed order, so a fixture written from a live run
+/// is the same at every run.
+fn fixed_times(v: &mut Value) {
+    const T: u64 = 1_795_000_000_000;
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                if x.is_u64() && (k.ends_with("_ms") || k == "at" || k == "now") {
+                    *x = T.into();
+                } else {
+                    fixed_times(x);
+                }
+                // Steps made in the same second, in the order of their words.
+                if k == "history" {
+                    if let Some(a) = x.as_array_mut() {
+                        a.sort_by(|p, q| p["text"].as_str().cmp(&q["text"].as_str()));
+                    }
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(fixed_times),
+        _ => {}
+    }
+}
+
+/// New test the_desktops_clarify_fixture_is_the_daemons_answer: it writes
+/// a checked-in fixture and must fail on its own when that file is stale,
+/// as the plans fixture's test does.
+///
+/// What the desktop's Kanban and Requests panel read of a ticket source with
+/// questions on the issue, from a live run of the daemon with the fake
+/// tracker: the board, the tickets' views, the source, the relay's requests,
+/// written as `desktop/fixtures/kanban/clarify.json` and checked against it.
+/// `SBXW_WRITE_KANBAN_FIXTURE=1 cargo test -p sbxw-daemon clarify_fixture`
+/// rewrites it.
+#[tokio::test]
+async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
+    let (_d, app, w) = setup();
+    w.issue(1, "Fix the login redirect", &["sbxw"]);
+    w.issue(2, "Paginate the orders list", &["sbxw"]);
+    w.issue(3, "Export as CSV", &["sbxw"]);
+    set_ask(&app, false, true);
+    app.tracker_tick().await;
+    let n1 = by_key(&app, "acme/web#1").unwrap().n;
+    let n2 = by_key(&app, "acme/web#2").unwrap().n;
+    let n3 = by_key(&app, "acme/web#3").unwrap().n;
+    for n in [n1, n2, n3] {
+        app.ticket_plan(&sb(), n).unwrap();
+    }
+    app.tracker_tick().await;
+    // T-1: asked on its issue, answered there: waiting for a plan.
+    let r = lead_asks(&app, n1);
+    app.relay_publish(&r.id, "Which page should a signed-out person land on?").unwrap();
+    app.tracker_tick().await;
+    w.comments.lock().unwrap().push(json!({ "id": "601", "author": "alice", "created_at": "2026-11-27T11:00:00Z", "body": "The page they came from, or the dashboard." }));
+    refresh(&app).await;
+    // T-2: worked on and merged: the summary is offered.
+    let now = now_ms();
+    let p = app.plans.lock().unwrap().propose("p-1".into(), SANDBOX, "s", vec![th("pages", Some(n2))], Variant::Split, "why", None, now).unwrap();
+    app.tickets_follow(&p);
+    let p = app.plans.lock().unwrap().approve("p-1", vec![th("pages", None)], None, None, now + 1).unwrap();
+    app.tickets_follow(&p);
+    let p = app.plans.lock().unwrap().set_thread(SANDBOX, "pages", ThreadState::Done, "Orders come 50 a page, with a cursor; the list keeps its place on Back.", false, now_ms()).unwrap();
+    app.tickets_follow(&p);
+    let p = app.plans.lock().unwrap().propose_merge("p-1", SANDBOX, vec!["pages".into()], "", vec![], now_ms()).unwrap();
+    app.tickets_follow(&p);
+    let p = {
+        let mut g = app.plans.lock().unwrap();
+        g.start_merge("p-1", None, None, now_ms()).unwrap();
+        g.merge_result("p-1", MergeResult { thread: "pages".into(), ok: true, commit: Some("0123456789abcdef0123".into()), error: None, note: None }, now_ms()).unwrap();
+        g.finish_merge("p-1", now_ms()).unwrap()
+    };
+    app.tickets_follow(&p);
+    app.tracker_tick().await;
+    // T-3: a round waiting, which may be asked on its issue.
+    lead_asks(&app, n3);
+    // T-4, the person's own: a round about it, not offered (no issue).
+    let n4 = app.ticket_create(&sb(), tickets::Draft { title: Some("Dark mode".into()), ..Default::default() }).unwrap()["n"].as_u64().unwrap() as u32;
+    lead_asks(&app, n4);
+
+    let views: serde_json::Map<String, Value> = [n1, n2, n3, n4].iter().map(|n| (format!("{SANDBOX}/{n}"), app.ticket_view(&sb(), *n).unwrap())).collect();
+    assert_eq!(views[&format!("{SANDBOX}/{n2}")]["summary"]["offered"], true);
+    assert_eq!(views[&format!("{SANDBOX}/{n1}")]["rounds"][0]["comments"][0]["author"], "alice");
+    let mut fixture = json!({
+        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue. Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+        "app": { "selected": SANDBOX },
+        "daemon": {
+            "sandboxes": [{ "name": SANDBOX, "agent": "claude", "status": "running", "workspace": "/Users/me/web" }],
+            "sessions": [],
+            "tickets_boards": { SANDBOX: app.tickets_board(Some(&sb()), false) },
+            "tickets_views": views,
+            "tickets_files": {},
+            "tickets_sources": { SANDBOX: app.tracker_source_view(&sb()).await },
+            "relay": { "requests": app.relay_list() },
+        },
+    });
+    fixed_times(&mut fixture);
+    let text = serde_json::to_string_pretty(&fixture).unwrap() + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/fixtures/kanban/clarify.json");
+    if std::env::var_os("SBXW_WRITE_KANBAN_FIXTURE").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(on_disk, text, "{} is not the daemon's answer: rewrite it with SBXW_WRITE_KANBAN_FIXTURE=1", path.display());
 }

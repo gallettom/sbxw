@@ -15,6 +15,11 @@
 //!   a draft the person edits and releases. Masked before it leaves.
 //! * **mac**: a yes or a no to something on the virtual Mac.
 //!
+//! A round about a ticket (`ticket` from the daemon) may instead be
+//! published on the ticket's issue ("Ask on the issue", only when the daemon
+//! offers it): the text is edited here, masked, and shown in ONE Confirm
+//! (`relay_publish`, an Approval) before it is posted.
+//!
 //! The rule of this area: **routing a request and releasing anything move
 //! information between projects**, so both are intents of risk Approval: the
 //! core's dialog says what leaves (the text itself, the images' count and
@@ -46,7 +51,7 @@ pub const SCREEN: &str = "relay";
 pub const UI: &str = "relay_ui";
 pub const JARVIS: &str = "sbxw-jarvis";
 
-const FIELDS: &[&str] = &["own", "review", "caption", "answer"];
+const FIELDS: &[&str] = &["own", "review", "caption", "answer", "issue"];
 
 pub const FEATURE: Feature = Feature {
     name: "relay",
@@ -89,6 +94,13 @@ pub const INTENTS: &[Spec] = &[
         risk: Risk::Approval("Release an answer to a sandbox"),
         args: &[("id", Arg::Str, true)],
         doc: "Releases what the person typed or attached to the asking sandbox (a round's answers masked first), or approves a virtual Mac request, after the core's dialog shows exactly what leaves.",
+    },
+    Spec { name: "relay_issue", risk: Risk::Direct, args: &[("id", Arg::Str, true), ("on", Arg::Bool, true)], doc: "On a round about a ticket whose issue may be asked: opens the text to publish on the issue (the round's questions, editable), or goes back to answering." },
+    Spec {
+        name: "relay_publish",
+        risk: Risk::Approval("Publish a round's questions on a tracker issue"),
+        args: &[("id", Arg::Str, true)],
+        doc: "Publishes the text edited with `relay_issue` as a new comment on the round's ticket's issue, masked first, after the core's dialog shows exactly what is posted and where. The ticket goes back to Backlog and the asking lead is told.",
     },
     Spec { name: "relay_voice", risk: Risk::Direct, args: &[("id", Arg::Str, true), ("on", Arg::Bool, true), ("index", Arg::Int(1, 64), false)], doc: "Answers a round by voice: each question is read, and the next words spoken fill its answer (repeat, skip, back). `on = false` stops." },
     Spec { name: "relay_heard", risk: Risk::Direct, args: &[("text", Arg::Str, true)], doc: "Words heard for the round answered by voice (the core sends the transcript here)." },
@@ -146,6 +158,8 @@ pub struct State {
     reminded: HashSet<(String, u64, u64)>,
     forms: HashMap<String, Form>,
     own: HashMap<String, String>,
+    /// "Ask on the issue": the text to publish, as the person edits it.
+    issue: HashMap<String, String>,
     /// A routed answer as edited: (the answer it was edited from, the text).
     review: HashMap<String, (String, String)>,
     caption: HashMap<String, String>,
@@ -436,6 +450,12 @@ impl State {
                 match a.req("field") {
                     "own" => drop(self.own.insert(id.clone(), v)),
                     "caption" => drop(self.caption.insert(id.clone(), v)),
+                    "issue" => {
+                        if !self.issue.contains_key(&id) {
+                            return Err("open \"Ask on the issue\" first".into());
+                        }
+                        self.issue.insert(id.clone(), v.chars().take(8000).collect());
+                    }
                     "review" => drop(self.review.insert(id.clone(), (s(&r, "answer").to_string(), v))),
                     _ => {
                         let n = round::parse(s(&r, "question")).questions.len();
@@ -469,6 +489,24 @@ impl State {
                 vec![]
             }
             "relay_send" => return self.send(cx, &id),
+            "relay_publish" => return self.publish(cx, &id),
+            "relay_issue" => {
+                let r = find(cx, &id)?;
+                if a.b("on").unwrap_or(false) {
+                    let t = &r["ticket"];
+                    if s(&r, "kind") != "ask" || !matches!(s(&r, "state"), "pending" | "answered") || t["offered"] != true {
+                        return Err(t["why_not"].as_str().map(str::to_string).unwrap_or_else(|| format!("request {id} is not a round that may be asked on an issue")));
+                    }
+                    let draft = t["draft"].as_str().unwrap_or("").to_string();
+                    self.issue.entry(id.clone()).or_insert(draft);
+                    self.current = Some(id.clone());
+                    vec![Action::Focus(format!("relay-issue-text-{id}"))]
+                } else {
+                    // Back on the answer form: its first field has the keyboard.
+                    self.issue.remove(&id);
+                    vec![Action::Focus(format!("relay-ans-{id}-1"))]
+                }
+            }
             "relay_shot_choose" | "relay_shot_paste" => {
                 let r = find(cx, &id)?;
                 if s(&r, "kind") != "screenshot" || s(&r, "state") != "pending" {
@@ -600,6 +638,27 @@ impl State {
         self.review.remove(id);
         self.caption.remove(id);
         self.shots.remove(id);
+        self.issue.remove(id);
+    }
+
+    /// "Publish on the issue…": the edited text masked first (the daemon
+    /// masks again), then the core's one dialog says what is posted, where,
+    /// and what follows.
+    fn publish(&mut self, cx: &Ctx, id: &str) -> Result<Vec<Action>, String> {
+        let r = find(cx, id)?;
+        let t = &r["ticket"];
+        if s(&r, "kind") != "ask" || !matches!(s(&r, "state"), "pending" | "answered") || t["offered"] != true {
+            return Err(format!("request {id} cannot be published on an issue{}", t["why_not"].as_str().map(|w| format!(": {w}")).unwrap_or_default()));
+        }
+        let text = self.issue.get(id).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).ok_or("Nothing to publish: open \"Ask on the issue\" and write the text")?;
+        let mut asked = Asked { name: "relay_publish", args: Map::new() };
+        asked.args.insert("id".into(), id.into());
+        Ok(vec![Action::Prepare(Box::new(Prepare {
+            title: format!("Masking personal data before it goes to issue {}", t["key"].as_str().unwrap_or("?")),
+            call: Call::post("/api/voice/anonymise", json!({ "text": text }), "mask personal data").quiet().timeout(30),
+            asked,
+            build: build_publish,
+        }))])
     }
 
     fn route(&mut self, cx: &Ctx, id: &str, to: &str) -> Result<Vec<Action>, String> {
@@ -802,6 +861,11 @@ impl State {
                 drop_local(id);
                 self.forget(id);
             }
+            if ok && call.tag == "publish" {
+                if let Some(id) = call.path.split('/').nth(3) {
+                    self.issue.remove(id);
+                }
+            }
             if ok && call.tag == "send" {
                 // What was attached has left: the core keeps no copy of someone's screen.
                 if let Some(id) = call.path.split('/').nth(3) {
@@ -974,6 +1038,27 @@ impl State {
                 review.insert(id, t.into());
             }
         }
+        // Rounds about a ticket: whether "Ask on the issue" is offered (the
+        // daemon says, and why not), and the text being edited.
+        let mut issue = Map::new();
+        for r in &reqs {
+            let t = &r["ticket"];
+            if s(r, "kind") != "ask" || !t.is_object() || is_local(r) {
+                continue;
+            }
+            let id = s(r, "id").to_string();
+            let editing = self.issue.get(&id).filter(|_| t["offered"] == true);
+            issue.insert(
+                id,
+                json!({
+                    "num": t["num"], "key": t["key"], "url": t["url"],
+                    "offered": t["offered"] == true && matches!(s(r, "state"), "pending" | "answered"),
+                    "why_not": t["why_not"], "head": t["head"],
+                    "editing": editing.is_some(),
+                    "text": editing.cloned().unwrap_or_default(),
+                }),
+            );
+        }
         let shots: Map<String, J> = self.shots.iter().map(|(k, v)| (k.clone(), J::Array(v.iter().enumerate().map(|(i, s)| s.to_json(i + 1)).collect()))).collect();
         // The questions themselves are drawn from `data.sessions`; here only
         // what the person picked, for the question as it still stands.
@@ -993,6 +1078,7 @@ impl State {
             "own": self.own,
             "review": review,
             "caption": self.caption,
+            "issue": issue,
             "shots": shots,
             "max_shots": shots::MAX_SHOTS,
             "picks": picks,
@@ -1100,6 +1186,32 @@ fn build_ask(cx: &Ctx, asked: &Asked, masked: &J) -> Result<Confirm, String> {
     }
     c = c.line(if n > 0 { format!("{n} piece{} of personal data masked before sending.", if n == 1 { "" } else { "s" }) } else { "Personal data checked: nothing to mask.".to_string() });
     Ok(c.preview(safe.to_string(), false).labels(&format!("Send to {}", s(&r, "from")), "Cancel"))
+}
+
+/// The dialog for "Publish on the issue…", once the daemon masked the text:
+/// what it shows is what is posted, under its fixed first line.
+fn build_publish(cx: &Ctx, asked: &Asked, masked: &J) -> Result<Confirm, String> {
+    let id = asked.req("id");
+    let r = find(cx, id)?;
+    if masked["ok"] == false {
+        return Err(format!("Not published: the masking of personal data failed ({}).", masked["error"].as_str().unwrap_or("no reason given")));
+    }
+    let safe = masked["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("Not published: the masking of personal data gave nothing back.")?;
+    let t = &r["ticket"];
+    if t["offered"] != true || !matches!(s(&r, "state"), "pending" | "answered") {
+        return Err(format!("Not published: {}", t["why_not"].as_str().unwrap_or("this round can no longer be asked on its issue")));
+    }
+    let key = t["key"].as_str().unwrap_or("?");
+    let num = t["num"].as_str().unwrap_or("the ticket");
+    let head = t["head"].as_str().unwrap_or("");
+    let n = masked["masked"].as_u64().unwrap_or(0);
+    let from = who(&r);
+    let c = Confirm::new(format!("Publish these questions on issue {key}?"), Call::post(format!("/api/relay/{}/publish", enc(id)), json!({ "text": safe }), format!("publish {from}'s questions on {key}")).tag("publish").timeout(30))
+        .line(format!("A new comment on {key}, under your account, readable by whoever sees the issue."))
+        .line(format!("{num} goes back to Backlog, marked needs clarification: no agent sees it until you plan it again."))
+        .line(format!("{from} is told the questions were published and to leave {num} out of the plan; it gets no answer from you here."))
+        .line(if n > 0 { format!("{n} piece{} of personal data masked before publishing.", if n == 1 { "" } else { "s" }) } else { "Personal data checked: nothing to mask.".to_string() });
+    Ok(c.preview(format!("{head}\n\n{safe}"), false).labels("Publish on the issue", "Cancel"))
 }
 
 /// Buttons and badges: the top bar counts what waits on the person; the

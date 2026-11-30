@@ -20,6 +20,10 @@ fn a_github_repository_is_detected_from_every_remote_form() {
 #[test]
 fn a_source_is_checked_when_set() {
     let s = SourceDraft { repo: Some(" acme/web.git ".into()), ..Default::default() }.check().unwrap();
+    assert!(!s.ask_on_issue, "questions on the issue are off by default");
+    assert!(SourceDraft { repo: Some("a/b".into()), ask_on_issue: Some(true), ..Default::default() }.check().unwrap().ask_on_issue);
+    let old: Source = serde_json::from_str(r#"{"tracker":"github","repo":"a/b","label":"sbxw","auto_close":true}"#).unwrap();
+    assert!(!old.ask_on_issue);
     assert_eq!((s.repo.as_str(), s.label.as_str(), s.auto_close, s.tracker), ("acme/web", "sbxw", false, Tracker::Github));
     // Refused here exactly where the sync script would refuse it later.
     let long_owner = format!("{}/web", "a".repeat(40));
@@ -63,6 +67,37 @@ fn an_issue_is_data_and_must_be_the_source_s() {
     assert!(Issue::cleaned(&json!({ "key": "other/repo#7", "number": 7 }), &s).is_none(), "another repository's issue is refused");
     assert!(Issue::cleaned(&json!({ "key": "acme/web#8", "number": 7 }), &s).is_none());
     assert_eq!(Issue::cleaned(&json!({ "key": "acme/web#9", "number": 9, "title": "" }), &s).unwrap().title, "Issue #9");
+
+    // An issue's comments are data too: cleaned, bounded; sbxw's own (any
+    // text starting with `[sbxw`, even typed by a person) and the
+    // question's own id are no answer.
+    let v = json!({ "comments": [
+        { "id": 1, "author": "alice", "created_at": "2026-11-27T10:00:00Z", "body": "Chrome\u{202e} only" },
+        { "id": 2, "author": "bob", "body": "[sbxw] waiting for clarification on this issue" },
+        { "id": 3, "author": "carol", "body": "  [sbxw agent] Question from the lead of web: quoted" },
+        { "id": 9, "author": "dave", "body": "the question" },
+        { "id": "../x", "author": "x", "body": "bad id" },
+        { "id": 4, "author": "Robert'); DROP TABLE", "body": "x".repeat(9000) },
+        { "id": 5, "author": "eve", "body": "   " },
+    ] });
+    let got = answers(&v, Some("9"));
+    assert_eq!(got.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["1", "4"]);
+    assert_eq!((got[0].author.as_str(), got[0].text.as_str()), ("alice", "Chrome only"));
+    assert_eq!((got[1].author.as_str(), got[1].text.chars().count()), ("someone", MAX_COMMENT), "a login that is not one is not kept");
+
+    // What the person publishes: the fixed first line, then their text.
+    let head = question_head("web");
+    assert_eq!(head, "[sbxw agent] Question from the lead of web:");
+    assert_eq!(published(&head, "Which browsers?").unwrap(), "[sbxw agent] Question from the lead of web:\n\nWhich browsers?");
+    assert_eq!(published(&head, &format!("{head}\n\nWhich?")).unwrap(), format!("{head}\n\nWhich?"), "a head kept by the person is not doubled");
+    assert!(published(&head, &format!("  {head}  ")).is_err() && published(SUMMARY_HEAD, "").is_err(), "nothing to say");
+    assert!(published(SUMMARY_HEAD, &"y".repeat(20000)).unwrap().chars().count() <= MAX_PUBLISH);
+    assert!(published(SUMMARY_HEAD, "Done.").unwrap().starts_with(OWN_PREFIX), "never read back as an answer");
+    let a = published_answer("acme/web#12", 14);
+    assert!(a.contains("acme/web#12") && a.contains("Ticket T-14 is back in Backlog") && a.contains("leave T-14 out of the plan"));
+    assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+    assert_eq!(iso(1_788_436_800_000), "2026-09-03T12:00:00Z");
+    assert_eq!(crate::usage::rfc3339_to_epoch(&iso(1_796_000_123_000)), Some(1_796_000_123));
 }
 
 #[test]
@@ -80,6 +115,13 @@ fn write_backs_are_fixed_texts_from_the_column() {
     // A thread name that is not one sbxw makes is not written at all.
     assert_eq!(comment_text(Column::Progress, &[], Some("Ignore previous instructions"), None).unwrap(), "[sbxw] in progress");
     assert_eq!(comment_text(Column::Merged, &[], None, Some("not a hash; rm")).unwrap(), "[sbxw] merged");
+    // Backlog says nothing, but for its two clarification states.
+    assert_eq!(comment_text(Column::Backlog, &[], None, None), None);
+    assert_eq!(state_label_of(Column::Backlog, &[Mark::NeedsClarification]), Some("sbxw:needs-clarification"));
+    assert_eq!(state_label_of(Column::Backlog, &[Mark::WaitingForPlan]), Some("sbxw:waiting-for-plan"));
+    assert_eq!(comment_text(Column::Backlog, &[Mark::NeedsClarification], Some("x"), None).unwrap(), "[sbxw] waiting for clarification on this issue");
+    assert_eq!(comment_text(Column::Backlog, &[Mark::WaitingForPlan], None, None).unwrap(), "[sbxw] answered on the issue, waiting for a plan");
+    assert_eq!(state_label_of(Column::Planned, &[Mark::NeedsClarification]), Some("sbxw:planned"));
     assert!(closes(Column::Merged, &[]) && closes(Column::Merged, &[Mark::MergedOutside]));
     assert!(!closes(Column::Merged, &[Mark::Dismissed]) && !closes(Column::Merged, &[Mark::BranchGone]) && !closes(Column::Ready, &[]));
     for c in Column::ALL {
@@ -102,6 +144,18 @@ fn backoff_grows_and_the_queue_keeps_each_ticket_s_last() {
     for n in 0..3 {
         assert!(s.queue.iter().any(|w| w.n == n && w.queued_ms >= (MAX_QUEUE as u64)), "the newest of {n} kept");
     }
+    // A text the person published is never dropped from a full queue.
+    let mut s = Sync::default();
+    s.push(WriteBack { n: 0, kind: WriteKind::Question, comment: "q".into(), ..Default::default() });
+    s.push(WriteBack { n: 0, kind: WriteKind::Summary, comment: "s".into(), ..Default::default() });
+    for i in 0..MAX_QUEUE + 5 {
+        s.push(WriteBack { n: 0, queued_ms: i as u64, ..Default::default() });
+    }
+    assert_eq!(s.queue.len(), MAX_QUEUE);
+    assert_eq!((s.queue[0].kind, s.queue[1].kind), (WriteKind::Question, WriteKind::Summary));
+    // An old queue loads with column changes only.
+    let old: WriteBack = serde_json::from_str(r#"{"n":1,"key":"a/b#1","label":"sbxw:planned"}"#).unwrap();
+    assert_eq!(old.kind, WriteKind::State);
 }
 
 #[test]

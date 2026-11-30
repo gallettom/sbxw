@@ -218,9 +218,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /// Open a request and answer it as it stands (its id at once). Retried on a
 /// failure to reach sbxw, with the same key, so a lost reply does not open a
-/// second request; a refusal is final.
-async function openRequest(kind, question, threadName, signal) {
-  const body = { kind, thread: threadName || "", question, client_key: clientKey() };
+/// second request; a refusal is final. `extra`: more fields of the open
+/// (`ask_user_questions`' `ticket` and its questions), checked by sbxw.
+async function openRequest(kind, question, threadName, signal, extra) {
+  const body = { ...(extra || {}), kind, thread: threadName || "", question, client_key: clientKey() };
   let last;
   for (let i = 0; i < 3; i++) {
     try {

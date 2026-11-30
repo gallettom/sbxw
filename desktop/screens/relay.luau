@@ -137,6 +137,38 @@ local function round_form(r, ui, editable)
   return column(kids)
 end
 
+-- A round about a ticket: "Ask on the issue" when the daemon offers it,
+-- else why not. The text to publish is edited here; its first line is
+-- fixed and shown apart, never in the field.
+local function issue_line(r, iss)
+  local about = "About ticket " .. (iss.num or "?") .. (nz(iss.key) and (", issue " .. iss.key) or "") .. "."
+  if iss.offered then
+    return row{ gap = 8, w = "full", key = "relay-issue-" .. r.id,
+      icon{ "link", size = 12, color = "text-muted" },
+      text{ about .. " You may publish these questions on the issue instead of answering.", size = "sm", color = "text-muted", wrap = true, grow = 1 },
+      button{ "Ask on the issue", icon = "send", on = "issue", arg = { id = r.id, on = true }, key = "relay-issue-open-" .. r.id,
+        help = "Edit the text, then publish it as a new comment on " .. (iss.key or "the issue") .. " (asked first)" } }
+  end
+  return note(about .. " " .. (iss.why_not or ""), "text-muted")
+end
+
+local function issue_editor(r, iss)
+  return column{ gap = 8, w = "full", key = "relay-issue-edit-" .. r.id,
+    text{ "Publish on issue " .. (iss.key or "?"), weight = "semibold", color = "text-bright" },
+    note("A new comment on the issue, under your account. Ticket " .. (iss.num or "?") .. " goes back to Backlog, where no agent sees it, until you plan it again; the lead is told."),
+    column{ w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = "border",
+      text{ iss.head or "", mono = true, size = "sm", color = "text-muted", wrap = true, key = "relay-issue-head-" .. r.id, help = "Its first line, fixed" } },
+    textarea{ id = "relay-issue-text-" .. r.id, value = iss.text or "", rows = 8, tone = "compose", placeholder = "The questions, as readers of the issue should see them",
+      on = "set", arg = { id = r.id, field = "issue" } },
+    nz(iss.text_why) and note(iss.text_why, "amber") or false,
+    row{ gap = 8, w = "full",
+      button{ "Back to answering", variant = "ghost", on = "issue", arg = { id = r.id, on = false }, key = "relay-issue-back-" .. r.id },
+      spacer{},
+      button{ "Publish on the issue…", variant = "primary", icon = "send", on = "publish", arg = r.id, key = "relay-publish-" .. r.id,
+        disabled = not nz(string.match(iss.text or "", "%S")), help = "Masked for personal data, then shown to you before it is sent" } },
+  }
+end
+
 local function any_answer(ui, id)
   for _, a in ipairs((ui.forms or {})[id] or {}) do
     if nz(string.match(a, "%S")) then return true end
@@ -196,7 +228,9 @@ local function detail(data, ui, r)
 
   if settled(r) then
     add(from_line(r, KIND[r.kind] and ("asked for: " .. gist(r.question)) or ""))
-    if r.state == "approved" then
+    if r.state == "approved" and r.ticket and r.ticket.published then
+      add(row{ gap = 8, w = "full", icon{ "check", color = "green" }, text{ "Published on issue " .. (r.ticket.key or "?") .. ". " .. (r.ticket.num or "The ticket") .. " is back in Backlog; " .. who(r) .. " was told.", color = "green", weight = "medium", wrap = true, grow = 1 } })
+    elseif r.state == "approved" then
       add(row{ gap = 8, icon{ "check", color = "green" }, text{ "Sent to " .. who(r) .. ".", color = "green", weight = "medium" } })
       if r.kind == "mac" and nz(r.answer) then add(quote(r.answer, r.to)) end
     else
@@ -230,7 +264,15 @@ local function detail(data, ui, r)
       add(foot(r, nil, false))
       return column(kids)
     end
+    local iss = (ui.issue or {})[r.id]
+    if iss and iss.editing then
+      add(from_line(r, "asks you " .. count .. " about ticket " .. (iss.num or "?") .. "."))
+      add(round_form(r, ui, false))
+      add(issue_editor(r, iss))
+      return column(kids)
+    end
     add(from_line(r, (r["local"] and "asked you " .. count .. " in its session" or "asks you " .. count) .. ". Answer the ones you want; an empty answer skips its question."))
+    if iss then add(issue_line(r, iss)) end
     local v = (data.jarvis and data.jarvis.voice) or {}
     if v.hears or v.speaks then
       local on = ui.voice and ui.voice.id == r.id
@@ -442,6 +484,8 @@ return {
     shot_rm = function(_, a) return intent("relay_shot_remove", { id = a.id, index = a.index }) end,
     voice = function(_, a) return intent("relay_voice", { id = a.id, on = a.on }) end,
     read = function(_, id) return intent("relay_read", { id = id }) end,
+    issue = function(_, a) return intent("relay_issue", { id = a.id, on = a.on }) end,
+    publish = function(_, id) return intent("relay_publish", { id = id }) end,
     pick = function(_, a) return intent("agent_pick", { sandbox = a.sandbox, thread = a.thread, step = a.step, option = a.option }) end,
     terminal = function(_, a) return intent("open_terminal", { sandbox = a.sandbox, thread = a.thread, pane = "spare" }) end,
   },
