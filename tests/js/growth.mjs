@@ -40,7 +40,11 @@ function cost(fn, input, times) {
   return (cpu() - t0) / times;
 }
 
-export function growth(fn, make, n, { reps = 9 } = {}) {
+// The smallest of up to 9 measures of each size, fewer for a slow case: about
+// 100 ms of CPU per case at most, and never fewer than 3.
+const CASE_MS = 100;
+
+export function growth(fn, make, n) {
   const small = make(n);
   const large = make(10 * n);
   // Warm up both, so the first measure is not the one that compiles the code.
@@ -50,6 +54,7 @@ export function growth(fn, make, n, { reps = 9 } = {}) {
   const batch = Math.max(BATCH_MS, once(large));
   const ts = Math.min(10000, Math.ceil(batch / once(small)));
   const tl = Math.min(10000, Math.ceil(batch / once(large)));
+  const reps = Math.max(3, Math.min(9, Math.ceil(CASE_MS / (2 * batch))));
   let a = Infinity;
   let b = Infinity;
   for (let i = 0; i < reps; i++) {

@@ -242,11 +242,15 @@ test('hostile nesting and long lines cost about ten times more at ten times the 
     '**a**': 1600, 'backtick runs': 1100, '<': 10000, ')': 10000, 'heading of spaces': 10000, 'nested emphasis': 2000,
     'link titles never closed': 1500,
   };
+  // The two whose length grows as the square of their size are measured
+  // smaller (ten times the characters at about three times the lines), and
+  // still rendered whole at their full size.
+  const measured = { 'nested quotes, staircase': 45, 'nested lists': 63 };
   const bad = [];
   for (const [name, make] of Object.entries(cases)) {
-    const r = growth((src) => mdRender(src, { base: '/w' }), make, sizes[name]);
+    const r = growth((src) => mdRender(src, { base: '/w' }), make, measured[name] || sizes[name]);
     if (!r.ok) bad.push(`${name}: ${r.say}`);
-    audit(mdRender(r.large, { base: '/w' }).html);
+    audit(mdRender(measured[name] ? make(10 * sizes[name]) : r.large, { base: '/w' }).html);
   }
   assert.deepEqual(bad, [], 'cost grew faster than the input');
 });
