@@ -832,136 +832,184 @@ mod tests {
         }
     }
 
+    /// Rule: what a routed sandbox answers is a draft; the asker gets an answer
+    /// only once the person releases it, a denial drops everything held.
     #[test]
-    fn an_answer_only_reaches_the_asker_once_released() {
-        let mut b = RelayBook::new();
-        let r = b.open("alpha", None, RelayKind::Question, "q?", 1);
-        b.route(&r.id, "beta", 2).unwrap();
-        let answered = b.reply(&r.id, "beta", "42", 3).unwrap();
-        assert_eq!(answered.state, RelayState::Answered);
-        assert_eq!(agent_view(&answered)["answer"], serde_json::Value::Null);
-        let approved = b.approve(&r.id, None, vec![], 4).unwrap();
-        assert_eq!(agent_view(&approved)["answer"], "42");
+    fn an_answer_goes_through_the_target_and_the_person_before_the_asker_gets_it() {
+        crate::cases::all(&[
+            ("an_answer_only_reaches_the_asker_once_released", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("alpha", None, RelayKind::Question, "q?", 1);
+                b.route(&r.id, "beta", 2).unwrap();
+                let answered = b.reply(&r.id, "beta", "42", 3).unwrap();
+                assert_eq!(answered.state, RelayState::Answered);
+                assert_eq!(agent_view(&answered)["answer"], serde_json::Value::Null);
+                let approved = b.approve(&r.id, None, vec![], 4).unwrap();
+                assert_eq!(agent_view(&approved)["answer"], "42");
+            }),
+            ("only_the_routed_sandbox_answers_and_rerouting_drops_its_answer", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("alpha", None, RelayKind::Question, "q?", 1);
+                b.route(&r.id, "beta", 2).unwrap();
+                assert!(b.reply(&r.id, "gamma", "x", 3).is_err());
+                b.reply(&r.id, "beta", "x", 3).unwrap();
+                let rerouted = b.route(&r.id, "gamma", 4).unwrap();
+                assert_eq!(rerouted.answer, None);
+                assert!(b.route(&r.id, "alpha", 5).is_err(), "not to the asker");
+            }),
+            ("denial_is_terminal_and_discards", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("a", None, RelayKind::Question, "q", 1);
+                b.route(&r.id, "b", 2).unwrap();
+                b.reply(&r.id, "b", "secret", 3).unwrap();
+                let d = b.deny(&r.id, Some("no"), 4).unwrap();
+                assert_eq!(d.answer, None);
+                assert!(b.approve(&r.id, Some("x"), vec![], 5).is_err());
+            }),
+            ("a_round_for_the_person_is_answered_by_them_or_routed_for_a_draft", &|| {
+                let mut b = RelayBook::new();
+                let own = b.open("a", None, RelayKind::Ask, "Q1?", 1);
+                assert_eq!(b.approve(&own.id, Some("Q1 : oui"), vec![], 2).unwrap().state, RelayState::Approved);
+
+                let r = b.open("a", Some("t1"), RelayKind::Ask, "Q1? Q2?", 3);
+                assert!(b.route(&r.id, "a", 4).is_err(), "not to the asker");
+                assert_eq!(b.route(&r.id, "b", 4).unwrap().state, RelayState::Routed);
+                let drafted = b.reply(&r.id, "b", "Q1 : yes\nQ2 : no", 5).unwrap();
+                assert_eq!(drafted.state, RelayState::Answered);
+                assert_eq!(agent_view(&drafted)["answer"], serde_json::Value::Null, "the draft waits for the person");
+                let released = b.approve(&r.id, Some("Q1 : yes\nQ2 : maybe"), vec![], 6).unwrap();
+                assert_eq!(agent_view(&released)["answer"], "Q1 : yes\nQ2 : maybe");
+            }),
+        ]);
     }
 
+    /// Rule: a screenshot and a virtual Mac request are the person's alone,
+    /// never routed to a sandbox.
     #[test]
-    fn only_the_routed_sandbox_answers_and_rerouting_drops_its_answer() {
-        let mut b = RelayBook::new();
-        let r = b.open("alpha", None, RelayKind::Question, "q?", 1);
-        b.route(&r.id, "beta", 2).unwrap();
-        assert!(b.reply(&r.id, "gamma", "x", 3).is_err());
-        b.reply(&r.id, "beta", "x", 3).unwrap();
-        let rerouted = b.route(&r.id, "gamma", 4).unwrap();
-        assert_eq!(rerouted.answer, None);
-        assert!(b.route(&r.id, "alpha", 5).is_err(), "not to the asker");
+    fn a_screenshot_and_a_mac_request_are_never_routed() {
+        crate::cases::all(&[
+            ("a_screenshot_is_never_routed_and_needs_a_payload", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("a", Some("t1"), RelayKind::Screenshot, "show me", 1);
+                assert!(b.route(&r.id, "b", 2).is_err());
+                assert!(b.approve(&r.id, None, vec![], 2).is_err());
+                let ok = b.approve(&r.id, None, vec![shot("AAAA"), shot("BBBB")], 3).unwrap();
+                let v = agent_view(&ok);
+                assert_eq!(v["images"].as_array().unwrap().len(), 2);
+                assert_eq!(v["image"]["b64"], "AAAA");
+                let wire = serde_json::to_value(&ok).unwrap();
+                assert_eq!(wire["shot_count"], 2, "the browser gets a count, not pixels");
+                assert_eq!(wire["from_thread"], "t1");
+            }),
+            ("a_mac_request_is_carried_once_then_settled", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("a", None, RelayKind::Mac, "boot?", 1);
+                assert!(b.route(&r.id, "b", 2).is_err(), "a Mac request is never routed");
+                let carried = b.carry(&r.id, 2).unwrap();
+                assert_eq!((carried.state, carried.to.as_deref()), (RelayState::Routed, Some("sbxw")));
+                assert!(b.carry(&r.id, 3).is_err(), "once");
+                let done = b.approve(&r.id, Some("booted"), vec![], 4).unwrap();
+                assert_eq!(agent_view(&done)["answer"], "booted");
+                let q = b.open("a", None, RelayKind::Question, "q", 5);
+                assert!(b.carry(&q.id, 6).is_err(), "only Mac requests");
+            }),
+        ]);
     }
 
+    /// Rule: a routed request is read by its target only, a wait by its asker only.
     #[test]
-    fn denial_is_terminal_and_discards() {
-        let mut b = RelayBook::new();
-        let r = b.open("a", None, RelayKind::Question, "q", 1);
-        b.route(&r.id, "b", 2).unwrap();
-        b.reply(&r.id, "b", "secret", 3).unwrap();
-        let d = b.deny(&r.id, Some("no"), 4).unwrap();
-        assert_eq!(d.answer, None);
-        assert!(b.approve(&r.id, Some("x"), vec![], 5).is_err());
+    fn reading_and_waiting_on_a_request_belong_to_its_target_and_its_asker() {
+        crate::cases::all(&[
+            ("only_the_sandbox_it_was_handed_reads_a_routed_request", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("a", None, RelayKind::Ask, "Q1?", 1);
+                assert!(b.check_target(&r.id, "b").is_err(), "not routed yet");
+                b.route(&r.id, "b", 2).unwrap();
+                assert!(b.check_target(&r.id, "b").is_ok());
+                assert!(b.check_target(&r.id, "c").is_err(), "another sandbox");
+                assert!(b.check_target(&r.id, "a").is_err(), "nor the asker");
+                let unknown = b.check_target("r-999", "c").unwrap_err().replace("r-999", "ID");
+                assert_eq!(b.check_target(&r.id, "c").unwrap_err().replace(&r.id, "ID"), unknown, "same refusal as an unknown id");
+                b.reply(&r.id, "b", "Q1 : x", 3).unwrap();
+                assert!(b.check_target(&r.id, "b").is_err(), "answered: in review, no longer readable");
+                b.route(&r.id, "c", 4).unwrap();
+                assert!(b.check_target(&r.id, "b").is_err(), "re-routed away");
+                assert!(b.check_target(&r.id, "c").is_ok());
+                b.approve(&r.id, Some("Q1 : y"), vec![], 5).unwrap();
+                assert!(b.check_target(&r.id, "c").is_err(), "settled");
+                let d = b.open("a", None, RelayKind::Question, "q", 6);
+                b.route(&d.id, "b", 7).unwrap();
+                b.deny(&d.id, None, 8).unwrap();
+                assert!(b.check_target(&d.id, "b").is_err(), "denied");
+            }),
+            ("waiting_is_for_the_asker", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("a", None, RelayKind::Question, "q", 1);
+                assert!(b.check_asker(&r.id, "a", None).is_ok());
+                assert!(b.check_asker(&r.id, "a", Some(None)).is_ok());
+                assert!(b.check_asker(&r.id, "b", None).is_err());
+                let t = b.open("a", Some("t1"), RelayKind::Question, "q", 2);
+                assert!(b.check_asker(&t.id, "a", Some(Some("t1"))).is_ok());
+                assert!(b.check_asker(&t.id, "a", Some(Some("t2"))).is_err(), "another thread");
+                assert!(b.check_asker(&t.id, "a", Some(None)).is_err(), "the agent beside it");
+                assert!(b.check_asker(&r.id, "a", Some(Some("t1"))).is_err(), "a thread reading the agent's");
+            }),
+        ]);
     }
 
+    /// Rule: the book's time-based sweeps (prune, owed outcomes, reminders) each
+    /// act once, at their limit and not before.
     #[test]
-    fn a_screenshot_is_never_routed_and_needs_a_payload() {
-        let mut b = RelayBook::new();
-        let r = b.open("a", Some("t1"), RelayKind::Screenshot, "show me", 1);
-        assert!(b.route(&r.id, "b", 2).is_err());
-        assert!(b.approve(&r.id, None, vec![], 2).is_err());
-        let ok = b.approve(&r.id, None, vec![shot("AAAA"), shot("BBBB")], 3).unwrap();
-        let v = agent_view(&ok);
-        assert_eq!(v["images"].as_array().unwrap().len(), 2);
-        assert_eq!(v["image"]["b64"], "AAAA");
-        let wire = serde_json::to_value(&ok).unwrap();
-        assert_eq!(wire["shot_count"], 2, "the browser gets a count, not pixels");
-        assert_eq!(wire["from_thread"], "t1");
-    }
+    fn the_book_s_clock_prunes_owes_and_reminds_each_once() {
+        crate::cases::all(&[
+            ("pruning_outlives_a_late_pickup_but_not_an_abandoned_request", &|| {
+                let mut b = RelayBook::new();
+                let open = b.open("a", None, RelayKind::Question, "q", 0);
+                let done = b.open("a", None, RelayKind::Question, "q", 0);
+                b.deny(&done.id, None, 0).unwrap();
+                assert_eq!(b.prune(SETTLED_TTL_MS - 1), 0);
+                assert_eq!(b.prune(SETTLED_TTL_MS), 1);
+                assert!(b.get(&open.id).is_some());
+                let expired = b.prune_taken(OPEN_TTL_MS);
+                assert_eq!(expired.len(), 1);
+                assert_eq!((expired[0].id.as_str(), expired[0].state), (open.id.as_str(), RelayState::Pending), "the open one, returned to be told");
+            }),
+            ("an_outcome_is_owed_when_not_acknowledged_in_time_and_only_once", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("a", None, RelayKind::Question, "q", 0);
+                b.approve(&r.id, Some("42"), vec![], 10).unwrap();
+                assert!(b.take_owed(10 + ACK_LIMIT_MS, |_| true).is_empty(), "a wait is parked on it");
+                b.mark_returned(&r.id, 20);
+                assert!(b.take_owed(20 + ACK_LIMIT_MS - 1, |_| false).is_empty(), "still within the limit");
+                assert_eq!(b.take_owed(20 + ACK_LIMIT_MS, |_| false).len(), 1);
+                assert!(b.take_owed(u64::MAX, |_| false).is_empty(), "once");
+                assert!(!b.mark_delivered(&r.id), "already handed on");
 
-    #[test]
-    fn a_mac_request_is_carried_once_then_settled() {
-        let mut b = RelayBook::new();
-        let r = b.open("a", None, RelayKind::Mac, "boot?", 1);
-        assert!(b.route(&r.id, "b", 2).is_err(), "a Mac request is never routed");
-        let carried = b.carry(&r.id, 2).unwrap();
-        assert_eq!((carried.state, carried.to.as_deref()), (RelayState::Routed, Some("sbxw")));
-        assert!(b.carry(&r.id, 3).is_err(), "once");
-        let done = b.approve(&r.id, Some("booted"), vec![], 4).unwrap();
-        assert_eq!(agent_view(&done)["answer"], "booted");
-        let q = b.open("a", None, RelayKind::Question, "q", 5);
-        assert!(b.carry(&q.id, 6).is_err(), "only Mac requests");
-    }
+                let acked = b.open("a", None, RelayKind::Question, "q", 0);
+                b.approve(&acked.id, Some("x"), vec![], 1).unwrap();
+                b.mark_returned(&acked.id, 2);
+                assert!(b.mark_delivered(&acked.id));
+                assert!(b.take_owed(u64::MAX, |_| false).is_empty(), "acknowledged: nothing owed");
 
-    #[test]
-    fn a_round_for_the_person_is_answered_by_them_or_routed_for_a_draft() {
-        let mut b = RelayBook::new();
-        let own = b.open("a", None, RelayKind::Ask, "Q1?", 1);
-        assert_eq!(b.approve(&own.id, Some("Q1 : oui"), vec![], 2).unwrap().state, RelayState::Approved);
-
-        let r = b.open("a", Some("t1"), RelayKind::Ask, "Q1? Q2?", 3);
-        assert!(b.route(&r.id, "a", 4).is_err(), "not to the asker");
-        assert_eq!(b.route(&r.id, "b", 4).unwrap().state, RelayState::Routed);
-        let drafted = b.reply(&r.id, "b", "Q1 : yes\nQ2 : no", 5).unwrap();
-        assert_eq!(drafted.state, RelayState::Answered);
-        assert_eq!(agent_view(&drafted)["answer"], serde_json::Value::Null, "the draft waits for the person");
-        let released = b.approve(&r.id, Some("Q1 : yes\nQ2 : maybe"), vec![], 6).unwrap();
-        assert_eq!(agent_view(&released)["answer"], "Q1 : yes\nQ2 : maybe");
-    }
-
-    #[test]
-    fn only_the_sandbox_it_was_handed_reads_a_routed_request() {
-        let mut b = RelayBook::new();
-        let r = b.open("a", None, RelayKind::Ask, "Q1?", 1);
-        assert!(b.check_target(&r.id, "b").is_err(), "not routed yet");
-        b.route(&r.id, "b", 2).unwrap();
-        assert!(b.check_target(&r.id, "b").is_ok());
-        assert!(b.check_target(&r.id, "c").is_err(), "another sandbox");
-        assert!(b.check_target(&r.id, "a").is_err(), "nor the asker");
-        let unknown = b.check_target("r-999", "c").unwrap_err().replace("r-999", "ID");
-        assert_eq!(b.check_target(&r.id, "c").unwrap_err().replace(&r.id, "ID"), unknown, "same refusal as an unknown id");
-        b.reply(&r.id, "b", "Q1 : x", 3).unwrap();
-        assert!(b.check_target(&r.id, "b").is_err(), "answered: in review, no longer readable");
-        b.route(&r.id, "c", 4).unwrap();
-        assert!(b.check_target(&r.id, "b").is_err(), "re-routed away");
-        assert!(b.check_target(&r.id, "c").is_ok());
-        b.approve(&r.id, Some("Q1 : y"), vec![], 5).unwrap();
-        assert!(b.check_target(&r.id, "c").is_err(), "settled");
-        let d = b.open("a", None, RelayKind::Question, "q", 6);
-        b.route(&d.id, "b", 7).unwrap();
-        b.deny(&d.id, None, 8).unwrap();
-        assert!(b.check_target(&d.id, "b").is_err(), "denied");
-    }
-
-    #[test]
-    fn waiting_is_for_the_asker() {
-        let mut b = RelayBook::new();
-        let r = b.open("a", None, RelayKind::Question, "q", 1);
-        assert!(b.check_asker(&r.id, "a", None).is_ok());
-        assert!(b.check_asker(&r.id, "a", Some(None)).is_ok());
-        assert!(b.check_asker(&r.id, "b", None).is_err());
-        let t = b.open("a", Some("t1"), RelayKind::Question, "q", 2);
-        assert!(b.check_asker(&t.id, "a", Some(Some("t1"))).is_ok());
-        assert!(b.check_asker(&t.id, "a", Some(Some("t2"))).is_err(), "another thread");
-        assert!(b.check_asker(&t.id, "a", Some(None)).is_err(), "the agent beside it");
-        assert!(b.check_asker(&r.id, "a", Some(Some("t1"))).is_err(), "a thread reading the agent's");
-    }
-
-    #[test]
-    fn pruning_outlives_a_late_pickup_but_not_an_abandoned_request() {
-        let mut b = RelayBook::new();
-        let open = b.open("a", None, RelayKind::Question, "q", 0);
-        let done = b.open("a", None, RelayKind::Question, "q", 0);
-        b.deny(&done.id, None, 0).unwrap();
-        assert_eq!(b.prune(SETTLED_TTL_MS - 1), 0);
-        assert_eq!(b.prune(SETTLED_TTL_MS), 1);
-        assert!(b.get(&open.id).is_some());
-        let expired = b.prune_taken(OPEN_TTL_MS);
-        assert_eq!(expired.len(), 1);
-        assert_eq!((expired[0].id.as_str(), expired[0].state), (open.id.as_str(), RelayState::Pending), "the open one, returned to be told");
+                let open = b.open("a", None, RelayKind::Question, "q", 0);
+                b.mark_returned(&open.id, 1);
+                assert!(!b.mark_delivered(&open.id), "an open request is not delivered");
+                assert!(b.take_owed(u64::MAX, |_| false).is_empty());
+            }),
+            ("a_request_waiting_on_the_person_is_reminded_once", &|| {
+                let mut b = RelayBook::new();
+                let r = b.open("a", None, RelayKind::Question, "q", 0);
+                let routed = b.open("a", None, RelayKind::Question, "q", 0);
+                b.route(&routed.id, "b", 0).unwrap();
+                assert!(b.take_reminders(REMIND_AFTER_MS - 1).is_empty());
+                let due = b.take_reminders(REMIND_AFTER_MS);
+                assert_eq!(due.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![r.id.as_str()], "not one with another sandbox");
+                assert!(b.take_reminders(10 * REMIND_AFTER_MS).is_empty(), "once");
+                b.reply(&routed.id, "b", "draft", 1).unwrap();
+                assert_eq!(b.take_reminders(1 + REMIND_AFTER_MS).len(), 1, "a draft waiting for review");
+                assert!(RelayBook::parse_lenient(&b.to_json()).unwrap().take_reminders(u64::MAX).is_empty(), "once, across a restart");
+            }),
+        ]);
     }
 
     #[test]
@@ -1022,45 +1070,6 @@ mod tests {
         assert_eq!(b.get(&r.id).unwrap().to.as_deref(), Some("y"));
         let back = b.unroute(&r.id, "y", "could not reach y", 5).unwrap();
         assert_eq!((back.state, back.note.as_deref()), (RelayState::Pending, Some("could not reach y")));
-    }
-
-    #[test]
-    fn an_outcome_is_owed_when_not_acknowledged_in_time_and_only_once() {
-        let mut b = RelayBook::new();
-        let r = b.open("a", None, RelayKind::Question, "q", 0);
-        b.approve(&r.id, Some("42"), vec![], 10).unwrap();
-        assert!(b.take_owed(10 + ACK_LIMIT_MS, |_| true).is_empty(), "a wait is parked on it");
-        b.mark_returned(&r.id, 20);
-        assert!(b.take_owed(20 + ACK_LIMIT_MS - 1, |_| false).is_empty(), "still within the limit");
-        assert_eq!(b.take_owed(20 + ACK_LIMIT_MS, |_| false).len(), 1);
-        assert!(b.take_owed(u64::MAX, |_| false).is_empty(), "once");
-        assert!(!b.mark_delivered(&r.id), "already handed on");
-
-        let acked = b.open("a", None, RelayKind::Question, "q", 0);
-        b.approve(&acked.id, Some("x"), vec![], 1).unwrap();
-        b.mark_returned(&acked.id, 2);
-        assert!(b.mark_delivered(&acked.id));
-        assert!(b.take_owed(u64::MAX, |_| false).is_empty(), "acknowledged: nothing owed");
-
-        let open = b.open("a", None, RelayKind::Question, "q", 0);
-        b.mark_returned(&open.id, 1);
-        assert!(!b.mark_delivered(&open.id), "an open request is not delivered");
-        assert!(b.take_owed(u64::MAX, |_| false).is_empty());
-    }
-
-    #[test]
-    fn a_request_waiting_on_the_person_is_reminded_once() {
-        let mut b = RelayBook::new();
-        let r = b.open("a", None, RelayKind::Question, "q", 0);
-        let routed = b.open("a", None, RelayKind::Question, "q", 0);
-        b.route(&routed.id, "b", 0).unwrap();
-        assert!(b.take_reminders(REMIND_AFTER_MS - 1).is_empty());
-        let due = b.take_reminders(REMIND_AFTER_MS);
-        assert_eq!(due.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![r.id.as_str()], "not one with another sandbox");
-        assert!(b.take_reminders(10 * REMIND_AFTER_MS).is_empty(), "once");
-        b.reply(&routed.id, "b", "draft", 1).unwrap();
-        assert_eq!(b.take_reminders(1 + REMIND_AFTER_MS).len(), 1, "a draft waiting for review");
-        assert!(RelayBook::parse_lenient(&b.to_json()).unwrap().take_reminders(u64::MAX).is_empty(), "once, across a restart");
     }
 
     #[test]
