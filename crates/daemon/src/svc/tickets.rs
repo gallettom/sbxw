@@ -452,6 +452,7 @@ impl App {
             why_not,
             draft: sbxw_core::relay::ticket_draft(questions),
             head: sbxw_core::tracker::question_head(&s),
+            published: false,
         })
     }
 
