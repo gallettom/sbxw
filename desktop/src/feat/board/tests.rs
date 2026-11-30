@@ -285,79 +285,184 @@ fn keys(n: &crate::luau::Node, out: &mut Vec<String>) {
     n.children.iter().for_each(|c| keys(c, out));
 }
 
-#[test]
-fn nothing_of_the_board_is_drawn_outside_its_overlay_at_any_width() {
+/// The summary's pieces: inside the summary, side by side or wrapped, never
+/// over each other. What breaks the rule, by case.
+fn summary_pieces(rt: &Runtime<App>, tag: &str) -> Vec<String> {
     let mut bad = vec![];
-    let mut checked = 0;
+    let Some((sm, _)) = rt.presented("board-summary") else { return vec![format!("{tag}: no summary")] };
+    let piece = |k: &str| ["board-chip-", "board-count-", "board-summary-details", "board-links", "board-detail-"].iter().any(|p| k.starts_with(p)) && !k.starts_with("board-detail-thread-");
+    let parts: Vec<(String, [f32; 4])> = rt.elements().into_iter().filter_map(|e| e.key.clone().filter(|k| piece(k)).map(|k| (k, e.rect))).collect();
+    if parts.len() < 6 {
+        bad.push(format!("{tag}: {} summary pieces", parts.len()));
+    }
+    for (i, (ka, a)) in parts.iter().enumerate() {
+        if a[0] < sm[0] - 0.5 || a[0] + a[2] > sm[0] + sm[2] + 0.5 || a[1] < sm[1] - 0.5 || a[1] + a[3] > sm[1] + sm[3] + 0.5 {
+            bad.push(format!("{tag}: {ka} {a:?} outside the summary {sm:?}"));
+        }
+        for (kb, b) in &parts[i + 1..] {
+            let x = a[0] < b[0] + b[2] - 0.5 && b[0] < a[0] + a[2] - 0.5;
+            let y = a[1] < b[1] + b[3] - 0.5 && b[1] < a[1] + a[3] - 0.5;
+            if x && y {
+                bad.push(format!("{tag}: {ka} {a:?} over {kb} {b:?}"));
+            }
+        }
+    }
+    bad
+}
+
+/// Every element drawn inside a bubble stays inside it (and its widest
+/// unbreakable run fits the box it was given), and nothing of the Board
+/// leaves the overlay. The elements checked in bubbles, and what breaks the
+/// rule, by case.
+fn bubbles(rt: &Runtime<App>, tag: &str) -> (usize, Vec<String>) {
+    let (mut inside, mut bad) = (0, vec![]);
+    let Some((p, _)) = rt.presented("overlay-board") else { return (0, vec![format!("{tag}: no overlay")]) };
+    let els = rt.elements();
+    for e in els.iter() {
+        let r = e.rect;
+        if r[2] <= 0.0 || r[3] <= 0.0 || e.visible[2] <= 0.0 || e.visible[3] <= 0.0 {
+            continue;
+        }
+        // Its bubble, if it is in one.
+        let mut up = e.parent;
+        let mut bubble = None;
+        while let Some(j) = up {
+            if els[j].key.as_deref().is_some_and(|k| k.starts_with("board-bubble-")) {
+                bubble = Some(j);
+                break;
+            }
+            up = els[j].parent;
+        }
+        let in_overlay = e.path.contains("overlay") || bubble.is_some() || e.key.as_deref().is_some_and(|k| k.starts_with("board-"));
+        if let Some(b) = bubble {
+            // A text's box is laid out to its parent; its ink is not. Its
+            // widest unbreakable run (in the prose face and in mono, the
+            // wider) must fit the box it was given (8 pt of slack: a chip's
+            // word is measured here at 13 pt, drawn at 12).
+            if let Some(t) = e.text.as_deref().filter(|_| e.role == "text") {
+                let st = crate::screen::body(13.0, 400.0);
+                let run = rune::text::content_widths(t, &[], st).0.max(rune::text::content_widths(t, &[], st.mono()).0);
+                if run > r[2] + 8.0 {
+                    bad.push(format!("{tag}: a run of {run} pt in a text {} wide ({:?})", r[2], t.chars().take(30).collect::<String>()));
+                }
+            }
+            inside += 1;
+            let br = els[b].rect;
+            if r[0] < br[0] - 0.5 || r[0] + r[2] > br[0] + br[2] + 0.5 {
+                bad.push(format!("{tag}: {:?} {:?} ({:?}) at {r:?} leaves {:?} at {br:?}", e.key, e.role, e.text.as_deref().map(|t| t.chars().take(30).collect::<String>()), els[b].key));
+            }
+        }
+        if in_overlay && (r[1] + r[3] > p[1] && r[1] < p[1] + p[3]) && (r[0] < p[0] - 0.5 || r[0] + r[2] > p[0] + p[2] + 0.5) {
+            bad.push(format!("{tag}: {:?} at {r:?} leaves the overlay {p:?}", e.key));
+        }
+    }
+    (inside, bad)
+}
+
+/// A press in the middle of what `key` names, without the settle (the caller
+/// settles once the press and what it changed are both in).
+fn press_at(rt: &mut Runtime<App>, key: &str, tag: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{tag}: {key} is not drawn"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+/// Rule: nothing of the Board is drawn outside its overlay, at any width,
+/// on any filter, with the details open, on the team at work and on the team
+/// with long unbroken words (each text inside its bubble); the summary's
+/// pieces never overlap; the numbers and the test rows sit inside the
+/// summary. One window per width (`window` resets the Board's state), every
+/// case a step in it, every failure collected with its case.
+#[test]
+fn the_board_stays_inside_its_overlay_at_every_width_filter_and_team() {
+    let long = format!("{} {} {}", "y".repeat(200), "src/".repeat(30) + "file.rs", "0123456789abcdef".repeat(5));
+    let mut bad = vec![];
+    let (mut checked, mut inside) = (0, 0);
     for (w, h) in [(2000.0, 1000.0), (1284.0, 816.0), (760.0, 600.0), (500.0, 600.0), (420.0, 700.0)] {
-        for tab in ["all", "details", "commits"] {
-            let mut rt = window(w, h);
-            // A narrow window is used with the sidebar hidden (at 500 pt it
-            // would leave the pane area 224 pt).
-            if w < 700.0 {
-                rt.update(|s, _| s.toggle_sidebar());
-                settle(&mut rt);
-            }
-            open(&mut rt, json!({ "team": "p-run" }));
-            if tab == "details" {
-                // A press on the button, as a person does it: a screen's intent
-                // runs through App::intents, which pushes the data to the
-                // screens after it. `run_intent` alone does not push, and the
-                // drawing then stayed closed until some other event pushed.
-                let (x, y) = rt.find("board-summary-details").expect("the Details button is drawn");
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
-            } else {
-                // The same for a filter: the press of its button, not the
-                // intent alone (the data would change and the drawing wait).
-                let (x, y) = rt.find(&format!("board-group-{tab}")).unwrap_or_else(|| panic!("the {tab} filter is drawn at {w}"));
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
-            }
+        let mut rt = window(w, h);
+        // A narrow window is used with the sidebar hidden (at 500 pt it
+        // would leave the pane area 224 pt).
+        if w < 700.0 {
+            rt.update(|s, _| s.toggle_sidebar());
             settle(&mut rt);
-            if tab == "details" { assert!(rt.find("board-detail-web-page").is_some(), "{tab} at {w}: the details are open"); }
+        }
+        open(&mut rt, json!({ "team": "p-run" }));
+        // The numbers and the test rows, as the team opens.
+        if w == 1284.0 || w == 760.0 {
+            for k in ["board-number-time", "board-number-tests", "board-number-asked"] {
+                match rt.presented(k) {
+                    Some((r, _)) if r[0] >= 0.0 && r[0] + r[2] <= w => {}
+                    r => bad.push(format!("numbers at {w}: {k} not inside the window ({:?})", r.map(|r| r.0))),
+                }
+            }
+            let (s, _) = rt.presented("board-summary").unwrap_or_else(|| panic!("numbers at {w}: no summary"));
+            let (n, _) = rt.presented("board-summary-numbers").unwrap_or_else(|| panic!("numbers at {w}: no numbers line"));
+            if n[1] + n[3] > s[1] + s[3] + 0.5 {
+                bad.push(format!("numbers at {w}: the numbers {n:?} leave the summary {s:?}"));
+            }
+            let pills = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("board-test-l") && !k.starts_with("board-test-label-"))).count();
+            if pills != 5 {
+                bad.push(format!("numbers at {w}: {pills} test rows drawn, five expected"));
+            }
+        }
+        // Each filter, and the details, by a press as a person does it (a
+        // screen's intent runs through App::intents, which pushes the data
+        // to the screens; the drawing would wait otherwise).
+        for tab in ["all", "details", "commits"] {
+            let tag = format!("{tab} at {w}");
+            let key = if tab == "details" { "board-summary-details".to_string() } else { format!("board-group-{tab}") };
+            press_at(&mut rt, &key, &tag);
+            settle(&mut rt);
+            if tab == "details" && rt.find("board-detail-web-page").is_none() {
+                bad.push(format!("{tag}: the details are not open"));
+            }
             // The press took effect, in the data and in the drawing: the
             // filter is the one asked (the details case keeps "all"), and the
             // conversation is drawn unless the Commits filter replaces it.
             let want = if tab == "details" { "all" } else { tab };
-            assert_eq!(rt.state.feats.data.get(UI).and_then(|v| v["group"].as_str().map(str::to_string)).as_deref(), Some(want), "{tab} at {w}: the filter");
-            assert_eq!(rt.find("board-rows").is_some(), want != "commits", "{tab} at {w}: the conversation is drawn unless the Commits filter shows");
-            let Some((p, _)) = rt.presented("overlay-board") else { panic!("no overlay at {w}") };
-            let node = rt.state.screens.iter().find(|s| s.name == SCREEN).and_then(|s| s.last_good.clone()).unwrap_or_else(|| panic!("not drawn at {w}"));
-            let mut ks = vec![];
-            keys(&node, &mut ks);
-            for k in ks {
-                let Some((r, _)) = rt.presented(&k) else { continue };
-                checked += 1;
-                // Scrolled out of view (above or below the overlay): clipped, not outside.
-                if r[1] + r[3] <= p[1] || r[1] >= p[1] + p[3] {
-                    continue;
-                }
-                if r[0] < p[0] - 0.5 || r[0] + r[2] > p[0] + p[2] + 0.5 {
-                    bad.push(format!("{tab} at {w}: {k} at {r:?}, overlay {p:?}"));
-                }
+            let group = rt.state.feats.data.get(UI).and_then(|v| v["group"].as_str().map(str::to_string));
+            if group.as_deref() != Some(want) {
+                bad.push(format!("{tag}: the filter is {group:?}, not {want}"));
             }
-            // The summary: inside the overlay, its pieces side by side or
-            // wrapped, never over each other.
-            let (sm, _) = rt.presented("board-summary").unwrap_or_else(|| panic!("no summary at {w}"));
-            let piece = |k: &str| ["board-chip-", "board-count-", "board-summary-details", "board-links", "board-detail-"].iter().any(|p| k.starts_with(p)) && !k.starts_with("board-detail-thread-");
-            let parts: Vec<(String, [f32; 4])> = rt.elements().into_iter().filter_map(|e| e.key.clone().filter(|k| piece(k)).map(|k| (k, e.rect))).collect();
-            assert!(parts.len() >= 6, "{tab} at {w}: {} summary pieces", parts.len());
-            for (i, (ka, a)) in parts.iter().enumerate() {
-                if a[0] < sm[0] - 0.5 || a[0] + a[2] > sm[0] + sm[2] + 0.5 || a[1] < sm[1] - 0.5 || a[1] + a[3] > sm[1] + sm[3] + 0.5 {
-                    bad.push(format!("{tab} at {w}: {ka} {a:?} outside the summary {sm:?}"));
-                }
-                for (kb, b) in &parts[i + 1..] {
-                    let x = a[0] < b[0] + b[2] - 0.5 && b[0] < a[0] + a[2] - 0.5;
-                    let y = a[1] < b[1] + b[3] - 0.5 && b[1] < a[1] + a[3] - 0.5;
-                    if x && y {
-                        bad.push(format!("{tab} at {w}: {ka} {a:?} over {kb} {b:?}"));
-                    }
-                }
+            if rt.find("board-rows").is_some() != (want != "commits") {
+                bad.push(format!("{tag}: the conversation is drawn unless the Commits filter shows"));
+            }
+            let (n, b) = outside_overlay(&rt, &tag);
+            checked += n;
+            bad.extend(b);
+            bad.extend(summary_pieces(&rt, &tag));
+            if tab == "details" {
+                // Shut again: the Commits case starts with them closed.
+                press_at(&mut rt, "board-summary-details", &tag);
+                settle(&mut rt);
+                assert!(rt.find("board-detail-web-page").is_none(), "{tag}: the details shut on a second press");
             }
         }
+        // Long unbroken words, in a note and a status, on the team at work
+        // (back on All, as it opens).
+        press_at(&mut rt, "board-group-all", &format!("long words at {w}"));
+        settle(&mut rt);
+        append(&mut rt, note_event("l995", &long));
+        let mut st = note_event("l996", &long);
+        st["kind"] = "thread_status".into();
+        st["group"] = "status".into();
+        st["to"] = "lead".into();
+        st["data"] = json!({ "thread": "api-routes", "state": "done" });
+        append(&mut rt, st);
+        let (n, b) = bubbles(&rt, &format!("p-run at {w}"));
+        inside += n;
+        bad.extend(b);
+        // The team with long words, from an older daemon: no numbers line.
+        open(&mut rt, json!({ "team": "p-long" }));
+        let (n, b) = bubbles(&rt, &format!("p-long at {w}"));
+        inside += n;
+        bad.extend(b);
+        if rt.presented("board-summary-numbers").is_some() {
+            bad.push(format!("p-long at {w}: an older daemon has no numbers line"));
+        }
     }
-    assert!(checked > 100, "{checked} elements checked");
+    assert!(checked > 100, "{checked} elements checked against the overlay");
+    assert!(inside > 100, "{inside} elements in bubbles checked");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
@@ -560,76 +665,6 @@ fn a_report_is_tinted_by_its_state_and_a_bare_change_of_state_is_one_line() {
     assert_eq!(r[4]["trail"], "working → blocked → working");
     assert_eq!((r[5]["type"].as_str(), r[5]["count"].as_u64()), (Some("transition"), Some(1)), "another agent's: its own line");
     assert_eq!(r.len(), 6);
-}
-
-/// Every element drawn inside a bubble stays inside it, and nothing leaves
-/// the overlay, on the team with long words and on the team at work.
-#[test]
-fn no_text_leaves_its_bubble_or_the_overlay_with_long_unbroken_words() {
-    let long = format!("{} {} {}", "y".repeat(200), "src/".repeat(30) + "file.rs", "0123456789abcdef".repeat(5));
-    let mut bad = vec![];
-    let mut inside = 0;
-    for (w, h) in [(2000.0, 1000.0), (1284.0, 816.0), (760.0, 600.0), (500.0, 600.0), (420.0, 700.0)] {
-        for team in ["p-long", "p-run"] {
-            let mut rt = window(w, h);
-            if w < 700.0 {
-                rt.update(|s, _| s.toggle_sidebar());
-                settle(&mut rt);
-            }
-            open(&mut rt, json!({ "team": team }));
-            if team == "p-run" {
-                append(&mut rt, note_event("l995", &long));
-                let mut st = note_event("l996", &long);
-                st["kind"] = "thread_status".into();
-                st["group"] = "status".into();
-                st["to"] = "lead".into();
-                st["data"] = json!({ "thread": "api-routes", "state": "done" });
-                append(&mut rt, st);
-            }
-            let Some((p, _)) = rt.presented("overlay-board") else { panic!("no overlay at {w}") };
-            let els = rt.elements();
-            for e in els.iter() {
-                let r = e.rect;
-                if r[2] <= 0.0 || r[3] <= 0.0 || e.visible[2] <= 0.0 || e.visible[3] <= 0.0 {
-                    continue;
-                }
-                // Its bubble, if it is in one.
-                let mut up = e.parent;
-                let mut bubble = None;
-                while let Some(j) = up {
-                    if els[j].key.as_deref().is_some_and(|k| k.starts_with("board-bubble-")) {
-                        bubble = Some(j);
-                        break;
-                    }
-                    up = els[j].parent;
-                }
-                let in_overlay = e.path.contains("overlay") || bubble.is_some() || e.key.as_deref().is_some_and(|k| k.starts_with("board-"));
-                if let Some(b) = bubble {
-                    // A text's box is laid out to its parent; its ink is not. Its
-                    // widest unbreakable run (in the prose face and in mono, the
-                    // wider) must fit the box it was given (8 pt of slack: a chip's
-                    // word is measured here at 13 pt, drawn at 12).
-                    if let Some(t) = e.text.as_deref().filter(|_| e.role == "text") {
-                        let st = crate::screen::body(13.0, 400.0);
-                        let run = rune::text::content_widths(t, &[], st).0.max(rune::text::content_widths(t, &[], st.mono()).0);
-                        if run > r[2] + 8.0 {
-                            bad.push(format!("{team} at {w}: a run of {run} pt in a text {} wide ({:?})", r[2], t.chars().take(30).collect::<String>()));
-                        }
-                    }
-                    inside += 1;
-                    let br = els[b].rect;
-                    if r[0] < br[0] - 0.5 || r[0] + r[2] > br[0] + br[2] + 0.5 {
-                        bad.push(format!("{team} at {w}: {:?} {:?} ({:?}) at {r:?} leaves {:?} at {br:?}", e.key, e.role, e.text.as_deref().map(|t| t.chars().take(30).collect::<String>()), els[b].key));
-                    }
-                }
-                if in_overlay && (r[1] + r[3] > p[1] && r[1] < p[1] + p[3]) && (r[0] < p[0] - 0.5 || r[0] + r[2] > p[0] + p[2] + 0.5) {
-                    bad.push(format!("{team} at {w}: {:?} at {r:?} leaves the overlay {p:?}", e.key));
-                }
-            }
-        }
-    }
-    assert!(inside > 100, "{inside} elements in bubbles checked");
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[test]
@@ -1640,7 +1675,7 @@ fn job_row(data: J) -> J {
 }
 
 #[test]
-fn a_test_job_reads_at_a_glance_tinted_by_its_outcome() {
+fn a_test_job_reads_at_a_glance_tinted_by_its_outcome_and_a_refused_one_is_a_quiet_line() {
     let base = |outcome: &str| json!({ "asker": "web-page", "outcome": outcome, "reused": false, "retried": false, "short": "a1b2c3d", "duration_ms": 184_000 });
     for (outcome, label, tint) in [("passed", "tests passed", "green"), ("failed", "tests failed", "red"), ("timed_out", "tests timed out", "red"), ("error", "tests could not run", "amber")] {
         let r = job_row(base(outcome));
@@ -1667,16 +1702,13 @@ fn a_test_job_reads_at_a_glance_tinted_by_its_outcome() {
     // An outcome this desktop does not know: a neutral line, still read.
     let r = job_row(base("cancelled"));
     assert_eq!((r["label"].as_str(), r["tone"].as_str(), r["tint"].as_str()), (Some("tests finished"), Some("neutral"), Some("")));
-}
-
-#[test]
-fn a_thread_sent_to_the_queue_is_a_quiet_line_without_the_command() {
+    // A thread sent to the queue: a quiet line, without the command.
     let ev = json!({ "id": "l2", "at": 1_795_100_000_000u64, "kind": "test_refused", "group": "status", "from": "web-page", "text": "cargo test --workspace", "data": { "thread": "web-page" } });
     let r = model::row(&ev, &model::Opts::default());
-    assert_eq!((r["type"].as_str(), r["tone"].as_str()), (Some("system"), Some("neutral")));
+    assert_eq!((r["type"].as_str(), r["tone"].as_str()), (Some("system"), Some("neutral")), "refused: a quiet system line");
     let t = r["text"].as_str().unwrap();
-    assert!(t.starts_with("web-page tried to run the plan") && t.contains("sent to the test queue"), "{t}");
-    assert!(!t.contains("cargo"), "no command text: {t}");
+    assert!(t.starts_with("web-page tried to run the plan") && t.contains("sent to the test queue"), "refused: {t}");
+    assert!(!t.contains("cargo"), "refused: no command text: {t}");
 }
 
 #[test]
@@ -1744,26 +1776,6 @@ fn the_summary_carries_the_numbers_only_from_a_daemon_that_sends_them() {
     assert!(v["side"]["counts"].is_object());
 }
 
-#[test]
-fn drawn_the_test_rows_and_the_numbers_sit_on_the_grid_inside_the_overlay() {
-    for (w, h) in [(1284.0, 816.0), (760.0, 600.0)] {
-        let mut rt = window(w, h);
-        open(&mut rt, json!({ "team": "p-run" }));
-        for k in ["board-number-time", "board-number-tests", "board-number-asked"] {
-            let (r, _) = rt.presented(k).unwrap_or_else(|| panic!("at {w}: {k}"));
-            assert!(r[0] >= 0.0 && r[0] + r[2] <= w, "at {w}: {k} inside");
-        }
-        let (s, _) = rt.presented("board-summary").unwrap();
-        let (n, _) = rt.presented("board-summary-numbers").unwrap();
-        assert!(n[1] + n[3] <= s[1] + s[3] + 0.5, "at {w}: the numbers inside the summary");
-        let pills: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("board-test-l") && !k.starts_with("board-test-label-"))).collect();
-        assert_eq!(pills.len(), 5, "at {w}: five test rows drawn");
-    }
-    let mut rt = window(1284.0, 816.0);
-    open(&mut rt, json!({ "team": "p-long" }));
-    assert!(rt.presented("board-summary-numbers").is_none(), "an older daemon: no numbers line");
-}
-
 // ── Plans merged through their CI branch (fixtures/board/ci.json) ──────────
 
 const CI_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/board/ci.json");
@@ -1786,7 +1798,7 @@ const CI_TEAMS: &[(&str, &str, &str, &str)] = &[
 ];
 
 #[test]
-fn each_ci_state_is_said_with_the_daemon_s_word_and_its_detail_as_help() {
+fn each_ci_state_is_said_with_the_daemon_s_word_and_is_at_work_until_merged_to_main() {
     let d = ci_data();
     for (id, state, word, tone) in CI_TEAMS {
         let p = d["plans"].as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap();
@@ -1815,10 +1827,7 @@ fn each_ci_state_is_said_with_the_daemon_s_word_and_its_detail_as_help() {
     let v = show(&mut State::default(), &mut d, json!({ "team": "p-run" }));
     let t = v["teams"].as_array().unwrap().iter().find(|t| t["id"] == "p-run").unwrap();
     assert_eq!((t["badge"]["word"].as_str(), t["badge"]["tone"].as_str()), (Some("running"), Some("blue")));
-}
-
-#[test]
-fn a_plan_in_any_ci_state_is_at_work_and_merged_to_main_is_not() {
+    // At work: a plan in any CI state is, merged to main is not.
     let d = ci_data();
     for (id, state, _, _) in CI_TEAMS {
         let p = d["plans"].as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap();
@@ -1895,36 +1904,47 @@ fn outside_overlay(rt: &Runtime<App>, tag: &str) -> (usize, Vec<String>) {
     (n, bad)
 }
 
+/// Rule: every CI state reads its word, and nothing of the Board leaves the
+/// overlay, at every width, for each team of ci.json and with the picker
+/// open. One window per width; the Board's state is reset before each team
+/// (as a new window did), every failure collected with its case.
 #[test]
 fn drawn_every_ci_state_reads_its_word_and_nothing_leaves_the_overlay_at_any_width() {
     let mut bad = vec![];
     let mut checked = 0;
     for (w, h) in [(1284.0, 816.0), (760.0, 600.0), (420.0, 700.0)] {
-        for (id, _, word, _) in CI_TEAMS {
-            let mut rt = ci_window(CI_FIXTURE, w, h);
-            if w < 700.0 {
-                rt.update(|s, _| s.toggle_sidebar());
-                settle(&mut rt);
-            }
-            open(&mut rt, json!({ "team": id }));
-            assert_eq!(shown_team(&rt), *id);
-            let badge = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("board-team-state")).unwrap_or_else(|| panic!("{id} at {w}: the state beside the picker or in the summary; error {:?}; keys {:?}", rt.state.screens.iter().find(|s| s.name == SCREEN).and_then(|s| s.error.clone()), rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.contains("summary") || k.contains("chip")).collect::<Vec<_>>()));
-            let drawn: Vec<String> = rt.elements().into_iter().filter(|e| e.parent.is_some() && e.text.is_some()).filter_map(|e| e.text).collect();
-            assert!(drawn.iter().any(|t| t == word), "{id} at {w}: {word} drawn ({:?})", badge.rect);
-            let (n, b) = outside_overlay(&rt, &format!("{id} at {w}"));
-            checked += n;
-            bad.extend(b);
-        }
-        // The picker open: each team's word in its row, inside the overlay.
         let mut rt = ci_window(CI_FIXTURE, w, h);
         if w < 700.0 {
             rt.update(|s, _| s.toggle_sidebar());
             settle(&mut rt);
         }
+        for (id, _, word, _) in CI_TEAMS {
+            *super::STATE().lock().unwrap() = super::State::default();
+            open(&mut rt, json!({ "team": id }));
+            if shown_team(&rt) != *id {
+                bad.push(format!("{id} at {w}: {} shown", shown_team(&rt)));
+                continue;
+            }
+            let Some(badge) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("board-team-state")) else {
+                bad.push(format!("{id} at {w}: no state beside the picker or in the summary; error {:?}", rt.state.screens.iter().find(|s| s.name == SCREEN).and_then(|s| s.error.clone())));
+                continue;
+            };
+            let drawn: Vec<String> = rt.elements().into_iter().filter(|e| e.parent.is_some() && e.text.is_some()).filter_map(|e| e.text).collect();
+            if !drawn.iter().any(|t| t == word) {
+                bad.push(format!("{id} at {w}: {word} not drawn ({:?})", badge.rect));
+            }
+            let (n, b) = outside_overlay(&rt, &format!("{id} at {w}"));
+            checked += n;
+            bad.extend(b);
+        }
+        // The picker open: each team's word in its row, inside the overlay.
+        *super::STATE().lock().unwrap() = super::State::default();
         open(&mut rt, json!({ "team": "p-ci-test" }));
         tap(&mut rt, "board-row-picker");
         for (id, _, _, _) in CI_TEAMS {
-            assert!(rt.find(&format!("board-team-state-{id}")).is_some(), "{id} at {w}: its word in the picker");
+            if rt.find(&format!("board-team-state-{id}")).is_none() {
+                bad.push(format!("{id} at {w}: its word is not in the picker"));
+            }
         }
         let (n, b) = outside_overlay(&rt, &format!("picker at {w}"));
         checked += n;
