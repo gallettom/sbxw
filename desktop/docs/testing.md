@@ -4,7 +4,7 @@ Everything here runs headless on Linux: Rune draws offscreen with wgpu on a
 **virtual clock** (60 frames per virtual second, as fast as the CPU allows).
 No display, no Xvfb, no xdotool. With no GPU, Mesa's software Vulkan driver
 does it (`mesa-vulkan-drivers`; to build: `build-essential pkg-config
-libxkbcommon-dev libwayland-dev`). All commands are run from the repository
+libxkbcommon-dev libwayland-dev libasound2-dev`). All commands are run from the repository
 root; the first build takes about a minute, later ones a few seconds.
 
 | I want to | Run |
@@ -232,24 +232,147 @@ the crates; tests only, the build excluded:
 | Core, sbx, cli | 0.5 s, 0.1 s, 1 s | | |
 | Every demo script, one after the other | about 36 min | | `demo-files`, `demo-setup.sh window`, `demo-relay`, `demo-browser` (each mark is its own run, replaying the script from the start) |
 
+### Waiting on real time
+
+A test that waits for something real (a read from a fixture daemon, a thread,
+a child process, a file watcher) waits **for a condition, with a bound**,
+never for a fixed delay. A delay long enough on a quiet machine is too short
+on a loaded one: several batteries failed that way on 2026-11-30, with no
+code at fault. The bound only stops a hang: make it seconds, not
+milliseconds, and on timeout fail with what was last seen. The two patterns
+to copy:
+
+- `run_real_until` in `desktop/src/shell/statusbar/git_tests.rs`: frames the
+  window until `done` holds or `READ_BOUND` (20 s) of real time passes, and
+  returns whether it held.
+- `until` in `crates/daemon/src/svc/plans_ci_tests.rs`: polls the plan's merge
+  state every 25 ms, at most 800 times (20 s), then panics with the state it
+  saw.
+
+Better still, no real time at all: wait for the event or the mark (`wait:` in
+scripts, a channel); move a clock the test owns (the hover zones'
+`screen::advance_zone_clock`); set file times (`File::set_modified`) instead
+of waiting for a second to pass; let a fake `sbx` answer what the code waits
+for (`testing::sbx_answer_booting`).
+
 ### Writing one
 
-- **A new test names the behaviour or the rule it protects**, in its name and
-  in a line above it ("Rule (docs/security.md): ...", "Design rule (the
-  user's): ..."), so the next cleanup can tell what it guards.
-- Check that it fails when the rule breaks: break the code by hand in a scratch
-  copy and run it. A test no sensible break can fail protects nothing.
-- No real time: no `sleep` to wait for something, no wall-clock bound. Wait
-  for the event or the mark (`wait:` in scripts, a channel, a polled condition
-  with a generous deadline that only stops a hang); move a clock the test
-  owns (the hover zones' `screen::advance_zone_clock`); set file times
-  (`File::set_modified`) instead of waiting for a second to pass; let a fake
-  `sbx` answer what the code waits for (`testing::sbx_answer_booting`).
+**The policy** (the person's, 2026-11-30): before testing something, look
+whether a test already does it. If none does, add the case to the closest
+existing test. A new test is the exception, and its author says why no
+existing test could take the case. Why: the suites grew to about 1550 Rust
+tests in `crates/`, 1110 in the desktop lib and 480 JS tests, mostly one or
+more new tests per piece of work, and the battery takes 5 to 10 minutes on a
+quiet machine. Fewer, broader tests, each building one window or one daemon
+and checking several cases, are the goal.
+
+**1. Is the case already covered?** Search by the behaviour's words, then by
+the intent, route or function it goes through. Rust tests live in
+`*_tests.rs` and `tests.rs` files, in a `mod tests` at the end of a source
+file and in `desktop/tests/`; JS tests in `tests/js/`. From the repository
+root:
+
+```sh
+git grep -n -E "fn [a-z0-9_]*branch[a-z0-9_]*\(" -- crates desktop   # test names with a word
+git grep -n -l "files_open" -- crates desktop tests                   # what calls an intent or function
+git grep -n -E "^\s*test\('[^']*lead" -- tests/js                     # JS test names
+CARGO_TARGET_DIR=$PWD/target cargo test -p sbxw-core -- --list 2>/dev/null | grep lead_context
+CARGO_TARGET_DIR=$PWD/target/desktop CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --manifest-path desktop/Cargo.toml --lib -- --list 2>/dev/null | grep statusbar::git
+```
+
+The two `--list` commands build the tests first (a minute or more cold).
+"What they cover" below names each area's tests. Read the test you find: its
+assertions, not its name, say what it covers.
+
+**2. Add the case to the nearest test.** Nearest means, in this order: the
+same feature, then the same fixture or rig (the same window, the same
+in-process daemon from `app()`, the same fake `sbx`), then the same file. The
+case goes in as:
+
+- a row of its table of cases;
+- a step of its sequence;
+- an entry of its fixture or of a shared case file (`*-cases.json`,
+  `host/exec_fs.rs`'s `both()`): never a second copy of a list that exists.
+
+Two tests to take as the model:
+
+- **A table:** `every_tab_like_control_changes_what_is_drawn` in
+  `desktop/tests/tab_presses.rs`. Each row is `(fixture, intents that open
+  the screen, keys to press)`; a new screen's tabs are one more row. The test
+  collects every failing row in `bad` and reports them together, so one
+  broken screen does not hide another.
+- **A sequence:** `each_view_has_its_rule_and_the_focus_moves_it` in
+  `desktop/src/shell/statusbar/git_tests.rs`. One window; each step moves the
+  focus (`point`) or changes the data, runs the clock (`run`) and checks what
+  the bar shows. A new rule for a view is three lines at the end: change the
+  state, `run`, `assert_eq!`.
+
+Give each new assertion a message naming its case, so a failure in a long
+test still says which case broke. Rename the test when its name no longer
+says what it covers.
+
+**3. When a new test is legitimate.** Only when one of these holds:
+
+- The rig cannot be shared: the case needs another process, fixture or setup,
+  and putting it in the existing test would change what that test's other
+  cases see (a real stand-in process rather than an in-process app, a release
+  build, its own allocator, a process-wide lock held throughout).
+- The case must fail on its own to be diagnosable: a failure would stop the
+  existing test before cases that guard unrelated rules (a hang, a panic in
+  setup). A table that collects its failures, like `tab_presses`, does not
+  qualify.
+- The nearest test would become too slow or too long to read: the case adds
+  seconds of its own real waiting, or the test would pass about 100 lines or
+  start checking a second feature.
+- No test of that feature or rig exists yet.
+
+Not reasons: it reads better apart, the nearest test is another thread's, it
+was quicker to write.
+
+**4. The justification.** One line per new test, in two places that are the
+same text:
+
+- the message of the commit that adds the test:
+  `New test <name>: <why no existing test could take this case>`;
+- the thread's report to the lead (its done summary), or the pull request's
+  description for a person's work.
+
+The reason names the criterion of point 3 and the nearest test considered,
+for example `New test pills_alloc: needs the counting allocator in its own
+binary, which tests/pills_alloc.rs is and terminal's tests are not`. It goes
+in the commit, not in a comment above the test: the comment above says what
+the test protects, which stays true; the justification is a review decision,
+read once, and `git log -S<name>` finds it again. A case added to an existing
+test needs no line.
+
+The rest still holds for every test, new or extended:
+
+- **It names the behaviour or the rule it protects**, in its name and in a
+  line above it ("Rule (docs/security.md): ...", "Design rule (the user's):
+  ..."), so the next cleanup can tell what it guards.
+- Check that it fails when the rule breaks: break the code by hand in a
+  scratch copy and run it. A test no sensible break can fail protects
+  nothing.
+- No fixed delay and no wall-clock bound on what it checks: see "Waiting on
+  real time" above.
 - Process-wide state (`surface::FOCUSED`, the network panel's `DISMISS`
-  queue) is shared by tests running in parallel: hold a test lock, or retry
-  a set-and-check, and say why.
-- Not a second copy: when a shared case list exists (`emphasis-cases.json`,
-  `host/exec_fs.rs`'s `both()`), add the case there.
+  queue) is shared by tests running in parallel: hold a test lock, or retry a
+  set-and-check, and say why.
+
+**5. What the reviewer checks** (the lead, or a person). List every test the
+branch adds (the `#[test]` or `#[tokio::test]` attribute, or a JS `test(`,
+with the line after it, which is the Rust test's name), then the
+justifications:
+
+```sh
+git diff -U0 main...sbxw/<name> | awk '/^\+\+\+ /{f=substr($2,3)} /^\+[[:space:]]*(#\[(tokio::)?test|test\()/{getline n; print f": "$0" "n}'
+git log --format=%B main..sbxw/<name> | grep '^New test '
+```
+
+Each test of the first list has its line in the second (and in the report),
+and the reason meets point 3. A test without one, or with a reason that does
+not, goes back to the thread: fold it into the nearest test, or give the
+line.
 
 ### What they cover
 
