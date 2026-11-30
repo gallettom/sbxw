@@ -36,6 +36,12 @@
 //!   change what sbxw writes to the tracker: each is an Approval, ONE
 //!   Confirm saying what is written outward. An older daemon (no Backlog,
 //!   404 on the source) leaves the Kanban as it was.
+//! * **Questions on the issue.** With the source's "Agents may ask
+//!   questions on the issue", a Backlog ticket's panel lists the lead's
+//!   question published on its issue and the comments read there (text), and
+//!   a merged ticket's panel offers once to post a summary: "Post on the
+//!   issue…" is an Approval (masked first, ONE Confirm showing the comment),
+//!   "Not now" is direct and remembered by the daemon.
 
 pub mod model;
 #[cfg(test)]

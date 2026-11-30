@@ -15,6 +15,11 @@
 //!   a draft the person edits and releases. Masked before it leaves.
 //! * **mac**: a yes or a no to something on the virtual Mac.
 //!
+//! A round about a ticket (`ticket` from the daemon) may instead be
+//! published on the ticket's issue ("Ask on the issue", only when the daemon
+//! offers it): the text is edited here, masked, and shown in ONE Confirm
+//! (`relay_publish`, an Approval) before it is posted.
+//!
 //! The rule of this area: **routing a request and releasing anything move
 //! information between projects**, so both are intents of risk Approval: the
 //! core's dialog says what leaves (the text itself, the images' count and
