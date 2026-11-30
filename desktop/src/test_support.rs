@@ -60,6 +60,8 @@ pub fn settle(rt: &mut Runtime<App>) {
 /// [`DEADLINE`] passes.
 pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
     let end = Instant::now() + DEADLINE;
+    let start = Instant::now();
+    let (mut waited, mut frames) = (Duration::ZERO, 0);
     let mut quiet = 0;
     while quiet < pace.quiet {
         *clock += pace.tick;
@@ -81,8 +83,13 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
                 quiet = 0;
                 assert!(Instant::now() < end, "the window never settled in {DEADLINE:?}: {what}");
                 std::thread::sleep(Duration::from_millis(5));
+                waited += Duration::from_millis(5);
             }
         }
+        frames += 1;
+    }
+    if std::env::var_os("SBXW_TEST_WAITLOG").is_some() && start.elapsed() > Duration::from_millis(200) {
+        eprintln!("settle {:?}: {frames} frames, {waited:?} asleep on the link", start.elapsed());
     }
 }
 
