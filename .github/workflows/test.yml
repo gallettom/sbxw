@@ -47,6 +47,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # The runner's own node is older than run-suite.sh needs (22.1 or later).
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+
       - name: Test the web UI and the scripts
         run: scripts/run-suite.sh js
 
@@ -67,7 +72,7 @@ jobs:
       - name: Install the headless build and render packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libwayland-dev libasound2-dev mesa-vulkan-drivers
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

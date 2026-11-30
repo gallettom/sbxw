@@ -4,7 +4,8 @@
 #   scripts/run-suite.sh crates|js|desktop|all
 #
 #   crates   cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw
-#   js       node --test tests/js/*.test.mjs
+#   js       node --test --test-reporter=spec tests/js/*.test.mjs (node 22.1 or
+#            later: an older node's output cannot be counted, a failure)
 #   desktop  (in desktop/) CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --no-fail-fast
 #            (--no-fail-fast: without it a failing lib test makes cargo skip
 #            desktop/tests/*, which once hid failures)
@@ -83,7 +84,15 @@ run_one() {
           [ -n "$pattern" ] && flags+=("--test-skip-pattern=$pattern")
         done < <(node "$here/quarantine.mjs" js --patterns)
       fi
-      (cd "$root" && node --test ${flags[@]+"${flags[@]}"} tests/js/*.test.mjs) 2>&1 | tee "$log"
+      # The spec reporter, named: node before 23 picks TAP when its output is
+      # not a terminal (it is piped to tee here), and count reads spec's lines.
+      (cd "$root" && node --test --test-reporter=spec ${flags[@]+"${flags[@]}"} tests/js/*.test.mjs) 2>&1 | tee "$log"
+      local status=$?
+      if ! grep -q '^ℹ pass [0-9]' "$log"; then
+        echo "run-suite: node $(node --version) printed no test counts this script can read (the spec reporter's 'ℹ pass <n>' line); run the js suite on node 22.1 or later" >&2
+        return 2
+      fi
+      return "$status"
       ;;
   esac
 }
