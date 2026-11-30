@@ -284,9 +284,10 @@ fn notices(a: &[Action]) -> Vec<(String, Option<(String, J)>)> {
 }
 
 /// A daemon that gives an id again (after a restart) gives a new request:
-/// announced, and nothing typed for the old one carries over.
+/// announced, and nothing typed for the old one carries over. Several new at
+/// once: one notice, naming the oldest, so it stays while it waits.
 #[test]
-fn the_announced_set_is_keyed_by_id_and_creation_time() {
+fn the_announced_set_is_keyed_by_id_and_creation_time_and_several_new_ones_are_one_notice() {
     let mut st = State::default();
     let empty = relay_data(json!([]));
     st.on_data(&Ctx { data: &empty }, "relay", &J::Null, &empty["relay"]);
@@ -304,6 +305,12 @@ fn the_announced_set_is_keyed_by_id_and_creation_time() {
     // Settled and gone: forgotten.
     st.on_data(&Ctx { data: &empty }, "relay", &again["relay"], &empty["relay"]);
     assert!(st.announced.is_empty() && st.born.is_empty(), "{:?} {:?}", st.announced, st.born);
+    // Several new at once (a fresh state, so none is known yet).
+    let mut st = State::default();
+    st.on_data(&Ctx { data: &empty }, "relay", &J::Null, &empty["relay"]);
+    let two = relay_data(json!([req("r-2", 300, json!({})), req("r-1", 100, json!({}))]));
+    let n = notices(&st.on_data(&Ctx { data: &two }, "relay", &empty["relay"], &two["relay"]));
+    assert_eq!(n, vec![("2 requests from agents wait for you".to_string(), Some(("relay_open".to_string(), json!({ "id": "r-1" }))))], "several new requests: one notice on the oldest");
 }
 
 /// The daemon's reminder (`reminded_ms`): a notice once, offering the
@@ -341,17 +348,6 @@ fn notice_due_is_a_waiting_relay_request() {
     assert!(!notice_due(None, &data));
     let routed = relay_data(json!([req("r-1", 1, json!({ "state": "routed", "to": "api" }))]));
     assert!(!notice_due(open(json!({ "id": "r-1" })).as_ref(), routed.as_object().unwrap()), "out with a sandbox: not the person's");
-}
-
-/// Several at once: the notice names the oldest, so it stays while it waits.
-#[test]
-fn several_new_requests_are_one_notice_on_the_oldest() {
-    let mut st = State::default();
-    let empty = relay_data(json!([]));
-    st.on_data(&Ctx { data: &empty }, "relay", &J::Null, &empty["relay"]);
-    let two = relay_data(json!([req("r-2", 300, json!({})), req("r-1", 100, json!({}))]));
-    let n = notices(&st.on_data(&Ctx { data: &two }, "relay", &empty["relay"], &two["relay"]));
-    assert_eq!(n, vec![("2 requests from agents wait for you".to_string(), Some(("relay_open".to_string(), json!({ "id": "r-1" }))))]);
 }
 
 // ── The screen ────────────────────────────────────────────────────────────

@@ -43,100 +43,97 @@ fn draft(t: &str) -> Draft {
     Draft { title: Some(t.into()), description: Some("d".into()), priority: None }
 }
 
+/// Rule: a thread's column and marks follow its plan's state, its merge, git's
+/// answer and whether the plan is closed; the daemon decides, the desktop never
+/// derives them. Each case is a former test, run on its own.
 #[test]
-fn every_plan_and_thread_state_has_its_column() {
-    use Column::*;
-    use ThreadState::*;
-    let one = |state: PlanState, ts: ThreadState, m: Option<Merge>, closed: bool| {
-        let mut p = plan("p", state, vec![th("a", ts, None)]);
-        p.merge = m;
-        p.closed = closed;
-        column_of(&p, &p.threads[0])
-    };
-    assert_eq!(one(PlanState::Pending, Starting, None, false), (Planned, vec![Mark::Proposed]));
-    assert_eq!(one(PlanState::Refused, Starting, None, false), (Planned, vec![Mark::Refused]));
-    assert_eq!(one(PlanState::Approved, Starting, None, false), (Progress, vec![]));
-    assert_eq!(one(PlanState::Approved, Working, None, false), (Progress, vec![]));
-    assert_eq!(one(PlanState::Approved, Blocked, None, false), (Progress, vec![Mark::Blocked]));
-    assert_eq!(one(PlanState::Approved, Failed, None, false), (Progress, vec![Mark::Failed]));
-    assert_eq!(one(PlanState::Approved, Done, None, false), (Test, vec![]));
-    // A merge that does not name the thread leaves it in test.
-    assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Proposed, &["b"], vec![]), false), (Test, vec![]));
-    assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Proposed, &["a"], vec![]), false), (Ready, vec![]));
-    assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Merging, &["a"], vec![]), false), (Ready, vec![Mark::Merging]));
-    assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Merging, &["a"], vec![ok("a", true)]), false), (Merged, vec![]));
-    assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Failed, &["a"], vec![ok("a", false)]), false), (Ready, vec![Mark::MergeFailed]));
-    assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Failed, &["a"], vec![]), false), (Ready, vec![Mark::MergeFailed]));
-    assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Merged, &["a"], vec![]), false), (Merged, vec![]));
-    assert_eq!(one(PlanState::Approved, Working, None, true), (Progress, vec![Mark::TeamEnded]));
-    assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Merged, &["a"], vec![]), true), (Merged, vec![]));
-}
-
-/// A CI merge: building or testing and stale in Test, failed in Test,
-/// Merged to CI in Ready, each marked; merged in "Merged to main".
-#[test]
-fn a_ci_merge_shows_merged_to_ci_then_merged_to_main() {
-    let one = |state: MergeState| {
-        let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None)]);
-        p.merge = merge(state, &["a"], vec![]);
-        p.merge.as_mut().unwrap().ci = Some(crate::plans::Ci::default());
-        column_of(&p, &p.threads[0])
-    };
-    assert_eq!(one(MergeState::CiBuilding), (Column::Test, vec![Mark::CiTesting]));
-    assert_eq!(one(MergeState::CiTesting), (Column::Test, vec![Mark::CiTesting]));
-    assert_eq!(one(MergeState::CiStale), (Column::Test, vec![Mark::CiStale]));
-    assert_eq!(one(MergeState::CiFailed), (Column::Test, vec![Mark::CiFailed]));
-    assert_eq!(one(MergeState::MergedCi), (Column::Ready, vec![Mark::MergedCi]));
-    assert_eq!(one(MergeState::Merging), (Column::Ready, vec![Mark::Merging]));
-    assert_eq!(one(MergeState::Merged), (Column::Merged, vec![]));
-    assert_eq!((Mark::MergedCi.label(), Column::Merged.title()), ("Merged to CI", "Merged to main"));
-}
-
-/// An abandoned merge is no merge to do: a done thread goes back to Test,
-/// marked; one a failed merge merged before it was abandoned stays merged;
-/// git's answer (branch gone) still wins over Test, the mark kept.
-#[test]
-fn an_abandoned_merge_leaves_its_threads_in_test_marked() {
-    let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None), th("b", ThreadState::Done, None), th("c", ThreadState::Done, None)]);
-    p.merge = merge(MergeState::Abandoned, &["a", "b", "c"], vec![ok("a", true), ok("b", false)]);
-    p.ext.insert("c".into(), Ext::Gone);
-    assert_eq!(column_of(&p, &p.threads[0]), (Column::Merged, vec![]));
-    assert_eq!(column_of(&p, &p.threads[1]), (Column::Test, vec![Mark::MergeAbandoned]));
-    assert_eq!(column_of(&p, &p.threads[2]), (Column::Merged, vec![Mark::MergeAbandoned, Mark::BranchGone]));
-    assert_eq!((Mark::MergeAbandoned.label(), Mark::MergeAbandoned.tone()), ("merge abandoned", "neutral"));
-}
-
-#[test]
-fn a_thread_merged_in_an_earlier_merge_is_merged() {
-    let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None), th("b", ThreadState::Done, None)]);
-    p.earlier_merges = vec![merge(MergeState::Merged, &["a"], vec![ok("a", true)]).unwrap()];
-    p.merge = merge(MergeState::Proposed, &["b"], vec![]);
-    assert_eq!(column_of(&p, &p.threads[0]), (Column::Merged, vec![]));
-    assert_eq!(column_of(&p, &p.threads[1]), (Column::Ready, vec![]));
-    // The late merge done too: the thread of the earlier one stays merged.
-    p.merge = merge(MergeState::Merged, &["b"], vec![ok("b", true)]);
-    assert_eq!(column_of(&p, &p.threads[0]).0, Column::Merged);
-}
-
-#[test]
-fn merged_outside_and_branch_gone_leave_in_test_with_a_mark() {
-    let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None), th("b", ThreadState::Done, None), th("c", ThreadState::Done, None), th("w", ThreadState::Working, None)]);
-    p.ext.insert("a".into(), Ext::Outside);
-    p.ext.insert("b".into(), Ext::Gone);
-    p.ext.insert("w".into(), Ext::Gone);
-    assert_eq!(column_of(&p, &p.threads[0]), (Column::Merged, vec![Mark::MergedOutside]));
-    assert_eq!(column_of(&p, &p.threads[1]), (Column::Merged, vec![Mark::BranchGone]));
-    assert_eq!(column_of(&p, &p.threads[2]), (Column::Test, vec![]));
-    // Only a done thread is read through git's answer.
-    assert_eq!(column_of(&p, &p.threads[3]).0, Column::Progress);
-}
-
-#[test]
-fn a_closed_plan_keeps_its_unmerged_threads_out_of_the_review_columns() {
-    let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None), th("f", ThreadState::Failed, None)]);
-    p.dismissed = true;
-    assert_eq!(column_of(&p, &p.threads[0]), (Column::Merged, vec![Mark::Dismissed]));
-    assert_eq!(column_of(&p, &p.threads[1]), (Column::Merged, vec![Mark::Failed, Mark::Dismissed]));
+fn a_thread_s_column_and_marks_follow_its_plan_merge_and_git() {
+    crate::cases::all(&[
+        ("every_plan_and_thread_state_has_its_column", &|| {
+            use Column::*;
+            use ThreadState::*;
+            let one = |state: PlanState, ts: ThreadState, m: Option<Merge>, closed: bool| {
+                let mut p = plan("p", state, vec![th("a", ts, None)]);
+                p.merge = m;
+                p.closed = closed;
+                column_of(&p, &p.threads[0])
+            };
+            assert_eq!(one(PlanState::Pending, Starting, None, false), (Planned, vec![Mark::Proposed]));
+            assert_eq!(one(PlanState::Refused, Starting, None, false), (Planned, vec![Mark::Refused]));
+            assert_eq!(one(PlanState::Approved, Starting, None, false), (Progress, vec![]));
+            assert_eq!(one(PlanState::Approved, Working, None, false), (Progress, vec![]));
+            assert_eq!(one(PlanState::Approved, Blocked, None, false), (Progress, vec![Mark::Blocked]));
+            assert_eq!(one(PlanState::Approved, Failed, None, false), (Progress, vec![Mark::Failed]));
+            assert_eq!(one(PlanState::Approved, Done, None, false), (Test, vec![]));
+            // A merge that does not name the thread leaves it in test.
+            assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Proposed, &["b"], vec![]), false), (Test, vec![]));
+            assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Proposed, &["a"], vec![]), false), (Ready, vec![]));
+            assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Merging, &["a"], vec![]), false), (Ready, vec![Mark::Merging]));
+            assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Merging, &["a"], vec![ok("a", true)]), false), (Merged, vec![]));
+            assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Failed, &["a"], vec![ok("a", false)]), false), (Ready, vec![Mark::MergeFailed]));
+            assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Failed, &["a"], vec![]), false), (Ready, vec![Mark::MergeFailed]));
+            assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Merged, &["a"], vec![]), false), (Merged, vec![]));
+            assert_eq!(one(PlanState::Approved, Working, None, true), (Progress, vec![Mark::TeamEnded]));
+            assert_eq!(one(PlanState::Approved, Done, merge(MergeState::Merged, &["a"], vec![]), true), (Merged, vec![]));
+        }),
+        ("a_ci_merge_shows_merged_to_ci_then_merged_to_main", &|| {
+        // A CI merge: building or testing and stale in Test, failed in Test,
+        // Merged to CI in Ready, each marked; merged in "Merged to main".
+            let one = |state: MergeState| {
+                let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None)]);
+                p.merge = merge(state, &["a"], vec![]);
+                p.merge.as_mut().unwrap().ci = Some(crate::plans::Ci::default());
+                column_of(&p, &p.threads[0])
+            };
+            assert_eq!(one(MergeState::CiBuilding), (Column::Test, vec![Mark::CiTesting]));
+            assert_eq!(one(MergeState::CiTesting), (Column::Test, vec![Mark::CiTesting]));
+            assert_eq!(one(MergeState::CiStale), (Column::Test, vec![Mark::CiStale]));
+            assert_eq!(one(MergeState::CiFailed), (Column::Test, vec![Mark::CiFailed]));
+            assert_eq!(one(MergeState::MergedCi), (Column::Ready, vec![Mark::MergedCi]));
+            assert_eq!(one(MergeState::Merging), (Column::Ready, vec![Mark::Merging]));
+            assert_eq!(one(MergeState::Merged), (Column::Merged, vec![]));
+            assert_eq!((Mark::MergedCi.label(), Column::Merged.title()), ("Merged to CI", "Merged to main"));
+        }),
+        ("an_abandoned_merge_leaves_its_threads_in_test_marked", &|| {
+        // An abandoned merge is no merge to do: a done thread goes back to Test,
+        // marked; one a failed merge merged before it was abandoned stays merged;
+        // git's answer (branch gone) still wins over Test, the mark kept.
+            let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None), th("b", ThreadState::Done, None), th("c", ThreadState::Done, None)]);
+            p.merge = merge(MergeState::Abandoned, &["a", "b", "c"], vec![ok("a", true), ok("b", false)]);
+            p.ext.insert("c".into(), Ext::Gone);
+            assert_eq!(column_of(&p, &p.threads[0]), (Column::Merged, vec![]));
+            assert_eq!(column_of(&p, &p.threads[1]), (Column::Test, vec![Mark::MergeAbandoned]));
+            assert_eq!(column_of(&p, &p.threads[2]), (Column::Merged, vec![Mark::MergeAbandoned, Mark::BranchGone]));
+            assert_eq!((Mark::MergeAbandoned.label(), Mark::MergeAbandoned.tone()), ("merge abandoned", "neutral"));
+        }),
+        ("a_thread_merged_in_an_earlier_merge_is_merged", &|| {
+            let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None), th("b", ThreadState::Done, None)]);
+            p.earlier_merges = vec![merge(MergeState::Merged, &["a"], vec![ok("a", true)]).unwrap()];
+            p.merge = merge(MergeState::Proposed, &["b"], vec![]);
+            assert_eq!(column_of(&p, &p.threads[0]), (Column::Merged, vec![]));
+            assert_eq!(column_of(&p, &p.threads[1]), (Column::Ready, vec![]));
+            // The late merge done too: the thread of the earlier one stays merged.
+            p.merge = merge(MergeState::Merged, &["b"], vec![ok("b", true)]);
+            assert_eq!(column_of(&p, &p.threads[0]).0, Column::Merged);
+        }),
+        ("merged_outside_and_branch_gone_leave_in_test_with_a_mark", &|| {
+            let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None), th("b", ThreadState::Done, None), th("c", ThreadState::Done, None), th("w", ThreadState::Working, None)]);
+            p.ext.insert("a".into(), Ext::Outside);
+            p.ext.insert("b".into(), Ext::Gone);
+            p.ext.insert("w".into(), Ext::Gone);
+            assert_eq!(column_of(&p, &p.threads[0]), (Column::Merged, vec![Mark::MergedOutside]));
+            assert_eq!(column_of(&p, &p.threads[1]), (Column::Merged, vec![Mark::BranchGone]));
+            assert_eq!(column_of(&p, &p.threads[2]), (Column::Test, vec![]));
+            // Only a done thread is read through git's answer.
+            assert_eq!(column_of(&p, &p.threads[3]).0, Column::Progress);
+        }),
+        ("a_closed_plan_keeps_its_unmerged_threads_out_of_the_review_columns", &|| {
+            let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None), th("f", ThreadState::Failed, None)]);
+            p.dismissed = true;
+            assert_eq!(column_of(&p, &p.threads[0]), (Column::Merged, vec![Mark::Dismissed]));
+            assert_eq!(column_of(&p, &p.threads[1]), (Column::Merged, vec![Mark::Failed, Mark::Dismissed]));
+        }),
+    ]);
 }
 
 #[test]
@@ -344,19 +341,40 @@ fn merged_shows_the_recent_ones_and_counts_the_older() {
     assert_eq!(board("web", &[&b], &[], 1000, true).columns[5].older, 0);
 }
 
+/// Rule: a book or a plan written before a field existed loads with that
+/// field empty, and a book with no import writes as before.
 #[test]
-fn an_older_book_and_an_older_plan_load() {
-    let b: Book = serde_json::from_str(r#"{"sandbox":"web","next":3,"tickets":[{"n":2,"title":"old"}]}"#).unwrap();
-    assert_eq!((b.tickets[0].title.as_str(), b.tickets[0].priority, b.tickets[0].files.len()), ("old", Priority::None, 0));
-    let t: PlanThread = serde_json::from_str(r#"{"name":"a","goal":"g"}"#).unwrap();
-    assert_eq!(t.ticket, None);
-    let t: PlanThread = serde_json::from_str(r#"{"name":"a","goal":"g","ticket":"T-7"}"#).unwrap();
-    assert_eq!(t.ticket, Some(7));
-    let t: PlanThread = serde_json::from_str(r#"{"name":"a","goal":"g","ticket":7}"#).unwrap();
-    assert_eq!(t.ticket, Some(7));
-    assert!(serde_json::from_str::<PlanThread>(r#"{"name":"a","goal":"g","ticket":"../x"}"#).is_err());
-    // Not written when absent: older readers see the same plan.
-    assert!(!serde_json::to_string(&th("a", ThreadState::Done, None)).unwrap().contains("ticket"));
+fn older_books_and_plans_load_unchanged() {
+    crate::cases::all(&[
+        ("an_older_book_and_an_older_plan_load", &|| {
+            let b: Book = serde_json::from_str(r#"{"sandbox":"web","next":3,"tickets":[{"n":2,"title":"old"}]}"#).unwrap();
+            assert_eq!((b.tickets[0].title.as_str(), b.tickets[0].priority, b.tickets[0].files.len()), ("old", Priority::None, 0));
+            let t: PlanThread = serde_json::from_str(r#"{"name":"a","goal":"g"}"#).unwrap();
+            assert_eq!(t.ticket, None);
+            let t: PlanThread = serde_json::from_str(r#"{"name":"a","goal":"g","ticket":"T-7"}"#).unwrap();
+            assert_eq!(t.ticket, Some(7));
+            let t: PlanThread = serde_json::from_str(r#"{"name":"a","goal":"g","ticket":7}"#).unwrap();
+            assert_eq!(t.ticket, Some(7));
+            assert!(serde_json::from_str::<PlanThread>(r#"{"name":"a","goal":"g","ticket":"../x"}"#).is_err());
+            // Not written when absent: older readers see the same plan.
+            assert!(!serde_json::to_string(&th("a", ThreadState::Done, None)).unwrap().contains("ticket"));
+        }),
+        ("an_old_book_loads_unchanged", &|| {
+            let old = r#"{"version":1,"sandbox":"web","next":3,"tickets":[{"n":1,"title":"a","description":"","priority":"p2","rank":1,"source":"person","created_ms":1,"updated_ms":1,"validated_ms":null,"link":null,"last":{"column":"progress","marks":[],"state":"working","at":3},"files":[],"history":[]},{"n":2,"title":"b","source":"person"}]}"#;
+            let b: Book = serde_json::from_str(old).unwrap();
+            assert!(b.tickets.iter().all(|t| t.origin.is_none()) && b.skipped.is_empty());
+            assert_eq!(ticket_column(&b.tickets[0], &none()).0, Column::Progress);
+            assert_eq!(ticket_column(&b.tickets[1], &none()).0, Column::Planned);
+            let again = serde_json::to_string(&b).unwrap();
+            assert!(!again.contains("origin") && !again.contains("skipped"), "a book with no import writes as before");
+            // An imported ticket from before the clarifications loads with none.
+            let old = r#"{"version":1,"sandbox":"web","next":2,"tickets":[{"n":1,"title":"a","source":"person","origin":{"tracker":"github","key":"acme/web#1","planned_ms":5,"reported":"planned"}}]}"#;
+            let b: Book = serde_json::from_str(old).unwrap();
+            let o = b.tickets[0].origin.as_ref().unwrap();
+            assert!(o.rounds.is_empty() && o.summary.is_none() && o.reported_mark.is_none());
+            assert!(!serde_json::to_string(&b).unwrap().contains("rounds"));
+        }),
+    ]);
 }
 
 #[test]
@@ -817,19 +835,3 @@ fn turning_a_source_off_drops_backlog_and_keeps_the_rest_and_a_deleted_issue_sta
     assert_eq!(b.skipped, ["acme/web#2"]);
 }
 
-#[test]
-fn an_old_book_loads_unchanged() {
-    let old = r#"{"version":1,"sandbox":"web","next":3,"tickets":[{"n":1,"title":"a","description":"","priority":"p2","rank":1,"source":"person","created_ms":1,"updated_ms":1,"validated_ms":null,"link":null,"last":{"column":"progress","marks":[],"state":"working","at":3},"files":[],"history":[]},{"n":2,"title":"b","source":"person"}]}"#;
-    let b: Book = serde_json::from_str(old).unwrap();
-    assert!(b.tickets.iter().all(|t| t.origin.is_none()) && b.skipped.is_empty());
-    assert_eq!(ticket_column(&b.tickets[0], &none()).0, Column::Progress);
-    assert_eq!(ticket_column(&b.tickets[1], &none()).0, Column::Planned);
-    let again = serde_json::to_string(&b).unwrap();
-    assert!(!again.contains("origin") && !again.contains("skipped"), "a book with no import writes as before");
-    // An imported ticket from before the clarifications loads with none.
-    let old = r#"{"version":1,"sandbox":"web","next":2,"tickets":[{"n":1,"title":"a","source":"person","origin":{"tracker":"github","key":"acme/web#1","planned_ms":5,"reported":"planned"}}]}"#;
-    let b: Book = serde_json::from_str(old).unwrap();
-    let o = b.tickets[0].origin.as_ref().unwrap();
-    assert!(o.rounds.is_empty() && o.summary.is_none() && o.reported_mark.is_none());
-    assert!(!serde_json::to_string(&b).unwrap().contains("rounds"));
-}
