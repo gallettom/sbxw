@@ -502,8 +502,9 @@ impl State {
                     self.current = Some(id.clone());
                     vec![Action::Focus(format!("relay-issue-text-{id}"))]
                 } else {
+                    // Back on the answer form: its first field has the keyboard.
                     self.issue.remove(&id);
-                    vec![]
+                    vec![Action::Focus(format!("relay-ans-{id}-1"))]
                 }
             }
             "relay_shot_choose" | "relay_shot_paste" => {
