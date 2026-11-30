@@ -11,9 +11,7 @@ fn data() -> J {
     d
 }
 
-fn asked(name: &'static str, args: J) -> Asked {
-    Asked { name, args: args.as_object().cloned().unwrap_or_default() }
-}
+use crate::test_support::asked;
 
 fn ui(out: &[Action]) -> J {
     out.iter().rev().find_map(|a| match a {
@@ -254,12 +252,7 @@ fn the_graph_selects_a_row_and_opens_a_commit() {
     let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
     h.load(SCREEN, include_str!("../../screens/worktrees.luau")).unwrap();
     let tree = h.render(&data).unwrap();
-    fn find<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-        if crate::screen::key_of(n).as_deref() == Some(k) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, k))
-    }
+    use crate::test_support::find_by_key_of as find;
     let g = find(&tree, "worktrees-graph-web-app").expect("the graph");
     let p = g.paint.as_ref().expect("drawn with paint");
     assert!(p.strokes.len() >= 3 && p.dots.len() >= 8 + 2 + 10, "{} strokes {} dots", p.strokes.len(), p.dots.len());

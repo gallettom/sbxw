@@ -4,18 +4,12 @@
 //!
 //! `cd desktop && cargo test --test name_dialog`
 
+mod common;
 use rune::{Key, KeyEvent, Runtime};
 use sbxw_desktop::shell::{view, App, Args};
 use serde_json::json;
 
-fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
-}
+use common::settle;
 
 fn dialog() -> Runtime<App> {
     let path = format!("{}/fixtures/threads/basic.json", env!("CARGO_MANIFEST_DIR"));
@@ -23,11 +17,7 @@ fn dialog() -> Runtime<App> {
     a.store = sbxw_desktop::shell::store::Store::memory();
     let mut rt = Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     settle(&mut rt);
-    let v = json!({ "kind": "intent", "name": "thread_new", "args": { "sandbox": "web-app" } });
-    for i in sbxw_desktop::intent::parse(&v).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(&mut rt);
+    common::intent(&mut rt, &json!({ "kind": "intent", "name": "thread_new", "args": { "sandbox": "web-app" } }));
     let (x, y) = rt.find("tn-name").expect("the name field is drawn");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);

@@ -1094,12 +1094,7 @@ fn the_breadcrumb_says_where_the_list_is() {
     let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
     h.load(SCREEN, include_str!("../../../screens/files.luau")).unwrap();
     let tree = h.render(&data).unwrap();
-    fn find<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-        if crate::screen::key_of(n).as_deref() == Some(k) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, k))
-    }
+    use crate::test_support::find_by_key_of as find;
     assert!(find(&tree, "files-crumb-12").is_some() && find(&tree, "files-crumb-1").is_some(), "first and last kept");
     assert!(find(&tree, "files-crumb-5").is_none() && find(&tree, "files-crumbs-more").is_some(), "the middle folds into a menu");
     let seg = find(&tree, "files-crumb-11").unwrap();
@@ -1170,38 +1165,68 @@ fn the_tree_opens_folders_in_place_and_takes_the_keys() {
     }
 }
 
+/// Rule: a path from a terminal opens the explorer on it and does nothing
+/// else (no download, system open, dialog, link or intent). A file: its
+/// folder listed, the file selected (relative to the workspace, absolute,
+/// under ~, a dotfile with no extension). A folder: listed, no row selected,
+/// not even its README. Neither there: the explorer says so and selects
+/// nothing in its place. One row per path, each from a fresh fixture and
+/// state; every failing row reported.
 #[test]
 fn a_path_from_a_terminal_opens_the_explorer_on_it_and_nothing_else() {
-    let mut d = fixture("standin");
-    let mut st = State::default();
-    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "src/main.ts" })).unwrap();
-    admit("files_open_path", &a).unwrap();
-    assert!(a.iter().any(|x| matches!(x, Action::OpenPanel(s) if s == "files")));
-    // Only the explorer: no download, no system open, no dialog, no delete, no link.
     let quiet = |acts: &[Action]| acts.iter().all(|x| !matches!(x, Action::Download(_) | Action::Reveal(_) | Action::Confirm(_) | Action::Prepare(_) | Action::OpenLink(_) | Action::PickFiles { .. } | Action::Intent { .. }));
-    assert!(quiet(&a), "{a:?}");
-    let all = pump(&mut st, &mut d, a);
-    assert!(quiet(&all), "{all:?}");
-    // A relative path is read from the workspace: the folder listed, the file selected and previewed.
-    assert_eq!(d[UI]["tab"], "files");
-    assert_eq!(d[DIR]["path"], "/Users/me/web/src");
-    assert_eq!(d[UI]["selected"]["name"], "main.ts");
-    // An absolute path, and one under ~, the same.
-    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "/Users/me/web/src/app.ts" })).unwrap();
-    pump(&mut st, &mut d, a);
-    assert_eq!(d[UI]["selected"]["name"], "app.ts");
-    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "~/scratch/notes.md" })).unwrap();
-    assert!(a.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("/fs?path=%2Fhome%2Fagent%2Fscratch"))), "{a:?}");
-}
-
-#[test]
-fn a_file_that_is_not_there_says_so_and_selects_no_readme() {
-    let mut d = fixture("standin");
+    let nowhere = "not in this folder";
+    // (path, the folder listed, the file selected, the notice)
+    let rows: &[(&str, Option<&str>, Option<&str>, Option<&str>)] = &[
+        ("src/main.ts", Some("/Users/me/web/src"), Some("main.ts"), None),
+        ("/Users/me/web/src/app.ts", Some("/Users/me/web/src"), Some("app.ts"), None),
+        ("./nope.md", None, None, Some(nowhere)),
+        ("/Users/me/web/", Some("/Users/me/web"), None, None),
+        ("src/", Some("/Users/me/web/src"), None, None),
+        ("./src/", Some("/Users/me/web/src"), None, None),
+        ("~/scratch/", Some("/home/agent/scratch"), None, None),
+        ("/home/agent/scratch", Some("/home/agent/scratch"), None, None),
+        ("/home/agent/.bashrc", Some("/home/agent"), Some(".bashrc"), None),
+        ("/home/agent/nothing", None, None, Some(nowhere)),
+    ];
+    let mut bad = vec![];
+    for (p, dir, selected, notice) in rows {
+        bad.extend(crate::test_support::row(p, || {
+            let mut d = fixture("standin");
+            let mut st = State::default();
+            let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": p })).unwrap();
+            admit("files_open_path", &a).unwrap();
+            assert!(a.iter().any(|x| matches!(x, Action::OpenPanel(s) if s == "files")), "the explorer opens: {a:?}");
+            assert!(quiet(&a), "only the explorer: {a:?}");
+            let all = pump(&mut st, &mut d, a);
+            assert!(quiet(&all), "only the explorer, answers too: {all:?}");
+            let said: Vec<&str> = all.iter().filter_map(|x| if let Action::Notice { text, .. } = x { Some(text.as_str()) } else { None }).collect();
+            match notice {
+                Some(n) => assert!(said.iter().any(|t| t.contains(n)), "says {n:?}: {said:?}"),
+                None => assert!(said.is_empty(), "no notice: {said:?}"),
+            }
+            if let Some(dir) = dir {
+                assert_eq!((d[UI]["tab"].as_str(), d[DIR]["path"].as_str()), (Some("files"), Some(*dir)), "the folder listed");
+            }
+            assert_eq!(d[UI]["selected"]["name"].as_str(), *selected, "the row selected (a folder's README is never put in its place)");
+        }));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    let d = fixture("standin");
+    // Under ~, a file: its folder read from home.
+    let a = run(&mut State::default(), &d, "files_open_path", json!({ "sandbox": "web-app", "path": "~/scratch/notes.md" })).unwrap();
+    assert!(a.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("/fs?path=%2Fhome%2Fagent%2Fscratch"))), "under ~: {a:?}");
+    // One segment under ~ is not a link.
+    assert!(run(&mut State::default(), &d, "files_open_path", json!({ "sandbox": "web-app", "path": "~/.bashrc" })).is_err(), "~/.bashrc: one segment under ~ is not a link");
+    // A thread's relative folder, before its worktree is known: listed once it is.
     let mut st = State::default();
-    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "./nope.md" })).unwrap();
-    let all = pump(&mut st, &mut d, a);
-    assert!(all.iter().any(|x| matches!(x, Action::Notice { text, .. } if text.contains("not in this folder"))), "{all:?}");
-    assert_eq!(d[UI]["selected"], J::Null, "the folder's README is not put in its place");
+    run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "./src/", "thread": "checkout" })).unwrap();
+    let listing = d["__daemon"]["files_dir"].clone();
+    let b = st.on_data(&Ctx { data: &d }, DIR, &J::Null, &listing);
+    assert!(b.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("%2F.sbxw-worktrees%2Fcheckout%2Fsrc"))), "a thread's folder: {b:?}");
+    // A folder that is not there: the daemon is asked for it, and its answer says so.
+    let a = run(&mut State::default(), &d, "files_open_path", json!({ "sandbox": "web-app", "path": "/nope/here/" })).unwrap();
+    assert!(a.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("/fs?path=%2Fnope%2Fhere"))), "a missing folder is asked: {a:?}");
 }
 
 #[test]
@@ -1221,30 +1246,6 @@ fn the_intent_refuses_a_path_outside_the_terminal_link_rule() {
 }
 
 #[test]
-fn a_folder_path_from_a_terminal_lists_that_folder_with_no_row_selected() {
-    let mut d = fixture("standin");
-    let mut st = State::default();
-    // The workspace has a README: a folder link lists it and selects nothing, not even that.
-    for (p, dir) in [("/Users/me/web/", "/Users/me/web"), ("src/", "/Users/me/web/src"), ("./src/", "/Users/me/web/src"), ("~/scratch/", "/home/agent/scratch")] {
-        let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": p })).unwrap();
-        admit("files_open_path", &a).unwrap();
-        let all = pump(&mut st, &mut d, a);
-        assert!(!all.iter().any(|x| matches!(x, Action::Notice { .. })), "{p}: {all:?}");
-        assert_eq!((d[UI]["tab"].as_str(), d[DIR]["path"].as_str()), (Some("files"), Some(dir)), "{p}");
-        assert_eq!(d[UI]["selected"], J::Null, "{p}");
-    }
-    // A thread's relative folder, before its worktree is known: listed once it is.
-    let mut st = State::default();
-    run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "./src/", "thread": "checkout" })).unwrap();
-    let listing = d["__daemon"]["files_dir"].clone();
-    let b = st.on_data(&Ctx { data: &d }, DIR, &J::Null, &listing);
-    assert!(b.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("%2F.sbxw-worktrees%2Fcheckout%2Fsrc"))), "{b:?}");
-    // A folder that is not there: the daemon is asked for it, and its answer says so.
-    let a = run(&mut State::default(), &d, "files_open_path", json!({ "sandbox": "web-app", "path": "/nope/here/" })).unwrap();
-    assert!(a.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("/fs?path=%2Fnope%2Fhere"))), "{a:?}");
-}
-
-#[test]
 fn a_chat_sandboxs_paths_open_like_any_sandboxs() {
     // A chat: a throwaway agent on an empty folder under /tmp/sbxw-chat.
     let mut d = fixture("standin");
@@ -1261,29 +1262,6 @@ fn a_chat_sandboxs_paths_open_like_any_sandboxs() {
         let want = format!("/fs?path={dir}");
         assert!(a.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with(&want))), "{p}: {a:?}");
     }
-}
-
-#[test]
-fn an_anchored_path_with_no_extension_is_a_folder_or_a_file_as_the_listing_says() {
-    let mut d = fixture("standin");
-    let mut st = State::default();
-    // A folder: its parent is asked, then the folder itself listed, no row selected.
-    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "/home/agent/scratch" })).unwrap();
-    pump(&mut st, &mut d, a);
-    assert_eq!(d[DIR]["path"], "/home/agent/scratch");
-    assert_eq!(d[UI]["selected"], J::Null);
-    // A file (a Makefile, a dotfile): its folder listed, the file selected, as a file link.
-    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "~/.bashrc" })).err();
-    assert!(a.is_some(), "one segment under ~ is not a link");
-    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "/home/agent/.bashrc" })).unwrap();
-    pump(&mut st, &mut d, a);
-    assert_eq!(d[DIR]["path"], "/home/agent");
-    assert_eq!(d[UI]["selected"]["name"], ".bashrc");
-    // Neither: the explorer says so, and selects nothing in its place.
-    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "/home/agent/nothing" })).unwrap();
-    let all = pump(&mut st, &mut d, a);
-    assert!(all.iter().any(|x| matches!(x, Action::Notice { text, .. } if text.contains("not in this folder"))), "{all:?}");
-    assert_eq!(d[UI]["selected"], J::Null);
 }
 
 #[test]

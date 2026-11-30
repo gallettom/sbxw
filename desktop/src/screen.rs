@@ -2234,12 +2234,7 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
     /// are working and not attached, add a plus to attach the session").
     #[test]
     fn a_live_unattached_session_line_has_a_plus_that_opens_a_new_pane() {
-        fn find<'a>(n: &'a crate::luau::Node, key: &str) -> Option<&'a crate::luau::Node> {
-            if n.key.as_deref() == Some(key) {
-                return Some(n);
-            }
-            n.children.iter().find_map(|c| find(c, key))
-        }
+        use crate::test_support::find_by_key as find;
         let dir = std::env::temp_dir().join("sbxw-no-overrides");
         let fx = crate::fixture::Fixture::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sandboxes/basic.json")).unwrap();
         let mut data = fx.screen_data(&crate::fixture::AppView::default());
@@ -2287,12 +2282,7 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
     /// keeps the full id and names the maker.
     #[test]
     fn model_words_take_their_vendors_colour() {
-        fn find<'a>(n: &'a crate::luau::Node, key: &str) -> Option<&'a crate::luau::Node> {
-            if n.key.as_deref() == Some(key) {
-                return Some(n);
-            }
-            n.children.iter().find_map(|c| find(c, key))
-        }
+        use crate::test_support::find_by_key as find;
         let dir = std::env::temp_dir().join("sbxw-no-overrides");
         let fx = crate::fixture::Fixture::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sandboxes/basic.json")).unwrap();
         let mut data = fx.screen_data(&crate::fixture::AppView::default());

@@ -3,6 +3,7 @@
 //! is drawn, a resting ring under Reduce Motion.
 
 use crate::shell::{view, App, Args};
+use crate::test_support::settle;
 use rune::{Key, KeyEvent, Runtime};
 
 const SCREEN: &str = r#"
@@ -19,14 +20,6 @@ return {
 }
 "#;
 
-fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
-}
 
 fn window(reduced: bool) -> Runtime<App> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -64,12 +57,7 @@ fn spinning(rt: &Runtime<App>) -> usize {
     rt.elements().iter().filter(|e| !e.exiting && e.loop_phase.is_some()).count()
 }
 
-fn press(rt: &mut Runtime<App>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is not drawn"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(rt);
-}
+use crate::test_support::press;
 
 #[test]
 fn a_busy_button_keeps_its_colours_and_a_disabled_one_is_dimmed() {

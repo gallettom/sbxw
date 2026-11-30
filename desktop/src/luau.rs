@@ -394,6 +394,10 @@ pub struct Limits {
     /// Wall clock allowed per call into the script: generous (1 s), it only
     /// catches a call that blocks. The interrupt count is the real limit (it
     /// is the same on a busy machine), so load never breaks a screen.
+    /// Tests check the instruction, memory and node budgets, which do not
+    /// depend on the machine: their default wall clock is long, so a loaded
+    /// debug build never fails a screen on time (`an_endless_loop_is_stopped`
+    /// checks this limit with a short one of its own).
     pub wall: Duration,
     /// Elements one render may return.
     pub nodes: usize,
@@ -401,7 +405,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { memory_bytes: 16 << 20, interrupts: 200_000, wall: Duration::from_secs(1), nodes: 5_000 }
+        Self { memory_bytes: 16 << 20, interrupts: 200_000, wall: if cfg!(test) { Duration::from_secs(120) } else { Duration::from_secs(1) }, nodes: 5_000 }
     }
 }
 
@@ -1365,10 +1369,15 @@ mod tests {
         let t = Instant::now();
         let e = h.eval("while true do end").unwrap_err();
         eprintln!("while true do end\n  -> {} (after {:?})", e.lines().next().unwrap_or(""), t.elapsed());
-        assert!(e.contains("instruction budget exceeded"), "{e}");
-        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(e.contains("instruction budget exceeded") && !e.contains("time budget"), "the instruction budget stopped it, not the clock: {e}");
         // The VM is still usable after the stop.
         assert!(h.eval("return 1 + 1").is_ok());
+        // The wall clock: with no instruction budget to stop it first, the
+        // same loop is stopped by a short explicit one, and the VM survives.
+        let h = LuauHost::new(Limits { interrupts: u64::MAX, wall: Duration::from_millis(30), ..Limits::default() }).unwrap();
+        let e = h.eval("while true do end").unwrap_err();
+        assert!(e.contains("time budget exceeded"), "the wall clock stops a call that passes it: {e}");
+        assert!(h.eval("return 1 + 1").is_ok(), "the VM is usable after a stop on time");
     }
 
     #[test]

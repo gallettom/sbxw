@@ -487,14 +487,7 @@ mod tests {
 
     const F9: Key = Key::Function(9);
 
-    fn frames(rt: &mut rune::Runtime<App>, n: usize) {
-        for _ in 0..n {
-            rt.frame(0.05);
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-        }
-    }
+    use crate::test_support::frames;
 
     fn tap(rt: &mut rune::Runtime<App>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} drawn"));

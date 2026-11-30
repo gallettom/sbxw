@@ -299,12 +299,7 @@ fn in_the_window_the_order_waits_for_the_pointer_and_the_focus_follows() {
     use super::tests::tap;
     let mut rt = rune::Runtime::new(app(), view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     let settle = |rt: &mut rune::Runtime<App>| {
-        for _ in 0..40 {
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-            rt.frame(1.0 / 60.0);
-        }
+        crate::test_support::rest(rt, 1.0 / 60.0, 40);
     };
     settle(&mut rt);
     let y = |rt: &rune::Runtime<App>, k: &str| rt.presented(k).map(|(r, _)| r[1]).unwrap_or(-1.0);
@@ -377,12 +372,7 @@ fn the_list_fits_at_200_pt_and_at_the_default_width() {
         let mut a = app();
         a.sidebar_live = Some(w);
         let mut rt = rune::Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
-        for _ in 0..30 {
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-            rt.frame(1.0 / 60.0);
-        }
+        crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
         audit(&rt, w, ORDER.len(), "shown");
         // Hidden and shown again.
         rt.update(|s, _| s.set_sidebar(false));
@@ -455,12 +445,7 @@ fn audit(rt: &rune::Runtime<App>, w: f32, count: usize, what: &str) {
 fn the_hold_ends_when_the_pointer_leaves_a_menu_shuts_or_the_sidebar_hides() {
     use super::tests::tap;
     let settle = |rt: &mut rune::Runtime<App>| {
-        for _ in 0..40 {
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-            rt.frame(1.0 / 60.0);
-        }
+        crate::test_support::rest(rt, 1.0 / 60.0, 40);
     };
     let rows_now = |rt: &rune::Runtime<App>| rows(rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap().last_good.as_ref().unwrap());
     let stop_ember = |rt: &mut rune::Runtime<App>, _: &str| rt.update(|s, _| ember_session(s, false));
@@ -573,20 +558,10 @@ fn only_stopped_rows_have_a_remove_button() {
 fn a_press_asks_for_the_confirmation_and_removes_nothing() {
     use super::tests::tap;
     let mut rt = rune::Runtime::new(app(), view, (1284.0, 816.0), rune::Env::new(true, 1.0));
-    for _ in 0..30 {
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-        rt.frame(1.0 / 60.0);
-    }
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
     assert!(rt.state.feats.dialog.is_none());
     tap(&mut rt, "remove-atlas-ops");
-    for _ in 0..6 {
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-        rt.frame(1.0 / 60.0);
-    }
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 6);
     let d = rt.state.feats.dialog.as_ref().expect("the core's confirmation opened");
     assert_eq!(d.title, "Remove atlas-ops?");
     assert!(d.running.is_none(), "nothing runs on the first press");
@@ -603,12 +578,7 @@ fn a_long_name_never_pushes_the_remove_button_out() {
         let mut a = App::new(Args { fixture: Some(fx.clone()), ..Args::default() });
         a.sidebar_live = Some(w);
         let mut rt = rune::Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
-        for _ in 0..30 {
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-            rt.frame(1.0 / 60.0);
-        }
+        crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
         let (list, _) = rt.presented("sidebar").expect("the sidebar drawn");
         let (row, _) = rt.presented(&format!("row-{long}")).expect("the long row drawn");
         let (rm, _) = rt.presented(&format!("remove-{long}")).unwrap_or_else(|| panic!("remove button drawn at {w}"));
@@ -648,12 +618,7 @@ fn every_sandbox_card_has_the_same_width_and_a_fill() {
     let mut a = app();
     a.feats.data.insert("leads".into(), serde_json::json!(["fjord"]));
     let mut rt = rune::Runtime::new(a, view, (1284.0, 2400.0), rune::Env::new(true, 1.0));
-    for _ in 0..30 {
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-        rt.frame(1.0 / 60.0);
-    }
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
     let side = rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap();
     let n = side.last_good.clone().unwrap();
     let list = find_list(&n).expect("the list");

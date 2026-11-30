@@ -185,19 +185,12 @@ fn the_picker_the_notice_and_load_name_the_same_sandbox() {
 
 mod window {
     use crate::shell::{view, App, Args};
+    use crate::test_support::settle;
     use rune::Runtime;
     use serde_json::json;
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/mcp/basic.json");
 
-    fn settle(rt: &mut Runtime<App>) {
-        for _ in 0..12 {
-            rt.frame(0.05);
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-        }
-    }
 
     fn window(w: f32, h: f32) -> Runtime<App> {
         let a = App::new(Args { fixture: Some(FIXTURE.into()), ..Args::default() });
@@ -207,11 +200,7 @@ mod window {
             rt.update(|s, _| s.toggle_sidebar());
             settle(&mut rt);
         }
-        let v = json!({ "kind": "intent", "name": "mcp_show", "args": {} });
-        for i in crate::intent::parse(&v).unwrap() {
-            rt.update(|s, _| s.run_intent("test", i));
-        }
-        settle(&mut rt);
+        crate::test_support::intent(&mut rt, "mcp_show", json!({}));
         rt
     }
 
@@ -311,12 +300,7 @@ fn the_panel_shows_static_dynamic_and_unknown_and_what_is_connected() {
     let (t, tree) = render_panel("mcp", SRC, "full", json!({ "mcp_mode": { "web-app": unknown, "docs": { "ok": true, "supported": true, "mode": "unknown", "servers": [] } } }));
     let all = t.join("\n");
     assert!(all.contains("needs sbx 0.54") && t.iter().filter(|s| *s == "unknown").count() == 2, "{all}");
-    fn find<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-        if n.key.as_deref() == Some(k) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, k))
-    }
+    use crate::test_support::find_by_key as find;
     for sb in ["web-app", "docs"] {
         assert_eq!(find(&tree, &format!("mcp-mode-word-{sb}")).and_then(|b| b.variant.clone()).as_deref(), Some("neutral"), "{sb}: unknown is quiet, not an error");
     }
@@ -533,10 +517,7 @@ fn the_header_rows_stay_inside_the_overlay_at_a_narrow_width() {
             rt.update(|s, _| s.toggle_sidebar());
             settle(&mut rt);
         }
-        for i in crate::intent::parse(&json!({ "kind": "intent", "name": "mcp_show", "args": {} })).unwrap() {
-            rt.update(|s, _| s.run_intent("test", i));
-        }
-        settle(&mut rt);
+        crate::test_support::intent(&mut rt, "mcp_show", json!({}));
         tap(&mut rt, "mcp-h-add");
         settle(&mut rt);
         tap(&mut rt, "mcp-h-add");

@@ -1135,44 +1135,71 @@ fn pill_cols(t: &TerminalState, r: usize) -> String {
     cols.into_iter().collect::<String>().trim_end_matches('.').to_string()
 }
 
+/// Rule: a marker is drawn as a pill over exactly its cells, whatever the
+/// line holds: the program's colours replaced inside it only, split where
+/// the line wraps (no match across a hard break), wide characters before
+/// and inside it. One block per case, each from a fresh terminal.
 #[test]
-fn a_marker_is_drawn_as_a_pill_over_exactly_its_cells() {
-    use crate::emphasis::Tone;
-    let (mut t, _ev, _rx) = pilled();
-    t.feed(b"Tests [[Done]] and [[Failed: 3 tests]]\r\n");
-    assert_eq!(pieces(&t, 0), vec![(6, 14, Tone::Green), (19, 38, Tone::Red)]);
-    assert_eq!(pill_cols(&t, 0), "......########.....###################");
-    // The brackets are padding; the cells' text is untouched.
-    let (text, spans, _) = &t.test_parts[0];
-    assert_eq!(text.trim_end(), "Tests   Done   and   Failed: 3 tests");
-    assert_eq!(text.chars().count(), 40, "one character per cell: nothing shifts");
-    assert_eq!(t.screen_text().lines().next(), Some("Tests [[Done]] and [[Failed: 3 tests]]"));
-    // Regular weight (views2): the word in the body text tinted toward the
-    // tone, the detail in the body text; the fill is the cells' (under the
-    // text), its round ends the row's shape: no span background.
-    let word = spans.iter().find(|s| text[s.start as usize..s.end as usize].contains("Failed")).unwrap();
-    let detail = spans.iter().find(|s| text[s.start as usize..s.end as usize].contains("3 tests")).unwrap();
-    assert_eq!((word.weight, detail.weight), (None, None));
-    assert_ne!(word.color, detail.color);
-    assert!(spans.iter().all(|s| s.bg.is_none()));
-    let red = t.pills.colors(Tone::Red).bg;
-    assert!(t.test_parts[0].2.iter().any(|f| (f.0, f.1, f.2) == (19, 38, red)), "the pill's fill over exactly its cells");
-    assert_eq!(t.test_pills[0], vec![(6, 14, true, true), (19, 38, true, true)], "both ends round");
-}
-
-#[test]
-fn the_programs_colours_are_replaced_inside_the_pill_only() {
-    let (mut t, _ev, _rx) = pilled();
-    // Bold yellow on blue over the marker and beyond it.
-    t.feed(b"\x1b[1;33;44m[[Done]] x\x1b[0m\r\n");
-    let (_, _, fills) = &t.test_parts[0];
-    // The program's blue background is kept outside the pill; the pill's
-    // fill is the tone over that blue (it blends into the coloured line).
-    assert_eq!(fills.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), vec![(0, 8), (8, 10)]);
-    assert_ne!(fills[0].2, t.pills.colors(crate::emphasis::Tone::Green).bg, "tinted over the blue, not the terminal's ground");
-    let (text, spans, _) = &t.test_parts[0];
-    let x = spans.iter().find(|s| text[s.start as usize..s.end as usize].contains('x')).unwrap();
-    assert!(x.bg.is_none() && x.color != spans[0].color);
+fn a_pill_is_drawn_over_exactly_its_cells_whatever_the_line_holds() {
+    let mut bad = vec![];
+    bad.extend(crate::test_support::row("a_marker_is_drawn_as_a_pill_over_exactly_its_cells", || {
+        use crate::emphasis::Tone;
+        let (mut t, _ev, _rx) = pilled();
+        t.feed(b"Tests [[Done]] and [[Failed: 3 tests]]\r\n");
+        assert_eq!(pieces(&t, 0), vec![(6, 14, Tone::Green), (19, 38, Tone::Red)]);
+        assert_eq!(pill_cols(&t, 0), "......########.....###################");
+        // The brackets are padding; the cells' text is untouched.
+        let (text, spans, _) = &t.test_parts[0];
+        assert_eq!(text.trim_end(), "Tests   Done   and   Failed: 3 tests");
+        assert_eq!(text.chars().count(), 40, "one character per cell: nothing shifts");
+        assert_eq!(t.screen_text().lines().next(), Some("Tests [[Done]] and [[Failed: 3 tests]]"));
+        // Regular weight (views2): the word in the body text tinted toward the
+        // tone, the detail in the body text; the fill is the cells' (under the
+        // text), its round ends the row's shape: no span background.
+        let word = spans.iter().find(|s| text[s.start as usize..s.end as usize].contains("Failed")).unwrap();
+        let detail = spans.iter().find(|s| text[s.start as usize..s.end as usize].contains("3 tests")).unwrap();
+        assert_eq!((word.weight, detail.weight), (None, None));
+        assert_ne!(word.color, detail.color);
+        assert!(spans.iter().all(|s| s.bg.is_none()));
+        let red = t.pills.colors(Tone::Red).bg;
+        assert!(t.test_parts[0].2.iter().any(|f| (f.0, f.1, f.2) == (19, 38, red)), "the pill's fill over exactly its cells");
+        assert_eq!(t.test_pills[0], vec![(6, 14, true, true), (19, 38, true, true)], "both ends round");
+    }));
+    bad.extend(crate::test_support::row("the_programs_colours_are_replaced_inside_the_pill_only", || {
+        let (mut t, _ev, _rx) = pilled();
+        // Bold yellow on blue over the marker and beyond it.
+        t.feed(b"\x1b[1;33;44m[[Done]] x\x1b[0m\r\n");
+        let (_, _, fills) = &t.test_parts[0];
+        // The program's blue background is kept outside the pill; the pill's
+        // fill is the tone over that blue (it blends into the coloured line).
+        assert_eq!(fills.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), vec![(0, 8), (8, 10)]);
+        assert_ne!(fills[0].2, t.pills.colors(crate::emphasis::Tone::Green).bg, "tinted over the blue, not the terminal's ground");
+        let (text, spans, _) = &t.test_parts[0];
+        let x = spans.iter().find(|s| text[s.start as usize..s.end as usize].contains('x')).unwrap();
+        assert!(x.bg.is_none() && x.color != spans[0].color);
+    }));
+    bad.extend(crate::test_support::row("wrap_splits_a_pill_and_a_hard_break_does_not_match", || {
+        let (mut t, _ev, _rx) = pilled();
+        // 40 columns: the marker starts at 35 and wraps.
+        t.feed(format!("{}[[Done: wrap]]\r\n", "x".repeat(35)).as_bytes());
+        let row0 = t.row_pills(0)[0];
+        let row1 = t.row_pills(1)[0];
+        assert_eq!((row0.start, row0.end, row0.cut_left, row0.cut_right), (35, 40, false, true));
+        assert_eq!((row1.start, row1.end, row1.cut_left, row1.cut_right), (0, 9, true, false));
+        assert_eq!(t.test_pills[0], vec![(35, 40, true, false)], "square end at the cut");
+        assert_eq!(t.test_pills[1], vec![(0, 9, false, true)]);
+        // A hard line break is the end of the line.
+        t.feed(b"[[Do\r\nne]]\r\n");
+        assert!(pieces(&t, 2).is_empty() && pieces(&t, 3).is_empty());
+    }));
+    bad.extend(crate::test_support::row("wide_characters_before_and_inside", || {
+        use crate::emphasis::Tone;
+        let (mut t, _ev, _rx) = pilled();
+        t.feed("日本 [[Done]] [[Done: 完了]]\r\n".as_bytes());
+        assert_eq!(pieces(&t, 0), vec![(5, 13, Tone::Green), (14, 28, Tone::Green)]);
+        assert_eq!(pill_cols(&t, 0), ".....########.##############");
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[test]
@@ -1201,74 +1228,53 @@ fn copy_selection_and_input_are_unchanged() {
     assert!(written(&rx).is_empty(), "nothing went to the program");
 }
 
+/// Rule: pills are drawn when the line is done and the switch is on: not
+/// while the cursor is on the line (a hidden cursor does not hold them
+/// back), on the alternate screen and scrolled back too, following the
+/// switch live. One block per case, each from a fresh terminal.
 #[test]
-fn not_while_the_cursor_is_on_the_line() {
-    let (mut t, _ev, _rx) = pilled();
-    t.feed(b"typing [[Do");
-    assert!(pieces(&t, 0).is_empty());
-    t.feed(b"ne]]");
-    assert!(pieces(&t, 0).is_empty(), "complete, but the cursor is still on its line");
-    t.feed(b"\r\n");
-    assert_eq!(pieces(&t, 0).len(), 1, "drawn once the cursor left");
-    // The cursor going back up to the line hides it again (a program editing it).
-    t.feed(b"\x1b[1A");
-    assert!(pieces(&t, 0).is_empty());
-    // A hidden cursor (a full-screen program) does not hold pills back.
-    t.feed(b"\x1b[?25l");
-    assert_eq!(pieces(&t, 0).len(), 1);
-}
-
-#[test]
-fn wrap_splits_a_pill_and_a_hard_break_does_not_match() {
-    let (mut t, _ev, _rx) = pilled();
-    // 40 columns: the marker starts at 35 and wraps.
-    t.feed(format!("{}[[Done: wrap]]\r\n", "x".repeat(35)).as_bytes());
-    let row0 = t.row_pills(0)[0];
-    let row1 = t.row_pills(1)[0];
-    assert_eq!((row0.start, row0.end, row0.cut_left, row0.cut_right), (35, 40, false, true));
-    assert_eq!((row1.start, row1.end, row1.cut_left, row1.cut_right), (0, 9, true, false));
-    assert_eq!(t.test_pills[0], vec![(35, 40, true, false)], "square end at the cut");
-    assert_eq!(t.test_pills[1], vec![(0, 9, false, true)]);
-    // A hard line break is the end of the line.
-    t.feed(b"[[Do\r\nne]]\r\n");
-    assert!(pieces(&t, 2).is_empty() && pieces(&t, 3).is_empty());
-}
-
-#[test]
-fn wide_characters_before_and_inside() {
-    use crate::emphasis::Tone;
-    let (mut t, _ev, _rx) = pilled();
-    t.feed("日本 [[Done]] [[Done: 完了]]\r\n".as_bytes());
-    assert_eq!(pieces(&t, 0), vec![(5, 13, Tone::Green), (14, 28, Tone::Green)]);
-    assert_eq!(pill_cols(&t, 0), ".....########.##############");
-}
-
-#[test]
-fn on_the_alternate_screen_and_scrolled_back() {
-    let (mut t, _ev, _rx) = pilled();
-    t.feed(b"\x1b[?1049h\x1b[H[[Note]] full screen\x1b[3;1H");
-    assert_eq!(pieces(&t, 0).len(), 1);
-    t.feed(b"\x1b[?1049l");
-    t.feed(b"[[Done]]\r\n");
-    t.feed(&lines(10));
-    t.scroll_lines(8);
-    t.poll(None);
-    let r = t.visible_text().lines().position(|l| l.contains("[[Done]]")).expect("in view");
-    assert_eq!(pieces(&t, r).len(), 1);
-}
-
-#[test]
-fn pills_follow_the_switch_live() {
-    let (mut t, _ev, _rx) = term();
-    t.feed(b"[[Done]]\r\n");
-    assert!(pieces(&t, 0).is_empty(), "off by default");
-    t.set_pills(Some(Rc::new(crate::emphasis::Vocab::default())));
-    t.poll(None);
-    assert_eq!(pill_cols(&t, 0), "########");
-    t.set_pills(None);
-    t.poll(None);
-    assert!(pieces(&t, 0).is_empty());
-    assert_eq!(pill_cols(&t, 0), "");
+fn pills_are_drawn_once_the_line_is_done_and_follow_the_switch() {
+    let mut bad = vec![];
+    bad.extend(crate::test_support::row("not_while_the_cursor_is_on_the_line", || {
+        let (mut t, _ev, _rx) = pilled();
+        t.feed(b"typing [[Do");
+        assert!(pieces(&t, 0).is_empty());
+        t.feed(b"ne]]");
+        assert!(pieces(&t, 0).is_empty(), "complete, but the cursor is still on its line");
+        t.feed(b"\r\n");
+        assert_eq!(pieces(&t, 0).len(), 1, "drawn once the cursor left");
+        // The cursor going back up to the line hides it again (a program editing it).
+        t.feed(b"\x1b[1A");
+        assert!(pieces(&t, 0).is_empty());
+        // A hidden cursor (a full-screen program) does not hold pills back.
+        t.feed(b"\x1b[?25l");
+        assert_eq!(pieces(&t, 0).len(), 1);
+    }));
+    bad.extend(crate::test_support::row("on_the_alternate_screen_and_scrolled_back", || {
+        let (mut t, _ev, _rx) = pilled();
+        t.feed(b"\x1b[?1049h\x1b[H[[Note]] full screen\x1b[3;1H");
+        assert_eq!(pieces(&t, 0).len(), 1);
+        t.feed(b"\x1b[?1049l");
+        t.feed(b"[[Done]]\r\n");
+        t.feed(&lines(10));
+        t.scroll_lines(8);
+        t.poll(None);
+        let r = t.visible_text().lines().position(|l| l.contains("[[Done]]")).expect("in view");
+        assert_eq!(pieces(&t, r).len(), 1);
+    }));
+    bad.extend(crate::test_support::row("pills_follow_the_switch_live", || {
+        let (mut t, _ev, _rx) = term();
+        t.feed(b"[[Done]]\r\n");
+        assert!(pieces(&t, 0).is_empty(), "off by default");
+        t.set_pills(Some(Rc::new(crate::emphasis::Vocab::default())));
+        t.poll(None);
+        assert_eq!(pill_cols(&t, 0), "########");
+        t.set_pills(None);
+        t.poll(None);
+        assert!(pieces(&t, 0).is_empty());
+        assert_eq!(pill_cols(&t, 0), "");
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[test]
@@ -1300,52 +1306,56 @@ fn polls(t: &mut TerminalState, from: f64, to: f64) {
     }
 }
 
+/// Rule: the redraw nudge (one column narrower, then the size back) goes
+/// once per socket when this client owns the size, never automatically
+/// while another window owns it, and once on the person's Redraw. One
+/// block per case, each from a fresh client.
 #[test]
-fn a_new_socket_nudges_once_when_this_client_owns_the_size() {
-    let (mut t, ev, rx) = client(40, 5);
-    let _ = resizes(&rx);
-    // The daemon: this client owns the PTY at its size; the replay follows.
-    ev.send(TermEvent::Size { cols: 40, rows: 5, owner: true }).unwrap();
-    ev.send(TermEvent::Output(b"stale diffs".to_vec())).unwrap();
-    polls(&mut t, 0.0, 0.1);
-    assert_eq!(resizes(&rx), vec![], "not before the replay had its moment");
-    polls(&mut t, 0.13, 1.0);
-    assert_eq!(resizes(&rx), vec![(39, 5), (40, 5)], "one column narrower, then the size back");
-    polls(&mut t, 1.03, 3.0);
-    assert_eq!(resizes(&rx), vec![], "once a socket");
-}
-
-#[test]
-fn no_nudge_while_another_window_owns_the_size() {
-    let (mut t, ev, rx) = client(40, 5);
-    let _ = resizes(&rx);
-    ev.send(TermEvent::Size { cols: 100, rows: 30, owner: false }).unwrap();
-    polls(&mut t, 0.0, 6.0);
-    assert_eq!(resizes(&rx), vec![], "an automatic nudge never takes the size");
-    assert!(t.sized_elsewhere());
-    // Then this client owns it again: the socket's chance has passed.
-    ev.send(TermEvent::Size { cols: 40, rows: 5, owner: true }).unwrap();
-    polls(&mut t, 6.03, 8.0);
-    assert_eq!(resizes(&rx), vec![]);
-    // The person's Redraw, while another window owns it: takes it back, once.
-    ev.send(TermEvent::Size { cols: 100, rows: 30, owner: false }).unwrap();
-    t.poll(None);
-    assert!(t.redraw());
-    assert_eq!(resizes(&rx), vec![(40, 5)]);
-}
-
-#[test]
-fn redraw_sends_two_sizes_in_order_once() {
-    let (mut t, ev, rx) = client(40, 5);
-    ev.send(TermEvent::Size { cols: 40, rows: 5, owner: true }).unwrap();
-    polls(&mut t, 0.0, 1.0);
-    let _ = resizes(&rx);
-    assert!(t.redraw());
-    polls(&mut t, 1.03, 2.0);
-    assert_eq!(resizes(&rx), vec![(39, 5), (40, 5)]);
-    assert_eq!(t.wanted_size(), Some((40, 5)), "the pane keeps its size");
-    polls(&mut t, 2.03, 4.0);
-    assert_eq!(resizes(&rx), vec![]);
+fn the_redraw_nudge_goes_once_and_only_when_this_client_owns_the_size() {
+    let mut bad = vec![];
+    bad.extend(crate::test_support::row("a_new_socket_nudges_once_when_this_client_owns_the_size", || {
+        let (mut t, ev, rx) = client(40, 5);
+        let _ = resizes(&rx);
+        // The daemon: this client owns the PTY at its size; the replay follows.
+        ev.send(TermEvent::Size { cols: 40, rows: 5, owner: true }).unwrap();
+        ev.send(TermEvent::Output(b"stale diffs".to_vec())).unwrap();
+        polls(&mut t, 0.0, 0.1);
+        assert_eq!(resizes(&rx), vec![], "not before the replay had its moment");
+        polls(&mut t, 0.13, 1.0);
+        assert_eq!(resizes(&rx), vec![(39, 5), (40, 5)], "one column narrower, then the size back");
+        polls(&mut t, 1.03, 3.0);
+        assert_eq!(resizes(&rx), vec![], "once a socket");
+    }));
+    bad.extend(crate::test_support::row("no_nudge_while_another_window_owns_the_size", || {
+        let (mut t, ev, rx) = client(40, 5);
+        let _ = resizes(&rx);
+        ev.send(TermEvent::Size { cols: 100, rows: 30, owner: false }).unwrap();
+        polls(&mut t, 0.0, 6.0);
+        assert_eq!(resizes(&rx), vec![], "an automatic nudge never takes the size");
+        assert!(t.sized_elsewhere());
+        // Then this client owns it again: the socket's chance has passed.
+        ev.send(TermEvent::Size { cols: 40, rows: 5, owner: true }).unwrap();
+        polls(&mut t, 6.03, 8.0);
+        assert_eq!(resizes(&rx), vec![]);
+        // The person's Redraw, while another window owns it: takes it back, once.
+        ev.send(TermEvent::Size { cols: 100, rows: 30, owner: false }).unwrap();
+        t.poll(None);
+        assert!(t.redraw());
+        assert_eq!(resizes(&rx), vec![(40, 5)]);
+    }));
+    bad.extend(crate::test_support::row("redraw_sends_two_sizes_in_order_once", || {
+        let (mut t, ev, rx) = client(40, 5);
+        ev.send(TermEvent::Size { cols: 40, rows: 5, owner: true }).unwrap();
+        polls(&mut t, 0.0, 1.0);
+        let _ = resizes(&rx);
+        assert!(t.redraw());
+        polls(&mut t, 1.03, 2.0);
+        assert_eq!(resizes(&rx), vec![(39, 5), (40, 5)]);
+        assert_eq!(t.wanted_size(), Some((40, 5)), "the pane keeps its size");
+        polls(&mut t, 2.03, 4.0);
+        assert_eq!(resizes(&rx), vec![]);
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[test]

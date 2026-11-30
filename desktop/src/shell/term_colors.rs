@@ -409,20 +409,10 @@ mod tests {
     }
 
     fn settle(rt: &mut Runtime<App>) {
-        for _ in 0..8 {
-            rt.frame(0.05);
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-        }
+        crate::test_support::frames(rt, 8);
     }
 
-    fn press(rt: &mut Runtime<App>, key: &str) {
-        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is not drawn"));
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        settle(rt);
-    }
+    use crate::test_support::press;
 
     fn fill_of(rt: &Runtime<App>, key: &str) -> Option<rune::Color> {
         rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.fill)

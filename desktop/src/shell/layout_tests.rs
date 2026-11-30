@@ -90,90 +90,94 @@ impl Rig {
     }
 }
 
+/// Rule: pages turn and panes move without recreating, reconnecting or
+/// resizing a terminal: moves of panes and pages, a hidden page (its
+/// terminal running, no size sent), Ctrl+Tab turning pages even in a
+/// terminal and sending it nothing. One block per rig.
 #[test]
-fn moving_panes_and_pages_never_recreates_or_reconnects_a_terminal() {
-    let mut r = Rig::new(&["a", "b", "c", "d"], 1284.0, 816.0);
-    let before = r.generations();
-    assert_eq!(before.len(), 4);
-    let steps: Vec<(&str, PageOp)> = vec![
-        ("tabs", PageOp::View(true)),
-        ("page 3", PageOp::Show(2)),
-        ("next page", PageOp::Step(1)),
-        ("grid", PageOp::View(false)),
-        ("2 per page", PageOp::Per(2)),
-        ("to page 1", PageOp::ToPage { pane: Some(2), page: Some(0) }),
-        ("gather", PageOp::Gather),
-        ("move right", PageOp::Move { pane: Some(0), to: "right".into() }),
-        ("rotate", PageOp::Rotate(Some(0))),
-        ("dock down", PageOp::Move { pane: Some(0), to: "down".into() }),
-        ("to a new page", PageOp::ToPage { pane: Some(0), page: None }),
-        ("equalise", PageOp::Equalise),
-        ("close a page", PageOp::Close(Some(1))),
-    ];
-    for (what, op) in steps {
-        r.op(op);
-        let keep: HashMap<Uid, String> = before.iter().filter(|(u, _)| r.rt.state.index_of(**u).is_some()).map(|(u, g)| (*u, g.clone())).collect();
-        r.check_kept(&keep, what);
-    }
-    // The page closed took its panes' views (their terminals' sockets); the
-    // others are the same four minus those.
-    assert!(r.rt.state.panes.iter().filter(|p| p.term.is_some()).count() < 4);
-}
-
-#[test]
-fn a_hidden_page_keeps_its_terminal_running_and_sends_no_size() {
-    let mut r = Rig::new(&["a", "b"], 1284.0, 816.0);
-    r.op(PageOp::Per(1));
-    assert_eq!(r.names(), [vec!["a"], vec!["b"]]);
-    let sizes = r.take();
-    assert!(sizes.values().all(|v| v.len() <= 1), "{sizes:?}");
-    // Page 2 shows, page 1 hidden: its terminal still takes output.
-    r.op(PageOp::Show(1));
-    let a = r.rt.state.panes[0].uid;
-    r.rt.update(|s, _| s.panes[0].term.as_mut().unwrap().feed(b"still here"));
-    r.settle();
-    assert!(r.rt.state.pane_by_uid(a).unwrap().term.as_ref().unwrap().visible_text().contains("still here"));
-    assert!(r.take().values().all(|v| v.len() <= 1), "b fits once to its page");
-    // Back and forth: the same sizes as before, nothing sent.
-    r.op(PageOp::Show(0));
-    r.op(PageOp::Show(1));
-    assert!(r.take().values().all(|v| v.is_empty()));
-}
-
-#[test]
-fn ctrl_tab_turns_pages_even_in_a_terminal_and_sends_it_nothing() {
-    let mut r = Rig::new(&["a", "b", "c"], 1284.0, 816.0);
-    r.op(PageOp::Per(1));
-    r.op(PageOp::Show(0));
-    // The terminal's grid has the keyboard.
-    let k = r.rt.state.panes[0].term.as_ref().unwrap().key("grid");
-    r.rt.update(|_, tx| tx.focus(k.clone(), false));
-    r.settle();
-    let typed = |r: &mut Rig| -> Vec<u8> {
-        r.inputs.iter().flat_map(|(_, rx)| rx.try_iter().filter_map(|i| if let TermInput::Bytes(b) = i { Some(b) } else { None }).flatten().collect::<Vec<u8>>()).collect()
-    };
-    let key = |r: &mut Rig, shift: bool| {
-        r.rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { ctrl: true, shift, ..Default::default() } });
+fn pages_turn_and_panes_move_without_touching_a_terminal() {
+    let mut bad = vec![];
+    bad.extend(crate::test_support::row("moving_panes_and_pages_never_recreates_or_reconnects_a_terminal", || {
+        let mut r = Rig::new(&["a", "b", "c", "d"], 1284.0, 816.0);
+        let before = r.generations();
+        assert_eq!(before.len(), 4);
+        let steps: Vec<(&str, PageOp)> = vec![
+            ("tabs", PageOp::View(true)),
+            ("page 3", PageOp::Show(2)),
+            ("next page", PageOp::Step(1)),
+            ("grid", PageOp::View(false)),
+            ("2 per page", PageOp::Per(2)),
+            ("to page 1", PageOp::ToPage { pane: Some(2), page: Some(0) }),
+            ("gather", PageOp::Gather),
+            ("move right", PageOp::Move { pane: Some(0), to: "right".into() }),
+            ("rotate", PageOp::Rotate(Some(0))),
+            ("dock down", PageOp::Move { pane: Some(0), to: "down".into() }),
+            ("to a new page", PageOp::ToPage { pane: Some(0), page: None }),
+            ("equalise", PageOp::Equalise),
+            ("close a page", PageOp::Close(Some(1))),
+        ];
+        for (what, op) in steps {
+            r.op(op);
+            let keep: HashMap<Uid, String> = before.iter().filter(|(u, _)| r.rt.state.index_of(**u).is_some()).map(|(u, g)| (*u, g.clone())).collect();
+            r.check_kept(&keep, what);
+        }
+        // The page closed took its panes' views (their terminals' sockets); the
+        // others are the same four minus those.
+        assert!(r.rt.state.panes.iter().filter(|p| p.term.is_some()).count() < 4);
+    }));
+    bad.extend(crate::test_support::row("a_hidden_page_keeps_its_terminal_running_and_sends_no_size", || {
+        let mut r = Rig::new(&["a", "b"], 1284.0, 816.0);
+        r.op(PageOp::Per(1));
+        assert_eq!(r.names(), [vec!["a"], vec!["b"]]);
+        let sizes = r.take();
+        assert!(sizes.values().all(|v| v.len() <= 1), "{sizes:?}");
+        // Page 2 shows, page 1 hidden: its terminal still takes output.
+        r.op(PageOp::Show(1));
+        let a = r.rt.state.panes[0].uid;
+        r.rt.update(|s, _| s.panes[0].term.as_mut().unwrap().feed(b"still here"));
         r.settle();
-    };
-    key(&mut r, false);
-    assert_eq!(r.rt.state.pages.current, 1);
-    key(&mut r, false);
-    assert_eq!(r.rt.state.pages.current, 2);
-    key(&mut r, false);
-    assert_eq!(r.rt.state.pages.current, 0, "round");
-    key(&mut r, true);
-    assert_eq!(r.rt.state.pages.current, 2, "back");
-    assert_eq!(typed(&mut r), b"", "no Tab reached a terminal");
-    // A plain Tab in the terminal is still the program's.
-    let k = r.rt.state.panes[2].term.as_ref().unwrap().key("grid");
-    r.rt.update(|_, tx| tx.focus(k.clone(), false));
-    r.settle();
-    r.rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods::default() });
-    r.settle();
-    assert_eq!(typed(&mut r), b"\t");
-    // Cmd/Ctrl+1 is the current page's first pane.
-    assert_eq!(r.rt.state.focused, 2);
+        assert!(r.rt.state.pane_by_uid(a).unwrap().term.as_ref().unwrap().visible_text().contains("still here"));
+        assert!(r.take().values().all(|v| v.len() <= 1), "b fits once to its page");
+        // Back and forth: the same sizes as before, nothing sent.
+        r.op(PageOp::Show(0));
+        r.op(PageOp::Show(1));
+        assert!(r.take().values().all(|v| v.is_empty()));
+    }));
+    bad.extend(crate::test_support::row("ctrl_tab_turns_pages_even_in_a_terminal_and_sends_it_nothing", || {
+        let mut r = Rig::new(&["a", "b", "c"], 1284.0, 816.0);
+        r.op(PageOp::Per(1));
+        r.op(PageOp::Show(0));
+        // The terminal's grid has the keyboard.
+        let k = r.rt.state.panes[0].term.as_ref().unwrap().key("grid");
+        r.rt.update(|_, tx| tx.focus(k.clone(), false));
+        r.settle();
+        let typed = |r: &mut Rig| -> Vec<u8> {
+            r.inputs.iter().flat_map(|(_, rx)| rx.try_iter().filter_map(|i| if let TermInput::Bytes(b) = i { Some(b) } else { None }).flatten().collect::<Vec<u8>>()).collect()
+        };
+        let key = |r: &mut Rig, shift: bool| {
+            r.rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { ctrl: true, shift, ..Default::default() } });
+            r.settle();
+        };
+        key(&mut r, false);
+        assert_eq!(r.rt.state.pages.current, 1);
+        key(&mut r, false);
+        assert_eq!(r.rt.state.pages.current, 2);
+        key(&mut r, false);
+        assert_eq!(r.rt.state.pages.current, 0, "round");
+        key(&mut r, true);
+        assert_eq!(r.rt.state.pages.current, 2, "back");
+        assert_eq!(typed(&mut r), b"", "no Tab reached a terminal");
+        // A plain Tab in the terminal is still the program's.
+        let k = r.rt.state.panes[2].term.as_ref().unwrap().key("grid");
+        r.rt.update(|_, tx| tx.focus(k.clone(), false));
+        r.settle();
+        r.rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods::default() });
+        r.settle();
+        assert_eq!(typed(&mut r), b"\t");
+        // Cmd/Ctrl+1 is the current page's first pane.
+        assert_eq!(r.rt.state.focused, 2);
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[test]
@@ -421,35 +425,88 @@ fn dragging_a_pane_by_its_bar_shows_zones_and_drops_once() {
     assert_eq!(typed(&r), 0, "no key or click reached a terminal");
 }
 
-/// The pane menu's moves: the keyboard way to the same places.
+/// Rule: the pane menu moves, rotates and sends to a page; Gather shows
+/// only when it would move something; Tabs then Grid puts the grid back.
+/// One block per rig.
 #[test]
-fn the_pane_menu_moves_rotates_and_sends_to_a_page() {
-    let mut r = Rig::new(&["a", "b", "c"], 1284.0, 816.0);
-    let before = r.generations();
-    super::tests::tap(&mut r.rt, "pane-2-more");
-    assert!(r.rt.state.drawn("pane-2-rotate") && r.rt.state.drawn("pane-2-move-left"));
-    // b and c are stacked on the right: rotate makes them side by side.
-    super::tests::tap(&mut r.rt, "pane-2-rotate");
-    r.settle();
-    match r.rt.state.pages.cur().tile.at("b") {
-        Some(Tile::Split { dir, .. }) => assert_eq!(*dir, tiling::Dir::Row, "landscape to portrait"),
-        other => panic!("{other:?}"),
-    }
-    r.check_kept(&before, "rotate");
-    // Move left: a and b trade places.
-    let b = r.rt.state.panes.iter().position(|p| p.sandbox.as_deref() == Some("b")).unwrap() + 1;
-    super::tests::tap(&mut r.rt, &format!("pane-{b}-more"));
-    super::tests::tap(&mut r.rt, &format!("pane-{b}-move-left"));
-    r.settle();
-    assert_eq!(r.names(), [vec!["b", "a", "c"]]);
-    r.check_kept(&before, "move left");
-    // At the left edge, Move left is off (it spans the whole left side).
-    assert!(r.rt.state.pane_moves(0).iter().any(|m| m.key == "pane-1-move-left" && m.op.is_none()));
-    super::tests::tap(&mut r.rt, "pane-1-more");
-    super::tests::tap(&mut r.rt, "pane-1-to-new-page");
-    r.settle();
-    assert_eq!(r.names(), [vec!["a", "c"], vec!["b"]]);
-    r.check_kept(&before, "to a new page");
+fn the_pane_menu_gather_and_tabs_then_grid_move_panes_as_asked() {
+    let mut bad = vec![];
+    // The pane menu's moves: the keyboard way to the same places.
+    bad.extend(crate::test_support::row("the_pane_menu_moves_rotates_and_sends_to_a_page", || {
+        let mut r = Rig::new(&["a", "b", "c"], 1284.0, 816.0);
+        let before = r.generations();
+        super::tests::tap(&mut r.rt, "pane-2-more");
+        assert!(r.rt.state.drawn("pane-2-rotate") && r.rt.state.drawn("pane-2-move-left"));
+        // b and c are stacked on the right: rotate makes them side by side.
+        super::tests::tap(&mut r.rt, "pane-2-rotate");
+        r.settle();
+        match r.rt.state.pages.cur().tile.at("b") {
+            Some(Tile::Split { dir, .. }) => assert_eq!(*dir, tiling::Dir::Row, "landscape to portrait"),
+            other => panic!("{other:?}"),
+        }
+        r.check_kept(&before, "rotate");
+        // Move left: a and b trade places.
+        let b = r.rt.state.panes.iter().position(|p| p.sandbox.as_deref() == Some("b")).unwrap() + 1;
+        super::tests::tap(&mut r.rt, &format!("pane-{b}-more"));
+        super::tests::tap(&mut r.rt, &format!("pane-{b}-move-left"));
+        r.settle();
+        assert_eq!(r.names(), [vec!["b", "a", "c"]]);
+        r.check_kept(&before, "move left");
+        // At the left edge, Move left is off (it spans the whole left side).
+        assert!(r.rt.state.pane_moves(0).iter().any(|m| m.key == "pane-1-move-left" && m.op.is_none()));
+        super::tests::tap(&mut r.rt, "pane-1-more");
+        super::tests::tap(&mut r.rt, "pane-1-to-new-page");
+        r.settle();
+        assert_eq!(r.names(), [vec!["a", "c"], vec!["b"]]);
+        r.check_kept(&before, "to a new page");
+    }));
+    // Raising N by hand pulls nothing back, and says it can: "Gather" shows
+    // beside the number while gathering would move something.
+    bad.extend(crate::test_support::row("gather_shows_when_it_would_move_something", || {
+        let mut r = Rig::new(&["a", "b", "c"], 1284.0, 816.0);
+        assert!(!r.rt.state.gather_would_move() && r.rt.presented("pager-gather-now").is_none());
+        r.op(PageOp::Per(1));
+        assert!(!r.rt.state.gather_would_move(), "tabs: nothing to gather");
+        r.op(PageOp::Per(4));
+        assert_eq!(r.names().len(), 3, "raising N moves nothing by itself");
+        assert!(r.rt.state.gather_would_move() && r.rt.presented("pager-gather-now").is_some());
+        super::tests::tap(&mut r.rt, "pager-gather-now");
+        r.settle();
+        assert_eq!(r.names(), [vec!["a", "b", "c"]]);
+        assert!(r.rt.presented("pager-gather-now").is_none());
+    }));
+    // Tabs, then Grid: the grid's pages and tilings come back as they were,
+    // the same terminals (no reconnect), at most one size each.
+    bad.extend(crate::test_support::row("tabs_then_grid_puts_the_grid_back", || {
+        let mut r = Rig::new(&["a", "b", "c", "d", "e"], 1284.0, 816.0);
+        // A grid of our own: 3 per page, the first page rotated.
+        r.op(PageOp::Per(3));
+        r.op(PageOp::Show(0));
+        r.op(PageOp::Rotate(Some(0)));
+        let grid: Vec<Tile> = r.rt.state.pages.list.iter().map(|p| p.tile.clone()).collect();
+        let names = r.names();
+        let before = r.generations();
+        r.take();
+        r.op(PageOp::View(true));
+        assert_eq!(r.rt.state.pages.list.len(), 5, "tabs: one per page");
+        r.check_kept(&before, "to tabs");
+        r.op(PageOp::Show(3));
+        r.op(PageOp::View(false));
+        assert_eq!(r.rt.state.pages.list.iter().map(|p| p.tile.clone()).collect::<Vec<_>>(), grid, "the same pages and tilings");
+        assert_eq!(r.names(), names);
+        r.check_kept(&before, "back to grid");
+        // A terminal closed while in Tabs: its room closes; the rest as they were.
+        r.op(PageOp::View(true));
+        let b = r.rt.state.pages.list[1].tile.order()[0];
+        r.rt.update(|s, _| {
+            let i = s.index_of(b).unwrap();
+            s.remove_pane(i);
+        });
+        r.settle();
+        r.op(PageOp::View(false));
+        assert_eq!(r.names(), [vec!["a", "c"], vec!["d", "e"]]);
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[test]
@@ -657,56 +714,6 @@ fn modal_content_stays_inside_the_modal_in_every_create_dialog() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-
-/// Tabs, then Grid: the grid's pages and tilings come back as they were,
-/// the same terminals (no reconnect), at most one size each.
-#[test]
-fn tabs_then_grid_puts_the_grid_back() {
-    let mut r = Rig::new(&["a", "b", "c", "d", "e"], 1284.0, 816.0);
-    // A grid of our own: 3 per page, the first page rotated.
-    r.op(PageOp::Per(3));
-    r.op(PageOp::Show(0));
-    r.op(PageOp::Rotate(Some(0)));
-    let grid: Vec<Tile> = r.rt.state.pages.list.iter().map(|p| p.tile.clone()).collect();
-    let names = r.names();
-    let before = r.generations();
-    r.take();
-    r.op(PageOp::View(true));
-    assert_eq!(r.rt.state.pages.list.len(), 5, "tabs: one per page");
-    r.check_kept(&before, "to tabs");
-    r.op(PageOp::Show(3));
-    r.op(PageOp::View(false));
-    assert_eq!(r.rt.state.pages.list.iter().map(|p| p.tile.clone()).collect::<Vec<_>>(), grid, "the same pages and tilings");
-    assert_eq!(r.names(), names);
-    r.check_kept(&before, "back to grid");
-    // A terminal closed while in Tabs: its room closes; the rest as they were.
-    r.op(PageOp::View(true));
-    let b = r.rt.state.pages.list[1].tile.order()[0];
-    r.rt.update(|s, _| {
-        let i = s.index_of(b).unwrap();
-        s.remove_pane(i);
-    });
-    r.settle();
-    r.op(PageOp::View(false));
-    assert_eq!(r.names(), [vec!["a", "c"], vec!["d", "e"]]);
-}
-
-/// Raising N by hand pulls nothing back, and says it can: "Gather" shows
-/// beside the number while gathering would move something.
-#[test]
-fn gather_shows_when_it_would_move_something() {
-    let mut r = Rig::new(&["a", "b", "c"], 1284.0, 816.0);
-    assert!(!r.rt.state.gather_would_move() && r.rt.presented("pager-gather-now").is_none());
-    r.op(PageOp::Per(1));
-    assert!(!r.rt.state.gather_would_move(), "tabs: nothing to gather");
-    r.op(PageOp::Per(4));
-    assert_eq!(r.names().len(), 3, "raising N moves nothing by itself");
-    assert!(r.rt.state.gather_would_move() && r.rt.presented("pager-gather-now").is_some());
-    super::tests::tap(&mut r.rt, "pager-gather-now");
-    r.settle();
-    assert_eq!(r.names(), [vec!["a", "b", "c"]]);
-    assert!(r.rt.presented("pager-gather-now").is_none());
-}
 
 /// The pane bar's mode switch (the web UI's ✦ Claude | ❯ Bash): this pane
 /// goes to the other session of the same sandbox (a thread's pane: the
@@ -1087,25 +1094,73 @@ fn the_overlays_rows_wrap_and_never_overlap_when_narrow() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// "Redraw terminal": the PTY one column narrower, then its size back after
-/// the resize debounce, once, so a program that draws only what changed
-/// draws its whole screen again (FINISH.md item 3). The pane keeps its
-/// size; an empty pane has no such item.
+/// Rule: "Redraw terminal", from the pane's menu or its bar button (right
+/// after Esc, before the microphone), nudges the PTY one column narrower
+/// and gives its size back once; the pane keeps its size; a pane with no
+/// terminal has no such item. One block per rig.
 #[test]
-fn redraw_terminal_nudges_the_size_and_gives_it_back() {
-    let mut r = Rig::new(&["a"], 1284.0, 816.0);
-    let (uid, want) = {
-        let p = &r.rt.state.panes[0];
-        (p.uid, p.term.as_ref().unwrap().wanted_size().unwrap())
-    };
-    let (c, rows) = (want.0 as u16, want.1 as u16);
-    // From the pane's "⋯" menu, as a person does it.
-    super::tests::tap(&mut r.rt, "pane-1-more");
-    r.settle();
-    assert!(r.rt.presented("pane-1-redraw").is_some(), "in the pane's menu");
-    super::tests::tap(&mut r.rt, "pane-1-redraw");
-    // The app's poll, as the window's loop runs it (the rig draws only).
-    let mut polls = |r: &mut Rig| {
+fn redraw_terminal_nudges_the_size_and_gives_it_back_from_the_menu_or_the_button() {
+    let mut bad = vec![];
+    // "Redraw terminal": the PTY one column narrower, then its size back after
+    // the resize debounce, once, so a program that draws only what changed
+    // draws its whole screen again (FINISH.md item 3). The pane keeps its
+    // size; an empty pane has no such item.
+    bad.extend(crate::test_support::row("redraw_terminal_nudges_the_size_and_gives_it_back", || {
+        let mut r = Rig::new(&["a"], 1284.0, 816.0);
+        let (uid, want) = {
+            let p = &r.rt.state.panes[0];
+            (p.uid, p.term.as_ref().unwrap().wanted_size().unwrap())
+        };
+        let (c, rows) = (want.0 as u16, want.1 as u16);
+        // From the pane's "⋯" menu, as a person does it.
+        super::tests::tap(&mut r.rt, "pane-1-more");
+        r.settle();
+        assert!(r.rt.presented("pane-1-redraw").is_some(), "in the pane's menu");
+        super::tests::tap(&mut r.rt, "pane-1-redraw");
+        // The app's poll, as the window's loop runs it (the rig draws only).
+        let mut polls = |r: &mut Rig| {
+            for _ in 0..20 {
+                r.clock += 0.03;
+                let clock = r.clock;
+                r.rt.update(|s, tx| {
+                    s.poll(clock, tx);
+                });
+                r.rt.frame(0.03);
+            }
+        };
+        polls(&mut r);
+        assert_eq!(r.take()[&uid], vec![(c - 1, rows), (c, rows)], "one column narrower, then the size back, once");
+        polls(&mut r);
+        assert_eq!(r.take()[&uid], vec![], "nothing more");
+        assert_eq!(r.rt.state.panes[0].term.as_ref().unwrap().wanted_size(), Some(want));
+        assert!(r.rt.state.palette_cmds().iter().any(|c| c.id == "redraw"), "in the palette");
+        r.rt.update(|s, _| {
+            s.bar_menu = None;
+            s.panes[0].term = None;
+        });
+        r.settle();
+        assert!(!r.rt.state.palette_cmds().iter().any(|c| c.id == "redraw"), "no terminal, no redraw");
+    }));
+    // The pane bar's "Redraw terminal" button: right after Esc, before the
+    // microphone, only for a pane with a terminal; pressing it does what the
+    // menu's row does (the size nudged and given back, once).
+    bad.extend(crate::test_support::row("the_redraw_button_follows_esc_and_redraws_the_pane", || {
+        let mut r = Rig::new(&["a"], 1284.0, 816.0);
+        let (uid, want) = {
+            let p = &r.rt.state.panes[0];
+            (p.uid, p.term.as_ref().unwrap().wanted_size().unwrap())
+        };
+        let (c, rows) = (want.0 as u16, want.1 as u16);
+        let f = r.rt.state.pane_fit(0).unwrap();
+        let ids: Vec<&str> = f.shown.iter().map(|i| i.id.as_str()).collect();
+        let at = ids.iter().position(|i| *i == bar::REDRAW).expect("the button is in the bar");
+        if let Some(e) = ids.iter().position(|i| *i == "interrupt") {
+            assert_eq!(e + 1, at, "right after Esc");
+        }
+        assert_eq!(ids[at + 1], bar::DICTATE, "right before the microphone");
+        assert!(f.hidden.iter().all(|i| i.id != bar::REDRAW), "never a second menu row");
+        assert!(r.rt.presented("pane-1-redraw-button").is_some(), "drawn");
+        super::tests::tap(&mut r.rt, "pane-1-redraw-button");
         for _ in 0..20 {
             r.clock += 0.03;
             let clock = r.clock;
@@ -1114,54 +1169,13 @@ fn redraw_terminal_nudges_the_size_and_gives_it_back() {
             });
             r.rt.frame(0.03);
         }
-    };
-    polls(&mut r);
-    assert_eq!(r.take()[&uid], vec![(c - 1, rows), (c, rows)], "one column narrower, then the size back, once");
-    polls(&mut r);
-    assert_eq!(r.take()[&uid], vec![], "nothing more");
-    assert_eq!(r.rt.state.panes[0].term.as_ref().unwrap().wanted_size(), Some(want));
-    assert!(r.rt.state.palette_cmds().iter().any(|c| c.id == "redraw"), "in the palette");
-    r.rt.update(|s, _| {
-        s.bar_menu = None;
-        s.panes[0].term = None;
-    });
-    r.settle();
-    assert!(!r.rt.state.palette_cmds().iter().any(|c| c.id == "redraw"), "no terminal, no redraw");
+        assert_eq!(r.take()[&uid], vec![(c - 1, rows), (c, rows)], "one column narrower, then the size back, once");
+        // No terminal, no button.
+        r.rt.update(|s, _| s.panes[0].term = None);
+        r.settle();
+        let f = r.rt.state.pane_fit(0).unwrap();
+        assert!(f.shown.iter().chain(&f.hidden).all(|i| i.id != bar::REDRAW));
+    }));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The pane bar's "Redraw terminal" button: right after Esc, before the
-/// microphone, only for a pane with a terminal; pressing it does what the
-/// menu's row does (the size nudged and given back, once).
-#[test]
-fn the_redraw_button_follows_esc_and_redraws_the_pane() {
-    let mut r = Rig::new(&["a"], 1284.0, 816.0);
-    let (uid, want) = {
-        let p = &r.rt.state.panes[0];
-        (p.uid, p.term.as_ref().unwrap().wanted_size().unwrap())
-    };
-    let (c, rows) = (want.0 as u16, want.1 as u16);
-    let f = r.rt.state.pane_fit(0).unwrap();
-    let ids: Vec<&str> = f.shown.iter().map(|i| i.id.as_str()).collect();
-    let at = ids.iter().position(|i| *i == bar::REDRAW).expect("the button is in the bar");
-    if let Some(e) = ids.iter().position(|i| *i == "interrupt") {
-        assert_eq!(e + 1, at, "right after Esc");
-    }
-    assert_eq!(ids[at + 1], bar::DICTATE, "right before the microphone");
-    assert!(f.hidden.iter().all(|i| i.id != bar::REDRAW), "never a second menu row");
-    assert!(r.rt.presented("pane-1-redraw-button").is_some(), "drawn");
-    super::tests::tap(&mut r.rt, "pane-1-redraw-button");
-    for _ in 0..20 {
-        r.clock += 0.03;
-        let clock = r.clock;
-        r.rt.update(|s, tx| {
-            s.poll(clock, tx);
-        });
-        r.rt.frame(0.03);
-    }
-    assert_eq!(r.take()[&uid], vec![(c - 1, rows), (c, rows)], "one column narrower, then the size back, once");
-    // No terminal, no button.
-    r.rt.update(|s, _| s.panes[0].term = None);
-    r.settle();
-    let f = r.rt.state.pane_fit(0).unwrap();
-    assert!(f.shown.iter().chain(&f.hidden).all(|i| i.id != bar::REDRAW));
-}

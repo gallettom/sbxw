@@ -69,12 +69,7 @@ fn host() -> LuauHost {
     h
 }
 
-fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
-    out.push(n);
-    for c in &n.children {
-        walk(c, out);
-    }
-}
+use crate::test_support::walk;
 
 fn find<'a>(n: &'a Node, key: &str) -> Option<&'a Node> {
     let mut all = vec![];
@@ -2583,7 +2578,7 @@ fn first_you(v: &J) -> J {
 }
 
 #[test]
-fn only_the_person_s_sent_pictures_are_paths_to_read() {
+fn only_the_person_s_sent_pictures_in_the_two_folders_are_read() {
     use super::pics::{paths_in, picture_path};
     for ok in ["/tmp/sbxw-pastes/paste-1.png", "/tmp/sbxw-pastes/a.JPG", "/tmp/sbxw-pastes/a.jpeg", "/tmp/sbxw-pastes/a.webp", "/tmp/sbxw-pastes/a.gif", "/tmp/sbxw-uploads/7/shot.png"] {
         assert_eq!(picture_path(ok), Some(ok), "{ok}");
@@ -2610,6 +2605,36 @@ fn only_the_person_s_sent_pictures_are_paths_to_read() {
         assert_eq!(picture_path(no), None, "{no:?}");
     }
     assert_eq!(paths_in("see /tmp/sbxw-pastes/a.png and /tmp/sbxw-pastes/a.png, /tmp/sbxw-uploads/2/b.jpg\n- /tmp/sbxw-pastes/c.webp"), ["/tmp/sbxw-pastes/a.png", "/tmp/sbxw-uploads/2/b.jpg", "/tmp/sbxw-pastes/c.webp"]);
+    // The person's prompt naming paths outside the two folders: nothing read.
+    {
+        let mut d = data_of("basic");
+        let text = "see /tmp/sbxw-pastes/../../etc/a.png /tmp/elsewhere/a.png /tmp/sbxw-pastes/a.svg /tmp/sbxw-uploads/1/../a.png /home/me/b.png /tmp/sbxw-pastes/x/y.png";
+        put_log(&mut d, "billing-api", "s-bill-main", json!({ "items": [it(1, "user_prompt", json!({ "text": text }))] }));
+        pics_on(&mut d, "billing-api:s-bill-main");
+        assert!(pic_calls(&mut d).is_empty(), "outside the folders: nothing read");
+        assert!(first_you(&d["monitor"])["pics"].is_null(), "outside the folders: no pictures on the prompt");
+    }
+    // An agent's reply, a step or a question holding a path: nothing read.
+    let mut d = data_of("basic");
+    let p = "/tmp/sbxw-pastes/paste-1.png";
+    put_pic(&mut d, p, &png_of(40, 30));
+    put_log(&mut d, "billing-api", "s-bill-main", json!({ "items": [
+        it(1, "user_prompt", json!({ "text": "hello" })),
+        it(2, "assistant_text", json!({ "text": format!("Look at {p}") })),
+        it(3, "tool_call", json!({ "tool": { "name": "Bash", "summary": format!("open {p}"), "id": "t1" } })),
+        it(4, "tool_result", json!({ "result": { "status": "ok", "size": 10, "head": p, "id": "t1" } })),
+        it(5, "injected", json!({ "text": format!("from the lead: {p}"), "from": "lead" })),
+        it(6, "notice", json!({ "text": p })),
+        it(7, "question", json!({ "text": p, "steps": [{ "text": p, "options": ["a"] }] })),
+    ] }));
+    let all = pics_on(&mut d, "billing-api:s-bill-main");
+    assert!(pic_calls(&mut d).is_empty(), "agent text makes the app fetch nothing");
+    assert!(shown_images(&all).is_empty(), "agent text: nothing shown");
+    assert!(conv_rows(&d["monitor"]).iter().all(|r| r["pics"].is_null()), "agent text: no row has pictures");
+    let n = host().render(&d).unwrap();
+    let mut els = vec![];
+    walk(&n, &mut els);
+    assert!(!els.iter().any(|x| matches!(x.kind, crate::luau::Kind::Image)), "agent text: no image drawn");
 }
 
 /// The fixture: shop-web main's first prompt names a pasted screenshot and
@@ -2657,40 +2682,6 @@ fn a_prompt_with_sent_pictures_reads_each_once_and_draws_them_under_its_text() {
     let more = serve_all(&mut d, nudge);
     assert!(pic_calls(&mut d).is_empty(), "each read once");
     assert!(shown_images(&more).is_empty());
-}
-
-#[test]
-fn an_agent_s_reply_a_step_or_a_question_holding_a_path_reads_nothing() {
-    let mut d = data_of("basic");
-    let p = "/tmp/sbxw-pastes/paste-1.png";
-    put_pic(&mut d, p, &png_of(40, 30));
-    put_log(&mut d, "billing-api", "s-bill-main", json!({ "items": [
-        it(1, "user_prompt", json!({ "text": "hello" })),
-        it(2, "assistant_text", json!({ "text": format!("Look at {p}") })),
-        it(3, "tool_call", json!({ "tool": { "name": "Bash", "summary": format!("open {p}"), "id": "t1" } })),
-        it(4, "tool_result", json!({ "result": { "status": "ok", "size": 10, "head": p, "id": "t1" } })),
-        it(5, "injected", json!({ "text": format!("from the lead: {p}"), "from": "lead" })),
-        it(6, "notice", json!({ "text": p })),
-        it(7, "question", json!({ "text": p, "steps": [{ "text": p, "options": ["a"] }] })),
-    ] }));
-    let all = pics_on(&mut d, "billing-api:s-bill-main");
-    assert!(pic_calls(&mut d).is_empty(), "agent text makes the app fetch nothing");
-    assert!(shown_images(&all).is_empty());
-    assert!(conv_rows(&d["monitor"]).iter().all(|r| r["pics"].is_null()));
-    let n = host().render(&d).unwrap();
-    let mut els = vec![];
-    walk(&n, &mut els);
-    assert!(!els.iter().any(|x| matches!(x.kind, crate::luau::Kind::Image)));
-}
-
-#[test]
-fn a_path_outside_the_two_folders_with_dots_or_another_extension_reads_nothing() {
-    let mut d = data_of("basic");
-    let text = "see /tmp/sbxw-pastes/../../etc/a.png /tmp/elsewhere/a.png /tmp/sbxw-pastes/a.svg /tmp/sbxw-uploads/1/../a.png /home/me/b.png /tmp/sbxw-pastes/x/y.png";
-    put_log(&mut d, "billing-api", "s-bill-main", json!({ "items": [it(1, "user_prompt", json!({ "text": text }))] }));
-    pics_on(&mut d, "billing-api:s-bill-main");
-    assert!(pic_calls(&mut d).is_empty());
-    assert!(first_you(&d["monitor"])["pics"].is_null());
 }
 
 #[test]
@@ -3026,8 +3017,13 @@ fn while_it_loads_the_small_preview_shows_and_closing_forgets_the_large_one() {
     assert!(shown_images(&late).is_empty(), "{late:?}");
 }
 
+/// Every way the picture dialog closes forgets its picture: Escape (at the
+/// feature's next call), a second picture, another session, the view left,
+/// the view closed by something else. Each case starts from `zoomable()`
+/// (the Monitor's state reset).
 #[test]
-fn escape_closes_it_and_the_feature_forgets_the_picture_at_its_next_call() {
+fn every_way_the_picture_closes_forgets_it() {
+    // Escape.
     let (mut d, big, _) = zoomable();
     zoom(&mut d, &big).unwrap();
     let zk = d[PICTURE_UI]["key"].as_str().unwrap().to_string();
@@ -3036,50 +3032,44 @@ fn escape_closes_it_and_the_feature_forgets_the_picture_at_its_next_call() {
     d["app"]["covered"] = false.into();
     let info = d["sessions"][1].clone();
     let out = on_event(&Ctx { data: &d }, "session", &info);
-    assert_eq!(forgotten(&out), [zk]);
-    assert!(out.iter().any(|a| matches!(a, Action::Set { key, value } if key == PICTURE_UI && value.is_null())));
-    assert!(!out.iter().any(|a| matches!(a, Action::CloseModal)), "nothing else of the core's to close");
-    assert!(STATE().lock().unwrap().pics.zoom.is_none());
-}
-
-#[test]
-fn opening_a_second_picture_forgets_the_first() {
+    assert_eq!(forgotten(&out), [zk], "escape: forgotten at the next call");
+    assert!(out.iter().any(|a| matches!(a, Action::Set { key, value } if key == PICTURE_UI && value.is_null())), "escape: the dialog's data cleared");
+    assert!(!out.iter().any(|a| matches!(a, Action::CloseModal)), "escape: nothing else of the core's to close");
+    assert!(STATE().lock().unwrap().pics.zoom.is_none(), "escape: no picture held");
+    // A second picture.
     let (mut d, big, other) = zoomable();
     zoom(&mut d, &big).unwrap();
     let first = d[PICTURE_UI]["key"].as_str().unwrap().to_string();
     // Under its own dialog the other preview cannot be pressed: refused, nothing read.
     let e = run(&d, "monitor_picture", json!({ "key": other })).unwrap_err();
-    assert!(e.starts_with("Not opened"), "{e}");
+    assert!(e.starts_with("Not opened"), "second: refused under the dialog: {e}");
     // Closed by Escape, then the second opened: the first forgotten, the second read.
     d["app"]["modal"] = J::Null;
     d["app"]["covered"] = false.into();
     let out = zoom(&mut d, &other).unwrap();
-    assert_eq!(forgotten(&out), [first]);
-    assert_eq!(zoom_calls(&mut d), [BIG, OTHER]);
-    assert_eq!(d[PICTURE_UI]["name"], "second.png");
-    assert_eq!((d[PICTURE_UI]["w"].as_u64(), d[PICTURE_UI]["h"].as_u64()), (Some(500), Some(400)), "never larger than its own pixels");
+    assert_eq!(forgotten(&out), [first], "second: the first forgotten");
+    assert_eq!(zoom_calls(&mut d), [BIG, OTHER], "second: each read once");
+    assert_eq!(d[PICTURE_UI]["name"], "second.png", "second: the second shown");
+    assert_eq!((d[PICTURE_UI]["w"].as_u64(), d[PICTURE_UI]["h"].as_u64()), (Some(500), Some(400)), "second: never larger than its own pixels");
     // Both still loading at once never happens: the first's read no longer counts.
     let held = STATE().lock().unwrap().pics.zoom.as_ref().map(|z| z.path.clone());
-    assert_eq!(held.as_deref(), Some(OTHER));
-}
-
-#[test]
-fn another_session_or_leaving_the_view_closes_it_and_forgets_it() {
+    assert_eq!(held.as_deref(), Some(OTHER), "second: only the second held");
+    // Another session.
     let (mut d, big, _) = zoomable();
     zoom(&mut d, &big).unwrap();
     let zk = d[PICTURE_UI]["key"].as_str().unwrap().to_string();
     let out = { let a = run(&d, "monitor_select", json!({ "key": "shop-web:s-shop-main" })).unwrap(); serve_all(&mut d, a) };
-    assert!(forgotten(&out).contains(&zk), "{out:?}");
-    assert!(out.iter().any(|a| matches!(a, Action::CloseModal)));
-    assert!(d[PICTURE_UI].is_null() && d["app"]["modal"].is_null());
+    assert!(forgotten(&out).contains(&zk), "another session: forgotten {out:?}");
+    assert!(out.iter().any(|a| matches!(a, Action::CloseModal)), "another session: closed");
+    assert!(d[PICTURE_UI].is_null() && d["app"]["modal"].is_null(), "another session: nothing left");
     // The view left: forgotten and closed too.
     let (mut d, big, _) = zoomable();
     zoom(&mut d, &big).unwrap();
     let zk = d[PICTURE_UI]["key"].as_str().unwrap().to_string();
     d["app"]["base"] = SCREEN.into();
     let out = run(&d, "monitor_toggle", json!({})).unwrap();
-    assert!(forgotten(&out).contains(&zk), "{out:?}");
-    assert!(out.iter().any(|a| matches!(a, Action::CloseModal)));
+    assert!(forgotten(&out).contains(&zk), "view left: forgotten {out:?}");
+    assert!(out.iter().any(|a| matches!(a, Action::CloseModal)), "view left: closed");
     // The view closed by something else: the next event.
     let (mut d, big, _) = zoomable();
     zoom(&mut d, &big).unwrap();
@@ -3087,8 +3077,8 @@ fn another_session_or_leaving_the_view_closes_it_and_forgets_it() {
     d["app"]["overlay"] = J::Null;
     let info = d["sessions"][0].clone();
     let out = on_event(&Ctx { data: &d }, "session", &info);
-    assert!(forgotten(&out).contains(&zk), "{out:?}");
-    assert!(STATE().lock().unwrap().pics.zoom.is_none());
+    assert!(forgotten(&out).contains(&zk), "view closed elsewhere: forgotten {out:?}");
+    assert!(STATE().lock().unwrap().pics.zoom.is_none(), "view closed elsewhere: no picture held");
 }
 
 #[test]

@@ -6,6 +6,7 @@
 //! nothing leaves the overlay or overlaps in its title row at any width.
 
 use super::*;
+use crate::test_support::settle;
 use crate::luau::Item;
 use crate::shell::{view, App, Args};
 use crate::theme::{Mode, Need};
@@ -150,14 +151,6 @@ fn the_scope_s_colours_are_the_sidebar_s_and_the_pane_header_s() {
 
 // ── In the whole window ───────────────────────────────────────────────────
 
-fn settle(rt: &mut Runtime<App>) {
-    for _ in 0..12 {
-        rt.frame(0.05);
-        rt.update(|s, tx| {
-            s.poll(0.0, tx);
-        });
-    }
-}
 
 fn window(fixture: &str, w: f32, h: f32) -> Runtime<App> {
     let path = format!("{}/fixtures/{fixture}.json", env!("CARGO_MANIFEST_DIR"));
@@ -169,20 +162,9 @@ fn window(fixture: &str, w: f32, h: f32) -> Runtime<App> {
     rt
 }
 
-fn run(rt: &mut Runtime<App>, name: &str, args: J) {
-    let v = json!({ "kind": "intent", "name": name, "args": args });
-    for i in crate::intent::parse(&v).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(rt);
-}
+use crate::test_support::intent as run;
 
-fn press(rt: &mut Runtime<App>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is not drawn"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(rt);
-}
+use crate::test_support::press;
 
 fn key(rt: &mut Runtime<App>, k: Key) {
     rt.key(KeyEvent { key: k, mods: rune::Mods::default() });

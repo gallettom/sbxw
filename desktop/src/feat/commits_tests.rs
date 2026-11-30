@@ -7,9 +7,7 @@ fn data() -> J {
     })
 }
 
-fn asked(name: &'static str, args: J) -> Asked {
-    Asked { name, args: args.as_object().cloned().unwrap_or_default() }
-}
+use crate::test_support::asked;
 
 fn calls(out: &[Action]) -> Vec<(String, String)> {
     out.iter()

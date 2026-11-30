@@ -424,12 +424,7 @@ fn closing_the_view_gives_the_pictures_back() {
     assert_eq!(crate::surface_canvas::mem(), (0, 0));
 }
 
-fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
-    out.push(n);
-    for c in &n.children {
-        walk(c, out);
-    }
-}
+use crate::test_support::walk;
 
 #[test]
 fn hostile_agent_text_and_file_names_make_no_control() {
@@ -480,12 +475,7 @@ mod window {
     }
 
     pub fn settle(rt: &mut rune::Runtime<App>, frames: usize) {
-        for _ in 0..frames {
-            rt.frame(0.05);
-            rt.update(|s, tx| {
-                s.poll(0.0, tx);
-            });
-        }
+        crate::test_support::frames(rt, frames);
     }
 
     pub fn tap(rt: &mut rune::Runtime<App>, key: &str) {
@@ -497,12 +487,7 @@ mod window {
 
     /// An intent as a press runs it (checked as any).
     pub fn intent(rt: &mut rune::Runtime<App>, name: &str) {
-        let list = crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": name, "args": {} })).unwrap();
-        rt.update(|s, _| {
-            for i in list {
-                s.run_intent("test", i);
-            }
-        });
+        crate::test_support::send_intent(rt, name, serde_json::json!({}));
         settle(rt, 4);
     }
 
@@ -1195,72 +1180,77 @@ mod in_window {
         (rt, ct)
     }
 
+    /// Rule: the Canvas lives in one place. Opened in its own window, the
+    /// overlay says where it is and draws no second copy; presses and keys
+    /// there run in the main window's feature; asked again, the window is
+    /// focused. Brought back from the main window, or its window closed, it
+    /// is over the panes again with its canvas kept. One sequence: open,
+    /// back, open again, close.
     #[test]
-    fn open_in_a_window_moves_the_view_and_keeps_one_place() {
+    fn the_canvas_window_opens_comes_back_and_closes_keeping_one_place() {
         let (mut rt, mut ct) = opened();
-        // The main window's overlay says where it is, never a second live copy.
+        // Open: the main window's overlay says where it is, never a second live copy.
         main(&mut rt, |rt| {
             settle(rt, 2);
-            assert!(rt.find("canvas-in-window").is_some(), "the overlay's placeholder");
-            assert!(rt.find("canvas-tool-pin").is_none() && rt.find("canvas-surface-col").is_none(), "no second copy");
+            assert!(rt.find("canvas-in-window").is_some(), "open: the overlay's placeholder");
+            assert!(rt.find("canvas-tool-pin").is_none() && rt.find("canvas-surface-col").is_none(), "open: no second copy");
         });
         // The window draws the Canvas view, without the open control.
         cwin(&mut ct, |ct| {
             ct.frame(0.05);
-            assert!(ct.state.has_screen());
-            assert!(ct.find("canvas-tool-pin").is_some() && ct.find("cwin-back").is_some() && ct.find("cwin-full-screen").is_some());
-            assert!(ct.find("canvas-open-window").is_none());
+            assert!(ct.state.has_screen(), "open: the window has the screen");
+            assert!(ct.find("canvas-tool-pin").is_some() && ct.find("cwin-back").is_some() && ct.find("cwin-full-screen").is_some(), "open: the view and its window controls");
+            assert!(ct.find("canvas-open-window").is_none(), "open: no open control in the window");
         });
         // A press there runs in the main window's feature, as from the overlay.
         ctap(&mut ct, "canvas-tool-pin");
         main(&mut rt, |rt| settle(rt, 2));
-        assert_eq!(STATE().lock().unwrap().tool, Tool::Pin);
+        assert_eq!(STATE().lock().unwrap().tool, Tool::Pin, "open: a press there reaches the feature");
         // Asked again (the palette's shortcut, the placeholder): focused, not a second window.
         main(&mut rt, |rt| {
             let list = crate::intent::parse(&json!({ "kind": "intent", "name": "canvas_window", "args": { "to": "window" } })).unwrap();
             rt.update(|s, _| s.intents("canvas", list));
             settle(rt, 2);
         });
-        assert_eq!(w::take_done(), vec![Native::Focus(CANVAS)]);
+        assert_eq!(w::take_done(), vec![Native::Focus(CANVAS)], "open: asked again, focused");
         main(&mut rt, |rt| tap(rt, "canvas-in-window-show"));
-        assert_eq!(w::take_done(), vec![Native::Focus(CANVAS)]);
-        // Its keys (P picks Pin's tool, as in the overlay) go to the feature too.
+        assert_eq!(w::take_done(), vec![Native::Focus(CANVAS)], "open: the placeholder's Show focuses it");
+        // Its keys (Escape leaves the Pin tool, as in the overlay) go to the feature too.
         cwin(&mut ct, |ct| {
             ct.key(key(Key::Escape));
             ct.frame(0.05);
         });
         main(&mut rt, |rt| settle(rt, 2));
-        assert_eq!(STATE().lock().unwrap().tool, Tool::Select, "Escape left the tool");
-    }
-
-    #[test]
-    fn closing_the_window_puts_the_canvas_back_over_the_panes() {
-        let (mut rt, mut ct) = opened();
-        ct.update(|s, tx| w::canvas_closed(s, tx));
-        cframe(&mut ct);
-        main(&mut rt, |rt| settle(rt, 4));
-        assert!(!w::canvas_open());
-        main(&mut rt, |rt| {
-            settle(rt, 2);
-            assert!(rt.find("canvas-in-window").is_none());
-            assert!(rt.find("canvas-tool-pin").is_some(), "the live Canvas, over the panes");
-            assert!(rt.find("canvas-open-window").is_some());
-        });
-        assert!(STATE().lock().unwrap().open, "the surface kept its canvas");
-    }
-
-    #[test]
-    fn bring_it_back_from_the_main_window() {
-        let (mut rt, mut ct) = opened();
+        assert_eq!(STATE().lock().unwrap().tool, Tool::Select, "open: Escape left the tool");
+        // Back, from the main window.
         main(&mut rt, |rt| tap(rt, "canvas-in-window-back"));
-        assert!(!w::canvas_open());
-        assert_eq!(w::take_done(), vec![Native::Close(CANVAS)]);
+        assert!(!w::canvas_open(), "back: the window is closed");
+        assert_eq!(w::take_done(), vec![Native::Close(CANVAS)], "back: one close asked");
         // Rune then runs its on_close: nothing more is said.
         ct.update(|s, tx| w::canvas_closed(s, tx));
         main(&mut rt, |rt| {
             settle(rt, 2);
-            assert!(rt.find("canvas-tool-pin").is_some());
+            assert!(rt.find("canvas-tool-pin").is_some(), "back: the live Canvas, over the panes");
         });
+        // Open again, then its window closed: back over the panes.
+        main(&mut rt, |rt| tap(rt, "canvas-open-window"));
+        assert!(w::canvas_open(), "open again: the window opens");
+        assert_eq!(w::take_done(), vec![Native::Open(CANVAS)], "open again: one open asked");
+        let mut ct = canvas_runtime();
+        cframe(&mut ct);
+        main(&mut rt, |rt| settle(rt, 4));
+        cframe(&mut ct);
+        ct.update(|s, tx| w::canvas_closed(s, tx));
+        cframe(&mut ct);
+        main(&mut rt, |rt| settle(rt, 4));
+        assert!(!w::canvas_open(), "closed: the window is gone");
+        main(&mut rt, |rt| {
+            settle(rt, 2);
+            assert!(rt.find("canvas-in-window").is_none(), "closed: no placeholder");
+            assert!(rt.find("canvas-tool-pin").is_some(), "closed: the live Canvas, over the panes");
+            assert!(rt.find("canvas-open-window").is_some(), "closed: the open control again");
+        });
+        assert!(STATE().lock().unwrap().open, "closed: the surface kept its canvas");
     }
 
     /// Ask in the canvas window: the core's Confirm, drawn there; the main
@@ -1279,26 +1269,28 @@ mod in_window {
         (rt, ct)
     }
 
+    /// Rule: a confirmation raised in the canvas window is drawn there alone
+    /// (the main window says where it is), no key, press or forged answer of
+    /// the main window answers it, it is answered there (Cancel sends
+    /// nothing, Confirm runs it), and closing the window cancels it. Three
+    /// blocks, each from its own `asked()` (the state reset).
     #[test]
-    fn a_confirmation_raised_in_the_canvas_window_is_drawn_there_alone() {
+    fn the_canvas_windows_confirmation_is_drawn_and_answered_there_alone() {
+        // Drawn there alone.
         let (mut rt, mut ct) = asked();
         cwin(&mut ct, |ct| {
             ct.frame(0.05);
-            assert!(ct.find("cf-dialog").is_some() && ct.find("cf-confirm").is_some(), "the core's Confirm, in the canvas window");
-            assert!(ct.find("cwin-gate").is_none());
-            let d = ct.state.dialog().expect("held for this turn");
-            assert!(d.confirm.as_ref().is_some_and(|c| c.preview.as_ref().is_some_and(|p| p.text == "Shots of the login page, please.")), "the prompt in full");
+            assert!(ct.find("cf-dialog").is_some() && ct.find("cf-confirm").is_some(), "drawn: the core's Confirm, in the canvas window");
+            assert!(ct.find("cwin-gate").is_none(), "drawn: no gate over it");
+            let d = ct.state.dialog().expect("drawn: held for this turn");
+            assert!(d.confirm.as_ref().is_some_and(|c| c.preview.as_ref().is_some_and(|p| p.text == "Shots of the login page, please.")), "drawn: the prompt in full");
         });
         main(&mut rt, |rt| {
             settle(rt, 2);
-            assert!(rt.find("cwin-elsewhere-scrim").is_some(), "the main window says where it is");
-            assert!(rt.find("cf-dialog").is_none() && rt.find("cf-confirm").is_none(), "drawn in one window only");
+            assert!(rt.find("cwin-elsewhere-scrim").is_some(), "drawn: the main window says where it is");
+            assert!(rt.find("cf-dialog").is_none() && rt.find("cf-confirm").is_none(), "drawn: in one window only");
         });
-    }
-
-    #[test]
-    fn no_key_or_press_in_the_main_window_answers_the_canvas_windows_confirmation() {
-        let (mut rt, mut ct) = asked();
+        // No key or press in the main window answers it.
         main(&mut rt, |rt| {
             for k in [Key::Escape, Key::Enter, Key::Text(" ".into()), Key::Tab] {
                 rt.key(key(k));
@@ -1308,43 +1300,35 @@ mod in_window {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             settle(rt, 2);
-            let d = rt.state.feats.dialog.as_ref().expect("still waiting");
-            assert!(d.running.is_none(), "not confirmed");
+            let d = rt.state.feats.dialog.as_ref().expect("main keys: still waiting");
+            assert!(d.running.is_none(), "main keys: not confirmed");
         });
-        assert_eq!(w::with(|h| h.dialog_owner()), Some(CANVAS));
+        assert_eq!(w::with(|h| h.dialog_owner()), Some(CANVAS), "main keys: still the canvas window's");
         // Nor a forged answer from the main window.
         let id = cwin(&mut ct, |ct| ct.state.dialog().map(|d| d.identity()).unwrap());
-        assert!(!w::with(|h| h.post(w::PRIMARY, w::ToPrimary::Answer { confirm: true, dialog: id })));
-        main(&mut rt, |rt| assert!(rt.state.feats.dialog.as_ref().is_some_and(|d| d.running.is_none())));
-    }
-
-    #[test]
-    fn the_canvas_windows_confirmation_is_answered_there() {
+        assert!(!w::with(|h| h.post(w::PRIMARY, w::ToPrimary::Answer { confirm: true, dialog: id })), "forged: refused");
+        main(&mut rt, |rt| assert!(rt.state.feats.dialog.as_ref().is_some_and(|d| d.running.is_none()), "forged: not confirmed"));
         // Cancel there: closed, nothing sent.
-        let (mut rt, mut ct) = asked();
         ctap(&mut ct, "cf-cancel");
         main(&mut rt, |rt| settle(rt, 2));
-        assert!(rt.state.feats.dialog.is_none() && STATE().lock().unwrap().job.is_none());
+        assert!(rt.state.feats.dialog.is_none() && STATE().lock().unwrap().job.is_none(), "cancel: closed, nothing sent");
         cframe(&mut ct);
         cwin(&mut ct, |ct| {
             ct.frame(0.05);
-            assert!(ct.find("cf-dialog").is_none() && ct.find("canvas-tool-pin").is_some());
+            assert!(ct.find("cf-dialog").is_none() && ct.find("canvas-tool-pin").is_some(), "cancel: the view again");
         });
         // Confirm there: the main window's confirm_click runs it.
         let (mut rt, mut ct) = asked();
         ctap(&mut ct, "cf-confirm");
         main(&mut rt, |rt| settle(rt, 4));
-        assert!(rt.state.feats.dialog.as_ref().is_none_or(|d| d.running.is_some() || d.error.is_some()), "confirmed");
-    }
-
-    #[test]
-    fn closing_the_canvas_window_cancels_its_confirmation() {
+        assert!(rt.state.feats.dialog.as_ref().is_none_or(|d| d.running.is_some() || d.error.is_some()), "confirm: confirmed");
+        // Closing the canvas window cancels it.
         let (mut rt, mut ct) = asked();
         ct.update(|s, tx| w::canvas_closed(s, tx));
         cframe(&mut ct);
         main(&mut rt, |rt| settle(rt, 4));
-        assert!(rt.state.feats.dialog.is_none(), "cancelled, never confirmed");
-        assert!(!w::canvas_open());
+        assert!(rt.state.feats.dialog.is_none(), "window closed: cancelled, never confirmed");
+        assert!(!w::canvas_open(), "window closed: no window");
     }
 
     /// A gate of the main window's own (here the palette) holds the canvas

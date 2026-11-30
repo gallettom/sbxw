@@ -1,0 +1,189 @@
+//! Helpers shared by the lib's window tests (compiled for tests only).
+//!
+//! The fixture daemon answers on threads of its own: a fixed count of frames
+//! is not a wait, since a loaded machine answers after it and the test then
+//! checks the drawing from before the answer. [`settle`] frames the window
+//! until the link has nothing under way and the app has drawn a few frames
+//! since, with a deadline that only stops a hang.
+
+use crate::shell::App;
+use rune::Runtime;
+use std::time::{Duration, Instant};
+
+/// How long a wait may take before the test says it hung. Generous: it only
+/// stops a hang, a loaded machine (a CI battery beside threads' builds) must
+/// never reach it.
+pub const DEADLINE: Duration = Duration::from_secs(240);
+
+/// How the frames of a wait run.
+#[derive(Clone, Copy)]
+pub struct Pace {
+    /// Seconds of each frame.
+    pub dt: f64,
+    /// Seconds added to the clock passed to `App::poll` at each frame (0:
+    /// the clock stays where it is).
+    pub tick: f64,
+    /// Frames in a row the link must stay quiet before the wait ends: the
+    /// drawing follows what the last answer brought.
+    pub quiet: usize,
+    /// Whether `App::poll` runs before the frame (true) or after it.
+    pub poll_first: bool,
+}
+
+impl Pace {
+    /// The usual pace: 50 ms frames, the clock unmoved, 12 quiet frames.
+    pub const STD: Pace = Pace { dt: 0.05, tick: 0.0, quiet: 12, poll_first: false };
+}
+
+/// What the fixture's link still has under way, or None when it is quiet.
+pub fn pending(a: &App) -> Option<String> {
+    if a.link_quiet() {
+        return None;
+    }
+    let calls = a.link.as_ref().map(|l| l.pending.load(std::sync::atomic::Ordering::SeqCst));
+    Some(match calls {
+        None => "no link was started".to_string(),
+        Some(0) => format!("the first list is not in (connection {:?})", a.connection.state),
+        Some(n) => format!("{n} call(s) of the fixture daemon unanswered (connection {:?})", a.connection.state),
+    })
+}
+
+/// [`settle_with`] at [`Pace::STD`].
+pub fn settle(rt: &mut Runtime<App>) {
+    let mut clock = 0.0;
+    settle_with(rt, &mut clock, Pace::STD);
+}
+
+/// Frames the window, each followed (or preceded) by the app's per-frame
+/// work as main.rs runs it (`App::poll`), until the fixture's link has been
+/// quiet for `pace.quiet` frames in a row; while a call is under way it
+/// polls without drawing. Panics with what was still pending once
+/// [`DEADLINE`] passes.
+pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
+    let end = Instant::now() + DEADLINE;
+    let start = Instant::now();
+    let (mut waited, mut frames) = (Duration::ZERO, 0);
+    let mut quiet = 0;
+    loop {
+        // The link's answers come on threads of its own: wait for them
+        // without drawing (a frame drawn meanwhile only costs time), taking
+        // what arrives as the window's loop does.
+        while let Some(what) = pending(&rt.state) {
+            quiet = 0;
+            assert!(Instant::now() < end, "the window never settled in {DEADLINE:?}: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+            waited += Duration::from_millis(5);
+            let c = *clock;
+            rt.update(|s, tx| {
+                s.poll(c, tx);
+            });
+        }
+        if quiet >= pace.quiet {
+            break;
+        }
+        *clock += pace.tick;
+        let c = *clock;
+        if pace.poll_first {
+            rt.update(|s, tx| {
+                s.poll(c, tx);
+            });
+            rt.frame(pace.dt);
+        } else {
+            rt.frame(pace.dt);
+            rt.update(|s, tx| {
+                s.poll(c, tx);
+            });
+        }
+        frames += 1;
+        quiet += 1;
+    }
+    if std::env::var_os("SBXW_TEST_WAITLOG").is_some() {
+        let test = std::thread::current().name().unwrap_or("?").to_string();
+        eprintln!("WAITLOG {test} {} {frames} {} {}", pace.quiet, waited.as_millis(), start.elapsed().as_millis());
+    }
+}
+
+/// At least `n` frames at the usual pace, the last `n` of them with the
+/// fixture's link quiet: a step that waits for a press's answer, not for a
+/// count of frames a loaded machine may not reach.
+pub fn frames(rt: &mut Runtime<App>, n: usize) {
+    let mut clock = 0.0;
+    settle_with(rt, &mut clock, Pace { quiet: n, ..Pace::STD });
+}
+
+/// The app's own loop as the window runs it (`App::poll`, then a frame of
+/// `dt`), until the fixture's link has been quiet for `n` frames in a row.
+pub fn rest(rt: &mut Runtime<App>, dt: f64, n: usize) {
+    let pace = Pace { dt, tick: 0.0, quiet: n, poll_first: true };
+    settle_with(rt, &mut 0.0, pace);
+}
+
+/// The node whose `key` is `k`, depth first.
+pub fn find_by_key<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
+    if n.key.as_deref() == Some(k) {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_by_key(c, k))
+}
+
+/// The node whose key as the screen gives it (`screen::key_of`: its key, or
+/// the one Rune derives) is `k`, depth first.
+pub fn find_by_key_of<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
+    if crate::screen::key_of(n).as_deref() == Some(k) {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_by_key_of(c, k))
+}
+
+/// A press in the middle of what `key` names, then [`settle`].
+pub fn press(rt: &mut Runtime<App>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is not drawn"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+/// A feature intent as the core hands it to `act`.
+pub fn asked(name: &'static str, args: serde_json::Value) -> crate::feat::Asked {
+    crate::feat::Asked { name, args: args.as_object().cloned().unwrap_or_default() }
+}
+
+/// [`asked`], first checked as the core checks it (`intent::parse`, against
+/// the feature's own row of the registry).
+pub fn asked_checked(name: &'static str, args: serde_json::Value) -> crate::feat::Asked {
+    crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
+    asked(name, args)
+}
+
+/// Every node of a tree, depth first.
+pub fn walk<'a>(n: &'a crate::luau::Node, out: &mut Vec<&'a crate::luau::Node>) {
+    out.push(n);
+    for c in &n.children {
+        walk(c, out);
+    }
+}
+
+/// Runs an intent as a press on a screen runs it: checked by
+/// `intent::parse`, then `Host::intents` (which runs it and pushes the data
+/// to the screens after it, as a real press does; `App::run_intent` alone
+/// does not push, so a screen that fails to redraw would go unseen).
+pub fn send_intent(rt: &mut Runtime<App>, name: &str, args: serde_json::Value) {
+    let list = crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
+    rt.update(|s, _| crate::screen::Host::intents(s, "test", list));
+}
+
+/// [`send_intent`], then [`settle`].
+pub fn intent(rt: &mut Runtime<App>, name: &str, args: serde_json::Value) {
+    send_intent(rt, name, args);
+    settle(rt);
+}
+
+/// Runs one row of a table: None when it passed, else what failed, named by
+/// `case`. A table calls it for every row and reports the failures together
+/// (it does not stop at the first). The failed assertion's own message is
+/// kept: `row("ci-stale", ..)` gives "ci-stale: <the assert's message>".
+pub fn row(case: &str, f: impl FnOnce()) -> Option<String> {
+    let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).err()?;
+    let what = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "a panic with no message".into());
+    Some(format!("{case}: {what}"))
+}
