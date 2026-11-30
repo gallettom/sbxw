@@ -161,6 +161,50 @@ ended (`Stop`) with no `lead_ack`, Team falls back to off 15 seconds later,
 with the reason. It never drops while the session had no chance to answer. This only keeps a lead that exists; it never creates one, and a
 thread's session (`SBXW_THREAD` set) never gets it.
 
+**One lead per sandbox.** The lead is one agent process, not "any main
+session of the sandbox". A daemon restart (or a lost pane) ends sbxw's terminal
+but not the `claude` inside the sandbox: it keeps running with no terminal.
+Opening the sandbox again starts a new `claude`, and a resume there holds the
+same conversation, with the same Claude Code session id, as the old one. So
+sbxw tells the two apart by their process (`<pid>:<start>`):
+
+- The status hook (v6) reports each event's agent process, the attach of sbxw's
+  terminal that started it (`SBXW_ATTACH`, a fresh random value on each
+  `sbx run`), and its Claude Code session name. The process whose attach is the
+  terminal's is the terminal's.
+- The lead's record keeps its process (`lead.proc`) and its name. A `/clear`
+  or a compaction stays in the same process and follows as above.
+- The lead's relay tools (`lead_ack`, `propose_plan`, `check_plan`,
+  `plan_status`, `propose_merge`, `mark_thread_done`, `read_team_notes`, and
+  `team_note` from the main session) send the caller's process, which the relay
+  server reads from `/proc`, never from the tool's arguments. Any other main
+  process is refused, with fixed words: "another session of this sandbox leads
+  now: do not lead". A relay server older than this sends no process; it is
+  accepted only while one main process runs in the sandbox. This tells honest
+  copies apart; it is not proof against an agent that calls the API itself
+  with the sandbox's token.
+- **Take-over.** When the lead's conversation is resumed in sbxw's terminal by
+  another process while the lead's still runs, the terminal's session leads:
+  it is given the lead instructions and goes back to activating until its
+  `lead_ack`. The old process is told once, through its own hook only, that it
+  no longer leads. Messages waiting for the lead go to the new one.
+- **Threads.** Each thread of the open plans is told by sbxw who leads now
+  ("Your plan's lead is now the Claude session named ..."), and the plans name
+  it, so `report_thread_status` answers with the lead that leads now.
+- **You see it.** `/api/lead-states` lists the main sessions that are not the
+  lead's (`others`: name, since when, whether a terminal shows it). One with
+  no terminal can be ended (`End session`): sbxw checks in the sandbox that the
+  pid still runs the process the hooks reported (a reused pid is never
+  signalled), sends TERM, and waits 5 seconds at most. That route is on the UI
+  listener only, never reachable with a sandbox's token. sbxw never ends a
+  session on its own.
+
+Limit: when both copies have the same session name (Claude Code derives it, so
+two processes of one conversation can show under one name, with different
+refs), a thread's `SendMessage` by name can still reach the old one. sbxw cannot
+rename either; what protects the team then is the old copy refusing to lead
+and being told it does not.
+
 A plan under way with no session leading it (Team off, or a lead that fell
 back) shows as **No lead** on the toggle; clicking it resumes the lead.
 
@@ -705,11 +749,15 @@ click and without anything typed, as soon as both hold:
 
 The desktop, the web UI and the phone then get the `Lead` event and show the
 leader again. While the main terminal shows another conversation (a new
-`claude`, or a resumed one: a resume has a new session id), the sandbox is not
-a leader, but the record waits: if the recorded conversation becomes the main
-session again within 7 days, it leads again. A resumed conversation does not
-take the lead over; turn the team on again in it. It does not come back, and
-the record is dropped, when:
+`claude`), the sandbox is not a leader, but the record waits: if the recorded
+conversation becomes the main session again within 7 days (a resume keeps its
+session id), it leads again. When it comes back in another process than the
+recorded one: if the recorded process has not been heard of since the restart,
+the terminal's process leads at once (nothing typed), and the old one, if it
+is heard of later, is told and refused; if the recorded process is still
+running, it is a take-over (above): the terminal's session confirms with
+`lead_ack`. Either way one process leads. It does not come back, and the record
+is dropped, when:
 
 - you ended lead mode (Team off);
 - the sandbox was stopped from sbxw, or removed;

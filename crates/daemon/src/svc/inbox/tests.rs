@@ -381,7 +381,7 @@ fn warnings(app: &Arc<App>, sb: &SandboxRef) -> Vec<String> {
 }
 
 fn hook_refreshes(fake: &sbxw_sbx::runner::Fake) -> usize {
-    fake.stdins.lock().unwrap().iter().filter(|s| String::from_utf8_lossy(s).contains("const HOOK_VERSION = 5;")).count()
+    fake.stdins.lock().unwrap().iter().filter(|s| String::from_utf8_lossy(s).contains("const HOOK_VERSION = 6;")).count()
 }
 
 #[tokio::test]

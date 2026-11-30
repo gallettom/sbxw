@@ -80,6 +80,16 @@ pub struct App {
     /// Why each recent lead fell back to off, and when: shown a short while
     /// in `/api/lead-states` (see `svc::lead`).
     pub(crate) lead_failed: Mutex<HashMap<SandboxRef, (String, u64)>>,
+    /// Each sandbox's last attach of its main terminal: the `SBXW_ATTACH`
+    /// value it was started with, and when. The process whose hook reports
+    /// it is the terminal's (see `svc::lead`).
+    pub(crate) attaches: Mutex<HashMap<SandboxRef, (String, u64)>>,
+    /// Old copies of a sandbox's main session already told the lead moved
+    /// (their `<pid>:<start>`), and those the person was told of: once each.
+    pub(crate) lead_told: Mutex<HashSet<(SandboxRef, String)>>,
+    /// Sandboxes whose lead moved to another process and whose threads are
+    /// to be told its name, once it is known.
+    pub(crate) lead_threads_due: Mutex<HashSet<SandboxRef>>,
     pub(crate) hook_log: Mutex<VecDeque<serde_json::Value>>,
     pub(crate) stale_hooks: Mutex<HashSet<String>>,
     /// An approved plan's briefing, for a thread whose session has not
@@ -234,6 +244,9 @@ impl AppBuilder {
             lead_recs: Mutex::new(lead_recs),
             lead_pending: Mutex::new(HashMap::new()),
             lead_failed: Mutex::new(HashMap::new()),
+            attaches: Mutex::new(HashMap::new()),
+            lead_told: Mutex::new(HashSet::new()),
+            lead_threads_due: Mutex::new(HashSet::new()),
             hook_log: Mutex::new(VecDeque::new()),
             stale_hooks: Mutex::new(HashSet::new()),
             briefings: Mutex::new(HashMap::new()),

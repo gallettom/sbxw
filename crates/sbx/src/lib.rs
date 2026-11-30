@@ -749,6 +749,33 @@ pub fn exec_stream_args(name: &SandboxName, args: &[&str]) -> Vec<String> {
     a
 }
 
+/// Ends one agent process in a sandbox, as the person asked (the End session
+/// of an old copy of the main session): `$1` the pid, `$2` the start time the
+/// hooks reported for it (field 22 of its stat). Refused when the pid now runs
+/// another process (start time changed: a reused pid is never signalled).
+/// Sends TERM only, then waits 5 s at most for it to go. Exit codes: 0 ended,
+/// 3 not that process (gone, or another one), 4 still running, 5 the signal
+/// failed.
+pub const END_PROC_SCRIPT: &str = r#"pid=$1; want=$2
+case "$pid$want" in *[!0-9]*|"") exit 3;; esac
+start_of() { s=$(cat /proc/$pid/stat 2>/dev/null) || return 1; r=${s##*) }; set -- $r; [ "$1" = Z ] && return 1; echo "${20}"; }
+[ "$(start_of)" = "$want" ] || exit 3
+kill -TERM "$pid" 2>/dev/null || exit 5
+i=0
+while [ $i -lt 50 ]; do
+  [ "$(start_of)" = "$want" ] || exit 0
+  sleep 0.1
+  i=$((i+1))
+done
+exit 4"#;
+
+/// The arguments of [`Sbx::exec`] that run [`END_PROC_SCRIPT`] for process
+/// `pid` started at `start`: both digits only, else `None`.
+pub fn end_proc_args(pid: &str, start: &str) -> Option<Vec<String>> {
+    let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(start)).then(|| ["sh", "-c", END_PROC_SCRIPT, "sh", pid, start].iter().map(|s| s.to_string()).collect())
+}
+
 pub fn bash_args(name: &SandboxName) -> Vec<String> {
     vec!["exec".into(), "-it".into(), name.to_string(), "--".into(), "bash".into()]
 }
@@ -2032,6 +2059,9 @@ mod tests {
         assert_eq!(attach_args(&sb("n"), &["A=1".into()], &[], "", &[]).join(" "), "run --name n -e A=1");
         assert_eq!(attach_args(&sb("n"), &[], &[], "packages/web", &[]).join(" "), "run --name n --workdir packages/web");
         assert_eq!(attach_args(&sb("n"), &["A=1".into()], &[], "", &["--chrome"]).join(" "), "run --name n -e A=1 -- --chrome");
+        let end = end_proc_args("909", "5364194").unwrap();
+        assert_eq!((end[0].as_str(), &end[end.len() - 2..]), ("sh", &["909".to_string(), "5364194".to_string()][..]));
+        assert!(end_proc_args("9 9", "1").is_none() && end_proc_args("1", "").is_none() && end_proc_args("-1", "2").is_none(), "digits only");
         assert_eq!(policy_rule_args("deny", Some(&sb("n")), "x.com", &HttpMatch::default()).join(" "), "policy deny network --sandbox n x.com");
         assert_eq!(policy_rm_args("r-1", None).join(" "), "policy rm network --id r-1 --force");
         assert_eq!(secret_args("anthropic", None).join(" "), "secret set anthropic");

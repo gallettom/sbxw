@@ -428,6 +428,18 @@ impl<'a> HookEvent<'a> {
     pub fn agent_proc(&self) -> Option<&'a str> {
         Some(self.str("agent_proc")).filter(|s| !s.is_empty() && s.len() <= 40)
     }
+    /// The attach the agent process was started by (`SBXW_ATTACH`, which
+    /// sbxw sets on each `sbx run` of a sandbox's main terminal; hook v6):
+    /// which process is the terminal's. Hex only.
+    pub fn attach(&self) -> Option<&'a str> {
+        Some(self.str("sbxw_attach")).filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+    /// The agent process's Claude Code session name, as its
+    /// `~/.claude/sessions/<pid>.json` says (hook v6): the address other
+    /// sessions' `SendMessage` uses. Cleaned like a lead's name.
+    pub fn agent_session_name(&self) -> Option<String> {
+        crate::plans::lead_address(Some(self.str("agent_session_name")))
+    }
     /// Every process of the agent's name alive in the sandbox, as
     /// `agent_proc` keys: sent by a v3 hook on `SessionStart`, absent when
     /// `/proc` could not be read (then nothing is retired).
@@ -833,7 +845,45 @@ pub struct AgentBook {
     ended: std::collections::VecDeque<(String, String, String)>,
     /// What sbxw typed: a turn with exactly that text is not the person's.
     typed: crate::typed::TypedLog,
+    /// Every agent process a v3+ hook reported, by (sandbox, `<pid>:<start>`),
+    /// and the conversation it runs now. Not the same as `statuses`: a
+    /// conversation resumed in a second process while the first lives on
+    /// is one session record there, two processes here.
+    procs: BTreeMap<(String, String), ProcRec>,
 }
+
+#[derive(Debug, Clone, Default)]
+struct ProcRec {
+    session_id: String,
+    attach: Option<String>,
+    name: Option<String>,
+    agent_name: Option<String>,
+    started_ms: u64,
+    event_ms: u64,
+    thread: Option<String>,
+    bg: bool,
+    origin: SessionOrigin,
+}
+
+/// One agent process of a sandbox, as the hooks reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentProc {
+    /// `<pid>:<start>`.
+    pub proc: String,
+    pub session_id: String,
+    /// The attach that started it (`SBXW_ATTACH`), when its hook says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attach: Option<String>,
+    /// Its Claude Code session name, when its hook says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// When this daemon first heard of it.
+    pub started_ms: u64,
+    pub event_ms: u64,
+}
+
+/// Bound on the processes kept per sandbox: the oldest heard of goes first.
+const PROCS_MAX: usize = 32;
 
 /// Bound on [`AgentBook::ended`].
 const ENDED_MAX: usize = 64;
@@ -856,6 +906,73 @@ impl AgentBook {
     /// Sbxw is about to type `text` into one of `sandbox`'s sessions.
     pub fn note_typed(&mut self, sandbox: &str, text: &str, now: u64) {
         self.typed.note(sandbox, text, now);
+    }
+
+    /// File what a hook event says of its agent process `proc`.
+    fn note_proc(&mut self, sandbox: &str, proc: &str, event: &HookEvent<'_>, session_id: &str, origin: SessionOrigin, now: u64) {
+        let pk = (sandbox.to_string(), proc.to_string());
+        if !self.procs.contains_key(&pk) && self.procs.keys().filter(|(sb, _)| sb == sandbox).count() >= PROCS_MAX {
+            if let Some(old) = self.procs.iter().filter(|((sb, _), _)| sb == sandbox).min_by_key(|(_, r)| r.event_ms).map(|(k, _)| k.clone()) {
+                self.procs.remove(&old);
+            }
+        }
+        let r = self.procs.entry(pk).or_insert_with(|| ProcRec { started_ms: now, ..ProcRec::default() });
+        r.session_id = session_id.to_string();
+        r.event_ms = now;
+        if let Some(a) = event.attach() {
+            r.attach = Some(a.to_string());
+        }
+        if let Some(n) = event.agent_session_name() {
+            r.name = Some(n);
+        }
+        if let Some(n) = event.agent_name() {
+            r.agent_name = Some(n);
+        }
+        if let Some(t) = event.thread() {
+            r.thread = Some(t.to_string());
+        }
+        r.bg |= event.harness_background();
+        if origin != SessionOrigin::Unknown {
+            r.origin = origin;
+        }
+    }
+
+    /// The agent processes of `sandbox`'s main checkout that could hold its
+    /// main session: started from a terminal, not a thread's, not a
+    /// background one. Oldest first. Two of them running one conversation
+    /// is a resume beside a copy that lives on.
+    pub fn main_procs(&self, sandbox: &str) -> Vec<AgentProc> {
+        let mut out: Vec<AgentProc> = self
+            .procs
+            .iter()
+            .filter(|((sb, _), r)| sb == sandbox && r.thread.is_none() && !r.bg && r.origin == SessionOrigin::Tty)
+            .map(|((_, p), r)| AgentProc {
+                proc: p.clone(),
+                session_id: r.session_id.clone(),
+                attach: r.attach.clone(),
+                name: r.name.clone(),
+                started_ms: r.started_ms,
+                event_ms: r.event_ms,
+            })
+            .collect();
+        out.sort_by(|a, b| a.started_ms.cmp(&b.started_ms).then(a.proc.cmp(&b.proc)));
+        out
+    }
+
+    /// Whether `proc` is one of `sandbox`'s processes the hooks reported,
+    /// a thread's included.
+    pub fn proc_known(&self, sandbox: &str, proc: &str) -> bool {
+        self.procs.contains_key(&(sandbox.to_string(), proc.to_string()))
+    }
+
+    /// The thread `proc` runs as, when it is one of `sandbox`'s.
+    pub fn proc_thread(&self, sandbox: &str, proc: &str) -> Option<String> {
+        self.procs.get(&(sandbox.to_string(), proc.to_string())).and_then(|r| r.thread.clone())
+    }
+
+    /// Forget `proc` (sbxw ended it).
+    pub fn forget_proc(&mut self, sandbox: &str, proc: &str) {
+        self.procs.remove(&(sandbox.to_string(), proc.to_string()));
     }
 
     /// Fold one event in. Returns the payloads to broadcast: the session itself
@@ -918,6 +1035,13 @@ impl AgentBook {
                 }
                 out.extend(self.evict(now, reason, |kk, _| *kk == k));
             }
+            // Processes the list proves gone, by the same rule.
+            if let Some(l) = live.as_ref() {
+                self.procs.retain(|(sb, pr), r| sb != sandbox || Some(pr.as_str()) == proc || !covers(r.agent_name.as_deref()) || l.iter().any(|x| x == pr));
+            }
+        }
+        if let Some(p) = proc {
+            self.note_proc(sandbox, p, event, &key.session_id, origin, now);
         }
         let typed = &self.typed;
         let st = self.statuses.entry(key.clone()).or_default();
@@ -969,6 +1093,14 @@ impl AgentBook {
             }
             if let Some(st) = self.statuses.remove(&key) {
                 self.retire(&key, &st);
+            }
+            // The process ends with it, unless it starts the next one
+            // (`/clear`): its `SessionStart` files it again.
+            if let Some(p) = proc {
+                let pk = (sandbox.to_string(), p.to_string());
+                if self.procs.get(&pk).is_some_and(|r| r.session_id == key.session_id) {
+                    self.procs.remove(&pk);
+                }
             }
             self.early.remove(&key);
             // A session ending can make its sibling answerable again.
@@ -1257,6 +1389,7 @@ impl AgentBook {
         self.early.retain(|k, _| running.contains(&k.sandbox));
         let out = self.evict(now, "sandbox_stopped", |k, _| !running.contains(&k.sandbox));
         self.ended.retain(|(sb, _, _)| running.contains(sb));
+        self.procs.retain(|(sb, _), _| running.contains(sb));
         // A stopped sandbox starts its total again at its next run.
         self.retired_cost.retain(|sb, _| running.contains(sb));
         out
@@ -1290,6 +1423,7 @@ impl AgentBook {
     /// their `Exited` payloads.
     pub fn forget_thread(&mut self, sandbox: &str, thread: &str, now: u64) -> Vec<SessionInfo> {
         let tail = format!("/.sbxw-worktrees/{thread}");
+        self.procs.retain(|(sb, _), r| sb != sandbox || r.thread.as_deref() != Some(thread));
         self.evict(now, "thread_closed", |k, st| {
             k.sandbox == sandbox
                 && match st.thread.as_deref() {
@@ -2225,6 +2359,23 @@ mod tests {
         let v2 = json!({"hook_event_name": "SessionStart", "session_id": "four", "hook_version": 2, "agent_proc": "100:5", "live_procs": []});
         book.apply("a", &ev(&v2), SessionOrigin::Remote, true, 6);
         assert_eq!(book.snapshot(|_| true, 7).len(), 5);
+        // Conversation "one" resumed in a second process while the first
+        // lives on: one session record, two processes (what tells the lead
+        // from a copy of it). The client's (Remote) is no main process.
+        let mut v = start3("one", Some("400:2"), Some(&["100:5", "200:9", "400:2"]));
+        v["sbxw_attach"] = json!("ab12");
+        v["agent_session_name"] = json!("main-b");
+        book.apply("a", &ev(&v), SessionOrigin::Tty, true, 8);
+        assert_eq!(book.snapshot(|_| true, 9).iter().filter(|i| i.session_id.as_deref() == Some("one")).count(), 1);
+        let procs: Vec<(String, String)> = book.main_procs("a").into_iter().map(|p| (p.proc, p.session_id)).collect();
+        let want = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        assert_eq!(procs, want(&[("100:5", "one"), ("200:9", "two"), ("400:2", "one")]));
+        let b = book.main_procs("a").into_iter().find(|p| p.proc == "400:2").unwrap();
+        assert_eq!((b.attach.as_deref(), b.name.as_deref()), (Some("ab12"), Some("main-b")));
+        // A list without 100:5 proves it gone.
+        book.apply("a", &ev(&start3("one", Some("400:2"), Some(&["200:9", "400:2"]))), SessionOrigin::Tty, true, 10);
+        let procs: Vec<(String, String)> = book.main_procs("a").into_iter().map(|p| (p.proc, p.session_id)).collect();
+        assert_eq!(procs, want(&[("200:9", "two"), ("400:2", "one")]));
     }
 
     #[test]
@@ -2237,7 +2388,10 @@ mod tests {
         let last = out.iter().find(|i| i.session_id.as_deref() == Some("s1")).unwrap();
         assert!(last.ended);
         assert_eq!(last.end_reason.as_deref(), Some("session_end:clear"));
+        assert!(book.main_procs("a").is_empty(), "its process is filed again by the next start");
         let out = book.apply("a", &ev(&start3("s2", Some("100:5"), Some(&["100:5"]))), SessionOrigin::Tty, true, 3);
+        let procs: Vec<(String, String)> = book.main_procs("a").into_iter().map(|p| (p.proc, p.session_id)).collect();
+        assert_eq!(procs, vec![("100:5".to_string(), "s2".to_string())], "one process, now running s2");
         assert_eq!(out.iter().find(|i| i.session_id.as_deref() == Some("s2")).unwrap().continues.as_deref(), Some("s1"));
         // /resume in place, no SessionEnd: the same process replaces s2.
         let out = book.apply("a", &ev(&start3("s3", Some("100:5"), None)), SessionOrigin::Tty, true, 4);
