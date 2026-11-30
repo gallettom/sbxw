@@ -151,3 +151,19 @@ pub async fn cases(cases: Vec<(&str, std::pin::Pin<Box<dyn std::future::Future<O
     }
     assert!(bad.is_empty(), "{} of {n} cases failed:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// Hold this while a test captures logs with `tracing::subscriber::set_default`
+/// (call it after the `set_default`). Cause it removes: tracing computes a log
+/// site's interest, the first time any thread reaches it, from the dispatchers
+/// registered then; with only one registered (the capture) it asks the
+/// *registering thread's* default instead, which on another test's thread is
+/// none, so the site is cached as "never" and the capture sees nothing
+/// (`cargo test tracker_sync` failed 38 runs in 40). A second registered
+/// dispatcher makes tracing ask every live one, and the rebuild fixes sites
+/// cached before. The returned value must stay alive as long as the capture.
+#[must_use]
+pub fn log_capture_sites() -> tracing::Dispatch {
+    let keep = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    tracing::callsite::rebuild_interest_cache();
+    keep
+}

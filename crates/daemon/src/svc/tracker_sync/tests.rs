@@ -635,6 +635,7 @@ impl tracing::Subscriber for Capture {
 async fn nothing_of_a_ticket_s_text_is_logged() {
     let log = Arc::new(M::new(String::new()));
     let _g = tracing::subscriber::set_default(Capture(log.clone()));
+    let _sites = crate::testing::log_capture_sites();
     let (_d, app, w) = setup();
     w.issue(1, "Zebra title words", &["sbxw", "Llama-label"]);
     w.issues.lock().unwrap()[0]["attachments"] = json!([{ "name": "Okapi-file.png", "url": "https://github.com/user-attachments/assets/1" }]);
