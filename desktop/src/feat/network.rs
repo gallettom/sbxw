@@ -1378,10 +1378,5 @@ mod tests {
         assert!(w["error"].is_null() && w["note"].as_str().unwrap().starts_with("needs sbx 0.54"), "{w}");
     }
 
-    fn find<'a>(n: &'a crate::luau::Node, key: &str) -> Option<&'a crate::luau::Node> {
-        if n.key.as_deref() == Some(key) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, key))
-    }
+    use crate::test_support::find_by_key as find;
 }

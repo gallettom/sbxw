@@ -69,12 +69,7 @@ fn host() -> LuauHost {
     h
 }
 
-fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
-    out.push(n);
-    for c in &n.children {
-        walk(c, out);
-    }
-}
+use crate::test_support::walk;
 
 fn find<'a>(n: &'a Node, key: &str) -> Option<&'a Node> {
     let mut all = vec![];

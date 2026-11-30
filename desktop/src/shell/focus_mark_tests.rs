@@ -135,12 +135,7 @@ fn keys(n: &Node, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
-fn find<'a>(n: &'a Node, k: &str) -> Option<&'a Node> {
-    if crate::screen::key_of(n).as_deref() == Some(k) {
-        return Some(n);
-    }
-    n.children.iter().find_map(|c| find(c, k))
-}
+use crate::test_support::find_by_key_of as find;
 
 const A: Mode = Mode::Agent;
 

@@ -164,12 +164,7 @@ mod tests {
         rt
     }
 
-    fn press(rt: &mut Runtime<App>, key: &str) {
-        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is not drawn"));
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        settle(rt);
-    }
+    use crate::test_support::press;
 
     /// The thumb's drawn x against each label's.
     fn under(rt: &Runtime<App>) -> &'static str {

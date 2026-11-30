@@ -5161,12 +5161,7 @@ mod tests {
         fn count(n: &crate::luau::Node, prefix: &str) -> usize {
             n.key.as_deref().is_some_and(|k| k.starts_with(prefix)) as usize + n.children.iter().map(|c| count(c, prefix)).sum::<usize>()
         }
-        fn find<'a>(n: &'a crate::luau::Node, key: &str) -> Option<&'a crate::luau::Node> {
-            if n.key.as_deref() == Some(key) {
-                return Some(n);
-            }
-            n.children.iter().find_map(|c| find(c, key))
-        }
+        use crate::test_support::find_by_key as find;
         let dir = std::env::temp_dir().join("sbxw-no-overrides");
         let fx = crate::fixture::Fixture::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sandboxes/basic.json")).unwrap();
         let mut data = fx.screen_data(&crate::fixture::AppView::default());
@@ -5193,12 +5188,7 @@ mod tests {
     /// the word always whole (STATUSBAR.md's rule, with the "+" present).
     #[test]
     fn a_worktree_session_line_keeps_its_name_and_its_word_with_the_plus() {
-        fn find<'a>(n: &'a crate::luau::Node, key: &str) -> Option<&'a crate::luau::Node> {
-            if n.key.as_deref() == Some(key) {
-                return Some(n);
-            }
-            n.children.iter().find_map(|c| find(c, key))
-        }
+        use crate::test_support::find_by_key as find;
         fn texts(n: &crate::luau::Node, out: &mut Vec<String>) {
             if matches!(n.kind, crate::luau::Kind::Text) {
                 out.push(n.text.clone());

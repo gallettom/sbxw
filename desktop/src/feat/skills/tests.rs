@@ -113,12 +113,7 @@ fn commands() -> J {
     ] })
 }
 
-fn find_key<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-    if crate::screen::key_of(n).as_deref() == Some(k) {
-        return Some(n);
-    }
-    n.children.iter().find_map(|c| find_key(c, k))
-}
+use crate::test_support::find_by_key_of as find_key;
 
 fn handlers(n: &crate::luau::Node, out: &mut Vec<String>) {
     if let Some(on) = &n.on {

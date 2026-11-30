@@ -49,12 +49,7 @@ fn sent(rx: &std::sync::mpsc::Receiver<crate::client::TermInput>) -> Vec<u8> {
     out
 }
 
-fn tap(rt: &mut rune::Runtime<App>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} drawn"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(0.016);
-}
+use super::tests::tap;
 
 /// Frames, each followed by the app's per-frame work as main.rs runs it
 /// (`App::poll`: the window requests, the focus hand-off, what the fixture

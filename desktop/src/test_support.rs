@@ -100,3 +100,63 @@ pub fn rest(rt: &mut Runtime<App>, dt: f64, n: usize) {
     let pace = Pace { dt, tick: 0.0, quiet: n, poll_first: true };
     settle_with(rt, &mut 0.0, pace);
 }
+
+/// The node whose `key` is `k`, depth first.
+pub fn find_by_key<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
+    if n.key.as_deref() == Some(k) {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_by_key(c, k))
+}
+
+/// The node whose key as the screen gives it (`screen::key_of`: its key, or
+/// the one Rune derives) is `k`, depth first.
+pub fn find_by_key_of<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
+    if crate::screen::key_of(n).as_deref() == Some(k) {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_by_key_of(c, k))
+}
+
+/// A press in the middle of what `key` names, then [`settle`].
+pub fn press(rt: &mut Runtime<App>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is not drawn"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+/// A feature intent as the core hands it to `act`.
+pub fn asked(name: &'static str, args: serde_json::Value) -> crate::feat::Asked {
+    crate::feat::Asked { name, args: args.as_object().cloned().unwrap_or_default() }
+}
+
+/// [`asked`], first checked as the core checks it (`intent::parse`, against
+/// the feature's own row of the registry).
+pub fn asked_checked(name: &'static str, args: serde_json::Value) -> crate::feat::Asked {
+    crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
+    asked(name, args)
+}
+
+/// Every node of a tree, depth first.
+pub fn walk<'a>(n: &'a crate::luau::Node, out: &mut Vec<&'a crate::luau::Node>) {
+    out.push(n);
+    for c in &n.children {
+        walk(c, out);
+    }
+}
+
+/// Runs an intent as a press on a screen runs it: checked by
+/// `intent::parse`, then `Host::intents` (which runs it and pushes the data
+/// to the screens after it, as a real press does; `App::run_intent` alone
+/// does not push, so a screen that fails to redraw would go unseen).
+pub fn send_intent(rt: &mut Runtime<App>, name: &str, args: serde_json::Value) {
+    let list = crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
+    rt.update(|s, _| crate::screen::Host::intents(s, "test", list));
+}
+
+/// [`send_intent`], then [`settle`].
+pub fn intent(rt: &mut Runtime<App>, name: &str, args: serde_json::Value) {
+    send_intent(rt, name, args);
+    settle(rt);
+}

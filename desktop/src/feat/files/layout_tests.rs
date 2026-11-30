@@ -27,12 +27,7 @@ fn path_of(rt: &Runtime<App>, key: &str) -> String {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.path).unwrap_or_else(|| panic!("{key} not drawn"))
 }
 
-fn tap(rt: &mut Runtime<App>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} drawn"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(rt);
-}
+use crate::test_support::press as tap;
 
 /// An intent as a screen's press sends it (the core then pushes the data
 /// to the screens, which `run_intent` alone does not).

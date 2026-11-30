@@ -12,11 +12,7 @@ fn fixture(name: &str) -> J {
     d
 }
 
-fn asked(name: &'static str, args: J) -> Asked {
-    // Checked as the core checks it, against this feature's own row.
-    crate::intent::parse(&json!({ "kind": "intent", "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
-    Asked { name, args: args.as_object().cloned().unwrap_or_default() }
-}
+use crate::test_support::asked_checked as asked;
 
 fn run(data: &J, name: &'static str, args: J) -> Result<Vec<Action>, String> {
     act(&Ctx { data }, &asked(name, args))
@@ -316,12 +312,7 @@ fn plan_screen(data: &J, id: &str) -> (crate::luau::LuauHost, crate::luau::Node)
     (h, tree)
 }
 
-fn find_key<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-    if crate::screen::key_of(n).as_deref() == Some(k) {
-        return Some(n);
-    }
-    n.children.iter().find_map(|c| find_key(c, k))
-}
+use crate::test_support::find_by_key_of as find_key;
 
 /// What the Close box shows is what Merge sends: checked and true by
 /// default; pressed, unchecked and false; pressed again, checked and true.

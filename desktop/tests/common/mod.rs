@@ -55,3 +55,12 @@ pub fn settle_n(rt: &mut Runtime<App>, quiet: usize) {
 pub fn settle(rt: &mut Runtime<App>) {
     settle_n(rt, 12);
 }
+
+/// Runs an intent as a press on a screen runs it: checked by
+/// `intent::parse`, then `Host::intents` (which pushes the data to the
+/// screens after it, as a real press does), then [`settle`].
+pub fn intent(rt: &mut Runtime<App>, v: &serde_json::Value) {
+    let list = sbxw_desktop::intent::parse(v).unwrap_or_else(|e| panic!("{v}: {e}"));
+    rt.update(|s, _| sbxw_desktop::screen::Host::intents(s, "test", list));
+    settle(rt);
+}

@@ -4,7 +4,7 @@
 //! appended without the rest drawn again, and nothing outside the overlay.
 
 use super::*;
-use crate::test_support::settle;
+use crate::test_support::{intent, settle};
 use crate::intent::Risk;
 use crate::shell::{view, App, Args};
 use rune::Runtime;
@@ -24,10 +24,7 @@ fn data() -> J {
     d
 }
 
-fn asked(name: &'static str, args: J) -> Asked {
-    crate::intent::parse(&json!({ "kind": "intent", "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
-    Asked { name, args: args.as_object().cloned().unwrap_or_default() }
-}
+use crate::test_support::asked_checked as asked;
 
 fn ui(out: &[Action]) -> J {
     out.iter().rev().find_map(|a| match a {
@@ -278,11 +275,7 @@ fn window(w: f32, h: f32) -> Runtime<App> {
 
 
 fn open(rt: &mut Runtime<App>, args: J) {
-    let v = json!({ "kind": "intent", "name": "board_show", "args": args });
-    for i in crate::intent::parse(&v).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(rt);
+    intent(rt, "board_show", args);
 }
 
 fn keys(n: &crate::luau::Node, out: &mut Vec<String>) {
@@ -376,11 +369,7 @@ fn append(rt: &mut Runtime<App>, ev: J) {
         let (code, _) = d.request("POST", "/api/teams/p-run/standin-event", &ev, std::time::Duration::from_secs(1)).unwrap();
         assert_eq!(code, 200);
     });
-    let v = json!({ "kind": "intent", "name": "board_refresh", "args": {} });
-    for i in crate::intent::parse(&v).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(rt);
+    intent(rt, "board_refresh", json!({}));
 }
 
 fn note_event(id: &str, text: &str) -> J {
@@ -1005,11 +994,7 @@ fn scrolling_to_a_key_not_drawn_does_nothing() {
     let focus0 = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
     // Opened then folded: a fold key with no bubble drawn asks to scroll to "board-bubble-nowhere".
     for _ in 0..2 {
-        let v = json!({ "kind": "intent", "name": "board_expand", "args": { "id": "nowhere" } });
-        for i in crate::intent::parse(&v).unwrap() {
-            rt.update(|s, _| s.run_intent("test", i));
-        }
-        settle(&mut rt);
+        intent(&mut rt, "board_expand", json!({ "id": "nowhere" }));
     }
     let after: Vec<(Option<String>, [f32; 4])> = rt.elements().into_iter().map(|e| (e.key, e.rect)).collect();
     assert_eq!(before.len(), after.len());
@@ -1574,20 +1559,13 @@ fn the_board_is_called_dashboard_wherever_the_person_reads_it() {
     let t = texts(&rt);
     assert!(t.iter().any(|x| x == "Dashboard"), "the conversation's title");
     bad.extend(t.iter().filter(|x| board(x)).map(|x| format!("conversation: {x}")));
-    let v = json!({ "kind": "intent", "name": "kanban_show", "args": { "sandbox": "web-app" } });
-    for i in crate::intent::parse(&v).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(&mut rt);
+    intent(&mut rt, "kanban_show", json!({ "sandbox": "web-app" }));
     assert_eq!(rt.state.screen_data()["app"]["overlay"]["screen"], "kanban");
     let t = texts(&rt);
     assert!(t.iter().any(|x| x == "Dashboard"), "the Kanban's title");
     bad.extend(t.iter().filter(|x| board(x)).map(|x| format!("kanban: {x}")));
     // Help, with the shortcuts.
-    for i in crate::intent::parse(&json!({ "kind": "intent", "name": "show_help", "args": {} })).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(&mut rt);
+    intent(&mut rt, "show_help", json!({}));
     assert_eq!(rt.state.screen_data()["app"]["modal"]["screen"], "help");
     let t = texts(&rt);
     assert!(t.iter().any(|x| x.contains(crate::feat::kanban::SHOW)), "Help lists the shortcut");
@@ -1600,12 +1578,7 @@ fn the_board_is_called_dashboard_wherever_the_person_reads_it() {
 /// the tile's left edge (the picker's), narrow and wide, Details open too.
 #[test]
 fn the_summary_is_a_section_between_hairlines_not_a_card() {
-    fn find<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-        if n.key.as_deref() == Some(k) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, k))
-    }
+    use crate::test_support::find_by_key as find;
     for w in [1284.0, 600.0] {
         let mut rt = window(w, 816.0);
         if w < 700.0 {

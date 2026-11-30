@@ -1094,12 +1094,7 @@ fn the_breadcrumb_says_where_the_list_is() {
     let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
     h.load(SCREEN, include_str!("../../../screens/files.luau")).unwrap();
     let tree = h.render(&data).unwrap();
-    fn find<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-        if crate::screen::key_of(n).as_deref() == Some(k) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, k))
-    }
+    use crate::test_support::find_by_key_of as find;
     assert!(find(&tree, "files-crumb-12").is_some() && find(&tree, "files-crumb-1").is_some(), "first and last kept");
     assert!(find(&tree, "files-crumb-5").is_none() && find(&tree, "files-crumbs-more").is_some(), "the middle folds into a menu");
     let seg = find(&tree, "files-crumb-11").unwrap();

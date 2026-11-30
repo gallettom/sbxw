@@ -57,12 +57,7 @@ fn spinning(rt: &Runtime<App>) -> usize {
     rt.elements().iter().filter(|e| !e.exiting && e.loop_phase.is_some()).count()
 }
 
-fn press(rt: &mut Runtime<App>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is not drawn"));
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(rt);
-}
+use crate::test_support::press;
 
 #[test]
 fn a_busy_button_keeps_its_colours_and_a_disabled_one_is_dimmed() {

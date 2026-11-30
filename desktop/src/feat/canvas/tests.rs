@@ -424,12 +424,7 @@ fn closing_the_view_gives_the_pictures_back() {
     assert_eq!(crate::surface_canvas::mem(), (0, 0));
 }
 
-fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
-    out.push(n);
-    for c in &n.children {
-        walk(c, out);
-    }
-}
+use crate::test_support::walk;
 
 #[test]
 fn hostile_agent_text_and_file_names_make_no_control() {
@@ -492,12 +487,7 @@ mod window {
 
     /// An intent as a press runs it (checked as any).
     pub fn intent(rt: &mut rune::Runtime<App>, name: &str) {
-        let list = crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": name, "args": {} })).unwrap();
-        rt.update(|s, _| {
-            for i in list {
-                s.run_intent("test", i);
-            }
-        });
+        crate::test_support::send_intent(rt, name, serde_json::json!({}));
         settle(rt, 4);
     }
 

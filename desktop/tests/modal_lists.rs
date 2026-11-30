@@ -21,11 +21,7 @@ fn window(fixture: &str, (w, h): (f32, f32), open: Option<(&str, Option<&str>)>)
     let mut rt = Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
     settle(&mut rt);
     if let Some((screen, arg)) = open {
-        let v = json!({ "kind": "intent", "name": "open_modal", "args": { "screen": screen, "arg": arg } });
-        for i in sbxw_desktop::intent::parse(&v).unwrap() {
-            rt.update(|s, _| s.run_intent("test", i));
-        }
-        settle(&mut rt);
+        common::intent(&mut rt, &json!({ "kind": "intent", "name": "open_modal", "args": { "screen": screen, "arg": arg } }));
     }
     rt
 }

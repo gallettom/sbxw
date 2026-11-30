@@ -32,11 +32,7 @@ fn window(fixture: &str, open: &[J]) -> Runtime<App> {
     let mut rt = Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     settle(&mut rt);
     for o in open {
-        let v = json!({ "kind": "intent", "name": o["name"], "args": o["args"] });
-        for i in sbxw_desktop::intent::parse(&v).unwrap_or_else(|e| panic!("{fixture}: {e}")) {
-            rt.update(|s, _| s.run_intent("test", i));
-        }
-        settle(&mut rt);
+        common::intent(&mut rt, &json!({ "kind": "intent", "name": o["name"], "args": o["args"] }));
     }
     rt
 }

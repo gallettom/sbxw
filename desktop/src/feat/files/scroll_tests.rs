@@ -20,12 +20,7 @@ fn fixture_with(text: &str) -> String {
 }
 
 
-pub(super) fn intent(rt: &mut Runtime<App>, name: &str, args: J) {
-    for i in crate::intent::parse(&json!({ "kind": "intent", "name": name, "args": args })).unwrap() {
-        rt.update(|s, _| s.run_intent("test", i));
-    }
-    settle(rt);
-}
+pub(super) use crate::test_support::intent;
 
 /// The window with the README open in the Files overlay.
 pub(super) fn window(text: &str, w: f32, h: f32) -> Runtime<App> {

@@ -316,12 +316,7 @@ pub(crate) fn press(screen: &str, src: &str, fixture: &str, extra: J, key: &str)
     let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
     h.load(screen, src).unwrap();
     let tree = h.render(&data).unwrap();
-    fn find<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-        if crate::screen::key_of(n).as_deref() == Some(k) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, k))
-    }
+    use crate::test_support::find_by_key_of as find;
     let n = find(&tree, key).unwrap_or_else(|| panic!("{screen}: no element {key}"));
     let on = n.on.clone().unwrap_or_else(|| panic!("{key} has no handler"));
     let asks = h.act(&on, &n.arg, &n.value).unwrap();
@@ -358,12 +353,7 @@ fn the_ssh_card_asks_for_the_rewrite_until_it_is_done() {
     let asks = press("setup", src, "full", json!({ "ssh": due }), "ssh-setup");
     assert_eq!((asks.len(), asks[0]["name"].as_str()), (1, Some("ssh_setup")));
     let (_, tree) = render_panel("setup", src, "full", json!({ "ssh": due, "ssh_run": { "busy": true } }));
-    fn find<'a>(n: &'a crate::luau::Node, k: &str) -> Option<&'a crate::luau::Node> {
-        if n.key.as_deref() == Some(k) {
-            return Some(n);
-        }
-        n.children.iter().find_map(|c| find(c, k))
-    }
+    use crate::test_support::find_by_key as find;
     assert!(find(&tree, "ssh-setup").is_some_and(|b| b.busy));
     // A failure: sbx's words, the button still there.
     let (t, _) = render_panel("setup", src, "full", json!({ "ssh": due, "ssh_run": { "error": "~/.ssh/config is not writable" } }));
