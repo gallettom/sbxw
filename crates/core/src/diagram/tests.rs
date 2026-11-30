@@ -62,127 +62,138 @@ fn the_schema_round_trips_before_and_after_layout() {
     }
 }
 
+/// Refused, never cleaned up: an unknown field, version or kind, half a
+/// position, a path-like or odd id.
 #[test]
-fn unknown_fields_and_versions_are_refused_in_sbxw_schema() {
-    let e = parse(&EXAMPLE.replace("\"title\": \"Release\"", "\"title\": \"Release\", \"colour\": 1")).unwrap_err();
-    assert!(e.contains("colour"), "{e}");
-    let e = parse(&EXAMPLE.replace("\"version\": 1", "\"version\": 2")).unwrap_err();
-    assert!(e.contains("version 2"), "{e}");
-    let e = parse(&EXAMPLE.replace("\"workflow\"", "\"gantt\"")).unwrap_err();
-    assert!(e.contains("gantt"), "{e}");
-}
-
-#[test]
-fn half_a_position_is_refused() {
-    let e = parse(&EXAMPLE.replace("\"label\": \"Lint\"", "\"label\": \"Lint\", \"x\": 4")).unwrap_err();
-    assert!(e.contains("both x and y"), "{e}");
-    let d = parse(&EXAMPLE.replace("\"label\": \"Lint\"", "\"label\": \"Lint\", \"x\": 4, \"y\": 5")).unwrap();
-    let n = d.node("lint").unwrap();
-    assert_eq!((n.x, n.y, n.placed), (4.0, 5.0, Placed::Agent));
+fn what_sbxw_s_schema_does_not_know_is_refused_not_cleaned() {
+    crate::cases::all(&[
+        ("unknown_fields_and_versions_are_refused_in_sbxw_schema", &|| {
+            let e = parse(&EXAMPLE.replace("\"title\": \"Release\"", "\"title\": \"Release\", \"colour\": 1")).unwrap_err();
+            assert!(e.contains("colour"), "{e}");
+            let e = parse(&EXAMPLE.replace("\"version\": 1", "\"version\": 2")).unwrap_err();
+            assert!(e.contains("version 2"), "{e}");
+            let e = parse(&EXAMPLE.replace("\"workflow\"", "\"gantt\"")).unwrap_err();
+            assert!(e.contains("gantt"), "{e}");
+        }),
+        ("half_a_position_is_refused", &|| {
+            let e = parse(&EXAMPLE.replace("\"label\": \"Lint\"", "\"label\": \"Lint\", \"x\": 4")).unwrap_err();
+            assert!(e.contains("both x and y"), "{e}");
+            let d = parse(&EXAMPLE.replace("\"label\": \"Lint\"", "\"label\": \"Lint\", \"x\": 4, \"y\": 5")).unwrap();
+            let n = d.node("lint").unwrap();
+            assert_eq!((n.x, n.y, n.placed), (4.0, 5.0, Placed::Agent));
+        }),
+        ("path_like_and_odd_ids_are_refused_not_cleaned", &|| {
+            for id in ["../etc", "a/b", "a\\\\b", "C:x", ".hidden", "-lead", "_x", "Push", "a b", "é", "", "a\\u0000", "a\\u200bb", "~", "%2e%2e"] {
+                let e = parse(&EXAMPLE.replace("\"id\": \"push\"", &format!("\"id\": \"{id}\""))).unwrap_err();
+                assert!(e.contains("is not an id"), "{id}: {e}");
+                assert!(!e.contains('\u{0}') && !e.contains('\u{200b}'), "the error quotes the id cleaned: {e:?}");
+            }
+            for id in ["../d-0123", "d-0123456789AB", "d-0123456789a", "c-0123456789ab"] {
+                let e = parse(&EXAMPLE.replace("\"version\": 1", &format!("\"version\": 1, \"id\": \"{id}\""))).unwrap_err();
+                assert!(e.contains("not one sbxw makes"), "{id}: {e}");
+            }
+            assert!(valid_diagram_id("d-0123456789ab"));
+        }),
+    ]);
 }
 
 // ---------------------------------------------------------------------------
 // Limits, each at its bound
 
+/// Every limit, at its bound and one past it: counts (also a huge one,
+/// refused before anything is built), the source size, text lengths, ids,
+/// coordinates and sizes, a sequence order.
 #[test]
-fn counts_are_refused_one_past_their_bound() {
-    assert!(parse_v(&flow(MAX_NODES, 10)).is_ok());
-    assert!(parse_v(&flow(MAX_NODES + 1, 10)).unwrap_err().contains("201 nodes"));
-    assert!(parse_v(&flow(20, MAX_EDGES)).is_ok());
-    assert!(parse_v(&flow(20, MAX_EDGES + 1)).unwrap_err().contains("401 edges"));
-    let lanes = |n: usize| {
-        let mut v = flow(2, 1);
-        v["lanes"] = (0..n).map(|i| serde_json::json!({ "id": format!("l{i}"), "label": "L" })).collect();
-        for node in v["nodes"].as_array_mut().unwrap() {
-            node["lane"] = "l0".into();
-        }
-        v
-    };
-    assert!(parse_v(&lanes(MAX_LANES)).is_ok());
-    assert!(parse_v(&lanes(MAX_LANES + 1)).unwrap_err().contains("17 lanes"));
-    let groups = |n: usize| {
-        let mut v = flow(40, 1);
-        v["groups"] = (0..n).map(|i| serde_json::json!({ "id": format!("g{i}"), "label": "G", "nodes": [format!("n{i}")] })).collect();
-        v
-    };
-    assert!(parse_v(&groups(MAX_GROUPS)).is_ok());
-    assert!(parse_v(&groups(MAX_GROUPS + 1)).unwrap_err().contains("33 groups"));
-}
-
-#[test]
-fn a_huge_count_is_refused_before_anything_is_built() {
-    // Ten thousand nodes fit in the size limit only when tiny; the count says no first.
-    let ns: String = (0..10_000).map(|i| format!("{{\"id\":\"{i}\",\"label\":\"x\"}}")).collect::<Vec<_>>().join(",");
-    let json = format!("{{\"version\":1,\"kind\":\"workflow\",\"nodes\":[{ns}]}}");
-    assert!(json.len() <= MAX_SOURCE_BYTES);
-    assert!(parse(&json).unwrap_err().contains("10000 nodes"));
-}
-
-#[test]
-fn the_source_size_is_refused_past_its_bound() {
-    let pad = |n: usize| format!("{}{}", EXAMPLE, " ".repeat(n - EXAMPLE.len()));
-    assert!(parse(&pad(MAX_SOURCE_BYTES)).is_ok());
-    assert!(parse(&pad(MAX_SOURCE_BYTES + 1)).unwrap_err().contains("at most 256 KB"));
-    assert!(import::archify(&pad(MAX_SOURCE_BYTES + 1)).unwrap_err().contains("at most 256 KB"));
-    assert!(import::parse_any(&pad(MAX_SOURCE_BYTES + 1)).unwrap_err().contains("at most 256 KB"));
-}
-
-#[test]
-fn text_lengths_are_refused_one_past_their_bound() {
-    let set = |path: &[&str], len: usize| {
-        let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
-        let mut at = &mut v;
-        for p in path {
-            at = match p.parse::<usize>() {
-                Ok(i) => &mut at[i],
-                Err(_) => &mut at[*p],
+fn every_limit_holds_at_its_bound() {
+    crate::cases::all(&[
+        ("counts_are_refused_one_past_their_bound", &|| {
+            assert!(parse_v(&flow(MAX_NODES, 10)).is_ok());
+            assert!(parse_v(&flow(MAX_NODES + 1, 10)).unwrap_err().contains("201 nodes"));
+            assert!(parse_v(&flow(20, MAX_EDGES)).is_ok());
+            assert!(parse_v(&flow(20, MAX_EDGES + 1)).unwrap_err().contains("401 edges"));
+            let lanes = |n: usize| {
+                let mut v = flow(2, 1);
+                v["lanes"] = (0..n).map(|i| serde_json::json!({ "id": format!("l{i}"), "label": "L" })).collect();
+                for node in v["nodes"].as_array_mut().unwrap() {
+                    node["lane"] = "l0".into();
+                }
+                v
             };
-        }
-        *at = "é".repeat(len).into(); // characters, not bytes
-        parse_v(&v)
-    };
-    for (path, max) in [(&["title"][..], MAX_TITLE), (&["nodes", "0", "label"], MAX_LABEL), (&["nodes", "0", "sub"], MAX_SUB), (&["edges", "0", "label"], MAX_LABEL), (&["lanes", "0", "label"], MAX_LABEL), (&["groups", "0", "label"], MAX_LABEL)] {
-        assert!(set(path, max).is_ok(), "{path:?} at {max}");
-        let e = set(path, max + 1).unwrap_err();
-        assert!(e.contains(&format!("{} characters, at most {max}", max + 1)), "{path:?}: {e}");
-    }
-}
-
-#[test]
-fn ids_are_refused_one_past_their_bound() {
-    let with = |id: &str| parse(&EXAMPLE.replace("\"push\"", &format!("\"{id}\"")));
-    assert!(with(&"a".repeat(MAX_ID)).is_ok());
-    assert!(with(&"a".repeat(MAX_ID + 1)).unwrap_err().contains("is not an id"));
-}
-
-#[test]
-fn coordinates_and_sizes_are_refused_past_their_bounds() {
-    let at = |x: f32, w: f32| {
-        let mut d = parse(EXAMPLE).unwrap();
-        d.nodes[0].x = x;
-        d.nodes[0].w = w;
-        check(&mut d)
-    };
-    assert!(at(MAX_COORD, MIN_SIDE).is_ok());
-    assert!(at(-MAX_COORD, MAX_SIDE).is_ok());
-    assert!(at(MAX_COORD + 1.0, 100.0).unwrap_err().contains("out of bounds"));
-    assert!(at(-MAX_COORD - 1.0, 100.0).unwrap_err().contains("out of bounds"));
-    assert!(at(f32::NAN, 100.0).unwrap_err().contains("out of bounds"));
-    assert!(at(f32::INFINITY, 100.0).unwrap_err().contains("out of bounds"));
-    assert!(at(0.0, MIN_SIDE - 1.0).unwrap_err().contains("between"));
-    assert!(at(0.0, MAX_SIDE + 1.0).unwrap_err().contains("between"));
-    let json = EXAMPLE.replace("\"label\": \"Lint\"", "\"label\": \"Lint\", \"x\": 1e9, \"y\": 0");
-    assert!(parse(&json).unwrap_err().contains("out of bounds"));
-}
-
-#[test]
-fn a_sequence_order_is_refused_past_its_bound() {
-    let seq = |order: u32| {
-        parse_v(&serde_json::json!({ "version": 1, "kind": "sequence", "nodes": [{ "id": "a", "label": "A" }],
-            "edges": [{ "from": "a", "to": "a", "order": order }] }))
-    };
-    assert!(seq(MAX_EDGES as u32 - 1).is_ok());
-    assert!(seq(MAX_EDGES as u32).unwrap_err().contains("past 399"));
+            assert!(parse_v(&lanes(MAX_LANES)).is_ok());
+            assert!(parse_v(&lanes(MAX_LANES + 1)).unwrap_err().contains("17 lanes"));
+            let groups = |n: usize| {
+                let mut v = flow(40, 1);
+                v["groups"] = (0..n).map(|i| serde_json::json!({ "id": format!("g{i}"), "label": "G", "nodes": [format!("n{i}")] })).collect();
+                v
+            };
+            assert!(parse_v(&groups(MAX_GROUPS)).is_ok());
+            assert!(parse_v(&groups(MAX_GROUPS + 1)).unwrap_err().contains("33 groups"));
+        }),
+        ("a_huge_count_is_refused_before_anything_is_built", &|| {
+            // Ten thousand nodes fit in the size limit only when tiny; the count says no first.
+            let ns: String = (0..10_000).map(|i| format!("{{\"id\":\"{i}\",\"label\":\"x\"}}")).collect::<Vec<_>>().join(",");
+            let json = format!("{{\"version\":1,\"kind\":\"workflow\",\"nodes\":[{ns}]}}");
+            assert!(json.len() <= MAX_SOURCE_BYTES);
+            assert!(parse(&json).unwrap_err().contains("10000 nodes"));
+        }),
+        ("the_source_size_is_refused_past_its_bound", &|| {
+            let pad = |n: usize| format!("{}{}", EXAMPLE, " ".repeat(n - EXAMPLE.len()));
+            assert!(parse(&pad(MAX_SOURCE_BYTES)).is_ok());
+            assert!(parse(&pad(MAX_SOURCE_BYTES + 1)).unwrap_err().contains("at most 256 KB"));
+            assert!(import::archify(&pad(MAX_SOURCE_BYTES + 1)).unwrap_err().contains("at most 256 KB"));
+            assert!(import::parse_any(&pad(MAX_SOURCE_BYTES + 1)).unwrap_err().contains("at most 256 KB"));
+        }),
+        ("text_lengths_are_refused_one_past_their_bound", &|| {
+            let set = |path: &[&str], len: usize| {
+                let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+                let mut at = &mut v;
+                for p in path {
+                    at = match p.parse::<usize>() {
+                        Ok(i) => &mut at[i],
+                        Err(_) => &mut at[*p],
+                    };
+                }
+                *at = "é".repeat(len).into(); // characters, not bytes
+                parse_v(&v)
+            };
+            for (path, max) in [(&["title"][..], MAX_TITLE), (&["nodes", "0", "label"], MAX_LABEL), (&["nodes", "0", "sub"], MAX_SUB), (&["edges", "0", "label"], MAX_LABEL), (&["lanes", "0", "label"], MAX_LABEL), (&["groups", "0", "label"], MAX_LABEL)] {
+                assert!(set(path, max).is_ok(), "{path:?} at {max}");
+                let e = set(path, max + 1).unwrap_err();
+                assert!(e.contains(&format!("{} characters, at most {max}", max + 1)), "{path:?}: {e}");
+            }
+        }),
+        ("ids_are_refused_one_past_their_bound", &|| {
+            let with = |id: &str| parse(&EXAMPLE.replace("\"push\"", &format!("\"{id}\"")));
+            assert!(with(&"a".repeat(MAX_ID)).is_ok());
+            assert!(with(&"a".repeat(MAX_ID + 1)).unwrap_err().contains("is not an id"));
+        }),
+        ("coordinates_and_sizes_are_refused_past_their_bounds", &|| {
+            let at = |x: f32, w: f32| {
+                let mut d = parse(EXAMPLE).unwrap();
+                d.nodes[0].x = x;
+                d.nodes[0].w = w;
+                check(&mut d)
+            };
+            assert!(at(MAX_COORD, MIN_SIDE).is_ok());
+            assert!(at(-MAX_COORD, MAX_SIDE).is_ok());
+            assert!(at(MAX_COORD + 1.0, 100.0).unwrap_err().contains("out of bounds"));
+            assert!(at(-MAX_COORD - 1.0, 100.0).unwrap_err().contains("out of bounds"));
+            assert!(at(f32::NAN, 100.0).unwrap_err().contains("out of bounds"));
+            assert!(at(f32::INFINITY, 100.0).unwrap_err().contains("out of bounds"));
+            assert!(at(0.0, MIN_SIDE - 1.0).unwrap_err().contains("between"));
+            assert!(at(0.0, MAX_SIDE + 1.0).unwrap_err().contains("between"));
+            let json = EXAMPLE.replace("\"label\": \"Lint\"", "\"label\": \"Lint\", \"x\": 1e9, \"y\": 0");
+            assert!(parse(&json).unwrap_err().contains("out of bounds"));
+        }),
+        ("a_sequence_order_is_refused_past_its_bound", &|| {
+            let seq = |order: u32| {
+                parse_v(&serde_json::json!({ "version": 1, "kind": "sequence", "nodes": [{ "id": "a", "label": "A" }],
+                    "edges": [{ "from": "a", "to": "a", "order": order }] }))
+            };
+            assert!(seq(MAX_EDGES as u32 - 1).is_ok());
+            assert!(seq(MAX_EDGES as u32).unwrap_err().contains("past 399"));
+        }),
+    ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -216,20 +227,6 @@ fn a_label_made_only_of_invisible_characters_is_refused() {
     let mut d = parse(EXAMPLE).unwrap();
     d.lanes[0].label = "\u{2060}".into();
     assert!(check(&mut d).unwrap_err().contains("has no label"));
-}
-
-#[test]
-fn path_like_and_odd_ids_are_refused_not_cleaned() {
-    for id in ["../etc", "a/b", "a\\\\b", "C:x", ".hidden", "-lead", "_x", "Push", "a b", "é", "", "a\\u0000", "a\\u200bb", "~", "%2e%2e"] {
-        let e = parse(&EXAMPLE.replace("\"id\": \"push\"", &format!("\"id\": \"{id}\""))).unwrap_err();
-        assert!(e.contains("is not an id"), "{id}: {e}");
-        assert!(!e.contains('\u{0}') && !e.contains('\u{200b}'), "the error quotes the id cleaned: {e:?}");
-    }
-    for id in ["../d-0123", "d-0123456789AB", "d-0123456789a", "c-0123456789ab"] {
-        let e = parse(&EXAMPLE.replace("\"version\": 1", &format!("\"version\": 1, \"id\": \"{id}\""))).unwrap_err();
-        assert!(e.contains("not one sbxw makes"), "{id}: {e}");
-    }
-    assert!(valid_diagram_id("d-0123456789ab"));
 }
 
 #[test]
@@ -274,53 +271,67 @@ fn kind_rules_hold() {
 // ---------------------------------------------------------------------------
 // The Archify importer
 
+/// Each Archify fixture imports: the workflow, the sequence with its
+/// messages in y order, the lifecycle, the codemap's architecture with its
+/// places, a dataflow with its stages as groups.
 #[test]
-fn the_workflow_fixture_imports() {
-    let d = import::archify(WORKFLOW).unwrap();
-    assert_eq!((d.kind, d.direction, d.title.as_str()), (Kind::Workflow, Direction::Lr, "A thread's work, from plan to merge"));
-    assert_eq!(d.lanes.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["person", "lead", "thread", "checks"]);
-    assert_eq!((d.nodes.len(), d.edges.len()), (10, 11));
-    assert!(d.node("mergetree").is_some(), "ids are lower-cased");
-    assert_eq!(d.node("ask").unwrap().shape, Shape::External);
-    assert_eq!(d.groups, vec![Group { id: "build_loop".into(), label: "Build and test loop".into(), nodes: vec!["work".into(), "test".into()] }]);
-    let style = |from: &str, to: &str| d.edges.iter().find(|e| e.from == from && e.to == to).unwrap().style;
-    assert_eq!(style("test", "blocked"), Style::Error);
-    assert_eq!(style("test", "work"), Style::Dashed);
-    assert_eq!(style("split", "approve"), Style::Emphasis);
-    assert_eq!(d.edges[0].id, "ask-split");
-    assert_eq!(d.edges[3].id, "e1", "missing edge ids are numbered");
-}
-
-#[test]
-fn the_sequence_fixture_imports_with_messages_in_y_order() {
-    let d = import::archify(SEQUENCE).unwrap();
-    assert_eq!(d.kind, Kind::Sequence);
-    assert_eq!(d.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["agent", "relay", "daemon", "store", "desktop", "person"]);
-    assert_eq!(d.node("person").unwrap().shape, Shape::Actor);
-    assert_eq!(d.node("store").unwrap().shape, Shape::Store);
-    let orders: Vec<u32> = d.edges.iter().map(|e| e.order.unwrap()).collect();
-    assert_eq!(orders, (0..10).collect::<Vec<_>>());
-    let check = d.edges.iter().find(|e| e.id == "check").unwrap();
-    assert_eq!(check.from, check.to, "a self message is kept");
-    assert_eq!(d.edges.iter().find(|e| e.id == "ready").unwrap().style, Style::Dashed);
-}
-
-#[test]
-fn the_lifecycle_fixture_imports() {
-    let d = import::archify(LIFECYCLE).unwrap();
-    assert_eq!(d.kind, Kind::Lifecycle);
-    assert_eq!(d.node("planned").unwrap().shape, Shape::Start);
-    assert_eq!(d.node("merged").unwrap().shape, Shape::End);
-    assert!(d.edges.iter().any(|e| e.from == "working" && e.to == "working"));
-}
-
-#[test]
-fn the_codemap_architecture_imports_as_a_workflow_with_its_places() {
-    let d = import::archify(ARCHITECTURE).unwrap();
-    assert_eq!((d.kind, d.nodes.len(), d.edges.len()), (Kind::Workflow, 12, 12));
-    let embed = d.node("embed").unwrap();
-    assert_eq!((embed.x, embed.y, embed.w, embed.h, embed.placed), (20.0, 200.0, 170.0, 64.0, Placed::Agent));
-    assert!(layout::overlaps(&d).is_empty(), "the author's places do not overlap");
+fn every_archify_fixture_imports() {
+    crate::cases::all(&[
+        ("the_workflow_fixture_imports", &|| {
+            let d = import::archify(WORKFLOW).unwrap();
+            assert_eq!((d.kind, d.direction, d.title.as_str()), (Kind::Workflow, Direction::Lr, "A thread's work, from plan to merge"));
+            assert_eq!(d.lanes.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["person", "lead", "thread", "checks"]);
+            assert_eq!((d.nodes.len(), d.edges.len()), (10, 11));
+            assert!(d.node("mergetree").is_some(), "ids are lower-cased");
+            assert_eq!(d.node("ask").unwrap().shape, Shape::External);
+            assert_eq!(d.groups, vec![Group { id: "build_loop".into(), label: "Build and test loop".into(), nodes: vec!["work".into(), "test".into()] }]);
+            let style = |from: &str, to: &str| d.edges.iter().find(|e| e.from == from && e.to == to).unwrap().style;
+            assert_eq!(style("test", "blocked"), Style::Error);
+            assert_eq!(style("test", "work"), Style::Dashed);
+            assert_eq!(style("split", "approve"), Style::Emphasis);
+            assert_eq!(d.edges[0].id, "ask-split");
+            assert_eq!(d.edges[3].id, "e1", "missing edge ids are numbered");
+        }),
+        ("the_sequence_fixture_imports_with_messages_in_y_order", &|| {
+            let d = import::archify(SEQUENCE).unwrap();
+            assert_eq!(d.kind, Kind::Sequence);
+            assert_eq!(d.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["agent", "relay", "daemon", "store", "desktop", "person"]);
+            assert_eq!(d.node("person").unwrap().shape, Shape::Actor);
+            assert_eq!(d.node("store").unwrap().shape, Shape::Store);
+            let orders: Vec<u32> = d.edges.iter().map(|e| e.order.unwrap()).collect();
+            assert_eq!(orders, (0..10).collect::<Vec<_>>());
+            let check = d.edges.iter().find(|e| e.id == "check").unwrap();
+            assert_eq!(check.from, check.to, "a self message is kept");
+            assert_eq!(d.edges.iter().find(|e| e.id == "ready").unwrap().style, Style::Dashed);
+        }),
+        ("the_lifecycle_fixture_imports", &|| {
+            let d = import::archify(LIFECYCLE).unwrap();
+            assert_eq!(d.kind, Kind::Lifecycle);
+            assert_eq!(d.node("planned").unwrap().shape, Shape::Start);
+            assert_eq!(d.node("merged").unwrap().shape, Shape::End);
+            assert!(d.edges.iter().any(|e| e.from == "working" && e.to == "working"));
+        }),
+        ("the_codemap_architecture_imports_as_a_workflow_with_its_places", &|| {
+            let d = import::archify(ARCHITECTURE).unwrap();
+            assert_eq!((d.kind, d.nodes.len(), d.edges.len()), (Kind::Workflow, 12, 12));
+            let embed = d.node("embed").unwrap();
+            assert_eq!((embed.x, embed.y, embed.w, embed.h, embed.placed), (20.0, 200.0, 170.0, 64.0, Placed::Agent));
+            assert!(layout::overlaps(&d).is_empty(), "the author's places do not overlap");
+        }),
+        ("a_dataflow_imports_with_stages_as_groups", &|| {
+            let json = r#"{ "schema_version": 1, "diagram_type": "dataflow", "meta": { "title": "Events", "output": "x.html" },
+              "stages": [{ "label": "Producers" }, { "label": "Store" }],
+              "nodes": [{ "id": "api", "type": "backend", "label": "API", "stage": 0, "row": 0 },
+                        { "id": "db", "type": "database", "label": "Events table", "stage": 1, "row": 0 }],
+              "flows": [{ "from": "api", "to": "db", "label": "insert", "classification": "pii" }] }"#;
+            let mut d = import::archify(json).unwrap();
+            assert_eq!(d.kind, Kind::Dataflow);
+            assert_eq!(d.groups.iter().map(|g| (g.id.as_str(), g.label.as_str())).collect::<Vec<_>>(), [("stage-1", "Producers"), ("stage-2", "Store")]);
+            assert_eq!(d.node("db").unwrap().shape, Shape::Store);
+            layout::place_missing(&mut d);
+            assert!(layout::overlaps(&d).is_empty() && d.node("api").unwrap().x < d.node("db").unwrap().x);
+        }),
+    ]);
 }
 
 #[test]
@@ -570,17 +581,3 @@ fn sequence_reorders_and_lane_moves_read_plainly() {
     assert_eq!(lines, ["Renamed lane \"Person\" to \"The person\".", "Moved \"Asks for a change\" to lane \"Lead session\"."]);
 }
 
-#[test]
-fn a_dataflow_imports_with_stages_as_groups() {
-    let json = r#"{ "schema_version": 1, "diagram_type": "dataflow", "meta": { "title": "Events", "output": "x.html" },
-      "stages": [{ "label": "Producers" }, { "label": "Store" }],
-      "nodes": [{ "id": "api", "type": "backend", "label": "API", "stage": 0, "row": 0 },
-                { "id": "db", "type": "database", "label": "Events table", "stage": 1, "row": 0 }],
-      "flows": [{ "from": "api", "to": "db", "label": "insert", "classification": "pii" }] }"#;
-    let mut d = import::archify(json).unwrap();
-    assert_eq!(d.kind, Kind::Dataflow);
-    assert_eq!(d.groups.iter().map(|g| (g.id.as_str(), g.label.as_str())).collect::<Vec<_>>(), [("stage-1", "Producers"), ("stage-2", "Store")]);
-    assert_eq!(d.node("db").unwrap().shape, Shape::Store);
-    layout::place_missing(&mut d);
-    assert!(layout::overlaps(&d).is_empty() && d.node("api").unwrap().x < d.node("db").unwrap().x);
-}
