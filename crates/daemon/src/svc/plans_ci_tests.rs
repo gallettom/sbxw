@@ -177,8 +177,21 @@ impl Rig {
         git(self.ws.path(), &["rev-parse", "main"])
     }
 
-    fn lead_line(&self, what: &str) -> String {
-        self.app.inbox.lock().unwrap().pending(&self.sb.to_string(), &sbxw_core::inbox::To::Main).iter().map(|m| m.text.clone()).find(|t| t.contains(what)).unwrap_or_default()
+    fn lead_lines(&self) -> Vec<String> {
+        self.app.inbox.lock().unwrap().pending(&self.sb.to_string(), &sbxw_core::inbox::To::Main).iter().map(|m| m.text.clone()).collect()
+    }
+
+    /// Wait for the lead's line containing `what`, as [`Self::until`] waits
+    /// for a state: the daemon delivers it just after the state changes, so
+    /// a slow machine can be read between the two.
+    async fn lead_line(&self, what: &str) -> String {
+        for _ in 0..800 {
+            if let Some(line) = self.lead_lines().into_iter().find(|t| t.contains(what)) {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the lead never got a line containing {what:?}; its inbox: {:?}", self.lead_lines());
     }
 
     fn has_ci_branch(&self, id: &str) -> bool {
@@ -209,7 +222,7 @@ async fn two_threads_build_the_ci_branch_in_order_test_it_once_and_the_click_fas
     assert_eq!(r.main(), before, "nothing reached main before the click");
     let v = r.app.plan_view(&p);
     assert_eq!((v["merge"]["state"].as_str(), v["merge_status"]["word"].as_str(), v["merge_status"]["can_merge"].as_bool()), (Some("merged_ci"), Some(MERGED_TO_CI), Some(true)));
-    assert!(r.lead_line("[sbxw] Merged to CI: plan p1").contains(&tip[..7]), "the lead hears of the pass");
+    assert!(r.lead_line("[sbxw] Merged to CI: plan p1").await.contains(&tip[..7]), "the lead hears of the pass");
     // An untracked file and an edit the merge does not touch stay.
     std::fs::write(r.ws.path().join("notes.md"), "mine").unwrap();
     std::fs::write(r.ws.path().join("verdict"), "pass\n# local").unwrap();
@@ -220,7 +233,7 @@ async fn two_threads_build_the_ci_branch_in_order_test_it_once_and_the_click_fas
     assert_eq!(std::fs::read_to_string(r.ws.path().join("notes.md")).unwrap(), "mine");
     assert_eq!(sbxw_core::plans::merge_status(&m).word, MERGED_TO_MAIN);
     assert!(!r.has_ci_branch("p1"), "the CI branch and worktree are removed once merged");
-    assert!(r.lead_line("[sbxw] Merged to main: b, a").contains("fast-forwarded"));
+    assert!(r.lead_line("[sbxw] Merged to main: b, a").await.contains("fast-forwarded"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -239,7 +252,7 @@ async fn a_conflict_names_the_thread_and_the_files_and_runs_no_battery() {
     assert_eq!((f.kind, f.thread.as_deref(), f.files.as_slice()), (CiFailKind::Conflict, Some("b"), ["a.txt".to_string()].as_slice()));
     assert_eq!(r.runs(), 0, "no battery");
     assert_eq!(r.main(), before);
-    let line = r.lead_line("[sbxw] CI failed for plan p1");
+    let line = r.lead_line("[sbxw] CI failed for plan p1").await;
     assert!(line.contains("sbxw/b conflicts in a.txt") && line.contains("after merging a"), "{line}");
     assert!(r.app.plan_merge("p1", false, None).await.unwrap_err().contains("cannot be merged yet"));
     assert!(r.has_ci_branch("p1"), "kept after a failure: the thing to rebuild");
@@ -261,7 +274,7 @@ async fn a_failed_battery_leaves_main_untouched_reports_both_attempts_and_a_fix_
     assert_eq!((t.outcome, t.attempts.len()), (Outcome::Failed, 2), "{t:?}");
     assert!(t.attempts.iter().all(|a| a.outcome == Outcome::Failed && !a.log.is_empty()));
     assert_eq!(r.main(), before);
-    let line = r.lead_line("[sbxw] CI failed for plan p1");
+    let line = r.lead_line("[sbxw] CI failed for plan p1").await;
     assert!(line.contains("=== Attempt 1 of 2 ===") && line.contains("=== Attempt 2 of 2 ===") && line.contains(&t.attempts[0].log), "{line}");
     // The lead sends b back: proposing again waits for b's done.
     r.app.plans.lock().unwrap().set_thread("myapp", "b", ThreadState::Working, "fixing", false, 10).unwrap();
@@ -301,7 +314,7 @@ async fn main_moving_rebuilds_and_retests_before_the_click_and_a_refused_click_s
     assert_eq!((c.base.as_deref(), c.builds), (Some(moved.as_str()), 2));
     assert_ne!(c.tip.as_deref(), Some(first_tip.as_str()));
     assert_eq!(r.runs(), 2, "tested again on the new tree");
-    assert!(r.lead_line("[sbxw] Plan p1").contains("main moved from"), "the lead hears of the rebuild");
+    assert!(r.lead_line("[sbxw] Plan p1").await.contains("main moved from"), "the lead hears of the rebuild");
     r.app.plan_merge("p1", false, None).await.unwrap();
     assert_eq!(r.main(), c.tip.clone().unwrap());
 }
@@ -519,7 +532,7 @@ async fn a_commit_the_ci_did_not_test_is_refused_at_the_click_and_rebuilt() {
     let p = r.until("p1", MergeState::MergedCi).await;
     let c = p.ci().unwrap();
     assert_eq!((c.builds, c.rebuilt_because.as_deref()), (2, Some("sbxw/a has 1 commit the CI branch did not test")));
-    assert!(r.lead_line("[sbxw] Plan p1").contains("did not test"), "the lead hears of the rebuild");
+    assert!(r.lead_line("[sbxw] Plan p1").await.contains("did not test"), "the lead hears of the rebuild");
     r.app.plan_merge("p1", false, None).await.unwrap();
     assert!(r.ws.path().join("more.txt").exists(), "the commit landed once tested");
 }
@@ -575,7 +588,7 @@ async fn a_branch_with_an_untested_commit_survives_the_close() {
     let p = r.app.plan("p1").unwrap();
     let note = p.merge.unwrap().results.iter().find(|x| x.thread == "a").and_then(|x| x.note.clone()).unwrap_or_default();
     assert!(note.contains("its branch sbxw/a was kept"), "{note}");
-    assert!(r.lead_line("Merged to main").contains("Kept the branch sbxw/a"));
+    assert!(r.lead_line("Merged to main").await.contains("Kept the branch sbxw/a"));
 }
 
 /// A thread with nothing to merge (its branch gone before the build) is
@@ -594,7 +607,7 @@ async fn a_skipped_thread_is_shown_before_the_click() {
     let v = r.app.plan_view(&p);
     let detail = v["merge_status"]["detail"].as_str().unwrap();
     assert!(detail.contains("Nothing to merge for: gone (sbxw/gone is gone)"), "{detail}");
-    assert!(r.lead_line("[sbxw] Merged to CI: plan p1").contains("Nothing to merge for: gone (sbxw/gone is gone)."));
+    assert!(r.lead_line("[sbxw] Merged to CI: plan p1").await.contains("Nothing to merge for: gone (sbxw/gone is gone)."));
 }
 
 /// sbxw cannot read the thread branches (the workspace gone from the host's
