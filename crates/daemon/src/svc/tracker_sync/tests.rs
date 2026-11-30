@@ -23,6 +23,8 @@ struct World {
     fail: M<Option<(String, String)>>,
     /// The `reason` a failing fetch gives with it.
     reason: M<Option<String>>,
+    /// Links whose fetch fails, with the kind and the reason.
+    refuse: M<Vec<(String, String, String)>>,
     created: M<bool>,
     running: M<bool>,
     no_server: M<bool>,
@@ -88,6 +90,11 @@ fn answer(w: Arc<World>) -> impl Fn(&[String]) -> Output + Send + Sync + 'static
                         return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": kind, "message": "nope", "reason": reason } })));
                     }
                 }
+                if op == "fetch" {
+                    if let Some((_, kind, reason)) = w.refuse.lock().unwrap().iter().find(|(u, _, _)| req["url"] == u.as_str()) {
+                        return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": kind, "message": "nope", "reason": reason } })));
+                    }
+                }
                 let body = match op.as_str() {
                     "probe" => json!({ "ok": true, "tools": ["issue_read"], "identity": "someone", "via": "direct", "ops": { "list": "list_issues" } }),
                     "list" => json!({ "ok": true, "issues": w.issues.lock().unwrap().clone(), "next_page": null }),
@@ -104,15 +111,17 @@ fn answer(w: Arc<World>) -> impl Fn(&[String]) -> Output + Send + Sync + 'static
                 };
                 Output::ok(&format!("some noise\nSBXW-TRACKER {body}\n"))
             }
-            Some("exec") if a.iter().any(|x| x == "head") => {
-                let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
-                b.extend([0u8; 64]);
-                Output { code: Some(0), stdout: b, stderr: vec![] }
-            }
+            Some("exec") if a.iter().any(|x| x == "head") => Output { code: Some(0), stdout: PNG_1PX.to_vec(), stderr: vec![] },
             _ => sbx_answer(a),
         }
     }
 }
+
+/// A whole 1x1 PNG, as a fetched picture: the desktop decodes it.
+const PNG_1PX: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49,
+    0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 fn setup() -> (tempfile::TempDir, Arc<App>, Arc<World>) {
     let d = tempfile::tempdir().unwrap();
@@ -719,6 +728,31 @@ async fn nothing_of_a_ticket_s_text_is_logged() {
 /// Every number of a time (`*_ms`, `at`, `now`) set to one fixed time, and
 /// a history's steps in a fixed order, so a fixture written from a live run
 /// is the same at every run.
+/// A ticket's files numbered in order (their ids are random): `a-00000001`...
+fn fixed_file_ids(v: &mut Value, seen: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                if k == "files" {
+                    for f in x.as_array_mut().into_iter().flatten() {
+                        if let Some(id) = f["id"].as_str().map(str::to_string) {
+                            let i = seen.iter().position(|s| *s == id).unwrap_or_else(|| {
+                                seen.push(id);
+                                seen.len() - 1
+                            });
+                            f["id"] = format!("a-{:08}", i + 1).into();
+                        }
+                    }
+                } else {
+                    fixed_file_ids(x, seen);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| fixed_file_ids(x, seen)),
+        _ => {}
+    }
+}
+
 fn fixed_times(v: &mut Value) {
     const T: u64 = 1_795_000_000_000;
     match v {
@@ -796,12 +830,32 @@ async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
     // T-4, the person's own: a round about it, not offered (no issue).
     let n4 = app.ticket_create(&sb(), tickets::Draft { title: Some("Dark mode".into()), ..Default::default() }).unwrap()["n"].as_u64().unwrap() as u32;
     lead_asks(&app, n4);
+    // T-5, imported with its issue's pictures: two fetched, one refused
+    // without signing in (a signed link: kept without its token), one on a
+    // host the sync sandbox's policy does not open.
+    w.issue(5, "Crash on the settings page", &["sbxw"]);
+    w.issues.lock().unwrap().last_mut().unwrap()["attachments"] = json!([
+        { "name": "settings.png", "url": "https://github.com/user-attachments/assets/5a" },
+        { "name": "trace.png", "url": "https://github.com/user-attachments/assets/5b" },
+        { "name": "private.png", "url": "https://private-user-images.githubusercontent.com/7/8.png?jwt=SIGNED" },
+        { "name": "blocked.png", "url": "https://github.com/user-attachments/assets/5d" },
+    ]);
+    *w.refuse.lock().unwrap() = vec![
+        ("https://private-user-images.githubusercontent.com/7/8.png?jwt=SIGNED".into(), "unsupported".into(), "private".into()),
+        ("https://github.com/user-attachments/assets/5d".into(), "network".into(), "blocked".into()),
+    ];
+    refresh(&app).await;
+    let n5 = by_key(&app, "acme/web#5").unwrap().n;
 
-    let views: serde_json::Map<String, Value> = [n1, n2, n3, n4].iter().map(|n| (format!("{SANDBOX}/{n}"), app.ticket_view(&sb(), *n).unwrap())).collect();
+    let views: serde_json::Map<String, Value> = [n1, n2, n3, n4, n5].iter().map(|n| (format!("{SANDBOX}/{n}"), app.ticket_view(&sb(), *n).unwrap())).collect();
     assert_eq!(views[&format!("{SANDBOX}/{n2}")]["summary"]["offered"], true);
     assert_eq!(views[&format!("{SANDBOX}/{n1}")]["rounds"][0]["comments"][0]["author"], "alice");
+    let v5 = &views[&format!("{SANDBOX}/{n5}")];
+    assert_eq!((v5["files"].as_array().unwrap().len(), v5["origin"]["not_fetched"].as_array().unwrap().len()), (2, 2), "{v5}");
+    assert_eq!((v5["origin"]["not_fetched"][0]["why"].as_str(), v5["origin"]["not_fetched"][1]["why"].as_str()), (Some("private"), Some("blocked")));
+    assert!(!v5.to_string().contains("SIGNED"));
     let mut fixture = json!({
-        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue. Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (private, host not opened). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
         "app": { "selected": SANDBOX },
         "daemon": {
             "sandboxes": [{ "name": SANDBOX, "agent": "claude", "status": "running", "workspace": "/Users/me/web" }],
@@ -814,6 +868,7 @@ async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
         },
     });
     fixed_times(&mut fixture);
+    fixed_file_ids(&mut fixture, &mut vec![]);
     let text = serde_json::to_string_pretty(&fixture).unwrap() + "\n";
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/fixtures/kanban/clarify.json");
     if std::env::var_os("SBXW_WRITE_KANBAN_FIXTURE").is_some() {

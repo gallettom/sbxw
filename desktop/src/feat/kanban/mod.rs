@@ -13,7 +13,11 @@
 //!   label (`GET /api/tickets?sandbox=`); this feature only lays the
 //!   answer out for the screen (`model.rs`), once per answer or press. A
 //!   ticket opens as a panel over the board (`GET /api/tickets/:sb/:n`); its
-//!   pictures preview in place (their bytes fetched here, decoded by the core).
+//!   pictures preview in place (their bytes fetched here, decoded small), and
+//!   a press on one opens it large in `kanban-picture` (the screen shared
+//!   with the Monitor, `screens/picture.luau`): only a view. An imported
+//!   ticket's issue files that were not fetched are listed with the
+//!   daemon's reason and their link.
 //! * **Paths.** Only the core hands this feature a path: the file dialog, a
 //!   drop on the form, a pasted picture (`on_files`). No intent takes a
 //!   path. Each file is checked by `drops::guardrails`; one that looks like
@@ -61,6 +65,13 @@ pub const UI: &str = "kanban_ui";
 pub const FORM_UI: &str = "kanban_form";
 pub const SOURCE: &str = "kanban-source";
 pub const SOURCE_UI: &str = "kanban_source_form";
+/// A picture of the open ticket opened large (`kanban_picture`).
+pub const PICTURE: &str = "kanban-picture";
+/// `data.kanban_picture`: what that dialog draws.
+pub const PICTURE_UI: &str = "kanban_picture";
+/// That dialog's source: the screen it shares with the Monitor, told it is
+/// the Kanban's.
+pub const PICTURE_SRC: &str = concat!("local FEAT = \"kanban\"\n", include_str!("../../../screens/picture.luau"));
 /// The trackers a source can be (GitHub only for now).
 const TRACKERS: &[&str] = &["github"];
 /// A filter label's default.
@@ -91,6 +102,7 @@ pub const FEATURE: Feature = Feature {
         ScreenDecl { name: SCREEN, src: include_str!("../../../screens/kanban.luau"), slot: Slot::Overlay { title: TITLE, icon: "board" } },
         ScreenDecl { name: FORM, src: include_str!("../../../screens/kanban-form.luau"), slot: Slot::Modal { width: 720.0, light_dismiss: false } },
         ScreenDecl { name: SOURCE, src: include_str!("../../../screens/kanban-source.luau"), slot: Slot::Modal { width: 560.0, light_dismiss: false } },
+        ScreenDecl { name: PICTURE, src: PICTURE_SRC, slot: Slot::Modal { width: 1080.0, light_dismiss: false } },
     ],
     events: &["tickets", "plan"],
     intents: INTENTS,
@@ -136,6 +148,9 @@ pub const INTENTS: &[Spec] = &[
     d("kanban_validate", &[("on", Arg::Bool, true)], "Marks a merged ticket validated on your machine, or not."),
     Spec { name: "kanban_send", risk: Risk::Approval("Types a line into the lead's session"), args: &[], doc: "Tells the sandbox's lead that the open ticket waits for a plan: one fixed line with its number, after one confirmation showing it. The ticket's words are never typed." },
     d("kanban_file", &[("file", Arg::Str, true), ("open", Arg::Bool, false)], "Saves a file of the open ticket to your Downloads folder and shows it there (`open`: opens it with the system, after the core's check)."),
+    d("kanban_picture", &[("file", Arg::Str, true)], "Opens a picture of the ticket open in the panel large, in a dialog over the window: `file` is its id (a file the ticket view marks a picture). Read again from the daemon; only opens a view. Refused while anything covers the Kanban or a Jarvis proposal waits."),
+    d("kanban_picture_close", &[], "Closes the picture dialog; the large picture is forgotten."),
+    d("kanban_not_fetched", &[("index", Arg::Int(0, 40), true)], "Opens in the browser the link of a file of the open ticket's issue that was not fetched (its row under Files). Only an http or https link opens."),
     d("kanban_link", &[("what", Arg::OneOf(LINKS), true)], "Goes where the open card's thread is: its terminal, its session in Sessions, its commits or worktrees, the plan dialog."),
     d("kanban_refresh", &[], "Reads the Kanban again."),
     d("kanban_issue", &[("id", Arg::Text, false)], "Opens an imported card's issue in the browser (its element key; empty: the ticket open in the panel). Only an http or https link opens."),
@@ -262,12 +277,76 @@ pub struct State {
     /// The summary offered on a merged ticket, as the person edits it:
     /// (sandbox, number, text).
     summary: Option<(String, u32, String)>,
+    /// The picture opened large, and the number of the last read for one.
+    zoom: Option<Zoom>,
+    zoom_seq: u64,
+}
+
+/// A picture of the open ticket opened large: its read `seq`, its shown
+/// name, its preview's key (drawn while the large copy loads), and where
+/// the large copy stands.
+#[derive(Debug)]
+pub struct Zoom {
+    seq: u64,
+    name: String,
+    small: Option<String>,
+    st: ZoomSt,
+}
+
+#[derive(Debug)]
+enum ZoomSt {
+    Loading,
+    Ready { key: String, w: u32, h: u32 },
+    Note(&'static str),
+}
+
+impl Zoom {
+    /// `data.kanban_picture`: what the dialog draws.
+    fn view(&self) -> J {
+        let mut v = json!({ "name": self.name, "small": { "key": self.small } });
+        match &self.st {
+            ZoomSt::Loading => v["state"] = "loading".into(),
+            ZoomSt::Ready { key, w, h } => {
+                v["state"] = "ready".into();
+                v["key"] = key.as_str().into();
+                v["w"] = (*w).into();
+                v["h"] = (*h).into();
+            }
+            ZoomSt::Note(t) => {
+                v["state"] = "note".into();
+                v["note"] = (*t).into();
+            }
+        }
+        v
+    }
+}
+
+/// The large read of a picture answered no bytes.
+const PICTURE_GONE: &str = "Picture no longer on the ticket";
+
+/// Is the picture dialog the modal shown?
+fn picture_shown(cx: &Ctx) -> bool {
+    cx.get("app")["modal"]["screen"] == PICTURE
+}
+
+/// A picture's bytes decoded within `fit` px for the core, or the line
+/// that says why not (the Monitor's words).
+fn decode(bytes: &[u8], fit: u32) -> Result<crate::picture::Picture, &'static str> {
+    use crate::feat::monitor::pics::{TOO_LARGE, UNREADABLE};
+    if bytes.len() as u64 > model::PREVIEW_MAX {
+        return Err(TOO_LARGE);
+    }
+    let limits = crate::picture::Limits { max_bytes: model::PREVIEW_MAX as usize, ..crate::picture::Limits::default() };
+    crate::picture::prepare(bytes, limits, Some(fit), crate::picture::Encode::Png).map_err(|e| if e.contains("more than") { TOO_LARGE } else { UNREADABLE })
 }
 
 crate::feat::relay::per_thread!(STATE, State);
 
 fn act(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
-    STATE().lock().unwrap().act(cx, a)
+    let mut s = STATE().lock().unwrap();
+    let mut out = s.lapse(cx);
+    out.extend(s.act(cx, a)?);
+    Ok(out)
 }
 fn on_answer(cx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action> {
     STATE().lock().unwrap().on_answer(cx, call, r)
@@ -672,6 +751,41 @@ impl State {
                     return Ok(vec![Action::Confirm(Box::new(conf))]);
                 }
                 return Ok(vec![Action::Download(Download { get, name, to: Dest::Downloads, after: After::Reveal, tag: "kb-dl".into() })]);
+            }
+            "kanban_picture" => {
+                if let Some(why) = held(cx) {
+                    return Err(why);
+                }
+                let (sb, n, _) = self.open_ticket()?;
+                let fid = a.req("file");
+                let v = self.view.as_ref().ok_or("the ticket is still being read")?;
+                let f = v["files"].as_array().into_iter().flatten().find(|f| f["id"] == fid && f["picture"] == true).ok_or("not a picture of this ticket")?;
+                let name = f["name"].as_str().unwrap_or("picture").to_string();
+                let small = model::image_key(&sb, n, fid);
+                let small = self.previews.contains(&small).then_some(small);
+                let mut out = self.zoom_close();
+                self.zoom_seq += 1;
+                let seq = self.zoom_seq;
+                out.push(Action::Call(Call::get(format!("/api/tickets/{}/{n}/files/{}", enc(&sb), enc(fid)), "read a picture").tag(&format!("kb-zoom:{seq}")).raw(model::PREVIEW_MAX).quiet()));
+                let z = Zoom { seq, name, small, st: ZoomSt::Loading };
+                out.push(Action::Set { key: PICTURE_UI.into(), value: z.view() });
+                self.zoom = Some(z);
+                out.push(Action::OpenModal { screen: PICTURE.into(), arg: J::Null });
+                return Ok(out);
+            }
+            "kanban_picture_close" => {
+                let mut out = self.zoom_close();
+                if picture_shown(cx) {
+                    out.push(Action::CloseModal);
+                }
+                return Ok(out);
+            }
+            "kanban_not_fetched" => {
+                let v = self.view.as_ref().ok_or("the ticket is still being read")?;
+                let i = a.args.get("index").and_then(J::as_u64).unwrap_or(u64::MAX) as usize;
+                let f = v["origin"]["not_fetched"].as_array().and_then(|l| l.get(i)).ok_or("no such file of the issue")?;
+                let url = f["url"].as_str().filter(|u| crate::markdown::safe_url(u)).ok_or("its link is not an http or https address: not opened")?;
+                return Ok(vec![Action::OpenLink(url.to_string())]);
             }
             "kanban_link" => return self.link(a.req("what")),
             other => return Err(format!("{other}: not a kanban intent")),
@@ -1177,16 +1291,64 @@ impl State {
     }
 
     pub fn on_bytes(&mut self, cx: &Ctx, call: &Call, r: Result<(u16, Vec<u8>, String), String>) -> Vec<Action> {
+        if let Some(seq) = call.tag.strip_prefix("kb-zoom:").and_then(|n| n.parse::<u64>().ok()) {
+            return self.zoom_got(cx, seq, r);
+        }
         let Some(key) = call.tag.strip_prefix("kb-img:") else { return vec![] };
+        // Kept small (FIT), as the Monitor's previews: a press reads it again large.
         match r {
-            Ok((200, bytes, _)) if (bytes.len() as u64) <= model::PREVIEW_MAX && crate::picture::sniff(&bytes).is_some() => {
-                self.previews.insert(key.to_string());
-                let mut out = vec![Action::Image { key: key.to_string(), bytes }];
-                out.extend(self.views(cx));
-                out
-            }
+            Ok((200, bytes, _)) if crate::picture::sniff(&bytes).is_some() => match decode(&bytes, model::FIT) {
+                Ok(p) => {
+                    self.previews.insert(key.to_string());
+                    let mut out = vec![Action::Image { key: key.to_string(), bytes: p.bytes }];
+                    out.extend(self.views(cx));
+                    out
+                }
+                Err(_) => vec![],
+            },
             _ => vec![],
         }
+    }
+
+    /// The large read `seq` answered; another one (closed, another opened)
+    /// shows nothing.
+    fn zoom_got(&mut self, cx: &Ctx, seq: u64, r: Result<(u16, Vec<u8>, String), String>) -> Vec<Action> {
+        use crate::feat::monitor::pics::NOT_READ;
+        let mut out = self.lapse(cx);
+        let Some(z) = self.zoom.as_mut().filter(|z| z.seq == seq && matches!(z.st, ZoomSt::Loading)) else { return out };
+        match r {
+            Ok((200, bytes, _)) => match decode(&bytes, model::ZOOM_FIT) {
+                Ok(p) => {
+                    let key = format!("kanban-zoom-{seq}");
+                    z.st = ZoomSt::Ready { key: key.clone(), w: p.width, h: p.height };
+                    out.push(Action::Image { key, bytes: p.bytes });
+                }
+                Err(t) => z.st = ZoomSt::Note(t),
+            },
+            Ok(_) => z.st = ZoomSt::Note(PICTURE_GONE),
+            Err(_) => z.st = ZoomSt::Note(NOT_READ),
+        }
+        out.push(Action::Set { key: PICTURE_UI.into(), value: z.view() });
+        out
+    }
+
+    /// The large picture forgotten, and the dialog's view with it.
+    fn zoom_close(&mut self) -> Vec<Action> {
+        let Some(z) = self.zoom.take() else { return vec![] };
+        let mut out = vec![Action::Set { key: PICTURE_UI.into(), value: J::Null }];
+        if let ZoomSt::Ready { key, .. } = z.st {
+            out.push(Action::Image { key, bytes: vec![] });
+        }
+        out
+    }
+
+    /// The picture dialog was closed by the core (Escape): its large
+    /// picture is forgotten at the feature's next call.
+    fn lapse(&mut self, cx: &Ctx) -> Vec<Action> {
+        if self.zoom.is_none() || picture_shown(cx) {
+            return vec![];
+        }
+        self.zoom_close()
     }
 
     pub fn on_files(&mut self, cx: &Ctx, inc: Incoming) -> Vec<Action> {

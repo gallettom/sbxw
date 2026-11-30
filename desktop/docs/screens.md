@@ -2752,9 +2752,12 @@ failed or refused work and CI failed. A
 press opens the ticket as a panel over the board (`kanban-panel`, at most
 640 pt, pinned right): its column (the board's title for it), its marks
 with the same help lines, title, description (prose face,
-pills), pictures previewed in place (their bytes read by the feature,
-decoded by the core: `Action::Image`), files as chips (a press saves it to
-Downloads and shows it), priority and Move up / Move down / To the top for a
+pills), pictures previewed in place (up to 10, their bytes read by the
+feature and decoded within 360 px, as the Monitor's previews: `Action::Image`),
+files as chips (a press saves it to Downloads and shows it), an imported
+ticket's issue files that are not files of it (`kanban-not-fetched`: each
+row `kanban-nf-<i>` with its name, "Not fetched:" and the daemon's reason in
+plain words, and "Open link" when its link is http or https), priority and Move up / Move down / To the top for a
 planned ticket with no thread (else the reason it does not move),
 "Validated on my machine" on a merged one, the thread with Terminal,
 Sessions, Commits, Worktrees and Plan, the history, Send to the lead
@@ -2788,6 +2791,20 @@ Merged) stay the person's. Its panel has one line
 (`kanban-imported`) saying its words are edited in the tracker, and "Open in
 GitHub" (`kanban-issue`); a Backlog ticket's panel also has "Move to
 Planned" (`kanban-plan`). A ticket the person creates goes to Planned.
+
+**A ticket's picture opened large.** A preview is pressable
+(`kanban-pic-<file>`, a hover, "Show the picture"). The press is
+`kanban_picture {file}` (direct: it only opens a view), a file the open
+ticket's view marks a picture; any other id opens nothing. Refused under
+`data.app.covered_top` or a Jarvis proposal. It opens the modal
+`kanban-picture`, the shared screen `screens/picture.luau` declared by the
+Kanban (see the Monitor's sent picture below: the same layout, its keys
+`kanban-picture-*`), reads the file again (`GET
+/api/tickets/:sb/:n/files/:file`), decoded within 1600 px into
+`data.kanban_picture` (the shape of `data.monitor_picture`). Close is
+`kanban_picture_close`; Escape closes it too, and the large copy is
+forgotten at the Kanban's next call. Fixture: `fixtures/kanban/clarify.json`
+(T-5, written by the daemon).
 
 With one sandbox shown, a line under the summary (`kanban-source`) says its
 source (`GET /api/tickets/:sb/source`): "No ticket source" and Connect
@@ -2858,6 +2875,8 @@ offered for its issue, T-4 the person's own with a round that is not.
 | `kanban_link` | `what` | terminal, monitor, commits, worktrees, plan |
 | `kanban_refresh` | | Reads again |
 | `kanban_issue` | `id?` | Opens an imported card's issue in the browser (http or https only; empty: the open ticket's) |
+| `kanban_picture`, `kanban_picture_close` | `file`; | Opens a picture of the open ticket large in `kanban-picture`, read again; closes it (direct: only a view) |
+| `kanban_not_fetched` | `index` | Opens the link of an issue's file that was not fetched (http or https only) |
 | `kanban_plan` | `id?` | Moves a Backlog ticket with `can_plan` to Planned (posts `/plan`) |
 | `kanban_source_open`, `kanban_source_field`, `kanban_source_cancel` | ; `tracker?`, `repo?`, `label?`, `auto_close?`; | The source dialog |
 | `kanban_source_refresh` | | Syncs the sandbox shown now (posts `/source/refresh`) |
@@ -3105,7 +3124,8 @@ cursor, a hover, "Show the picture"); a muted line is not. The press is
 the previews' map (only paths found in the person's prompts of the
 session shown), so a key not there, or any path, opens nothing. Refused
 under `data.app.covered` or a Jarvis proposal. It opens the modal
-`monitor-picture` (`screens/monitor-picture.luau`, 1080 wide at most) and
+`monitor-picture` (`screens/picture.luau`, shared with the Kanban's
+`kanban-picture`, 1080 wide at most) and
 reads the file again by the same route, decoded within 1600 px (the Files
 view's preview bound) into `data.monitor_picture` (`{state = "loading" |
 "ready" | "note", name, small = {key, w, h}, key?, w?, h?, note?}`). While
@@ -3114,6 +3134,12 @@ the same muted lines as the previews, never a notice. Drawn: the picture
 fitted to `data.app.window` inside the card, never larger than its
 pixels; under it the file's name (cut and made safe as a chip's), its size
 in pixels, and Close. Nothing else: no download, no copy, no other app.
+The shared screen is told whose it is by one line its feature puts before
+it (`local FEAT = "monitor"`, `PICTURE_SRC` in each feature): it reads only
+that feature's view (`data.monitor_picture` or `data.kanban_picture`), and
+its Close names only that feature's close intent; any other `FEAT` draws
+one line and no control. An override goes by screen name
+(`monitor-picture.luau`, `kanban-picture.luau`), as the export writes them.
 One large picture at a time: forgotten on Close, when another opens,
 another session is selected (the dialog closes) or the view is left.
 Escape (and any close by the core) tells no feature: the feature forgets

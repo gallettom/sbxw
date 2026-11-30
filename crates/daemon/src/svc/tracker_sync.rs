@@ -603,7 +603,9 @@ impl App {
             }
             let v = self.sync_script(n, &tracker::fetch(src.tracker, &a.url), FETCH_BOUND).await.map_err(|f| FetchWhy::of(&f))?;
             let path = v.get("path").and_then(Value::as_str).ok_or(FetchWhy::Failed)?;
-            let name = v.get("name").and_then(Value::as_str).map(tickets::shown_name).unwrap_or_else(|| a.name.clone());
+            // The issue's own name for it when it has an extension ("settings.png"), else the download's.
+            let named = a.name.rsplit_once('.').is_some_and(|(b, e)| !b.is_empty() && (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
+            let name = if named { a.name.clone() } else { v.get("name").and_then(Value::as_str).map(tickets::shown_name).unwrap_or_else(|| a.name.clone()) };
             let bytes = self.sync_read_out(n, path, tracker::MAX_ATTACHMENT).await.map_err(|e| if e.starts_with("over ") { FetchWhy::TooLarge } else { FetchWhy::Failed })?;
             tickets::sniff(&bytes).map_err(|_| FetchWhy::Refused)?;
             self.tickets_with(&s, |b| b.room(tn, bytes.len() as u64)).map_err(|_| if bytes.len() as u64 > tickets::MAX_FILE_BYTES { FetchWhy::TooLarge } else { FetchWhy::Full })?;

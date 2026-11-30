@@ -55,6 +55,9 @@ pub const KEY: &str = "monitor";
 pub const PICTURE: &str = "monitor-picture";
 /// `data.monitor_picture`: what that dialog draws.
 pub const PICTURE_UI: &str = "monitor_picture";
+/// That dialog's source: the screen it shares with the Kanban, told it is
+/// the Monitor's.
+pub const PICTURE_SRC: &str = concat!("local FEAT = \"monitor\"\n", include_str!("../../../screens/picture.luau"));
 
 /// `escape` only reaches it while `monitor_ui.popup` is true (the core's
 /// popup rule); the Monitor sets none yet, so it does nothing. The picture
@@ -67,7 +70,7 @@ pub const FEATURE: Feature = Feature {
     events: &["session", "history"],
     screens: &[
         ScreenDecl { name: SCREEN, src: include_str!("../../../screens/monitor.luau"), slot: Slot::Base { title: "Sessions", icon: "inbox", open: "monitor_open" } },
-        ScreenDecl { name: PICTURE, src: include_str!("../../../screens/monitor-picture.luau"), slot: Slot::Modal { width: 1080.0, light_dismiss: false } },
+        ScreenDecl { name: PICTURE, src: PICTURE_SRC, slot: Slot::Modal { width: 1080.0, light_dismiss: false } },
     ],
     shortcuts: &[Shortcut { key: 'i', intent: "monitor_toggle", args: "{}", help: "Switch between GUI and TUI" }],
     intents: INTENTS,

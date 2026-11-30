@@ -2901,9 +2901,9 @@ fn previews_stay_inside_the_conversation_at_every_width() {
 }
 
 
-// ---- A sent picture opened large (pics.rs `zoom_*`, monitor-picture.luau) ----
+// ---- A sent picture opened large (pics.rs `zoom_*`, picture.luau as the Monitor's) ----
 
-const PIC_SRC: &str = include_str!("../../../screens/monitor-picture.luau");
+const PIC_SRC: &str = super::PICTURE_SRC;
 
 fn pic_host() -> LuauHost {
     let mut h = LuauHost::new(Limits::default()).unwrap();
