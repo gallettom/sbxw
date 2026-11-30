@@ -630,40 +630,43 @@ mod tests {
         assert_eq!(got.answer.as_deref(), Some("42"));
     }
 
+    /// Rule: only the asker waits, only the routed sandbox answers and reads a
+    /// request, and the asker gets a routed answer once the person releases it.
     #[tokio::test]
-    async fn another_sandbox_cannot_wait_on_or_answer_a_request() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
-        assert!(app.relay_wait(&r.id, &sb("beta"), Duration::from_millis(10)).await.is_err());
-        assert!(app.relay_reply(&r.id, &sb("beta"), "x").is_err(), "not routed to it");
-    }
-
-    #[tokio::test]
-    async fn a_routed_round_reaches_the_asker_only_once_the_person_releases_it() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), Some(&sbxw_core::ThreadName::parse("t1").unwrap()), RelayKind::Ask, "❓ **Q1 - Port** : which?").unwrap();
-        // Routed in the book directly: delivery into a real sandbox is not under test.
-        app.relay.lock().unwrap().route(&r.id, "beta", 1).unwrap();
-        app.relay_reply(&r.id, &sb("beta"), "Q1 : 8080").unwrap();
-        let held = app.relay_wait(&r.id, &sb("alpha"), Duration::from_millis(30)).await.unwrap();
-        assert_eq!(held.state, RelayState::Answered, "the draft does not settle the round");
-        assert_eq!(sbxw_core::relay::agent_view(&held)["answer"], serde_json::Value::Null);
-        app.relay_approve(&r.id, Some("Q1 : 8081"), &[]).unwrap();
-        let got = app.relay_wait(&r.id, &sb("alpha"), Duration::from_millis(30)).await.unwrap();
-        assert_eq!(got.state, RelayState::Approved);
-        assert_eq!(sbxw_core::relay::agent_view(&got)["answer"], "Q1 : 8081");
-    }
-
-    #[test]
-    fn only_the_routed_sandbox_can_show_a_request() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Ask, "❓ **Q1 - Port** : which?").unwrap();
-        assert!(app.relay_show(&r.id, &sb("beta")).is_err(), "not routed yet");
-        app.relay.lock().unwrap().route(&r.id, "beta", 1).unwrap();
-        let text = app.relay_show(&r.id, &sb("beta")).unwrap();
-        assert!(text.contains("untrusted input") && text.contains("which?"));
-        assert!(app.relay_show(&r.id, &sb("gamma")).is_err());
-        assert!(app.relay_show(&r.id, &sb("alpha")).is_err(), "nor the asker");
+    async fn only_the_asker_waits_only_the_target_answers_and_shows_and_the_asker_gets_the_answer_once_released() {
+        crate::testing::cases(vec![
+            ("another_sandbox_cannot_wait_on_or_answer_a_request", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
+                assert!(app.relay_wait(&r.id, &sb("beta"), Duration::from_millis(10)).await.is_err());
+                assert!(app.relay_reply(&r.id, &sb("beta"), "x").is_err(), "not routed to it");
+            })),
+            ("a_routed_round_reaches_the_asker_only_once_the_person_releases_it", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), Some(&sbxw_core::ThreadName::parse("t1").unwrap()), RelayKind::Ask, "❓ **Q1 - Port** : which?").unwrap();
+                // Routed in the book directly: delivery into a real sandbox is not under test.
+                app.relay.lock().unwrap().route(&r.id, "beta", 1).unwrap();
+                app.relay_reply(&r.id, &sb("beta"), "Q1 : 8080").unwrap();
+                let held = app.relay_wait(&r.id, &sb("alpha"), Duration::from_millis(30)).await.unwrap();
+                assert_eq!(held.state, RelayState::Answered, "the draft does not settle the round");
+                assert_eq!(sbxw_core::relay::agent_view(&held)["answer"], serde_json::Value::Null);
+                app.relay_approve(&r.id, Some("Q1 : 8081"), &[]).unwrap();
+                let got = app.relay_wait(&r.id, &sb("alpha"), Duration::from_millis(30)).await.unwrap();
+                assert_eq!(got.state, RelayState::Approved);
+                assert_eq!(sbxw_core::relay::agent_view(&got)["answer"], "Q1 : 8081");
+            })),
+            ("only_the_routed_sandbox_can_show_a_request", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Ask, "❓ **Q1 - Port** : which?").unwrap();
+                assert!(app.relay_show(&r.id, &sb("beta")).is_err(), "not routed yet");
+                app.relay.lock().unwrap().route(&r.id, "beta", 1).unwrap();
+                let text = app.relay_show(&r.id, &sb("beta")).unwrap();
+                assert!(text.contains("untrusted input") && text.contains("which?"));
+                assert!(app.relay_show(&r.id, &sb("gamma")).is_err());
+                assert!(app.relay_show(&r.id, &sb("alpha")).is_err(), "nor the asker");
+            })),
+        ])
+        .await;
     }
 
     #[tokio::test]
@@ -679,45 +682,102 @@ mod tests {
         app.relay_told.lock().unwrap().iter().filter(|t| *t == id).count()
     }
 
+    /// Rule: an outcome reaches its asker exactly once, by the wait that returns
+    /// it or, when no live wait did and no acknowledgement came, typed in.
     #[tokio::test]
-    async fn an_answer_approved_after_the_wait_was_dropped_is_typed_in_once() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
-        let a = app.clone();
-        let id = r.id.clone();
-        let waiter = tokio::spawn(async move { a.relay_wait(&id, &sb("alpha"), Duration::from_secs(30)).await });
-        parked(&app, &r.id).await;
-        // The asker's call is cancelled (its client gave up, the connection dropped).
-        waiter.abort();
-        assert!(waiter.await.unwrap_err().is_cancelled());
-        app.relay_approve(&r.id, Some("42"), &[]).unwrap();
-        assert_eq!(told(&app, &r.id), 1, "the approved answer is typed into the asker");
-        assert!(app.relay_waiters.lock().unwrap().get(&r.id).is_none(), "nothing left parked");
-    }
+    async fn an_outcome_reaches_its_asker_once_whether_a_wait_returns_it_was_dropped_or_never_was() {
+        crate::testing::cases(vec![
+            ("an_answer_approved_after_the_wait_was_dropped_is_typed_in_once", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
+                let a = app.clone();
+                let id = r.id.clone();
+                let waiter = tokio::spawn(async move { a.relay_wait(&id, &sb("alpha"), Duration::from_secs(30)).await });
+                parked(&app, &r.id).await;
+                // The asker's call is cancelled (its client gave up, the connection dropped).
+                waiter.abort();
+                assert!(waiter.await.unwrap_err().is_cancelled());
+                app.relay_approve(&r.id, Some("42"), &[]).unwrap();
+                assert_eq!(told(&app, &r.id), 1, "the approved answer is typed into the asker");
+                assert!(app.relay_waiters.lock().unwrap().get(&r.id).is_none(), "nothing left parked");
+            })),
+            ("an_answer_a_live_wait_returns_is_not_typed_in_too", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
+                let a = app.clone();
+                let id = r.id.clone();
+                let waiter = tokio::spawn(async move { a.relay_wait(&id, &sb("alpha"), Duration::from_secs(5)).await });
+                parked(&app, &r.id).await;
+                app.relay_approve(&r.id, Some("42"), &[]).unwrap();
+                assert_eq!(waiter.await.unwrap().unwrap().state, RelayState::Approved);
+                assert_eq!(told(&app, &r.id), 0, "returned to the waiter, so not typed as well");
+            })),
+            ("an_answer_nobody_waits_for_is_typed_in_once", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
+                app.relay_approve(&r.id, Some("42"), &[]).unwrap();
+                assert_eq!(told(&app, &r.id), 1);
+                // A later wait reads the settled request; it does not type it again.
+                let got = app.relay_wait(&r.id, &sb("alpha"), Duration::from_millis(30)).await.unwrap();
+                assert_eq!(got.state, RelayState::Approved);
+                assert_eq!(told(&app, &r.id), 1);
+            })),
+            ("an_outcome_returned_but_never_acknowledged_is_owed_once", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
+                app.relay_approve(&r.id, Some("42"), &[]).unwrap();
+                assert_eq!(told(&app, &r.id), 1, "nobody waited: handed on at once");
 
-    #[tokio::test]
-    async fn an_answer_a_live_wait_returns_is_not_typed_in_too() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
-        let a = app.clone();
-        let id = r.id.clone();
-        let waiter = tokio::spawn(async move { a.relay_wait(&id, &sb("alpha"), Duration::from_secs(5)).await });
-        parked(&app, &r.id).await;
-        app.relay_approve(&r.id, Some("42"), &[]).unwrap();
-        assert_eq!(waiter.await.unwrap().unwrap().state, RelayState::Approved);
-        assert_eq!(told(&app, &r.id), 0, "returned to the waiter, so not typed as well");
-    }
-
-    #[tokio::test]
-    async fn an_answer_nobody_waits_for_is_typed_in_once() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
-        app.relay_approve(&r.id, Some("42"), &[]).unwrap();
-        assert_eq!(told(&app, &r.id), 1);
-        // A later wait reads the settled request; it does not type it again.
-        let got = app.relay_wait(&r.id, &sb("alpha"), Duration::from_millis(30)).await.unwrap();
-        assert_eq!(got.state, RelayState::Approved);
-        assert_eq!(told(&app, &r.id), 1);
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
+                let a = app.clone();
+                let id = r.id.clone();
+                let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(5)).await });
+                parked(&app, &r.id).await;
+                app.relay_approve(&r.id, Some("42"), &[]).unwrap();
+                assert_eq!(waiter.await.unwrap().unwrap().state, RelayState::Approved);
+                app.relay_tick();
+                assert_eq!(told(&app, &r.id), 0, "within the limit");
+                // The tool call was cancelled after the answer left: no ack comes.
+                app.relay.lock().unwrap().mark_returned(&r.id, 0);
+                let mut rx = app.bus.subscribe();
+                app.relay_tick();
+                assert_eq!(told(&app, &r.id), 1, "owed, handed on");
+                assert_eq!(notes(&mut rx), vec![(sbxw_core::relay::RelayStep::Owed, r.id.clone())]);
+                app.relay_tick();
+                assert_eq!(told(&app, &r.id), 1, "once");
+                assert_eq!(app.relay_ack(&r.id, &sb("alpha"), Some(None)).unwrap(), false, "a late ack finds it handed on");
+            })),
+            ("an_acknowledged_outcome_is_not_handed_on", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
+                let a = app.clone();
+                let id = r.id.clone();
+                let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(5)).await });
+                parked(&app, &r.id).await;
+                app.relay_approve(&r.id, Some("42"), &[]).unwrap();
+                waiter.await.unwrap().unwrap();
+                assert!(app.relay_ack(&r.id, &sb("beta"), None).is_err(), "only the asker acknowledges");
+                assert!(app.relay_ack(&r.id, &sb("alpha"), Some(None)).unwrap());
+                app.relay.lock().unwrap().mark_returned(&r.id, 0);
+                app.relay_tick();
+                assert_eq!(told(&app, &r.id), 0);
+            })),
+            ("a_cancelled_wait_then_an_answer_is_owed_not_lost", Box::pin(async {
+                let (_d, app) = app();
+                let r = app.relay_open(&sb("alpha"), None, RelayKind::Ask, "Q1?").unwrap();
+                let a = app.clone();
+                let id = r.id.clone();
+                let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(30)).await });
+                parked(&app, &r.id).await;
+                waiter.abort();
+                let _ = waiter.await;
+                app.relay_approve(&r.id, Some("Q1 : yes"), &[]).unwrap();
+                assert_eq!(told(&app, &r.id), 1);
+                app.relay_tick();
+                assert_eq!(told(&app, &r.id), 1, "handed on once, not owed again");
+            })),
+        ])
+        .await;
     }
 
     fn notes(rx: &mut tokio::sync::broadcast::Receiver<crate::bus::Event>) -> Vec<(sbxw_core::relay::RelayStep, String)> {
@@ -761,66 +821,6 @@ mod tests {
         assert_eq!(a.id, b.id);
         assert_eq!(app.relay_list().len(), 1);
         assert_eq!(notes(&mut rx), vec![(sbxw_core::relay::RelayStep::Opened, a.id.clone())], "opened once");
-    }
-
-    #[tokio::test]
-    async fn an_outcome_returned_but_never_acknowledged_is_owed_once() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
-        app.relay_approve(&r.id, Some("42"), &[]).unwrap();
-        assert_eq!(told(&app, &r.id), 1, "nobody waited: handed on at once");
-
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
-        let a = app.clone();
-        let id = r.id.clone();
-        let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(5)).await });
-        parked(&app, &r.id).await;
-        app.relay_approve(&r.id, Some("42"), &[]).unwrap();
-        assert_eq!(waiter.await.unwrap().unwrap().state, RelayState::Approved);
-        app.relay_tick();
-        assert_eq!(told(&app, &r.id), 0, "within the limit");
-        // The tool call was cancelled after the answer left: no ack comes.
-        app.relay.lock().unwrap().mark_returned(&r.id, 0);
-        let mut rx = app.bus.subscribe();
-        app.relay_tick();
-        assert_eq!(told(&app, &r.id), 1, "owed, handed on");
-        assert_eq!(notes(&mut rx), vec![(sbxw_core::relay::RelayStep::Owed, r.id.clone())]);
-        app.relay_tick();
-        assert_eq!(told(&app, &r.id), 1, "once");
-        assert_eq!(app.relay_ack(&r.id, &sb("alpha"), Some(None)).unwrap(), false, "a late ack finds it handed on");
-    }
-
-    #[tokio::test]
-    async fn an_acknowledged_outcome_is_not_handed_on() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Question, "q?").unwrap();
-        let a = app.clone();
-        let id = r.id.clone();
-        let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(5)).await });
-        parked(&app, &r.id).await;
-        app.relay_approve(&r.id, Some("42"), &[]).unwrap();
-        waiter.await.unwrap().unwrap();
-        assert!(app.relay_ack(&r.id, &sb("beta"), None).is_err(), "only the asker acknowledges");
-        assert!(app.relay_ack(&r.id, &sb("alpha"), Some(None)).unwrap());
-        app.relay.lock().unwrap().mark_returned(&r.id, 0);
-        app.relay_tick();
-        assert_eq!(told(&app, &r.id), 0);
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_wait_then_an_answer_is_owed_not_lost() {
-        let (_d, app) = app();
-        let r = app.relay_open(&sb("alpha"), None, RelayKind::Ask, "Q1?").unwrap();
-        let a = app.clone();
-        let id = r.id.clone();
-        let waiter = tokio::spawn(async move { a.relay_wait_as(&id, &sb("alpha"), Some(None), true, Duration::from_secs(30)).await });
-        parked(&app, &r.id).await;
-        waiter.abort();
-        let _ = waiter.await;
-        app.relay_approve(&r.id, Some("Q1 : yes"), &[]).unwrap();
-        assert_eq!(told(&app, &r.id), 1);
-        app.relay_tick();
-        assert_eq!(told(&app, &r.id), 1, "handed on once, not owed again");
     }
 
     #[tokio::test]
