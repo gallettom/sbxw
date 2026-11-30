@@ -94,6 +94,19 @@ test('js runs the node tests and fails on a failing one', withCheckout({}, (c) =
   const r = c.run('js');
   assert.equal(r.status, 1);
   assert.match(r.summary[0], /^suite js: FAIL \(1 passed, 1 failed, 0 quarantined\)/);
+  // A node whose output has no count the script reads (an old one prints
+  // TAP's "# pass") fails the suite and says so, not "0 passed, 0 failed".
+  const old = path.join(c.dir, 'oldnode');
+  fs.mkdirSync(old);
+  fs.writeFileSync(path.join(old, 'node'), `#!/bin/sh
+case "$1" in --test) echo "# pass 1"; echo "# fail 1"; exit 1 ;; esac
+exec "${process.execPath}" "$@"
+`);
+  fs.chmodSync(path.join(old, 'node'), 0o755);
+  const o = c.run('js', { PATH: `${old}:${path.join(c.dir, 'bin')}:${process.env.PATH}` });
+  assert.equal(o.status, 1);
+  assert.match(o.stderr, /printed no test counts this script can read .*node 22\.1 or later/);
+  assert.match(o.summary[0], /^suite js: FAIL/);
 }));
 
 test('a failing cargo run fails the suite, and all runs every suite anyway', withCheckout({}, (c) => {
