@@ -984,9 +984,15 @@ impl App {
     /// which session of the sandbox posts: within a leading sandbox, the plan
     /// id stays the capability. `id` names the plan in the refusal.
     pub fn require_leading(&self, sandbox: &SandboxRef, id: Option<&str>) -> Result<(), String> {
+        self.require_leading_from(sandbox, id, crate::svc::lead::Caller::default())
+    }
+
+    /// [`App::require_leading`] for `caller`: the sandbox leads, and the
+    /// caller is its lead's process (`svc::lead`, one lead per sandbox).
+    pub fn require_leading_from(&self, sandbox: &SandboxRef, id: Option<&str>, caller: crate::svc::lead::Caller<'_>) -> Result<(), String> {
         let me = sandbox.to_string();
         if self.leading().contains(&me) {
-            return Ok(());
+            return self.lead_caller_check(sandbox, caller);
         }
         // Another sandbox's id reads as not found, as before the gate.
         if let Some(id) = id {
@@ -1230,6 +1236,22 @@ impl App {
                         let here = self.sessions.live(&SessionKey::agent(sb));
                         match (here, main_session(self, &infos, sb)) {
                             (Some(s), Some(sid)) if sid == want => {
+                                // The same conversation, in another process than
+                                // the lead's while the lead's still runs: a copy.
+                                // The take-over at its `SessionStart` decides
+                                // (svc::lead), not this pass.
+                                let term = self.terminal_proc(sb);
+                                if let (Some(l), Some(t)) = (r.proc.as_deref(), term.as_deref()) {
+                                    if l != t {
+                                        let alive = self.agents.lock().unwrap().main_procs(&sb.to_string()).iter().any(|m| m.proc == l);
+                                        if alive {
+                                            tracing::debug!("plans: '{sb}' runs its lead's conversation in another process than the lead's: waiting for the take-over");
+                                            return true;
+                                        }
+                                        tracing::info!("plans: '{sb}': the lead's process {l} is gone, its conversation runs in {t}: that one leads");
+                                        r.proc = Some(t.to_string());
+                                    }
+                                }
                                 leads.insert(sb.clone(), Arc::as_ptr(&s) as usize);
                                 r.bound_ms = now;
                                 saves.push((sb.clone(), Some(r.clone())));
@@ -1275,6 +1297,17 @@ impl App {
             tracing::info!("plans: '{sb}' leads again, its main session is the one made lead");
             self.lead_failed.lock().unwrap().remove(&sb);
             self.send(Event::Lead(sb.into()));
+        }
+        // A lead whose process is not known yet (a record from before the
+        // field): the terminal's, when it runs the lead's conversation.
+        for name in &out {
+            let Ok(sb) = SandboxRef::parse(name) else { continue };
+            let Some(want) = self.lead_recs.lock().unwrap().get(&sb).filter(|r| r.proc.is_none()).and_then(|r| r.session_id.clone()) else { continue };
+            let Some(t) = self.terminal_proc(&sb) else { continue };
+            let runs = self.agents.lock().unwrap().main_procs(name).iter().any(|m| m.proc == t && m.session_id == want);
+            if runs {
+                self.lead_set_proc(&sb, &t);
+            }
         }
         out
     }

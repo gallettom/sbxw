@@ -136,7 +136,7 @@ async fn a_lead_kept_for_another_conversation_still_expires() {
     let (d, app) = app();
     let sb = led(&app, d.path(), "lead1").await;
     let old = crate::app::now_ms() - LEAD_UNBOUND_MAX_MS - 1000;
-    app.store.update(&sb, |r| r.lead = Some(LeadRecord { since_ms: old, session_id: Some("s1".into()), bound_ms: old })).unwrap();
+    app.store.update(&sb, |r| r.lead = Some(LeadRecord { since_ms: old, session_id: Some("s1".into()), bound_ms: old, ..Default::default() })).unwrap();
     let again = app_in(d.path());
     main_pty(&again, &sb, &d.path().join("lead1.typed")).await;
     hook(&again, &sb, "s2", "SessionStart");
@@ -207,7 +207,7 @@ async fn a_forged_post_from_another_sandbox_never_binds_a_lead() {
 async fn a_lead_with_no_session_known_is_not_restored() {
     let (d, app) = app();
     let sb = SandboxRef::parse("lead1").unwrap();
-    app.store.update(&sb, |r| r.lead = Some(LeadRecord { since_ms: 1, session_id: None, bound_ms: crate::app::now_ms() })).unwrap();
+    app.store.update(&sb, |r| r.lead = Some(LeadRecord { since_ms: 1, session_id: None, bound_ms: crate::app::now_ms(), ..Default::default() })).unwrap();
     let again = app_in(d.path());
     main_pty(&again, &sb, &d.path().join("lead1.typed")).await;
     hook(&again, &sb, "s1", "SessionStart");
@@ -220,7 +220,7 @@ async fn a_lead_never_found_again_expires() {
     let (d, app) = app();
     let sb = SandboxRef::parse("lead1").unwrap();
     let old = crate::app::now_ms() - LEAD_UNBOUND_MAX_MS - 1;
-    app.store.update(&sb, |r| r.lead = Some(LeadRecord { since_ms: old, session_id: Some("s1".into()), bound_ms: old })).unwrap();
+    app.store.update(&sb, |r| r.lead = Some(LeadRecord { since_ms: old, session_id: Some("s1".into()), bound_ms: old, ..Default::default() })).unwrap();
     let again = app_in(d.path());
     assert!(again.leading().is_empty());
     assert_eq!(again.store.get(&sb).lead, None);

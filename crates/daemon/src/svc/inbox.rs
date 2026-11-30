@@ -155,15 +155,20 @@ impl App {
     /// empty text, or a full inbox.
     pub fn deliver(&self, sandbox: &SandboxRef, to: &SessionKind, kind: Kind, source: &str, text: &str, key: Option<&str>) -> Result<String, String> {
         let to = to_of(to).ok_or("only an agent session has an inbox")?;
-        let id = self
-            .inbox
-            .lock()
-            .unwrap()
-            .add(&sandbox.to_string(), to.clone(), kind, source, text, key, now_ms())
-            .map_err(|e| match e {
+        // The main session's inbox, in a sandbox with a lead, is its lead's
+        // process's: an old copy of its conversation is not offered it.
+        let lead = (to == To::Main).then(|| self.lead_recs.lock().unwrap().get(sandbox).and_then(|r| r.proc.clone())).flatten();
+        let id = {
+            let mut inbox = self.inbox.lock().unwrap();
+            let id = inbox.add(&sandbox.to_string(), to.clone(), kind, source, text, key, now_ms()).map_err(|e| match e {
                 Refused::Empty => "nothing to deliver".to_string(),
                 Refused::Full => format!("the inbox of the {to} of '{sandbox}' is full"),
             })?;
+            if let Some(l) = &lead {
+                inbox.set_proc(&id, l);
+            }
+            id
+        };
         self.persist_inbox();
         tracing::info!("inbox: {id} ({}) from {source} for the {to} of '{sandbox}'", kind.label());
         // The idle-session loop (started with the daemon) looks again.
@@ -244,7 +249,8 @@ impl App {
         // A Stop that already kept the agent going: only what is new, so an
         // ack that never comes cannot keep it going for ever.
         let fresh_only = event == "Stop" && ev["stop_hook_active"].as_bool().unwrap_or(false);
-        let offer = self.inbox.lock().unwrap().offer(&sandbox.to_string(), &to, session, now_ms(), budget.max(2_000), fresh_only)?;
+        let proc = HookEvent::new(ev).agent_proc();
+        let offer = self.inbox.lock().unwrap().offer_to_proc(&sandbox.to_string(), &to, session, proc, now_ms(), budget.max(2_000), fresh_only)?;
         self.persist_inbox();
         tracing::info!("inbox: offered {} to the {to} of '{sandbox}' on {event}", offer.ids.join(", "));
         Some(HookInbox { session: session.to_string(), offer })
@@ -304,7 +310,24 @@ impl App {
     /// older hook, never.
     fn inbox_pass(self: &Arc<Self>) {
         let now = now_ms();
-        let waiting = self.inbox.lock().unwrap().waiting(now);
+        // A message for one agent process nudges the terminal only when the
+        // terminal runs that process.
+        let addressed: Vec<SandboxRef> = self
+            .inbox
+            .lock()
+            .unwrap()
+            .all()
+            .iter()
+            .filter(|m| m.proc.is_some())
+            .filter_map(|m| SandboxRef::parse(&m.sandbox).ok())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        let terms: std::collections::HashMap<String, Option<String>> = addressed.iter().map(|sb| (sb.to_string(), self.terminal_proc(sb))).collect();
+        let waiting = self.inbox.lock().unwrap().waiting_where(now, |m| match &m.proc {
+            None => true,
+            Some(p) => terms.get(&m.sandbox).is_some_and(|t| t.as_deref() == Some(p.as_str())),
+        });
         for (sb, to) in waiting {
             let Ok(sandbox) = SandboxRef::parse(&sb) else { continue };
             let seen = self.inbox_seen.lock().unwrap().get(&(sb.clone(), to.clone())).cloned();

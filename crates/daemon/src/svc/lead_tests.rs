@@ -329,9 +329,9 @@ async fn every_dropped_record_sends_lead_end() {
     // No session id ever recorded, expired, another conversation past the limit.
     let old = now_ms() - LEAD_UNBOUND_MAX_MS - 1000;
     let cases = [
-        ("lk", LeadRecord { since_ms: 1, session_id: None, bound_ms: now_ms() }),
-        ("ll", LeadRecord { since_ms: old, session_id: Some("s1".into()), bound_ms: old }),
-        ("lm", LeadRecord { since_ms: old, session_id: Some("s1".into()), bound_ms: old }),
+        ("lk", LeadRecord { since_ms: 1, session_id: None, bound_ms: now_ms(), ..Default::default() }),
+        ("ll", LeadRecord { since_ms: old, session_id: Some("s1".into()), bound_ms: old, ..Default::default() }),
+        ("lm", LeadRecord { since_ms: old, session_id: Some("s1".into()), bound_ms: old, ..Default::default() }),
     ];
     for (name, rec) in &cases {
         let sb = SandboxRef::parse(name).unwrap();

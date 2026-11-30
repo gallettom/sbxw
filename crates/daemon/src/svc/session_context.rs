@@ -43,7 +43,8 @@ impl App {
         }
         let sid = ev["session_id"].as_str().filter(|s| !s.is_empty())?;
         let compacted = ev["source"] == "compact";
-        if !self.lead_follow_conversation(sandbox, sid, compacted) {
+        let proc = sbxw_core::agents::HookEvent::new(ev).agent_proc();
+        if !self.lead_follow_conversation(sandbox, sid, compacted, proc) {
             return None;
         }
         let me = sandbox.to_string();

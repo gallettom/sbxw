@@ -84,6 +84,11 @@ impl App {
         }
         // A leader from before a daemon restart is found again by its session.
         self.rebind_lead(sandbox);
+        // One lead: the lead's name as its hook says it, and old copies of
+        // its conversation told they do not lead (svc::lead).
+        if ev.thread().is_none() && !ev.harness_background() && !ev.subagent() {
+            self.lead_hook_seen(sandbox, ev.agent_proc(), ev.agent_session_name().as_deref());
+        }
     }
 
     /// The model a session's status line reports. Broadcast only when it
