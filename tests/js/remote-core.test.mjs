@@ -4,6 +4,7 @@
 // and the one client: right route, once, same origin, never retried.
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
+import { growth } from './growth.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -93,13 +94,21 @@ test('a file path stays plain text (no Files tab on the phone)', () => {
   assert.doesNotMatch(html, /<button|data-file/);
   assert.match(html, /<code>src\/main.rs:12<\/code>/);
 });
-test('20,000 characters render quickly and stay safe', () => {
-  for (const s of ['x'.repeat(20000), '*'.repeat(20000), '<'.repeat(20000), '[a]('.repeat(5000), '`*'.repeat(10000), ('**a* '.repeat(4000)), '`'.repeat(20000), '['.repeat(20000)]) {
-    const t = Date.now();
-    const html = rc.rcAgentHtml(s);
-    assert.ok(Date.now() - t < 1500, `took ${Date.now() - t} ms`);
-    assertSafe(html, `long ${s.slice(0, 6)}`);
+// Guards against a quadratic or runaway pass in rcAgentHtml on long hostile
+// replies: each costs about ten times more at ten times the length
+// (growth.mjs), and the 20,000-character one renders safe.
+test('20,000 hostile characters render safe, at about ten times the cost of 2,000', () => {
+  const texts = {
+    x: (n) => 'x'.repeat(n), '*': (n) => '*'.repeat(n), '<': (n) => '<'.repeat(n), '[a](': (n) => '[a]('.repeat(n / 4),
+    '`*': (n) => '`*'.repeat(n / 2), '**a*': (n) => '**a* '.repeat(n / 5), '`': (n) => '`'.repeat(n), '[': (n) => '['.repeat(n), 'open addresses': (n) => '[a](https://x'.repeat(Math.round(n / 13)),
+  };
+  const bad = [];
+  for (const [name, make] of Object.entries(texts)) {
+    const r = growth((s) => rc.rcAgentHtml(s), make, 2000);
+    if (!r.ok) bad.push(`${name}: ${r.say}`);
+    assertSafe(rc.rcAgentHtml(r.large), `long ${name}`);
   }
+  assert.deepEqual(bad, [], 'cost grew faster than the input');
 });
 
 // ── Rows from a recorded history ──

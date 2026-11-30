@@ -38,17 +38,19 @@ class El {
 }
 
 // A xterm buffer from rows of text, `cols` wide; a row marked wrapped continues the previous.
+// `reads` counts the cells read, the provider's work, which a test bounds without a clock.
 function makeBuf(rows, cols = 80) {
+  const reads = { cells: 0 };
   const lines = rows.map(r => {
     const text = typeof r === 'string' ? r : r.text;
     const chars = [...text.padEnd(cols, ' ')].slice(0, cols);
     return {
       isWrapped: typeof r === 'object' && !!r.wrapped,
       length: cols,
-      getCell: x => (chars[x] === undefined ? undefined : { getChars: () => (chars[x] === ' ' ? '' : chars[x]), getWidth: () => 1 }),
+      getCell: x => { reads.cells++; return chars[x] === undefined ? undefined : { getChars: () => (chars[x] === ' ' ? '' : chars[x]), getWidth: () => 1 }; },
     };
   });
-  return { getLine: i => lines[i] };
+  return { getLine: i => lines[i], reads };
 }
 
 function load(extra = {}, core = 'with') {
@@ -130,10 +132,11 @@ test('a 10,000 character line gives no link and no work', async () => {
   const long = 'a/b.md '.repeat(1500);
   const rows = [];
   for (let i = 0; i < long.length; i += 80) rows.push({ text: long.slice(i, i + 80), wrapped: i > 0 });
-  const t0 = performance.now();
-  const out = await links(makeBuf(rows), 3, api);
+  const buf = makeBuf(rows);
+  const out = await links(buf, 3, api);
   assert.equal(out, undefined);
-  assert.ok(performance.now() - t0 < 100);
+  // No work: past the provider's run of 12 rows it reads at most that run's cells, whatever the line's length.
+  assert.ok(buf.reads.cells <= (2 * 12 + 1) * 80, `${buf.reads.cells} cells read for a run of ${rows.length} rows`);
 });
 
 test('a path cut across two rows links as one', async () => {
@@ -192,17 +195,15 @@ test('a press with the session changed since the hover does nothing', () => {
   assert.equal(calls.open.length, 0);
 });
 
-test('a 5,000-line burst: the provider runs per line on demand, fast', async () => {
+test('a 5,000-line burst: the provider runs per line on demand, reading each line once', async () => {
   const { api } = load();
   const rows = Array.from({ length: 5000 }, (_, i) => `2026-11-20 12:00:${i % 60} INFO worker ${i} wrote build/out/part-${i}.log (${i * 7} bytes) ok`);
   const buf = makeBuf(rows);
-  const t0 = performance.now();
   let n = 0;
   for (let y = 1; y <= rows.length; y++) { const o = await links(buf, y, api); n += o ? o.length : 0; }
-  const ms = performance.now() - t0;
-  console.log(`burst: 5000 lines scanned in ${ms.toFixed(0)} ms (${n} links)`);
   assert.equal(n, 5000);
-  assert.ok(ms < 3000, `took ${ms} ms`);
+  // Per line on demand: each line's cells are read once, never the whole buffer per line.
+  assert.ok(buf.reads.cells <= rows.length * 80, `${buf.reads.cells} cells read for ${rows.length} lines`);
 });
 
 // ── B: typing and the drop flow ──────────────────────────────────────────

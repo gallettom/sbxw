@@ -136,5 +136,11 @@ test('a daemon slower than the hook limit: exit 0 fast, nothing printed, nothing
   assert.equal(r.status, 0, r.err);
   assert.equal(r.out, '');
   assert.equal(d.acks.length, 0);
-  assert.ok(r.ms < 4000, `ended in ${r.ms} ms`);
+  // The hook's own limit (2 s) holds: it ends under 4 s more than the same
+  // hook against a daemon that answers at once, measured here, so a loaded
+  // machine's slow start of node is not counted against the hook.
+  const quick = await daemon((res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
+  const base = await run(quick.port, event('PostToolUse'));
+  quick.server.close();
+  assert.ok(r.ms - base.ms < 4000, `ended in ${r.ms} ms, ${base.ms} ms with a daemon that answers`);
 });

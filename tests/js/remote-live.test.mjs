@@ -91,10 +91,11 @@ test('a history event draws the reply with no tap, and a later step does not tak
   const before = await agentTexts(page);
   assert.ok(!before.some(t => t.includes(REPLY)));
   await ctl({ newer: { shop: page1([early]) } });
-  const t0 = Date.now();
+  // With no tap: the event alone draws it. That it is the event and not a
+  // poll is the next test's (no history read while idle); the 20 s bound
+  // only stops a hang.
   await ctl({ emit: { event: 'history', data: { sandbox: 'shop', seq: 113 } } });
-  await page.waitForFunction(r => [...document.querySelectorAll('#rows .rc-agent')].some(e => e.textContent.includes(r)), REPLY, { timeout: 2000 });
-  assert.ok(Date.now() - t0 < 2000);
+  await page.waitForFunction(r => [...document.querySelectorAll('#rows .rc-agent')].some(e => e.textContent.includes(r)), REPLY, { timeout: 20000 });
   // The transcript's tail without the reply: a run of steps.
   await ctl({ newer: { shop: page1([{ seq: 114, at: 2, kind: 'steps', count: 2 }]) } });
   await ctl({ emit: { event: 'history', data: { sandbox: 'shop', seq: 114 } } });

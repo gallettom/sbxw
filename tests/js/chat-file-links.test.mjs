@@ -2,6 +2,7 @@
 // markup it produces for hostile text, and what a press calls.
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
+import { growth } from './growth.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -87,16 +88,22 @@ test('hostile text yields text or one inert button; fences, code spans and links
   assert.deepEqual(bad, [], 'markup changed');
 });
 
-test('a 20,000 character reply stays fast', () => {
-  const texts = [
-    'word '.repeat(4000), 'a/'.repeat(10000), 'a'.repeat(20000), '*'.repeat(20000), 'a.'.repeat(10000),
-    ('see docs/a.md. ').repeat(1300), '`'.repeat(20000), '[x]('.repeat(4000), ('x/y.md:' ).repeat(2800),
-  ];
-  for (const t of texts) {
-    const t0 = performance.now();
-    md(t, { paths: [] });
-    assert.ok(performance.now() - t0 < 1500, `${performance.now() - t0}ms for ${t.slice(0, 10)}`);
+// Guards against a quadratic or runaway pass in chatMarkdown on long hostile
+// replies: each reply costs about ten times more at ten times the length
+// (growth.mjs), and is rendered whole at 20,000 characters.
+test('a reply ten times longer costs about ten times more, up to 20,000 characters', () => {
+  const texts = {
+    words: (n) => 'word '.repeat(n / 5), slashes: (n) => 'a/'.repeat(n / 2), letters: (n) => 'a'.repeat(n),
+    stars: (n) => '*'.repeat(n), dots: (n) => 'a.'.repeat(n / 2), sentences: (n) => 'see docs/a.md. '.repeat(Math.round(n / 15)),
+    backticks: (n) => '`'.repeat(n), 'open links': (n) => '[x]('.repeat(n / 4), 'path:line': (n) => 'x/y.md:'.repeat(Math.round(n / 7)),
+    brackets: (n) => '['.repeat(n), 'open addresses': (n) => '[a](https://x'.repeat(Math.round(n / 13)),
+  };
+  const bad = [];
+  for (const [name, make] of Object.entries(texts)) {
+    const r = growth((t) => md(t, { paths: [] }), make, 2000);
+    if (!r.ok) bad.push(`${name}: ${r.say}`);
   }
+  assert.deepEqual(bad, [], 'cost grew faster than the input');
 });
 
 test('the person\'s own text is never linked: chatLine only renders ai through markdown', () => {

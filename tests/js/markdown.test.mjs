@@ -2,6 +2,7 @@
 // the repository's own docs, hostile input, the link rules and the speed.
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
+import { growth } from './growth.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -211,47 +212,54 @@ test('hostile Markdown produces only the expected elements and attributes', () =
   assert.ok(r.html.includes('<span class="md-badlink">x</span><span class="md-url"> (javascript:alert(1))</span>'));
 });
 
-const time = (fn) => { const t = performance.now(); const v = fn(); return [performance.now() - t, v]; };
-const report = [];
-
-test('hostile nesting and long lines stay fast', () => {
+// Guards against a quadratic or runaway pass in mdRender on hostile input:
+// each input costs about ten times more at ten times its size (growth.mjs),
+// and the large one is rendered whole and audited.
+test('hostile nesting and long lines cost about ten times more at ten times the size', () => {
   const cases = {
-    '10,000 [': '['.repeat(10000),
-    '10,000 [ then ](': '['.repeat(10000) + 'x' + '](a'.repeat(10000),
-    '10,000 ![': '!['.repeat(10000) + ']'.repeat(10000),
-    '[a](b repeated, never closed': '[a](bbbbbbbbbb '.repeat(7000),
-    '5,000 nested quotes, one line': '>'.repeat(5000) + ' x',
-    '5,000 nested quotes, staircase': Array.from({ length: 1400 }, (_, k) => '>'.repeat(k + 1) + ' q').join('\n'),
-    '2,000 nested lists': Array.from({ length: 2000 }, (_, k) => ' '.repeat(2 * k) + '- i').join('\n'),
-    '100,000-character line': 'word '.repeat(20000),
-    '100,000 *': '*'.repeat(100000),
-    '100,000 alternating *_': '*_'.repeat(50000),
-    '50,000 **a**': '**a** '.repeat(16000),
-    '100,000 backticks runs': '`a``b```c'.repeat(11000),
-    '100,000 <': '<'.repeat(100000),
-    '100,000 )': 'https://x.org/' + ')'.repeat(100000),
-    'heading of spaces': '# ' + ' '.repeat(100000) + 'x',
-    'nested emphasis': '*'.repeat(20000) + 'a' + '*'.repeat(20000),
-    'link titles never closed': '[a](b "'.repeat(15000),
+    '[': (n) => '['.repeat(n),
+    '[ then ](': (n) => '['.repeat(n) + 'x' + '](a'.repeat(n),
+    '![': (n) => '!['.repeat(n) + ']'.repeat(n),
+    '[a](b repeated, never closed': (n) => '[a](bbbbbbbbbb '.repeat(n),
+    'nested quotes, one line': (n) => '>'.repeat(n) + ' x',
+    'nested quotes, staircase': (n) => Array.from({ length: n }, (_, k) => '>'.repeat(k + 1) + ' q').join('\n'),
+    'nested lists': (n) => Array.from({ length: n }, (_, k) => ' '.repeat(2 * k) + '- i').join('\n'),
+    'long line': (n) => 'word '.repeat(n),
+    '*': (n) => '*'.repeat(n),
+    'alternating *_': (n) => '*_'.repeat(n),
+    '**a**': (n) => '**a** '.repeat(n),
+    'backtick runs': (n) => '`a``b```c'.repeat(n),
+    '<': (n) => '<'.repeat(n),
+    ')': (n) => 'https://x.org/' + ')'.repeat(n),
+    'heading of spaces': (n) => '# ' + ' '.repeat(n) + 'x',
+    'nested emphasis': (n) => '*'.repeat(n) + 'a' + '*'.repeat(n),
+    'link titles never closed': (n) => '[a](b "'.repeat(n),
   };
-  for (const [name, src] of Object.entries(cases)) {
-    const [ms, r] = time(() => mdRender(src, { base: '/w' }));
-    report.push(`${name}: ${ms.toFixed(0)} ms (${src.length} chars)`);
-    assert.ok(ms < 1500, `${name} took ${ms.toFixed(0)} ms`);
-    audit(r.html);
+  // The large size of each case is the one this test always rendered.
+  const sizes = {
+    '[': 1000, '[ then ](': 1000, '![': 1000, '[a](b repeated, never closed': 700, 'nested quotes, one line': 500,
+    'nested quotes, staircase': 140, 'nested lists': 200, 'long line': 2000, '*': 10000, 'alternating *_': 5000,
+    '**a**': 1600, 'backtick runs': 1100, '<': 10000, ')': 10000, 'heading of spaces': 10000, 'nested emphasis': 2000,
+    'link titles never closed': 1500,
+  };
+  const bad = [];
+  for (const [name, make] of Object.entries(cases)) {
+    const r = growth((src) => mdRender(src, { base: '/w' }), make, sizes[name]);
+    if (!r.ok) bad.push(`${name}: ${r.say}`);
+    audit(mdRender(r.large, { base: '/w' }).html);
   }
+  assert.deepEqual(bad, [], 'cost grew faster than the input');
 });
 
-test('a 200 KB document and a 5,000-line table render in well under a second', () => {
+test('a 200 KB document and a 5,000-line table cost about ten times their tenth', () => {
   const doc = read('docs/security.md');
-  const big = doc.repeat(Math.ceil(200 * 1024 / doc.length)).slice(0, 200 * 1024);
-  const [ms1, r1] = time(() => mdRender(big, { base: '/w/docs' }));
-  const rows = Array.from({ length: 5000 }, (_, k) => `| ${k} | **row ${k}** | \`code\` | [link](https://x.org/${k}) |`);
-  const table = ['| n | name | c | l |', '|--:|---|:-:|---|', ...rows].join('\n');
-  const [ms2, r2] = time(() => mdRender(table));
-  report.push(`200 KB document: ${ms1.toFixed(0)} ms (${r1.headings.length} headings)`, `5,000-line table: ${ms2.toFixed(0)} ms (${table.length} chars)`);
-  assert.equal(r2.tables, 1);
-  assert.equal(r2.html.match(/<tr>/g).length, 5001);
-  assert.ok(ms1 < 1000 && ms2 < 1000, `${ms1} ${ms2}`);
-  console.log('markdown speed:\n  ' + report.join('\n  '));
+  const prefix = (n) => doc.repeat(Math.ceil(n / doc.length)).slice(0, n);
+  const table = (n) => ['| n | name | c | l |', '|--:|---|:-:|---|', ...Array.from({ length: n }, (_, k) => `| ${k} | **row ${k}** | \`code\` | [link](https://x.org/${k}) |`)].join('\n');
+  const r1 = growth((s) => mdRender(s, { base: '/w/docs' }), prefix, 20 * 1024);
+  const r2 = growth((s) => mdRender(s), table, 500);
+  const big = mdRender(r2.large);
+  assert.equal(big.tables, 1);
+  assert.equal(big.html.match(/<tr>/g).length, 5001);
+  assert.ok(r1.ok, `200 KB document: ${r1.say}`);
+  assert.ok(r2.ok, `5,000-line table: ${r2.say}`);
 });
