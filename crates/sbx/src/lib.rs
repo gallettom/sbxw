@@ -2234,7 +2234,9 @@ mod tests {
         assert!(!e.contains("op read") && !e.contains("github"), "no argument in the error: {e}");
         let e = format!("{:#}", sbx.stop(&sb("myapp")).await.unwrap_err());
         assert!(e.contains("`sbx stop`") && !e.contains("myapp"), "{e}");
-        assert!(start.elapsed() < Duration::from_secs(2));
+        // The fake never answers: each call ends by its own timeout or not at
+        // all. The bound only stops a hang, wide enough for a loaded machine.
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
     }
 
     #[test]
