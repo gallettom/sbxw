@@ -67,7 +67,7 @@ async fn the_ui_writes_tickets_with_its_token_and_agents_only_read_their_own() {
     assert!(!v["text"].as_str().unwrap().contains("Export"), "{v}");
     let (s, _) = call(agent_router(app.clone()), post("/api/tickets/read", Some(&beta), json!({ "id": "T-1", "sandbox": "alpha" }))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "beta has no T-1");
-    for path in ["/api/tickets/alpha/1/plan", "/api/tickets/alpha/source", "/api/tickets/alpha/source/remove", "/api/tickets/alpha/source/refresh", "/api/tickets/alpha", "/api/tickets/alpha/1/edit", "/api/tickets/alpha/1/delete", "/api/tickets/alpha/1/move", "/api/tickets/alpha/1/send", "/api/tickets/alpha/1/files"] {
+    for path in ["/api/tickets/alpha/1/plan", "/api/tickets/alpha/source", "/api/tickets/alpha/source/remove", "/api/tickets/alpha/source/refresh", "/api/tickets/alpha", "/api/tickets/alpha/1/edit", "/api/tickets/alpha/1/delete", "/api/tickets/alpha/1/move", "/api/tickets/alpha/1/send", "/api/tickets/alpha/1/files", "/api/tickets/alpha/1/summary", "/api/tickets/alpha/1/summary/decline", "/api/relay/r-1/publish"] {
         let (s, _) = call(agent_router(app.clone()), post(path, Some(&alpha), json!({ "title": "x", "to": "up" }))).await;
         assert!(s == StatusCode::NOT_FOUND || s == StatusCode::METHOD_NOT_ALLOWED, "{path}: {s}");
     }
@@ -113,4 +113,35 @@ async fn the_source_routes_and_the_person_s_plan_route() {
     let (s, v) = call(signed_in(app.clone()), post("/api/tickets/web/2/plan", None, json!({}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["ticket"]["card"]["column"], "planned");
+
+    // "Agents may ask questions on the issue": kept with the source, off by default.
+    assert_eq!(v["ticket"]["summary"], Value::Null);
+    let (_, v) = call(signed_in(app.clone()), post("/api/tickets/web/source", None, json!({ "tracker": "github", "repo": "acme/web", "ask_on_issue": true }))).await;
+    assert_eq!(v["ask_on_issue"], true);
+    // The lead's round about T-2, opened through the agent route, then
+    // published by the person through the UI's.
+    let web = app.store.token(sbxw_core::SandboxRef::parse("web").unwrap()).unwrap();
+    let (s, r) = call(agent_router(app.clone()), post("/api/relay/open", Some(&web), json!({ "kind": "ask", "question": "❓ **Q1 - A** : which?\n\n➡️ this", "ticket": "T-2", "questions": [{ "title": "A", "question": "which?" }] }))).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert!(r["ticket_note"].is_null(), "{r}");
+    let id = r["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    let (_, l) = call(signed_in(app.clone()), get("/api/relay")).await;
+    let t = &l["requests"].as_array().unwrap().iter().find(|x| x["id"] == id.as_str()).unwrap()["ticket"];
+    assert_eq!((t["offered"].as_bool(), t["draft"].as_str(), t["head"].as_str()), (Some(true), Some("1. A\nwhich?"), Some("[sbxw agent] Question from the lead of web:")));
+    let (s, r2) = call(agent_router(app.clone()), post("/api/relay/open", Some(&web), json!({ "kind": "ask", "question": "q", "ticket": "T-9" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(r2["ticket_note"].as_str().unwrap().contains("The ticket was ignored"), "{r2}");
+    // A ticket the person wrote has no issue: the round is about it, not offered.
+    let (_, r3) = call(agent_router(app.clone()), post("/api/relay/open", Some(&web), json!({ "kind": "ask", "question": "q2", "ticket": 1 }))).await;
+    let mine = app.relay_list().into_iter().find(|x| x.id == r3["id"].as_str().unwrap()).unwrap().ticket.unwrap();
+    assert!(!mine.offered && mine.why_not.unwrap().contains("no tracker issue"));
+    let (s, _) = call(signed_in(app.clone()), post(&format!("/api/relay/{id}/publish"), None, json!({ "text": "which?" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, t) = call(signed_in(app.clone()), get("/api/tickets/web/2")).await;
+    assert_eq!((t["ticket"]["card"]["column"].as_str(), t["ticket"]["card"]["marks"][0]["label"].as_str()), (Some("backlog"), Some("needs clarification")));
+    assert_eq!(t["ticket"]["rounds"][0]["question"], "[sbxw agent] Question from the lead of web:\n\nwhich?");
+    let (s, _) = call(signed_in(app.clone()), post(&format!("/api/relay/{id}/publish"), None, json!({ "text": "again" }))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = call(signed_in(app.clone()), post("/api/tickets/web/2/summary", None, json!({ "text": "x" }))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "no summary offer");
 }
