@@ -1238,7 +1238,11 @@ is off unless you set it for a sandbox. When it is on:
 - **What comes in is data:** issue titles, bodies, labels and attachment
   names are cleaned and clipped like any ticket text; links must be
   GitHub's; attachments pass the same checks as a file you attach (no
-  archives, no programs, 8 MB each). An imported ticket waits in Backlog,
+  archives, no programs, 8 MB each), downloaded without your credentials;
+  one that fails keeps its link (with no query, so no signed token is
+  stored) and a reason from a fixed list, never the tracker's words. Of a
+  proxy's refusal at most 2 KB are read, matched against fixed words, and
+  dropped. An imported ticket waits in Backlog,
   where no agent can list, read or plan it, until you move it to Planned:
   an issue anyone can label does not reach an agent without you. Comments
   read back on an issue after a question (by anyone) wait the same way,

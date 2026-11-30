@@ -310,13 +310,21 @@ function files(o = {}) {
     if (u.pathname === '/hop') { res.writeHead(302, { Location: '/user-attachments/files/1/shot.png' }); res.end(); return; }
     if (u.pathname === '/away') { res.writeHead(302, { Location: o.away }); res.end(); return; }
     if (u.pathname === '/evil-name/..%2F..%2F.bashrc') { res.writeHead(200); res.end('hi'); return; }
+    // The sbx proxy's refusal of a host its policy does not open, and GitHub's own 403.
+    if (u.pathname === '/blocked') { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('Blocked by network policy: domain example.test\n  detail: SECRET-BODY-WORD'); return; }
+    if (u.pathname === '/approval') { res.writeHead(403); res.end('Approval required for example.test'); return; }
+    if (u.pathname === '/forbidden') { res.writeHead(403); res.end('Forbidden'); return; }
+    if (u.pathname === '/unauthorized') { res.writeHead(401); res.end(); return; }
+    if (u.pathname === '/gone') { res.writeHead(410); res.end(); return; }
+    if (u.pathname === '/limited') { res.writeHead(429, { 'Retry-After': '30' }); res.end(); return; }
+    if (u.pathname === '/broken') { res.writeHead(500); res.end(); return; }
     res.writeHead(404); res.end();
   });
   servers.push(server);
   return new Promise(r => server.listen(0, '127.0.0.1', () => r(server.address().port)));
 }
 
-test('fetch: on the tracker\'s hosts only, redirects checked, a name made here, the size limit kept', async () => {
+test('fetch: on the tracker\'s hosts only, redirects checked, a name made here, the size limit kept, each failure with its reason', async () => {
   const away = await files();
   const port = await files({ away: `http://127.0.0.1:${away}/user-attachments/files/1/shot.png` });
   const tmp = mkdtempSync(join(tmpdir(), 'sbxw-tracker-files-'));
@@ -345,16 +353,28 @@ test('fetch: on the tracker\'s hosts only, redirects checked, a name made here, 
   for (const [url, why] of [[`${base}/big`, 'content-length over'], [`${base}/stream`, 'stream over']]) {
     a = await f(url, 4000);
     assert.equal(a.error?.kind, 'unsupported', why);
+    assert.equal(a.error.reason, 'too_large', why);
   }
   assert.equal(readdirSync(tmp).length, before, 'the partial file is deleted');
   a = await f(`http://127.0.0.1:${away}/user-attachments/files/1/shot.png`);
   assert.equal(a.error.kind, 'unsupported');
   assert.match(a.error.message, /not one of github's hosts/);
+  assert.equal(a.error.reason, 'off_hosts');
   a = await f(`${base}/away`);
   assert.equal(a.error.kind, 'unsupported');
   assert.match(a.error.message, /redirected off/);
+  assert.equal(a.error.reason, 'off_hosts');
   a = await f(`${base}/missing`);
   assert.equal(a.error.kind, 'unsupported', 'a refused file (private) has no download in this connector');
+  // Each failure's reason, a closed list; the proxy's body is matched, never echoed.
+  for (const [path, kind, reason] of [['/missing', 'unsupported', 'private'], ['/forbidden', 'unsupported', 'private'], ['/unauthorized', 'unsupported', 'private'],
+    ['/blocked', 'network', 'blocked'], ['/approval', 'network', 'blocked'], ['/gone', 'not_found', 'gone'], ['/limited', 'rate_limit', 'rate_limited'], ['/broken', 'network', 'network']]) {
+    a = await f(`${base}${path}`);
+    assert.deepEqual([a.error?.kind, a.error?.reason], [kind, reason], path);
+    assert.ok(!JSON.stringify(a).includes('SECRET-BODY-WORD') && !JSON.stringify(a).includes('Blocked by'), `${path}: nothing of the body in the answer`);
+  }
+  a = await f(`http://127.0.0.1:1/user-attachments/files/1/shot.png`);
+  assert.equal(a.error.reason, 'off_hosts', 'a host off the list is refused before any connection');
   a = await f('file:///etc/passwd');
   assert.equal(a.error.kind, 'unsupported');
   a = await f(`http://user:pw@127.0.0.1:${port}/user-attachments/files/1/shot.png`);

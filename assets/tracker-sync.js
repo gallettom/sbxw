@@ -20,6 +20,7 @@
 //   {op: "label", tracker, key, add, remove_prefix} -> {labels}
 //   {op: "close", tracker, key}                    -> {}
 //   {op: "fetch", tracker, url, max_bytes}         -> {path, name, bytes}
+//     a failed fetch's error also carries `reason`, one of FETCH_REASONS
 //
 // Layers: a small MCP client (JSON-RPC over HTTP, JSON or event-stream
 // answers), then one adapter per tracker: a table of candidate tools per
@@ -75,6 +76,8 @@ class TrackerError extends Error {
   }
 }
 const KINDS = ['auth', 'missing_server', 'rate_limit', 'not_found', 'network', 'unsupported'];
+// Why a fetch failed: the closed list the daemon reads (FetchWhy).
+const FETCH_REASONS = ['private', 'blocked', 'too_large', 'off_hosts', 'gone', 'rate_limited', 'network'];
 
 // Anything shaped like a credential, hidden from every message and log line.
 function scrub(text) {
@@ -759,6 +762,28 @@ async function opClose(sess, req) {
 }
 
 // ══ fetch: one attachment to a new file ═══════════════════════════════════
+// Every failure carries a `reason` from a closed list the daemon reads:
+// private, blocked, too_large, off_hosts, gone, rate_limited, network.
+const fetchErr = (kind, reason, message, extra = {}) => new TrackerError(kind, message, { ...extra, reason });
+
+// The sbx proxy refuses a host its policy does not open with an HTTP 403
+// whose body says so: only these fixed words are looked for, in at most
+// BLOCK_PEEK bytes, and nothing of the body is kept or printed.
+const BLOCK_PEEK = 2048;
+const BLOCKED_WORDS = /\b(Blocked by (network policy|org policy|local rule)|Approval required for)\b/;
+async function saysBlocked(res) {
+  if (!res.body) return false;
+  const reader = res.body.getReader();
+  let seen = '';
+  try {
+    while (seen.length < BLOCK_PEEK) {
+      const r = await reader.read();
+      if (r.done) break;
+      seen += Buffer.from(r.value).toString('latin1');
+    }
+  } catch { /* unread: not the proxy's answer */ } finally { reader.cancel().catch(() => {}); }
+  return BLOCKED_WORDS.test(seen.slice(0, BLOCK_PEEK));
+}
 function onHosts(u, hosts) {
   return SCHEMES.includes(u.protocol) && !u.username && !u.password && hosts.includes(u.host);
 }
@@ -778,7 +803,7 @@ async function opFetch(sess, req) {
   if (!Number.isInteger(max) || max <= 0 || max > 1024 * 1024 * 1024) throw new TrackerError('unsupported', 'max_bytes must be a positive whole number');
   let u;
   try { u = new URL(String(req.url ?? '')); } catch { throw new TrackerError('unsupported', 'url does not parse'); }
-  if (!onHosts(u, a.fetchHosts)) throw new TrackerError('unsupported', `refused: ${u.protocol}//${u.host} is not one of ${a.name}'s hosts`);
+  if (!onHosts(u, a.fetchHosts)) throw fetchErr('unsupported', 'off_hosts', `refused: ${u.protocol}//${u.host} is not one of ${a.name}'s hosts`);
   if (a.ops.download.length) {
     // A connector that downloads would be called here; GitHub's has none.
     return sess.run('download', { url: u.href, max_bytes: max });
@@ -793,35 +818,38 @@ async function opFetch(sess, req) {
       try {
         res = await fetch(u.href, { redirect: 'manual', headers: { 'User-Agent': 'sbxw-tracker', Accept: '*/*' }, signal: ctl.signal });
       } catch (e) {
-        if (ctl.signal.aborted) throw new TrackerError('network', 'the download took too long');
-        throw new TrackerError('network', `the download failed: ${scrub(e.cause?.code || e.message)}`);
+        if (ctl.signal.aborted) throw fetchErr('network', 'network', 'the download took too long');
+        // A proxy that refuses the tunnel to a host its policy does not open.
+        if (/Proxy response \(403\)/.test(String(e.cause?.message || ''))) throw fetchErr('network', 'blocked', 'the network policy does not open the host');
+        throw fetchErr('network', 'network', `the download failed: ${scrub(e.cause?.code || e.message)}`);
       }
       if (res.status >= 300 && res.status < 400) {
         res.body && res.body.cancel().catch(() => {});
         const loc = res.headers.get('location');
-        if (!loc || hop >= MAX_REDIRECTS) throw new TrackerError('network', 'the download redirected too often, or nowhere');
+        if (!loc || hop >= MAX_REDIRECTS) throw fetchErr('network', 'network', 'the download redirected too often, or nowhere');
         let next;
-        try { next = new URL(loc, u); } catch { throw new TrackerError('unsupported', 'the download redirected to an address that does not parse'); }
-        if (!onHosts(next, a.fetchHosts)) throw new TrackerError('unsupported', `refused: the download redirected off ${a.name}'s hosts, to ${next.protocol}//${next.host}`);
+        try { next = new URL(loc, u); } catch { throw fetchErr('unsupported', 'off_hosts', 'the download redirected to an address that does not parse'); }
+        if (!onHosts(next, a.fetchHosts)) throw fetchErr('unsupported', 'off_hosts', `refused: the download redirected off ${a.name}'s hosts, to ${next.protocol}//${next.host}`);
         u = next;
         continue;
       }
       break;
     }
+    if (res.status === 403 && await saysBlocked(res)) throw fetchErr('network', 'blocked', 'the network policy does not open the host');
     if (res.status === 401 || res.status === 403 || res.status === 404) {
       res.body && res.body.cancel().catch(() => {});
-      throw new TrackerError('unsupported', `the file was refused without signing in (HTTP ${res.status}): it is likely in a private repository, and the ${a.name} connector offers no download`);
+      throw fetchErr('unsupported', 'private', `the file was refused without signing in (HTTP ${res.status}): it is likely in a private repository, and the ${a.name} connector offers no download`);
     }
     if (res.status === 429) {
       const ra = Number(res.headers.get('retry-after'));
-      throw new TrackerError('rate_limit', 'the download is rate limited', Number.isFinite(ra) && ra >= 0 ? { retry_after_s: Math.ceil(ra) } : {});
+      throw fetchErr('rate_limit', 'rate_limited', 'the download is rate limited', Number.isFinite(ra) && ra >= 0 ? { retry_after_s: Math.ceil(ra) } : {});
     }
-    if (res.status === 410) throw new TrackerError('not_found', 'the file is gone (HTTP 410)');
-    if (!res.ok) throw new TrackerError('network', `the download answered HTTP ${res.status}`);
+    if (res.status === 410) throw fetchErr('not_found', 'gone', 'the file is gone (HTTP 410)');
+    if (!res.ok) throw fetchErr('network', 'network', `the download answered HTTP ${res.status}`);
     const len = Number(res.headers.get('content-length'));
     if (Number.isFinite(len) && len > max) {
       res.body && res.body.cancel().catch(() => {});
-      throw new TrackerError('unsupported', `the file is ${len} bytes, over the ${max} allowed`);
+      throw fetchErr('unsupported', 'too_large', `the file is ${len} bytes, over the ${max} allowed`);
     }
     const name = safeName(u.pathname.split('/').filter(Boolean).pop() || '');
     const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -834,14 +862,14 @@ async function opFetch(sess, req) {
       for (;;) {
         let r;
         try { r = await reader.read(); } catch (e) {
-          if (ctl.signal.aborted) throw new TrackerError('network', 'the download took too long');
-          throw new TrackerError('network', `the download dropped: ${scrub(e.cause?.code || e.message)}`);
+          if (ctl.signal.aborted) throw fetchErr('network', 'network', 'the download took too long');
+          throw fetchErr('network', 'network', `the download dropped: ${scrub(e.cause?.code || e.message)}`);
         }
         if (r.done) break;
         bytes += r.value.length;
         if (bytes > max) {
           reader.cancel().catch(() => {});
-          throw new TrackerError('unsupported', `the file is over the ${max} bytes allowed: stopped there`);
+          throw fetchErr('unsupported', 'too_large', `the file is over the ${max} bytes allowed: stopped there`);
         }
         fs.writeSync(fd, r.value);
       }
@@ -886,6 +914,7 @@ function errorOf(e) {
   if (e instanceof TrackerError && KINDS.includes(e.kind)) {
     const err = { kind: e.kind, message: cut(scrub(e.message), 600) };
     if (Number.isFinite(e.retry_after_s)) err.retry_after_s = Math.max(0, Math.min(86400, Math.round(e.retry_after_s)));
+    if (FETCH_REASONS.includes(e.reason)) err.reason = e.reason;
     return err;
   }
   return { kind: 'network', message: cut(scrub(`internal error: ${e && e.message}`), 600) };

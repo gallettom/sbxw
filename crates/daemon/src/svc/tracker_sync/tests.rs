@@ -21,6 +21,8 @@ struct World {
     requests: M<Vec<Value>>,
     /// An op that fails, and with which kind.
     fail: M<Option<(String, String)>>,
+    /// The `reason` a failing fetch gives with it.
+    reason: M<Option<String>>,
     created: M<bool>,
     running: M<bool>,
     no_server: M<bool>,
@@ -82,7 +84,8 @@ fn answer(w: Arc<World>) -> impl Fn(&[String]) -> Output + Send + Sync + 'static
                 let op = req["op"].as_str().unwrap_or("").to_string();
                 if let Some((f, kind)) = w.fail.lock().unwrap().clone() {
                     if f == op {
-                        return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": kind, "message": "nope" } })));
+                        let reason = w.reason.lock().unwrap().clone();
+                        return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": kind, "message": "nope", "reason": reason } })));
                     }
                 }
                 let body = match op.as_str() {
@@ -233,6 +236,75 @@ async fn issues_are_imported_with_their_attachments_updated_removed_and_closed_u
     assert!(t.files.is_empty(), "no file of a failed download");
     assert_eq!(t.origin.as_ref().unwrap().not_fetched[0].url, "https://github.com/user-attachments/assets/2");
     assert_eq!(app.tracker_source_view(&sb()).await["status"]["state"], "ok", "a download never fails the source");
+    assert_eq!(t.origin.as_ref().unwrap().not_fetched[0].why, tracker::FetchWhy::Failed);
+    assert!(t.history.iter().any(|h| h.text.contains("could not be reached") && h.text.ends_with("Its link is kept")), "why, in plain words, on the ticket");
+    let view = app.ticket_view(&sb(), t.n).unwrap();
+    assert_eq!(view["origin"]["not_fetched"][0]["why"], "failed", "{view}");
+    assert!(view["origin"]["not_fetched"][0]["line"].as_str().unwrap().contains("tries again"));
+
+    // Later syncs (was pictures_after_the_import_are_fetched_later): a
+    // picture added to an issue after its import is fetched; a failure that
+    // may pass is tried again an hour later, not at each sync; a private one
+    // never, until its link changes.
+    let fetches = || w.ops("fetch").len();
+    let n5 = by_key(&app, "acme/web#5").unwrap().n;
+    w.issues.lock().unwrap().iter_mut().find(|i| i["number"] == 5).unwrap()["attachments"] =
+        json!([{ "name": "shot.png", "url": "https://github.com/user-attachments/assets/1" }, { "name": "later.png", "url": "https://github.com/user-attachments/assets/3" }]);
+    let k = fetches();
+    refresh(&app).await;
+    let t5 = by_key(&app, "acme/web#5").unwrap();
+    assert_eq!((t5.files.len(), fetches() - k), (2, 1), "the new picture only is fetched");
+    let k = fetches();
+    refresh(&app).await;
+    assert_eq!(fetches(), k, "a fetched one, and a failure of a minute ago, are not fetched again");
+    let hour_ago = |key: &str| app.tickets_with(SANDBOX, |b| b.tickets.iter_mut().filter(|t| t.origin.as_ref().is_some_and(|o| o.key == key)).for_each(|t| t.origin.as_mut().unwrap().not_fetched.iter_mut().for_each(|x| x.at_ms = 0)));
+    hour_ago("acme/web#6");
+    refresh(&app).await;
+    let t = by_key(&app, "acme/web#6").unwrap();
+    assert_eq!((t.files.len(), t.origin.as_ref().unwrap().not_fetched.len()), (1, 0), "tried again an hour later, fetched, its refusal forgotten");
+    // Private, through a signed link: the reason kept, the link without its
+    // token, never tried again.
+    w.issue(7, "Private repo", &["sbxw"]);
+    w.issues.lock().unwrap().last_mut().unwrap()["attachments"] = json!([{ "name": "p.png", "url": "https://private-user-images.githubusercontent.com/1/2.png?jwt=SIGNEDTOKEN" }]);
+    *w.fail.lock().unwrap() = Some(("fetch".into(), "unsupported".into()));
+    *w.reason.lock().unwrap() = Some("private".into());
+    refresh(&app).await;
+    let t7 = by_key(&app, "acme/web#7").unwrap();
+    let o7 = t7.origin.as_ref().unwrap();
+    assert_eq!((o7.not_fetched[0].why, o7.not_fetched[0].url.as_str()), (tracker::FetchWhy::Private, "https://private-user-images.githubusercontent.com/1/2.png"));
+    assert!(t7.history.iter().any(|h| h.text.contains("repository is likely private")));
+    assert!(!std::fs::read_to_string(app.tickets_dir(SANDBOX).unwrap().join("tickets.json")).unwrap().contains("SIGNEDTOKEN"), "no signed token stored");
+    hour_ago("acme/web#7");
+    let k = fetches();
+    refresh(&app).await;
+    assert_eq!(fetches(), k, "a private one is not tried again");
+    assert_eq!(by_key(&app, "acme/web#7").unwrap().history.iter().filter(|h| h.text.contains("not fetched")).count(), 1, "said once");
+    // Something not in the list is no reason: `failed`, tried again.
+    *w.reason.lock().unwrap() = Some("../evil".into());
+    w.issues.lock().unwrap().last_mut().unwrap()["attachments"] = json!([{ "name": "q.png", "url": "https://github.com/user-attachments/assets/8" }]);
+    refresh(&app).await;
+    assert_eq!(by_key(&app, "acme/web#7").unwrap().origin.unwrap().not_fetched[1].why, tracker::FetchWhy::Failed);
+    *w.fail.lock().unwrap() = None;
+    *w.reason.lock().unwrap() = None;
+    // A ticket a thread works on is not changed under it.
+    w.issues.lock().unwrap().iter_mut().find(|i| i["number"] == 5).unwrap()["attachments"].as_array_mut().unwrap().push(json!({ "name": "x.png", "url": "https://github.com/user-attachments/assets/4" }));
+    app.tickets_with(SANDBOX, |b| b.tickets.iter_mut().find(|t| t.n == n5).unwrap().link = Some(tickets::Link { plan: "p-9".into(), thread: "t".into() }));
+    let k = fetches();
+    refresh(&app).await;
+    assert_eq!(fetches(), k, "no download for a ticket in work");
+    app.tickets_with(SANDBOX, |b| b.tickets.iter_mut().find(|t| t.n == n5).unwrap().link = None);
+    // At most ten downloads a sync over the whole source, oldest ticket first.
+    let many: Vec<Value> = (10..10 + tracker::MAX_ATTACHMENTS).map(|i| json!({ "name": format!("{i}.png"), "url": format!("https://github.com/user-attachments/assets/{i}") })).collect();
+    w.issue(8, "Many shots", &["sbxw"]);
+    w.issues.lock().unwrap().last_mut().unwrap()["attachments"] = json!(many);
+    let k = fetches();
+    refresh(&app).await;
+    let order: Vec<String> = w.ops("fetch")[k..].iter().map(|r| r["url"].as_str().unwrap().to_string()).collect();
+    assert_eq!(order.len(), tracker::MAX_FETCHES);
+    assert_eq!(order[0], "https://github.com/user-attachments/assets/4", "the oldest ticket's first");
+    assert_eq!(by_key(&app, "acme/web#8").unwrap().files.len(), tracker::MAX_ATTACHMENTS - 1, "the older ticket's waiting one took a turn");
+    refresh(&app).await;
+    assert_eq!(by_key(&app, "acme/web#8").unwrap().files.len(), tracker::MAX_ATTACHMENTS, "the rest at the next sync");
 
     // An imported ticket is not edited in sbxw, and a deleted one is not
     // imported again (was an_imported_ticket_is_not_edited_in_sbxw).

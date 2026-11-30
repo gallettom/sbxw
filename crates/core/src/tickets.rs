@@ -701,13 +701,43 @@ pub struct Origin {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<SummaryOffer>,
     /// Attachments of the issue that were not fetched (too big, private,
-    /// refused): their links stay, for the person.
+    /// refused), each with why: their links stay, for the person.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub not_fetched: Vec<crate::tracker::Attachment>,
-    /// Attachments already fetched (their links), so a sync does not fetch
+    pub not_fetched: Vec<NotFetched>,
+    /// Attachments already fetched (their links, as
+    /// [`crate::tracker::link_key`] keeps them), so a sync does not fetch
     /// them twice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fetched: Vec<String>,
+}
+
+/// An attachment of an issue that is not a file of its ticket, and why.
+/// The link is kept without its query (no signed token stored).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotFetched {
+    pub name: String,
+    pub url: String,
+    /// One kept before reasons were (`failed` then): tried again once.
+    pub why: crate::tracker::FetchWhy,
+    /// When it was last tried.
+    pub at_ms: u64,
+}
+
+impl Origin {
+    /// Whether the attachment `a` of the issue is to be downloaded now: not
+    /// a file already, and not refused for good (a reason that may change
+    /// waits [`crate::tracker::FETCH_RETRY_MS`]).
+    pub fn fetch_due(&self, a: &crate::tracker::Attachment, now: u64) -> bool {
+        let k = crate::tracker::link_key(&a.url);
+        if self.fetched.iter().any(|f| crate::tracker::link_key(f) == k) {
+            return false;
+        }
+        match self.not_fetched.iter().find(|x| crate::tracker::link_key(&x.url) == k) {
+            None => true,
+            Some(x) => x.why.retried() && now >= x.at_ms.saturating_add(crate::tracker::FETCH_RETRY_MS),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -879,6 +909,43 @@ impl Book {
             return Err(format!("a ticket holds at most {} MB of files ({} now)", MAX_TICKET_BYTES >> 20, size_label(t.bytes())));
         }
         Ok(())
+    }
+
+    /// What a download of the attachment `a` of an imported ticket's issue
+    /// gave: `None` it is a file now (its link noted, a former refusal
+    /// forgotten); else why not, kept with its link, and said on the
+    /// ticket in plain words the first time or when the reason changes.
+    /// Returns whether the ticket changed.
+    pub fn fetch_outcome(&mut self, n: u32, a: &crate::tracker::Attachment, why: Option<crate::tracker::FetchWhy>, now: u64) -> bool {
+        let Ok(t) = self.get_mut(n) else { return false };
+        let Some(o) = t.origin.as_mut() else { return false };
+        let k = crate::tracker::link_key(&a.url);
+        let Some(why) = why else {
+            o.not_fetched.retain(|x| crate::tracker::link_key(&x.url) != k);
+            if !o.fetched.contains(&k) {
+                o.fetched.push(k);
+            }
+            return true;
+        };
+        let line = why.line(o.tracker);
+        let said = match o.not_fetched.iter_mut().find(|x| crate::tracker::link_key(&x.url) == k) {
+            Some(x) => {
+                let same = x.why == why;
+                x.url = k;
+                x.why = why;
+                x.at_ms = now;
+                same
+            }
+            None => {
+                o.not_fetched.push(NotFetched { name: shown_name(&a.name), url: k, why, at_ms: now });
+                false
+            }
+        };
+        if !said {
+            t.step(now, "file", format!("A file of its issue was not fetched: {line}. Its link is kept"));
+            t.updated_ms = now;
+        }
+        true
     }
 
     pub fn add_file(&mut self, n: u32, f: TicketFile, now: u64) -> Result<&Ticket, String> {
@@ -1688,7 +1755,8 @@ pub fn ticket_view(sb: &str, t: &Ticket, plans: &[Plan], log: Option<&TeamLog>, 
         "updated_ms": t.updated_ms,
         "validated_ms": t.validated_ms,
         "link": t.link,
-        "origin": t.origin.as_ref().map(|o| json!({ "tracker": o.tracker, "key": o.key, "url": o.url, "upstream": o.upstream, "labels": o.labels, "synced_ms": o.synced_ms, "closed_upstream": o.closed_upstream_ms.is_some(), "not_fetched": o.not_fetched })),
+        "origin": t.origin.as_ref().map(|o| json!({ "tracker": o.tracker, "key": o.key, "url": o.url, "upstream": o.upstream, "labels": o.labels, "synced_ms": o.synced_ms, "closed_upstream": o.closed_upstream_ms.is_some(),
+            "not_fetched": o.not_fetched.iter().map(|x| json!({ "name": x.name, "url": x.url, "why": x.why, "line": x.why.line(o.tracker) })).collect::<Vec<_>>() })),
         "rounds": rounds_view(t, now),
         "summary": summary_view(t, card.column),
         "files": files,

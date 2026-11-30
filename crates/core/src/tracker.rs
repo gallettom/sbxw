@@ -346,12 +346,110 @@ pub struct Failure {
     /// For the log only, cleaned and short; never a ticket's words.
     pub message: String,
     pub retry_after_s: Option<u64>,
+    /// Why a `fetch` failed, when the script says (a closed list).
+    pub reason: Option<FetchWhy>,
 }
 
 impl Failure {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Failure {
-        Failure { kind, message: tickets::clean(&message.into(), 300, false), retry_after_s: None }
+        Failure { kind, message: tickets::clean(&message.into(), 300, false), retry_after_s: None, reason: None }
     }
+}
+
+/// Why an issue's attachment is not a file of its ticket: a closed list,
+/// from the script's `reason` or the daemon's own checks, said in plain
+/// words by [`FetchWhy::line`]. Nothing of the script's message is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FetchWhy {
+    /// Refused without signing in: a private repository, most likely.
+    Private,
+    /// The sync sandbox's network policy does not open the host.
+    Blocked,
+    /// Over [`MAX_ATTACHMENT`], or over what a ticket holds per file.
+    TooLarge,
+    /// The download redirected off the tracker's hosts.
+    OffHosts,
+    /// The tracker says the file is gone.
+    Gone,
+    /// The ticket's own checks refused it (an archive, a program).
+    Refused,
+    /// The ticket holds as many files, or bytes, as it may.
+    Full,
+    /// The tracker limits the requests.
+    RateLimited,
+    /// Could not be reached, took too long, or anything else.
+    #[default]
+    Failed,
+}
+
+/// How long a download that may work later waits before it is tried again.
+pub const FETCH_RETRY_MS: u64 = 60 * 60 * 1000;
+/// Downloads one sync of a source makes at most, over all its tickets.
+pub const MAX_FETCHES: usize = 10;
+
+impl FetchWhy {
+    /// The script's `reason`, or `None` for anything not in the list.
+    pub fn parse(s: &str) -> Option<FetchWhy> {
+        Some(match s {
+            "private" => FetchWhy::Private,
+            "blocked" => FetchWhy::Blocked,
+            "too_large" => FetchWhy::TooLarge,
+            "off_hosts" => FetchWhy::OffHosts,
+            "gone" => FetchWhy::Gone,
+            "rate_limited" => FetchWhy::RateLimited,
+            "network" => FetchWhy::Failed,
+            _ => return None,
+        })
+    }
+    /// Of a failed run: its reason, else what its kind says.
+    pub fn of(f: &Failure) -> FetchWhy {
+        f.reason.unwrap_or(match f.kind {
+            ErrorKind::RateLimit => FetchWhy::RateLimited,
+            ErrorKind::NotFound => FetchWhy::Gone,
+            _ => FetchWhy::Failed,
+        })
+    }
+    /// Whether a later sync tries it again (after [`FETCH_RETRY_MS`]); the
+    /// others wait for their link to change.
+    pub fn retried(self) -> bool {
+        matches!(self, FetchWhy::Blocked | FetchWhy::RateLimited | FetchWhy::Failed | FetchWhy::Full)
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            FetchWhy::Private => "private",
+            FetchWhy::Blocked => "blocked",
+            FetchWhy::TooLarge => "too_large",
+            FetchWhy::OffHosts => "off_hosts",
+            FetchWhy::Gone => "gone",
+            FetchWhy::Refused => "refused",
+            FetchWhy::Full => "full",
+            FetchWhy::RateLimited => "rate_limited",
+            FetchWhy::Failed => "failed",
+        }
+    }
+    /// The reason in plain words, for the ticket.
+    pub fn line(self, t: Tracker) -> String {
+        let name = t.title();
+        match self {
+            FetchWhy::Private => format!("{name} refused it without signing in: the repository is likely private, and sbxw downloads without your credentials"),
+            FetchWhy::Blocked => "the sync sandbox's network policy does not open its host".into(),
+            FetchWhy::TooLarge => format!("it is over {} MB", MAX_ATTACHMENT >> 20),
+            FetchWhy::OffHosts => format!("its download leads off {name}'s own hosts"),
+            FetchWhy::Gone => format!("{name} says it is gone"),
+            FetchWhy::Refused => "a ticket does not take this kind of file (an archive or a program)".into(),
+            FetchWhy::Full => "the ticket holds as many files as it may".into(),
+            FetchWhy::RateLimited => format!("{name} limits the requests: sbxw tries again later"),
+            FetchWhy::Failed => format!("{name} could not be reached: sbxw tries again later"),
+        }
+    }
+}
+
+/// A link as sbxw stores it: no query and no fragment (a signed link's
+/// token never kept), bounded.
+pub fn link_key(url: &str) -> String {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    tickets::clean(&url[..end], MAX_URL, false)
 }
 
 impl std::fmt::Display for Failure {
@@ -373,6 +471,7 @@ pub fn parse_answer(stdout: &str) -> Result<Value, Failure> {
             let kind = ErrorKind::parse(e.get("kind").and_then(Value::as_str).unwrap_or(""));
             let mut f = Failure::new(kind, e.get("message").and_then(Value::as_str).unwrap_or(""));
             f.retry_after_s = e.get("retry_after_s").and_then(Value::as_u64).map(|s| s.min(24 * 3600));
+            f.reason = e.get("reason").and_then(Value::as_str).and_then(FetchWhy::parse);
             Err(f)
         }
         None => Err(Failure::new(ErrorKind::BadAnswer, "the answer has no ok")),

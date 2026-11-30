@@ -59,6 +59,13 @@ fn the_answer_is_the_last_marked_line_and_failures_carry_their_kind() {
         let e = parse_answer(&format!("SBXW-TRACKER {{\"ok\":false,\"error\":{{\"kind\":\"{k}\"}}}}")).unwrap_err();
         assert_eq!(e.kind.id(), k);
     }
+    // A fetch's reason: a closed list; anything else is none, and the kind decides.
+    for (r, want) in [("private", FetchWhy::Private), ("blocked", FetchWhy::Blocked), ("too_large", FetchWhy::TooLarge), ("off_hosts", FetchWhy::OffHosts), ("gone", FetchWhy::Gone), ("rate_limited", FetchWhy::RateLimited), ("network", FetchWhy::Failed), ("Private ", FetchWhy::Failed), ("<b>x</b>", FetchWhy::Failed)] {
+        let e = parse_answer(&format!("SBXW-TRACKER {{\"ok\":false,\"error\":{{\"kind\":\"network\",\"reason\":{}}}}}", json!(r))).unwrap_err();
+        assert_eq!(FetchWhy::of(&e), want, "{r}");
+    }
+    assert_eq!(FetchWhy::of(&Failure::new(ErrorKind::NotFound, "")), FetchWhy::Gone);
+    assert_eq!(link_key("https://private-user-images.githubusercontent.com/1/2.png?jwt=SIGNED#x"), "https://private-user-images.githubusercontent.com/1/2.png");
 }
 
 #[test]
