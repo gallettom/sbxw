@@ -187,7 +187,15 @@ sbxw tells the two apart by their process (`<pid>:<start>`):
   another process while the lead's still runs, the terminal's session leads:
   it is given the lead instructions and goes back to activating until its
   `lead_ack`. The old process is told once, through its own hook only, that it
-  no longer leads. Messages waiting for the lead go to the new one.
+  no longer leads: the line is addressed to that process from the moment it is
+  filed, so the new process's hook is never offered it (not at the
+  `SessionStart` of the take-over, nor from a hook that does not say its
+  process), and the terminal is never typed "sbxw has messages for you" for
+  it. The process in sbxw's terminal is never told, and a process that comes
+  to lead has any such line withdrawn. When the old process is gone (ended,
+  exited, or not heard of after a daemon restart) its line is dropped; a copy
+  heard of again after a restart is told again. Messages waiting for the lead
+  go to the new one.
 - **Threads.** Each thread of the open plans is told by sbxw who leads now
   ("Your plan's lead is now the Claude session named ..."), and the plans name
   it, so `report_thread_status` answers with the lead that leads now.
