@@ -289,3 +289,61 @@ async fn the_phone_lists_the_leader_after_a_restart() {
     assert_eq!(list.len(), 1, "{r}");
     assert_eq!(list[0]["sandbox"], "lead1");
 }
+
+/// A hook v6 event of agent process `proc`, started by attach `attach`.
+fn pev(sid: &str, event: &str, proc: &str, attach: Option<&str>, name: &str) -> Value {
+    let mut v = json!({"hook_event_name": event, "session_id": sid, "hook_version": 6, "ancestry": ["node", "claude"], "agent_proc": proc, "agent_session_name": name});
+    if let Some(a) = attach {
+        v["sbxw_attach"] = json!(a);
+    }
+    v
+}
+
+#[tokio::test]
+async fn a_restart_with_two_live_copies_of_the_lead_ends_with_one_lead() {
+    use crate::svc::lead::{Caller, NOT_THE_LEAD};
+    let (d, app) = app();
+    let sb = SandboxRef::parse("lr").unwrap();
+    app.store.update(&sb, |r| r.token = Some("tok-lr".into())).unwrap();
+    let n1 = app.note_attach(&sb);
+    main_pty(&app, &sb, &d.path().join("lr.typed")).await;
+    app.ingest_hook(&sb, pev("s1", "SessionStart", "100:1", Some(&n1), "main-a"));
+    app.lead(&sb).await.unwrap();
+    app.lead_ack_from(&sb, None, Caller::new(Some("100:1"), Some("main-a"))).unwrap();
+    app.sessions.live(&SessionKey::agent(&sb)).expect("the old terminal").kill();
+
+    // The daemon restarts. The old agent lives on and speaks first, with no terminal.
+    let again = app_in(d.path());
+    again.ingest_hook(&sb, pev("s1", "PostToolUse", "100:1", Some(&n1), "main-a"));
+    assert!(again.leading().is_empty(), "no terminal: not a leader");
+    // The person opens the sandbox and resumes the conversation.
+    let n2 = again.note_attach(&sb);
+    main_pty(&again, &sb, &d.path().join("lr.typed")).await;
+    let mut resume = pev("s1", "SessionStart", "200:2", Some(&n2), "main-b");
+    resume["source"] = json!("resume");
+    again.ingest_hook(&sb, resume.clone());
+    assert!(again.leading().is_empty(), "the copy beside a live lead process waits for the take-over");
+    assert!(again.session_start_context(&sb, &resume).is_some_and(|c| c.contains("lead_ack")), "the take-over");
+    again.lead_ack_from(&sb, None, Caller::new(Some("200:2"), Some("main-b"))).unwrap();
+    assert_eq!(again.leading(), vec!["lr".to_string()]);
+    assert_eq!(again.require_leading_from(&sb, None, Caller::new(Some("100:1"), None)), Err(NOT_THE_LEAD.to_string()), "one lead");
+    assert_eq!(again.store.get(&sb).lead.and_then(|r| r.proc).as_deref(), Some("200:2"));
+    again.sessions.live(&SessionKey::agent(&sb)).expect("the second terminal").kill();
+
+    // Restarted again; this time the terminal's process comes first and the
+    // old one is not heard of: the same conversation leads at once, nothing
+    // typed, and the old one, once heard, is told and refused.
+    let third = app_in(d.path());
+    let n3 = third.note_attach(&sb);
+    std::fs::write(d.path().join("lr.typed"), b"").unwrap();
+    main_pty(&third, &sb, &d.path().join("lr.typed")).await;
+    third.ingest_hook(&sb, pev("s1", "UserPromptSubmit", "300:3", Some(&n3), "main-c"));
+    assert_eq!(third.leading(), vec!["lr".to_string()]);
+    assert_eq!(third.lead_recs.lock().unwrap().get(&sb).and_then(|r| r.proc.clone()).as_deref(), Some("300:3"));
+    third.ingest_hook(&sb, pev("s1", "PostToolUse", "200:2", Some(&n2), "main-b"));
+    assert_eq!(third.require_leading_from(&sb, None, Caller::new(Some("200:2"), None)), Err(NOT_THE_LEAD.to_string()));
+    let told = third.inbox.lock().unwrap().pending("lr", &sbxw_core::inbox::To::Main).iter().filter(|m| m.proc.as_deref() == Some("200:2")).count();
+    assert_eq!(told, 1, "the old process is told, once");
+    assert!(third.require_leading_from(&sb, None, Caller::new(Some("300:3"), None)).is_ok());
+    assert!(typed(d.path(), "lr").is_empty(), "nothing typed");
+}

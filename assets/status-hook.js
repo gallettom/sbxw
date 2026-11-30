@@ -80,13 +80,22 @@ function sshEnvNames() {
   );
 }
 
+// BEGIN ident
+// The attach of sbxw's terminal that started this agent (`SBXW_ATTACH`, hex,
+// set by sbxw on each `sbx run`): tells the terminal's process from a copy of
+// its conversation that lives on with no terminal. "" when absent.
+function attachOf(env) {
+  const a = env.SBXW_ATTACH || "";
+  return /^[0-9a-f]{1,64}$/.test(a) ? a : "";
+}
+
 // The agent process's Claude Code session name, from the entry Claude Code
 // keeps for it (`<config>/sessions/<pid>.json`): the name other sessions'
 // SendMessage uses. The name only, nothing else of the entry.
-function agentSessionName(pid) {
+function agentSessionName(pid, configDir) {
   try {
     const p = require("path");
-    const dir = p.join(process.env.CLAUDE_CONFIG_DIR || p.join(os.homedir(), ".claude"), "sessions");
+    const dir = p.join(configDir || process.env.CLAUDE_CONFIG_DIR || p.join(require("os").homedir(), ".claude"), "sessions");
     const e = JSON.parse(fs.readFileSync(p.join(dir, pid + ".json"), "utf8"));
     const name = e && typeof e.name === "string" ? e.name.trim() : "";
     return name && name.length <= 100 && !/[\u0000-\u001f]/.test(name) ? name : "";
@@ -94,6 +103,7 @@ function agentSessionName(pid) {
     return "";
   }
 }
+// END ident
 
 // Names of this process's ancestors, innermost first ("node", "claude", …).
 //
@@ -613,10 +623,8 @@ process.stdin.on("end", () => {
   // The agent process, and on a start which agent processes are alive, so
   // the daemon can tell a /clear or a killed terminal from a second one.
   const agent = agentProcess(chain);
-  // The attach of sbxw's terminal that started this agent (hex, set by
-  // sbxw on each `sbx run`): tells the terminal's process from a copy of
-  // its conversation that lives on with no terminal.
-  if (/^[0-9a-f]{1,64}$/.test(process.env.SBXW_ATTACH || "")) evt.sbxw_attach = process.env.SBXW_ATTACH;
+  const attach = attachOf(process.env);
+  if (attach) evt.sbxw_attach = attach;
   if (agent) {
     evt.agent_proc = agent.pid + ":" + agent.start;
     const name = agentSessionName(agent.pid);

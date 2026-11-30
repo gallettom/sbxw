@@ -1191,6 +1191,8 @@ impl App {
         let now = now_ms();
         let mut saves: Vec<(SandboxRef, Option<LeadRecord>)> = Vec::new();
         let mut rebound: Vec<SandboxRef> = Vec::new();
+        // Leads bound again to another process of their conversation: (sandbox, old, new).
+        let mut moved: Vec<(SandboxRef, String, String)> = Vec::new();
         // Leads that stopped being listed, and why.
         let mut dropped: Vec<(SandboxRef, &'static str)> = Vec::new();
         let out = {
@@ -1248,8 +1250,10 @@ impl App {
                                             tracing::debug!("plans: '{sb}' runs its lead's conversation in another process than the lead's: waiting for the take-over");
                                             return true;
                                         }
-                                        tracing::info!("plans: '{sb}': the lead's process {l} is gone, its conversation runs in {t}: that one leads");
+                                        tracing::info!("plans: '{sb}': the lead's process {l} is not heard of, its conversation runs in {t}: that one leads");
+                                        moved.push((sb.clone(), l.to_string(), t.to_string()));
                                         r.proc = Some(t.to_string());
+                                        r.name = None;
                                     }
                                 }
                                 leads.insert(sb.clone(), Arc::as_ptr(&s) as usize);
@@ -1292,6 +1296,14 @@ impl App {
         }
         for (sb, why) in dropped {
             self.lead_dropped(&sb, why);
+        }
+        for (sb, old, new) in moved {
+            if let Some(n) = self.proc_name(&sb, &new) {
+                if let Some(r) = self.lead_recs.lock().unwrap().get_mut(&sb) {
+                    r.name = Some(n);
+                }
+            }
+            self.lead_moved(&sb, &old, &new);
         }
         for sb in rebound {
             tracing::info!("plans: '{sb}' leads again, its main session is the one made lead");

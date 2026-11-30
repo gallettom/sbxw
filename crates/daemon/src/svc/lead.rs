@@ -627,8 +627,8 @@ impl App {
         self.send(Event::Lead(sandbox.into()));
     }
 
-    /// Take-over: a new conversation in `sandbox`'s terminal, run by the
-    /// terminal's process `proc`, while its lead is another process. The
+    /// Take-over: the lead's conversation resumed in `sandbox`'s terminal,
+    /// by the terminal's process `proc`, while its lead is another process. The
     /// lead moves to it, back to `activating` (it is given lead.md and the
     /// open plans, and confirms with `lead_ack`); the old process is told it
     /// no longer leads; the threads, who leads now. Nothing is ended. `true`
@@ -645,6 +645,11 @@ impl App {
             let mut pending = self.lead_pending.lock().unwrap();
             let Some(rec) = recs.get_mut(sandbox) else { return false };
             let Some(old) = rec.proc.clone().filter(|l| l != proc) else { return false };
+            // The lead's own conversation, resumed: a new conversation in the
+            // terminal is not a leader (it never had the person's Team click).
+            if rec.session_id.as_deref() != Some(session_id) {
+                return false;
+            }
             if matches!(pending.get(sandbox).map(|p| p.phase), Some(LeadPhase::Waiting)) {
                 return false;
             }
@@ -665,7 +670,7 @@ impl App {
     /// The lead of `sandbox` moved from process `old` to `new`: `old` is told
     /// once, the main inbox's waiting messages go to `new`, the threads are
     /// told who leads (now, or once its name is known).
-    fn lead_moved(&self, sandbox: &SandboxRef, old: &str, new: &str) {
+    pub(crate) fn lead_moved(&self, sandbox: &SandboxRef, old: &str, new: &str) {
         self.lead_tell_old(sandbox, old);
         let n = self.inbox.lock().unwrap().readdress_main(&sandbox.to_string(), Some(old), new, &old_key(old));
         if n > 0 {
@@ -773,6 +778,65 @@ impl App {
             }
         }
         self.lead_copies_seen(sandbox);
+    }
+}
+
+/// What `End session` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ended {
+    /// The process took TERM and is gone.
+    Ended,
+    /// TERM was sent, and it still ran 5 s later. Nothing more was sent.
+    StillRunning,
+}
+
+impl App {
+    /// The person's `End session` on agent process `proc` of `sandbox`: only
+    /// a main session that is neither the terminal's nor the lead's (an old
+    /// copy with no terminal), never a thread's. In the sandbox, the pid's
+    /// start time is read again and must be the one the hooks reported (a
+    /// reused pid is never signalled); then TERM, and a bounded wait. UI
+    /// router only: a sandbox's token never reaches it.
+    pub async fn end_session(&self, sandbox: &SandboxRef, proc: &str) -> Result<Ended, String> {
+        if !valid_proc(proc) {
+            return Err("not an agent process".into());
+        }
+        let sb = sandbox.to_string();
+        if self.agents.lock().unwrap().proc_thread(&sb, proc).is_some() {
+            return Err("this is a thread's session: close the thread instead".into());
+        }
+        if !self.agents.lock().unwrap().main_procs(&sb).iter().any(|m| m.proc == proc) {
+            return Err("sbxw knows no such session of this sandbox's main checkout".into());
+        }
+        if self.terminal_proc(sandbox).as_deref() == Some(proc) {
+            return Err("this is the session in sbxw's terminal: it is not ended from here".into());
+        }
+        if self.lead_recs.lock().unwrap().get(sandbox).and_then(|r| r.proc.as_deref().map(str::to_string)).as_deref() == Some(proc) {
+            return Err("this session leads the sandbox: end lead mode first".into());
+        }
+        let (pid, start) = proc.split_once(':').ok_or("not an agent process")?;
+        let args = sbxw_sbx::end_proc_args(pid, start).ok_or("not an agent process")?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.sbx_of(sandbox).await?.exec(&sandbox.name, &args, None).await.map_err(|e| format!("{e:#}"))?;
+        let ended = match out.code {
+            Some(0) => Ended::Ended,
+            Some(4) => Ended::StillRunning,
+            Some(3) => {
+                // Gone, or the pid is another process now: either way not
+                // the one the person saw.
+                self.agents.lock().unwrap().forget_proc(&sb, proc);
+                self.send(Event::Lead(sandbox.into()));
+                return Err("that session is no longer running (its process is gone or is another one now): nothing was ended".into());
+            }
+            _ => return Err("the sandbox could not signal that session".into()),
+        };
+        tracing::info!("plans: the person ended agent process {proc} of '{sandbox}': {ended:?}");
+        if ended == Ended::Ended {
+            self.agents.lock().unwrap().forget_proc(&sb, proc);
+        }
+        self.send(Event::Lead(sandbox.into()));
+        Ok(ended)
     }
 }
 

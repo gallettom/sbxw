@@ -139,6 +139,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/sandboxes/:name/remote-control/login", post(remote_login))
         .route("/api/sandboxes/:name/lead/end", post(lead_end))
         .route("/api/sandboxes/:name/lead/cancel", post(lead_cancel))
+        .route("/api/sandboxes/:name/sessions/end", post(session_end))
         // Plans (the browser's half).
         .route("/api/plans", get(plans))
         .route("/api/plans/:id/approve", post(plan_approve))
@@ -1413,6 +1414,19 @@ async fn lead(State(app): S, Path(name): Path<String>) -> ApiResult {
 async fn lead_cancel(State(app): S, Path(name): Path<String>) -> ApiResult {
     app.lead_cancel(&sandbox(&name)?).map_err(ApiError::conflict)?;
     Ok(ok())
+}
+
+#[derive(serde::Deserialize)]
+struct SessionEndBody {
+    /// `<pid>:<start>`, as `/api/lead-states` lists it in `others`.
+    proc: String,
+}
+
+/// The person ends an old copy of a sandbox's main session (svc::lead,
+/// `end_session`). Only here, on the UI router.
+async fn session_end(State(app): S, Path(name): Path<String>, Json(b): Json<SessionEndBody>) -> ApiResult {
+    let ended = app.end_session(&sandbox(&name)?, b.proc.trim()).await.map_err(ApiError::conflict)?;
+    Ok(ok_with(json!({ "ended": ended })))
 }
 
 async fn lead_end(State(app): S, Path(name): Path<String>) -> ApiResult {

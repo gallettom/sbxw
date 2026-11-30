@@ -433,6 +433,20 @@ mod tests {
         assert!(b.offer("app", &a, "s2", 20 + REOFFER_MS, 9_500, false).is_some());
         assert_eq!(b.ack("app", "s2", &["m-1".into()]).len(), 1);
         assert!(b.pending("app", &a).is_empty());
+        // Addressed to one agent process: a second process of the same
+        // conversation (same session id) is not offered it, nor a hook that
+        // does not say its process; moved to the lead's next process, the
+        // line kept for the old one stays.
+        let lead = b.add("app", To::Main, Kind::Notice, "sbxw", "for the lead", None, 30).unwrap();
+        b.set_proc(&lead, "100:1");
+        let old = b.add("app", To::Main, Kind::Notice, "sbxw", "you no longer lead", Some("lead-moved:100:1"), 30).unwrap();
+        b.set_proc(&old, "100:1");
+        assert!(b.offer_to_proc("app", &To::Main, "s1", Some("200:2"), 31, 9_500, false).is_none());
+        assert!(b.offer("app", &To::Main, "s1", 31, 9_500, false).is_none());
+        assert_eq!(b.readdress_main("app", Some("100:1"), "200:2", "lead-moved:100:1"), 1);
+        assert_eq!(b.offer_to_proc("app", &To::Main, "s1", Some("200:2"), 32, 9_500, false).unwrap().ids, [lead.clone()]);
+        assert_eq!(b.offer_to_proc("app", &To::Main, "s1", Some("100:1"), 32, 9_500, false).unwrap().ids, [old.clone()]);
+        assert_eq!(b.waiting_where(32, |m| m.proc.as_deref() == Some("300:3")), vec![]);
     }
 
     #[test]

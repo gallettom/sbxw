@@ -63,3 +63,21 @@ test('the session kind is forwarded only as a plain short word', () => {
   assert.equal(api.sessionKind({ CLAUDE_CODE_SESSION_KIND: 'bg; rm' }), undefined);
   assert.ok(api.claudeLike('2.1.328') && api.claudeLike('claude') && !api.claudeLike('node') && !api.claudeLike('2'));
 });
+
+test('hook v6 says which attach started the agent and the name its session goes by', () => {
+  const src6 = readFileSync(new URL('../../assets/status-hook.js', import.meta.url), 'utf8');
+  const ident = src6.slice(src6.indexOf('// BEGIN ident'), src6.indexOf('// END ident'));
+  const ctx = vm.createContext({ require, fs: require('fs'), process: { env: {} } });
+  vm.runInContext(`${ident}\n globalThis.api = { attachOf, agentSessionName };`, ctx);
+  const { attachOf, agentSessionName } = ctx.api;
+  assert.equal(attachOf({ SBXW_ATTACH: '0a1b2c' }), '0a1b2c');
+  assert.equal(attachOf({ SBXW_ATTACH: '0a1b; rm' }), '', 'hex only');
+  assert.equal(attachOf({}), '');
+  const cfg = mkdtempSync(join(tmpdir(), 'sbxw-sessions-test-'));
+  mkdirSync(join(cfg, 'sessions'));
+  writeFileSync(join(cfg, 'sessions', '909.json'), JSON.stringify({ pid: 909, sessionId: 'x', name: ' sbxw-4a ' }));
+  writeFileSync(join(cfg, 'sessions', '910.json'), JSON.stringify({ pid: 910, name: 'two\nlines' }));
+  assert.equal(agentSessionName(909, cfg), 'sbxw-4a', 'the name only, trimmed');
+  assert.equal(agentSessionName(910, cfg), '', 'a control character: no name');
+  assert.equal(agentSessionName(911, cfg), '', 'no entry: no name');
+});

@@ -44,6 +44,31 @@ fn ev(sid: &str, event: &str) -> Value {
     json!({"hook_event_name": event, "session_id": sid, "hook_version": 2})
 }
 
+/// A hook v6 event of agent process `proc` named `name`, started by the
+/// attach `attach` when given.
+fn pev(sid: &str, event: &str, proc: &str, attach: Option<&str>, name: &str) -> Value {
+    let mut v = json!({"hook_event_name": event, "session_id": sid, "hook_version": 6, "ancestry": ["node", "claude"], "agent_proc": proc, "agent_session_name": name});
+    if let Some(a) = attach {
+        v["sbxw_attach"] = json!(a);
+    }
+    v
+}
+
+/// The same event with Claude Code's `source`.
+fn from(mut v: Value, source: &str) -> Value {
+    v["source"] = json!(source);
+    v
+}
+
+/// Waits, 5 s at most, until `sb`'s main terminal is gone.
+async fn gone(app: &App, sb: &SandboxRef) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while app.sessions.is_live(&SessionKey::agent(sb)) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!app.sessions.is_live(&SessionKey::agent(sb)), "the terminal went");
+}
+
 /// A sandbox with a token and a main terminal whose session `s1` is idle.
 async fn ready(app: &Arc<App>, dir: &Path, name: &str) -> SandboxRef {
     let sb = SandboxRef::parse(name).unwrap();
@@ -241,9 +266,9 @@ async fn a_clear_in_the_bound_terminal_gives_the_lead_back_until_the_ack() {
     app.lead_request(&sb).await.unwrap();
     app.lead_ack(&sb, None).unwrap();
     let mut rx = app.bus.subscribe();
-    // `/clear`: a new conversation in the same terminal.
+    // `/clear`: a new conversation in the same terminal, the same process.
     hook(&app, &sb, ev("s1", "SessionEnd"));
-    let start = json!({"hook_event_name": "SessionStart", "session_id": "s2", "source": "clear", "hook_version": 2});
+    let start = from(pev("s2", "SessionStart", "100:1", None, "main-a"), "clear");
     hook(&app, &sb, start.clone());
     let ctx = app.session_start_context(&sb, &start).expect("the new conversation is told");
     assert!(ctx.contains("lead_ack"), "{ctx}");
@@ -255,15 +280,138 @@ async fn a_clear_in_the_bound_terminal_gives_the_lead_back_until_the_ack() {
     assert_eq!(app.leading(), vec!["lg".to_string()]);
     assert_eq!(app.store.get(&sb).lead.and_then(|r| r.session_id).as_deref(), Some("s2"), "the record follows");
     // Through the hook route, a compaction (same session id) does the same.
-    let (st, v) = agent_post(&app, "lg", "/api/hook", json!({"hook_event_name": "SessionStart", "session_id": "s2", "source": "compact", "hook_version": 2})).await;
+    let (st, v) = agent_post(&app, "lg", "/api/hook", from(pev("s2", "SessionStart", "100:1", None, "main-a"), "compact")).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
     assert!(v["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("lead_ack"), "{v}");
     assert_eq!(state(&app, "lg"), Some(LeadPhase::Activating));
-    // A resume of the same conversation with no compaction says nothing.
+    assert_eq!(app.lead_recs.lock().unwrap().get(&sb).and_then(|r| r.proc.clone()).as_deref(), Some("100:1"), "the lead is that process");
+    // A resume of the same conversation by the same process, with no
+    // compaction, says nothing.
     app.lead_ack(&sb, None).unwrap();
-    let again = json!({"hook_event_name": "SessionStart", "session_id": "s2", "source": "resume", "hook_version": 2});
+    let again = from(pev("s2", "SessionStart", "100:1", None, "main-a"), "resume");
     assert_eq!(app.session_start_context(&sb, &again), None);
+    // Changed by plan one-lead: the same conversation resumed by ANOTHER
+    // process, the one a new attach of the terminal started, is no longer
+    // silent: it is a take-over (a_resumed_copy_takes_the_lead_...).
+    let n = app.note_attach(&sb);
+    let other = from(pev("s2", "SessionStart", "200:2", Some(&n), "main-b"), "resume");
+    hook(&app, &sb, other.clone());
+    assert!(app.session_start_context(&sb, &other).is_some_and(|c| c.contains("lead_ack")));
+    assert_eq!(app.lead_recs.lock().unwrap().get(&sb).and_then(|r| r.proc.clone()).as_deref(), Some("200:2"));
+}
+
+#[tokio::test]
+async fn a_resumed_copy_takes_the_lead_and_the_old_one_is_refused_and_told() {
+    use sbxw_core::inbox::To;
+    use sbxw_core::plans::{PlanThread, ThreadState, Variant};
+    let (d, app) = app();
+    let sb = SandboxRef::parse("lo").unwrap();
+    app.store.update(&sb, |r| r.token = Some("tok-lo".into())).unwrap();
+    let n1 = app.note_attach(&sb);
+    let first = main_pty(&app, &sb, &d.path().join("lo.typed")).await;
+    hook(&app, &sb, pev("s1", "SessionStart", "100:1", Some(&n1), "main-a"));
+    app.lead_request(&sb).await.unwrap();
+    let (st, v) = agent_post(&app, "lo", "/api/lead/ack", json!({"agent_proc": "100:1", "session_name": "main-a"})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(app.store.get(&sb).lead.and_then(|r| r.proc).as_deref(), Some("100:1"), "the lead is a process, on disk");
+    let t = |n: &str| PlanThread { name: n.into(), goal: "g".into(), scope: String::new(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
+    {
+        let mut b = app.plans.lock().unwrap();
+        b.propose("p-lo".into(), "lo", "s", vec![t("api")], Variant::Split, "one", Some("main-a"), 1).unwrap();
+        b.approve("p-lo", vec![t("api")], None, None, 2).unwrap();
+    }
+    // The terminal goes (a restart, a lost pane); its agent lives on. The
+    // person opens it again and resumes the conversation: a second process.
+    first.kill();
+    gone(&app, &sb).await;
+    let n2 = app.note_attach(&sb);
+    main_pty(&app, &sb, &d.path().join("lo.typed")).await;
+    let (st, v) = agent_post(&app, "lo", "/api/hook", from(pev("s1", "SessionStart", "200:2", Some(&n2), "main-b"), "resume")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").contains("lead_ack"), "the terminal's session is given the lead: {v}");
+    assert_eq!(state(&app, "lo"), Some(LeadPhase::Activating));
+    // The old copy is told, through its own hook only.
+    let (_, v) = agent_post(&app, "lo", "/api/hook", pev("s1", "UserPromptSubmit", "200:2", Some(&n2), "main-b")).await;
+    assert!(!v.to_string().contains("You no longer lead"), "{v}");
+    let (_, v) = agent_post(&app, "lo", "/api/hook", pev("s1", "UserPromptSubmit", "100:1", Some(&n1), "main-a")).await;
+    assert!(v.to_string().contains("You no longer lead this sandbox"), "{v}");
+    // The terminal's confirms and leads; the old copy is refused every lead tool.
+    let (st, v) = agent_post(&app, "lo", "/api/lead/ack", json!({"agent_proc": "200:2", "session_name": "main-b"})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(app.leading(), vec!["lo".to_string()]);
+    let old = json!({"agent_proc": "100:1"});
+    for (path, mut body) in [
+        ("/api/lead/ack", json!({})),
+        ("/api/plans/status", json!({"id": "p-lo"})),
+        ("/api/plans/wait", json!({"id": "p-lo", "timeout": 1})),
+        ("/api/plans/mark_done", json!({"id": "p-lo", "thread": "api"})),
+        ("/api/plans/propose_merge", json!({"id": "p-lo", "order": []})),
+        ("/api/plans/propose", json!({"summary": "x", "threads": [], "justification": "y"})),
+        ("/api/team/notes", json!({})),
+    ] {
+        body["agent_proc"] = old["agent_proc"].clone();
+        let (st, v) = agent_post(&app, "lo", path, body).await;
+        assert_ne!(st, StatusCode::OK, "{path}");
+        assert!(v["error"].as_str().unwrap_or("").contains("another session of this sandbox leads now: do not lead"), "{path}: {v}");
+    }
+    // A caller that does not say its process, while two run: refused too.
+    let (_, v) = agent_post(&app, "lo", "/api/plans/status", json!({"id": "p-lo"})).await;
+    assert_eq!(v["error"], super::NOT_THE_LEAD);
+    // team_note as lead: the old copy is told why; the lead's goes.
+    let note = |p: &str| json!({"to": "team", "kind": "info", "text": "n", "agent_proc": p});
+    let (st, v) = agent_post(&app, "lo", "/api/team/note", note("100:1")).await;
+    assert_eq!((st, v["error"].as_str()), (StatusCode::CONFLICT, Some(super::NOTE_NOT_THE_LEAD)));
+    let (st, v) = agent_post(&app, "lo", "/api/team/note", note("200:2")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    // The thread was told who leads now, by sbxw, and its report names it.
+    let told: Vec<String> = app.inbox.lock().unwrap().pending("lo", &To::Thread("api".into())).iter().map(|m| m.text.clone()).collect();
+    assert!(told.iter().any(|t| t.contains("lead is now the Claude session named \"main-b\"")), "{told:?}");
+    let lead = app.plan_report(&sb, &sbxw_core::ThreadName::parse("api").unwrap(), ThreadState::Working, "w").unwrap();
+    assert_eq!(lead.as_deref(), Some("main-b"), "a report reaches the session that leads now");
+    // The person sees the old copy, with no terminal.
+    let st = app.lead_states().get("lo").cloned().unwrap();
+    assert_eq!(st.name.as_deref(), Some("main-b"));
+    let others: Vec<(&str, Option<&str>, bool)> = st.others.iter().map(|o| (o.proc.as_str(), o.name.as_deref(), o.terminal)).collect();
+    assert_eq!(others, vec![("100:1", Some("main-a"), false)]);
+}
+
+#[tokio::test]
+async fn ending_an_old_copy_checks_it_is_that_process_and_never_the_terminal_or_a_thread() {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    let code = Arc::new(AtomicI32::new(0));
+    let c = code.clone();
+    let (d, app, fake) = crate::testing::app_with(move |a: &[String]| match a.first().map(String::as_str) {
+        Some("exec") if a.iter().any(|x| x == sbxw_sbx::END_PROC_SCRIPT) => sbxw_sbx::runner::Output::fail(c.load(Ordering::SeqCst), ""),
+        _ => crate::testing::sbx_answer(a),
+    });
+    let sb = SandboxRef::parse("le").unwrap();
+    app.store.update(&sb, |r| r.token = Some("tok-le".into())).unwrap();
+    let n = app.note_attach(&sb);
+    main_pty(&app, &sb, &d.path().join("le.typed")).await;
+    hook(&app, &sb, pev("s1", "SessionStart", "100:1", None, "old"));
+    hook(&app, &sb, pev("s1", "SessionStart", "200:2", Some(&n), "term"));
+    let mut thread = pev("t1", "SessionStart", "300:3", None, "api");
+    thread["sbxw_thread"] = json!("api");
+    hook(&app, &sb, thread);
+    let ends = || fake.calls.lock().unwrap().iter().filter(|a| a.iter().any(|x| x == sbxw_sbx::END_PROC_SCRIPT)).count();
+    assert!(app.end_session(&sb, "200:2").await.unwrap_err().contains("sbxw's terminal"));
+    assert!(app.end_session(&sb, "300:3").await.unwrap_err().contains("thread"));
+    assert!(app.end_session(&sb, "1;rm:2").await.is_err());
+    assert_eq!(ends(), 0, "nothing run in the sandbox for a refusal");
+    // The pid runs another process now (start time changed): refused there.
+    code.store(3, Ordering::SeqCst);
+    assert!(app.end_session(&sb, "100:1").await.unwrap_err().contains("nothing was ended"));
+    // That process, as the hooks reported it: ended, pid and start passed.
+    hook(&app, &sb, pev("s1", "PostToolUse", "100:1", None, "old"));
+    code.store(0, Ordering::SeqCst);
+    assert_eq!(app.end_session(&sb, "100:1").await.unwrap(), super::Ended::Ended);
+    let call = fake.calls.lock().unwrap().iter().rev().find(|a| a.iter().any(|x| x == sbxw_sbx::END_PROC_SCRIPT)).cloned().unwrap();
+    assert_eq!(&call[call.len() - 2..], &["100".to_string(), "1".to_string()]);
+    assert!(!app.agents.lock().unwrap().main_procs("le").iter().any(|m| m.proc == "100:1"));
+    // Never with a sandbox's token: the route is the UI's only.
+    let (st, _) = agent_post(&app, "le", "/api/sandboxes/le/sessions/end", json!({"proc": "100:1"})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

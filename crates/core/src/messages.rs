@@ -728,6 +728,9 @@ mod tests {
         assert!(b.contains("(none given)"));
         let (p, t) = plan(None);
         assert!(!thread_briefing(&p, &t).contains("named \""));
+        // The line sbxw sends when the lead moved names it as the briefing does.
+        assert!(lead_moved_thread("lead-8").unwrap().contains("named \"lead-8\". Send your reports"));
+        assert_eq!(lead_moved_thread("two\nlines"), None, "a name the briefing would not take");
         let shared = Plan { variant: Variant::Shared, ..p };
         let b = thread_briefing(&shared, &t);
         assert!(b.contains("branch sbxw/team-p") && b.contains("git commit -- <paths>"));

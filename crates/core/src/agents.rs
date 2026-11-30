@@ -2359,6 +2359,23 @@ mod tests {
         let v2 = json!({"hook_event_name": "SessionStart", "session_id": "four", "hook_version": 2, "agent_proc": "100:5", "live_procs": []});
         book.apply("a", &ev(&v2), SessionOrigin::Remote, true, 6);
         assert_eq!(book.snapshot(|_| true, 7).len(), 5);
+        // Conversation "one" resumed in a second process while the first
+        // lives on: one session record, two processes (what tells the lead
+        // from a copy of it). The client's (Remote) is no main process.
+        let mut v = start3("one", Some("400:2"), Some(&["100:5", "200:9", "400:2"]));
+        v["sbxw_attach"] = json!("ab12");
+        v["agent_session_name"] = json!("main-b");
+        book.apply("a", &ev(&v), SessionOrigin::Tty, true, 8);
+        assert_eq!(book.snapshot(|_| true, 9).iter().filter(|i| i.session_id.as_deref() == Some("one")).count(), 1);
+        let procs: Vec<(String, String)> = book.main_procs("a").into_iter().map(|p| (p.proc, p.session_id)).collect();
+        let want = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        assert_eq!(procs, want(&[("100:5", "one"), ("200:9", "two"), ("400:2", "one")]));
+        let b = book.main_procs("a").into_iter().find(|p| p.proc == "400:2").unwrap();
+        assert_eq!((b.attach.as_deref(), b.name.as_deref()), (Some("ab12"), Some("main-b")));
+        // A list without 100:5 proves it gone.
+        book.apply("a", &ev(&start3("one", Some("400:2"), Some(&["200:9", "400:2"]))), SessionOrigin::Tty, true, 10);
+        let procs: Vec<(String, String)> = book.main_procs("a").into_iter().map(|p| (p.proc, p.session_id)).collect();
+        assert_eq!(procs, want(&[("200:9", "two"), ("400:2", "one")]));
     }
 
     #[test]
@@ -2371,7 +2388,10 @@ mod tests {
         let last = out.iter().find(|i| i.session_id.as_deref() == Some("s1")).unwrap();
         assert!(last.ended);
         assert_eq!(last.end_reason.as_deref(), Some("session_end:clear"));
+        assert!(book.main_procs("a").is_empty(), "its process is filed again by the next start");
         let out = book.apply("a", &ev(&start3("s2", Some("100:5"), Some(&["100:5"]))), SessionOrigin::Tty, true, 3);
+        let procs: Vec<(String, String)> = book.main_procs("a").into_iter().map(|p| (p.proc, p.session_id)).collect();
+        assert_eq!(procs, vec![("100:5".to_string(), "s2".to_string())], "one process, now running s2");
         assert_eq!(out.iter().find(|i| i.session_id.as_deref() == Some("s2")).unwrap().continues.as_deref(), Some("s1"));
         // /resume in place, no SessionEnd: the same process replaces s2.
         let out = book.apply("a", &ev(&start3("s3", Some("100:5"), None)), SessionOrigin::Tty, true, 4);
