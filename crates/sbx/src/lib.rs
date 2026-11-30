@@ -1887,6 +1887,34 @@ mod tests {
     use super::*;
     use runner::Fake;
 
+    /// The cases of a merged test (desktop/docs/testing.md, "Writing one"),
+    /// each on its own task so a failing case does not hide the next; the
+    /// test fails once, naming every case that failed with its message.
+    async fn cases(cases: Vec<(&str, std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>)>) {
+        let n = cases.len();
+        let mut bad = vec![];
+        for (name, case) in cases {
+            if let Err(e) = tokio::spawn(case).await {
+                let p = e.try_into_panic().ok();
+                let msg = p.as_ref().and_then(|p| p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())));
+                bad.push(format!("{name}: {}", msg.unwrap_or_default()));
+            }
+        }
+        assert!(bad.is_empty(), "{} of {n} cases failed:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// [`cases`] for cases with no `.await`.
+    fn cases_sync(cases: &[(&str, &dyn Fn())]) {
+        let mut bad = vec![];
+        for (name, case) in cases {
+            if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)) {
+                let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+                bad.push(format!("{name}: {}", msg.unwrap_or_default()));
+            }
+        }
+        assert!(bad.is_empty(), "{} of {} cases failed:\n{}", bad.len(), cases.len(), bad.join("\n"));
+    }
+
     fn sb(n: &str) -> SandboxName {
         SandboxName::parse(n).unwrap()
     }
@@ -1913,50 +1941,51 @@ mod tests {
         assert!(ssh_refresh_due(Some("garbage"), "0.55.0"));
     }
 
+    /// What sbx prints, read: its version however framed, `ls` as a bare
+    /// JSON array, `template ls` as JSON or by its headers, `rm`'s results with
+    /// their failures.
     #[test]
-    fn version_is_found_however_sbx_frames_it() {
-        assert_eq!(parse_version("sbx version 0.47.1"), Some((0, 47, 1)));
-        assert_eq!(parse_version("Version: v0.50"), Some((0, 50, 0)));
-        assert_eq!(parse_version("built 2026-01-02 sha256 abc, 1.2.3-rc1"), Some((1, 2, 3)));
-        assert_eq!(parse_version("nothing"), None);
-    }
-
-    #[test]
-    fn the_ls_json_is_a_bare_array() {
-        let raw = r#"[{"name":"myapp","agent":"claude","status":"running","created_at":"2026-10-20T10:00:00Z","detached":false},
-                     {"name":"hung","agent":"claude","status":"running (not responding)"},
-                     {"name":"flagged","agent":"claude","status":"running","responsive":false},
-                     {"name":"off","agent":"claude","state":"stopped"}]"#;
-        let l = parse_ls_json(raw).unwrap();
-        assert_eq!(l.len(), 4);
-        assert!(l[0].is_running());
-        assert!(!l[1].is_running() && !l[2].is_running(), "a guest that stopped answering is not running");
-        assert!(l[3].is_stopped());
-        assert!(parse_ls_json("SANDBOX  AGENT  STATUS\n").is_none(), "a table is not JSON");
-    }
-
-    #[test]
-    fn template_ls_is_read_as_json_or_by_its_headers() {
-        let json = r#"[{"tag":"me/base:1","size":"1.2GB","created_at":"2026-10-20T10:00:00Z"},{"repository":"sbxw-auto","tag":"abc-2.1.3-0.49.1"}]"#;
-        let l = parse_template_ls(json);
-        assert_eq!(l.iter().map(|t| t.tag.as_str()).collect::<Vec<_>>(), ["me/base:1", "sbxw-auto:abc-2.1.3-0.49.1"]);
-        assert_eq!(l[0].size.as_deref(), Some("1.2GB"));
-        let table = "REPOSITORY   TAG               SIZE    CREATED\nme/base      1                 1.2GB   2 days ago\n";
-        let l = parse_template_ls(table);
-        assert_eq!(l, [TemplateInfo { tag: "me/base:1".into(), size: Some("1.2GB".into()), created: Some("2 days ago".into()) }]);
-        assert_eq!(parse_template_ls("TAG          SIZE\nme/base:1    1GB\n")[0].tag, "me/base:1");
-        assert!(parse_template_ls("No templates.\n").is_empty());
-        assert!(parse_template_ls("[]").is_empty());
-    }
-
-    #[test]
-    fn rm_results_keep_the_failures() {
-        let raw = r#"[{"action":"removed","resource":"sandbox","name":"a"},
-                     {"action":"failed","resource":"sandbox","name":"b","error":"no such sandbox"}]"#;
-        let r = parse_rm_json(raw).unwrap();
-        assert!(r[0].removed);
-        assert!(!r[1].removed);
-        assert_eq!(r[1].error.as_deref(), Some("no such sandbox"));
+    fn sbx_s_listings_and_version_are_read_however_it_frames_them() {
+        cases_sync(&[
+            ("version_is_found_however_sbx_frames_it", &|| {
+                assert_eq!(parse_version("sbx version 0.47.1"), Some((0, 47, 1)));
+                assert_eq!(parse_version("Version: v0.50"), Some((0, 50, 0)));
+                assert_eq!(parse_version("built 2026-01-02 sha256 abc, 1.2.3-rc1"), Some((1, 2, 3)));
+                assert_eq!(parse_version("nothing"), None);
+            }),
+            ("the_ls_json_is_a_bare_array", &|| {
+                let raw = r#"[{"name":"myapp","agent":"claude","status":"running","created_at":"2026-10-20T10:00:00Z","detached":false},
+                             {"name":"hung","agent":"claude","status":"running (not responding)"},
+                             {"name":"flagged","agent":"claude","status":"running","responsive":false},
+                             {"name":"off","agent":"claude","state":"stopped"}]"#;
+                let l = parse_ls_json(raw).unwrap();
+                assert_eq!(l.len(), 4);
+                assert!(l[0].is_running());
+                assert!(!l[1].is_running() && !l[2].is_running(), "a guest that stopped answering is not running");
+                assert!(l[3].is_stopped());
+                assert!(parse_ls_json("SANDBOX  AGENT  STATUS\n").is_none(), "a table is not JSON");
+            }),
+            ("template_ls_is_read_as_json_or_by_its_headers", &|| {
+                let json = r#"[{"tag":"me/base:1","size":"1.2GB","created_at":"2026-10-20T10:00:00Z"},{"repository":"sbxw-auto","tag":"abc-2.1.3-0.49.1"}]"#;
+                let l = parse_template_ls(json);
+                assert_eq!(l.iter().map(|t| t.tag.as_str()).collect::<Vec<_>>(), ["me/base:1", "sbxw-auto:abc-2.1.3-0.49.1"]);
+                assert_eq!(l[0].size.as_deref(), Some("1.2GB"));
+                let table = "REPOSITORY   TAG               SIZE    CREATED\nme/base      1                 1.2GB   2 days ago\n";
+                let l = parse_template_ls(table);
+                assert_eq!(l, [TemplateInfo { tag: "me/base:1".into(), size: Some("1.2GB".into()), created: Some("2 days ago".into()) }]);
+                assert_eq!(parse_template_ls("TAG          SIZE\nme/base:1    1GB\n")[0].tag, "me/base:1");
+                assert!(parse_template_ls("No templates.\n").is_empty());
+                assert!(parse_template_ls("[]").is_empty());
+            }),
+            ("rm_results_keep_the_failures", &|| {
+                let raw = r#"[{"action":"removed","resource":"sandbox","name":"a"},
+                             {"action":"failed","resource":"sandbox","name":"b","error":"no such sandbox"}]"#;
+                let r = parse_rm_json(raw).unwrap();
+                assert!(r[0].removed);
+                assert!(!r[1].removed);
+                assert_eq!(r[1].error.as_deref(), Some("no such sandbox"));
+            }),
+        ]);
     }
 
     #[tokio::test]
@@ -2070,54 +2099,65 @@ mod tests {
         assert!(!format!("{err:#}").contains("secret"), "{err:#}");
     }
 
+    /// Secrets: a value only on stdin (also when replaced with --force), a
+    /// command or a custom secret's hosts as arguments; stored ones found by
+    /// whole word, and only a global one counts.
     #[tokio::test]
-    async fn secrets_travel_on_stdin() {
-        let fake = Fake::new(|_| Output::ok(""));
-        Sbx::new(fake.clone()).secret_set("anthropic", "sk-123", None).await.unwrap();
-        assert_eq!(fake.log(), ["secret set anthropic"]);
-        assert_eq!(fake.stdins.lock().unwrap()[0], b"sk-123");
-    }
-
-    #[tokio::test]
-    async fn a_stored_secret_is_found_by_whole_word() {
-        let fake = Fake::new(|_| Output::ok("SERVICE   SCOPE\nanthropic global\ngithub-enterprise global\n"));
-        assert!(!Sbx::new(fake).secret_has("github").await.unwrap());
-        let fake = Fake::new(|_| Output::ok("SERVICE   SCOPE\ngithub    global\n"));
-        assert!(Sbx::new(fake).secret_has("github").await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn a_command_secret_replaces_a_stored_one() {
-        let fake = Fake::new(|a| match a.last().map(String::as_str) {
-            Some("--force") => Output::ok(""),
-            _ => Output::fail(1, "secret exists; confirmation required (stdin is not a terminal) — use --force"),
-        });
-        Sbx::new(fake.clone()).secret_set_command("github", "'/opt/homebrew/bin/gh' auth token").await.unwrap();
-        assert_eq!(fake.calls.lock().unwrap()[1], ["secret", "set", "github", "--command", "'/opt/homebrew/bin/gh' auth token", "--force"]);
-        assert!(fake.stdins.lock().unwrap().iter().all(|s| s.is_empty()), "nothing on stdin: there is no value");
-    }
-
-    #[tokio::test]
-    async fn a_custom_secret_names_its_hosts_and_sends_its_value_on_stdin() {
-        let fake = Fake::new(|_| Output::ok(""));
-        let sbx = Sbx::new(fake.clone());
-        sbx.secret_set_custom(&["api.example.com".into(), "*.example.io".into()], "API_KEY", "s3cret").await.unwrap();
-        assert_eq!(fake.log(), ["secret set-custom --host api.example.com --host *.example.io --env API_KEY --value-stdin"]);
-        assert_eq!(fake.stdins.lock().unwrap()[0], b"s3cret");
-        assert!(sbx.secret_set_custom(&[], "API_KEY", "x").await.is_err(), "no host, no secret: 0.51 would substitute nothing");
-        let rows = parse_secret_ls("SCOPE      TYPE      NAME        SECRET\n(global)   service   anthropic   (oauth configured)\n(global)   custom    api-example ****\n");
-        assert_eq!(rows[1], SecretRow { scope: "global".into(), kind: "custom".into(), name: "api-example".into() });
-    }
-
-    #[test]
-    fn only_a_global_secret_counts() {
-        // What sbx 0.51 prints.
-        let ls = "  SCOPE      TYPE      NAME        SECRET\n  (global)   service   anthropic   (oauth configured)\n  myapp       service   github      ghp_ab****...****yz\n";
-        assert!(has_global_secret(ls, "anthropic"));
-        assert!(!has_global_secret(ls, "github"), "scoped to one sandbox is not global");
-        let both = format!("{ls}  (global)   service   github      gho_GC****...****qy\n");
-        assert!(has_global_secret(&both, "github"));
-        assert!(has_global_secret("SCOPE      SERVICE   SECRET\n(global)   github    gho_GCaw4o****\n", "github"), "the documented older layout");
+    async fn secrets_go_on_stdin_and_are_read_back_by_scope() {
+        cases(vec![
+            ("secrets_travel_on_stdin", Box::pin(async {
+                let fake = Fake::new(|_| Output::ok(""));
+                Sbx::new(fake.clone()).secret_set("anthropic", "sk-123", None).await.unwrap();
+                assert_eq!(fake.log(), ["secret set anthropic"]);
+                assert_eq!(fake.stdins.lock().unwrap()[0], b"sk-123");
+            })),
+            ("a_stored_secret_is_found_by_whole_word", Box::pin(async {
+                let fake = Fake::new(|_| Output::ok("SERVICE   SCOPE\nanthropic global\ngithub-enterprise global\n"));
+                assert!(!Sbx::new(fake).secret_has("github").await.unwrap());
+                let fake = Fake::new(|_| Output::ok("SERVICE   SCOPE\ngithub    global\n"));
+                assert!(Sbx::new(fake).secret_has("github").await.unwrap());
+            })),
+            ("a_command_secret_replaces_a_stored_one", Box::pin(async {
+                let fake = Fake::new(|a| match a.last().map(String::as_str) {
+                    Some("--force") => Output::ok(""),
+                    _ => Output::fail(1, "secret exists; confirmation required (stdin is not a terminal) — use --force"),
+                });
+                Sbx::new(fake.clone()).secret_set_command("github", "'/opt/homebrew/bin/gh' auth token").await.unwrap();
+                assert_eq!(fake.calls.lock().unwrap()[1], ["secret", "set", "github", "--command", "'/opt/homebrew/bin/gh' auth token", "--force"]);
+                assert!(fake.stdins.lock().unwrap().iter().all(|s| s.is_empty()), "nothing on stdin: there is no value");
+            })),
+            ("a_custom_secret_names_its_hosts_and_sends_its_value_on_stdin", Box::pin(async {
+                let fake = Fake::new(|_| Output::ok(""));
+                let sbx = Sbx::new(fake.clone());
+                sbx.secret_set_custom(&["api.example.com".into(), "*.example.io".into()], "API_KEY", "s3cret").await.unwrap();
+                assert_eq!(fake.log(), ["secret set-custom --host api.example.com --host *.example.io --env API_KEY --value-stdin"]);
+                assert_eq!(fake.stdins.lock().unwrap()[0], b"s3cret");
+                assert!(sbx.secret_set_custom(&[], "API_KEY", "x").await.is_err(), "no host, no secret: 0.51 would substitute nothing");
+                let rows = parse_secret_ls("SCOPE      TYPE      NAME        SECRET\n(global)   service   anthropic   (oauth configured)\n(global)   custom    api-example ****\n");
+                assert_eq!(rows[1], SecretRow { scope: "global".into(), kind: "custom".into(), name: "api-example".into() });
+            })),
+            ("only_a_global_secret_counts", Box::pin(async {
+                // What sbx 0.51 prints.
+                let ls = "  SCOPE      TYPE      NAME        SECRET\n  (global)   service   anthropic   (oauth configured)\n  myapp       service   github      ghp_ab****...****yz\n";
+                assert!(has_global_secret(ls, "anthropic"));
+                assert!(!has_global_secret(ls, "github"), "scoped to one sandbox is not global");
+                let both = format!("{ls}  (global)   service   github      gho_GC****...****qy\n");
+                assert!(has_global_secret(&both, "github"));
+                assert!(has_global_secret("SCOPE      SERVICE   SECRET\n(global)   github    gho_GCaw4o****\n", "github"), "the documented older layout");
+            })),
+            ("a_replaced_secret_is_confirmed_with_force", Box::pin(async {
+                let fake = Fake::new(|a| {
+                    if a.contains(&"--force".to_string()) {
+                        Output::ok("")
+                    } else {
+                        Output::fail(1, "secret exists; confirmation required (stdin is not a terminal) — use --force")
+                    }
+                });
+                Sbx::new(fake.clone()).secret_set("anthropic", "sk-123", None).await.unwrap();
+                assert_eq!(fake.log(), ["secret set anthropic", "secret set anthropic --force"]);
+                assert_eq!(fake.stdins.lock().unwrap()[1], b"sk-123", "the value travels on stdin both times");
+            })),
+        ]).await;
     }
 
     #[tokio::test]
@@ -2147,20 +2187,6 @@ mod tests {
         assert!(new.setting_bool("claude.chrome", SINCE).await.is_err(), "0.53 knows the key: the failure is real");
         assert!(sbx.df(true).await.unwrap().contains("RECLAIMABLE"));
         assert!(fake.called("df --verbose"), "{:?}", fake.log());
-    }
-
-    #[tokio::test]
-    async fn a_replaced_secret_is_confirmed_with_force() {
-        let fake = Fake::new(|a| {
-            if a.contains(&"--force".to_string()) {
-                Output::ok("")
-            } else {
-                Output::fail(1, "secret exists; confirmation required (stdin is not a terminal) — use --force")
-            }
-        });
-        Sbx::new(fake.clone()).secret_set("anthropic", "sk-123", None).await.unwrap();
-        assert_eq!(fake.log(), ["secret set anthropic", "secret set anthropic --force"]);
-        assert_eq!(fake.stdins.lock().unwrap()[1], b"sk-123", "the value travels on stdin both times");
     }
 
     #[tokio::test]
@@ -2286,146 +2312,150 @@ mod tests {
         })
     }
 
+    /// Ports, by sbx version: before 0.54 the `sbx ports` command; 0.54's
+    /// `sbx port`, with only unpublish falling back; a fixed host port as one
+    /// spec, with or without a host IP.
     #[tokio::test]
-    async fn an_sbx_before_0_54_is_sent_the_ports_command() {
-        let fake = ports_fake("sbx version 0.53.1", |_| Output::fail(1, "unknown command \"port\""));
-        let sbx = Sbx::new(fake.clone());
-        sbx.publish(&sb("n"), "127.0.0.1:4200:4200").await.unwrap();
-        sbx.unpublish(&sb("n"), "127.0.0.1:4200:4200").await.unwrap();
-        assert_eq!(sbx.ports(&sb("n")).await.len(), 1);
-        assert_eq!(fake.log(), ["--version", "ports n --publish 127.0.0.1:4200:4200", "ports n --unpublish 127.0.0.1:4200:4200", "ports n --format json"], "the version is read once");
-        let e = sbx.port_publish(&sb("n"), "127.0.0.1", None, 3000).await.unwrap_err();
-        assert!(format!("{e:#}").contains("needs sbx 0.54"), "{e:#}");
-        assert!(!fake.log().iter().any(|c| c.contains("::")), "an older sbx is never sent an automatic spec");
-        // Unreadable: the legacy command, which 0.54 keeps.
-        let fake = ports_fake("dev build", |_| Output::ok(""));
-        Sbx::new(fake.clone()).publish(&sb("n"), "127.0.0.1:1:1").await.unwrap();
-        assert_eq!(fake.log()[1], "ports n --publish 127.0.0.1:1:1");
+    async fn each_sbx_version_is_sent_its_ports_commands() {
+        cases(vec![
+            ("an_sbx_before_0_54_is_sent_the_ports_command", Box::pin(async {
+                let fake = ports_fake("sbx version 0.53.1", |_| Output::fail(1, "unknown command \"port\""));
+                let sbx = Sbx::new(fake.clone());
+                sbx.publish(&sb("n"), "127.0.0.1:4200:4200").await.unwrap();
+                sbx.unpublish(&sb("n"), "127.0.0.1:4200:4200").await.unwrap();
+                assert_eq!(sbx.ports(&sb("n")).await.len(), 1);
+                assert_eq!(fake.log(), ["--version", "ports n --publish 127.0.0.1:4200:4200", "ports n --unpublish 127.0.0.1:4200:4200", "ports n --format json"], "the version is read once");
+                let e = sbx.port_publish(&sb("n"), "127.0.0.1", None, 3000).await.unwrap_err();
+                assert!(format!("{e:#}").contains("needs sbx 0.54"), "{e:#}");
+                assert!(!fake.log().iter().any(|c| c.contains("::")), "an older sbx is never sent an automatic spec");
+                // Unreadable: the legacy command, which 0.54 keeps.
+                let fake = ports_fake("dev build", |_| Output::ok(""));
+                Sbx::new(fake.clone()).publish(&sb("n"), "127.0.0.1:1:1").await.unwrap();
+                assert_eq!(fake.log()[1], "ports n --publish 127.0.0.1:1:1");
+            })),
+            ("sbx_0_54_is_sent_port_publish_and_only_unpublish_falls_back", Box::pin(async {
+                let fake = ports_fake("sbx version 0.54.0", |a| match a[1].as_str() {
+                    "ls" => Output::ok(r#"[{"host_ip":"127.0.0.1","host_port":8000,"sandbox_port":8000,"protocol":"tcp4"}]"#),
+                    "unpublish" if a[3].contains("4200") => Output::fail(1, "Error: invalid argument \"127.0.0.1:4200:4200\"\nUsage: sbx port unpublish SANDBOX SPEC"),
+                    "publish" if a[3].contains("4200") => Output::fail(1, "error: invalid port spec \"127.0.0.1:4200:4200\""),
+                    "publish" => Output::fail(1, "host port 8000 is already in use"),
+                    _ => Output::ok(""),
+                });
+                let sbx = Sbx::new(fake.clone());
+                assert_eq!(sbx.ports(&sb("n")).await[0].host_port, 8000);
+                sbx.unpublish(&sb("n"), "127.0.0.1:8000:8000").await.unwrap();
+                sbx.unpublish(&sb("n"), "127.0.0.1:4200:4200").await.unwrap();
+                assert!(sbx.publish(&sb("n"), "127.0.0.1:4200:4200").await.is_err(), "0.54 documents this grammar: its refusal is the answer");
+                let busy = sbx.publish(&sb("n"), "127.0.0.1:8000:8000").await.unwrap_err();
+                assert!(format!("{busy:#}").contains("already in use"));
+                assert_eq!(
+                    fake.log(),
+                    [
+                        "--version",
+                        "port ls n --format json",
+                        "port unpublish n 8000:8000",
+                        "port unpublish n 4200:4200",
+                        "ports n --unpublish 127.0.0.1:4200:4200",
+                        "port publish n 127.0.0.1:4200:4200",
+                        "port publish n 127.0.0.1:8000:8000",
+                    ],
+                    "publish never falls back to `sbx ports` on 0.54"
+                );
+                // `port ls` without --format json: the legacy JSON.
+                let fake = ports_fake("sbx version 0.54.0", |_| Output::fail(1, "Error: unknown flag: --format"));
+                assert_eq!(Sbx::new(fake.clone()).ports(&sb("n")).await[0].host_port, 4200);
+                assert!(fake.called("ports n --format json"));
+            })),
+            ("a_fixed_host_port_is_one_spec_with_or_without_a_host_ip", Box::pin(async {
+                let fake = ports_fake("sbx version 0.54.0", |_| Output::ok(""));
+                let sbx = Sbx::new(fake.clone());
+                let m = sbx.port_publish(&sb("n"), "127.0.0.2", Some(4200), 3000).await.unwrap();
+                assert_eq!((m.host_ip.as_str(), m.host_port, m.proto.as_str()), ("127.0.0.2", 4200, "tcp4"));
+                sbx.publish(&sb("n"), "4200:3000").await.unwrap();
+                assert_eq!(fake.log(), ["--version", "port publish n 127.0.0.2:4200:3000", "port publish n 4200:3000"]);
+                // sbx 0.53: the same specs, to `sbx ports`.
+                let fake = ports_fake("sbx version 0.53.1", |_| Output::fail(1, "unknown command \"port\""));
+                let sbx = Sbx::new(fake.clone());
+                assert_eq!(sbx.port_publish(&sb("n"), "127.0.0.2", Some(4200), 3000).await.unwrap().proto, "tcp");
+                sbx.publish(&sb("n"), "4200:3000").await.unwrap();
+                assert_eq!(fake.log(), ["--version", "ports n --publish 127.0.0.2:4200:3000", "ports n --publish 4200:3000"]);
+            })),
+        ]).await;
     }
 
     /// What sbx 0.54 printed on the person's Mac, verbatim.
     const PUBLISHED_054: &str = r#"[{"action":"published","host_ip":"127.0.0.1","host_port":49152,"sandbox_port":3000,"protocol":"tcp4"}]"#;
     const LS_054: &str = r#"[{"host_ip":"127.0.0.1","host_port":49152,"sandbox_port":3000,"protocol":"tcp4"}]"#;
 
+    /// Automatic host ports: the bare sandbox port, the port read from what
+    /// sbx said in any of its shapes; another IP and a bad spec are refused
+    /// before sbx runs.
     #[tokio::test]
-    async fn sbx_0_54_is_sent_port_publish_and_only_unpublish_falls_back() {
-        let fake = ports_fake("sbx version 0.54.0", |a| match a[1].as_str() {
-            "ls" => Output::ok(r#"[{"host_ip":"127.0.0.1","host_port":8000,"sandbox_port":8000,"protocol":"tcp4"}]"#),
-            "unpublish" if a[3].contains("4200") => Output::fail(1, "Error: invalid argument \"127.0.0.1:4200:4200\"\nUsage: sbx port unpublish SANDBOX SPEC"),
-            "publish" if a[3].contains("4200") => Output::fail(1, "error: invalid port spec \"127.0.0.1:4200:4200\""),
-            "publish" => Output::fail(1, "host port 8000 is already in use"),
-            _ => Output::ok(""),
-        });
-        let sbx = Sbx::new(fake.clone());
-        assert_eq!(sbx.ports(&sb("n")).await[0].host_port, 8000);
-        sbx.unpublish(&sb("n"), "127.0.0.1:8000:8000").await.unwrap();
-        sbx.unpublish(&sb("n"), "127.0.0.1:4200:4200").await.unwrap();
-        assert!(sbx.publish(&sb("n"), "127.0.0.1:4200:4200").await.is_err(), "0.54 documents this grammar: its refusal is the answer");
-        let busy = sbx.publish(&sb("n"), "127.0.0.1:8000:8000").await.unwrap_err();
-        assert!(format!("{busy:#}").contains("already in use"));
-        assert_eq!(
-            fake.log(),
-            [
-                "--version",
-                "port ls n --format json",
-                "port unpublish n 8000:8000",
-                "port unpublish n 4200:4200",
-                "ports n --unpublish 127.0.0.1:4200:4200",
-                "port publish n 127.0.0.1:4200:4200",
-                "port publish n 127.0.0.1:8000:8000",
-            ],
-            "publish never falls back to `sbx ports` on 0.54"
-        );
-        // `port ls` without --format json: the legacy JSON.
-        let fake = ports_fake("sbx version 0.54.0", |_| Output::fail(1, "Error: unknown flag: --format"));
-        assert_eq!(Sbx::new(fake.clone()).ports(&sb("n")).await[0].host_port, 4200);
-        assert!(fake.called("ports n --format json"));
-    }
-
-    #[tokio::test]
-    async fn a_fixed_host_port_is_one_spec_with_or_without_a_host_ip() {
-        let fake = ports_fake("sbx version 0.54.0", |_| Output::ok(""));
-        let sbx = Sbx::new(fake.clone());
-        let m = sbx.port_publish(&sb("n"), "127.0.0.2", Some(4200), 3000).await.unwrap();
-        assert_eq!((m.host_ip.as_str(), m.host_port, m.proto.as_str()), ("127.0.0.2", 4200, "tcp4"));
-        sbx.publish(&sb("n"), "4200:3000").await.unwrap();
-        assert_eq!(fake.log(), ["--version", "port publish n 127.0.0.2:4200:3000", "port publish n 4200:3000"]);
-        // sbx 0.53: the same specs, to `sbx ports`.
-        let fake = ports_fake("sbx version 0.53.1", |_| Output::fail(1, "unknown command \"port\""));
-        let sbx = Sbx::new(fake.clone());
-        assert_eq!(sbx.port_publish(&sb("n"), "127.0.0.2", Some(4200), 3000).await.unwrap().proto, "tcp");
-        sbx.publish(&sb("n"), "4200:3000").await.unwrap();
-        assert_eq!(fake.log(), ["--version", "ports n --publish 127.0.0.2:4200:3000", "ports n --publish 4200:3000"]);
-    }
-
-    #[tokio::test]
-    async fn an_automatic_host_port_is_the_bare_sandbox_port_and_read_from_sbx() {
-        let shapes = [
-            PUBLISHED_054,
-            r#"{"host_ip":"127.0.0.1","host_port":49152,"sandbox_port":3000,"protocol":"tcp4"}"#,
-            "{\n  \"published\": [\n    {\"host_ip\": \"127.0.0.1\", \"host_port\": \"49152\", \"sandbox_port\": 3000}\n  ]\n}\n",
-            "Published 127.0.0.1:49152 -> 3000/tcp4\n",
-        ];
-        for said in shapes {
-            let fake = ports_fake("sbx version 0.54.0", move |a| if a[1] == "publish" { Output::ok(said) } else { Output::ok("[]") });
-            let m = Sbx::new(fake.clone()).port_publish(&sb("n"), "127.0.0.1", None, 3000).await.unwrap();
-            assert_eq!((m.host_ip.as_str(), m.host_port, m.sandbox_port), ("127.0.0.1", 49152, 3000), "{said}");
-            assert_eq!(fake.log(), ["--version", "port ls n --format json", "port publish n 3000 --format json"], "{said}");
-        }
-        let m = assigned_mapping(PUBLISHED_054, "127.0.0.1", 3000).unwrap();
-        assert_eq!(m.proto, "tcp4");
-        assert_eq!(m.spec(), "127.0.0.1:49152:3000", "the unpublish spec: no protocol, which 0.54 reads as tcp4");
-        // Nothing readable said: the new row in `port ls` is the answer.
-        let published = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let p = published.clone();
-        let fake = ports_fake("sbx version 0.54.0", move |a| match a[1].as_str() {
-            "publish" => {
-                p.store(true, std::sync::atomic::Ordering::SeqCst);
-                Output::ok("{\"unexpected\": true}")
-            }
-            _ if p.load(std::sync::atomic::Ordering::SeqCst) => Output::ok(LS_054),
-            _ => Output::ok("[]"),
-        });
-        let m = Sbx::new(fake).port_publish(&sb("n"), "127.0.0.1", None, 3000).await.unwrap();
-        assert_eq!((m.host_ip.as_str(), m.host_port, m.proto.as_str()), ("127.0.0.1", 49152, "tcp4"));
-    }
-
-    #[tokio::test]
-    async fn an_automatic_host_port_on_another_ip_is_refused_before_sbx_runs() {
-        let fake = ports_fake("sbx version 0.54.0", |_| Output::ok(PUBLISHED_054));
-        let e = Sbx::new(fake.clone()).port_publish(&sb("n"), "127.0.0.2", None, 3000).await.unwrap_err();
-        assert_eq!(format!("{e:#}"), AUTO_PORT_LOOPBACK_ONLY);
-        assert!(fake.log().is_empty(), "{:?}", fake.log());
-    }
-
-    #[tokio::test]
-    async fn a_bad_port_spec_never_reaches_sbx() {
-        let fake = ports_fake("sbx version 0.54.0", |_| Output::ok(""));
-        let sbx = Sbx::new(fake.clone());
-        for bad in ["--force", "127.0.0.1:1:2:3", "a:1", "", ":1", "1/sctp", "1 2"] {
-            assert!(sbx.publish(&sb("n"), bad).await.is_err(), "{bad:?}");
-            assert!(sbx.unpublish(&sb("n"), bad).await.is_err(), "{bad:?}");
-        }
-        for bad in ["0.0.0.0.0", "localhost", "-1", "::1"] {
-            assert!(sbx.port_publish(&sb("n"), bad, None, 3000).await.is_err(), "{bad:?}");
-        }
-        assert!(sbx.port_publish(&sb("n"), "127.0.0.1", None, 0).await.is_err());
-        assert!(fake.log().iter().all(|c| c == "--version"), "{:?}", fake.log());
-    }
-
-    #[test]
-    fn the_assigned_port_is_read_out_of_what_sbx_said() {
-        assert_eq!(assigned_host_port("[{\"host_port\":5,\"sandbox_port\":3000}]", "127.0.0.1", 3000), Some(5));
-        assert_eq!(assigned_host_port("warning: x\nhttp://127.0.0.1:61000 → sandbox 3000", "127.0.0.1", 3000), Some(61000));
-        assert_eq!(assigned_host_port("done", "127.0.0.1", 3000), None);
-        assert_eq!(unpublish_spec_054("127.0.0.1:49152:3000"), "49152:3000");
-        assert_eq!(unpublish_spec_054("127.0.0.1:49152:3000/tcp4"), "49152:3000");
-        assert_eq!(unpublish_spec_054("127.0.0.1:49152:3000/tcp"), "127.0.0.1:49152:3000/tcp");
-        assert_eq!(unpublish_spec_054("127.0.0.2:4200:3000"), "127.0.0.2:4200:3000");
-        assert_eq!(unpublish_spec_054("4200:3000"), "4200:3000");
-        assert_eq!(assigned_host_port("127.0.0.2:5 -> 3000", "127.0.0.1", 3000), None, "another loopback's mapping is not this one");
-        assert_eq!(assigned_host_port(r#"[{"host_ip":"127.0.0.2","host_port":5,"sandbox_port":3000}]"#, "127.0.0.1", 3000), None);
-        assert_eq!(assigned_host_port(r#"{"error":"x"}"#, "127.0.0.1", 3000), None, "an unknown shape is no port, not an error");
+    async fn an_automatic_host_port_is_read_from_sbx_and_a_bad_spec_never_reaches_it() {
+        cases(vec![
+            ("an_automatic_host_port_is_the_bare_sandbox_port_and_read_from_sbx", Box::pin(async {
+                let shapes = [
+                    PUBLISHED_054,
+                    r#"{"host_ip":"127.0.0.1","host_port":49152,"sandbox_port":3000,"protocol":"tcp4"}"#,
+                    "{\n  \"published\": [\n    {\"host_ip\": \"127.0.0.1\", \"host_port\": \"49152\", \"sandbox_port\": 3000}\n  ]\n}\n",
+                    "Published 127.0.0.1:49152 -> 3000/tcp4\n",
+                ];
+                for said in shapes {
+                    let fake = ports_fake("sbx version 0.54.0", move |a| if a[1] == "publish" { Output::ok(said) } else { Output::ok("[]") });
+                    let m = Sbx::new(fake.clone()).port_publish(&sb("n"), "127.0.0.1", None, 3000).await.unwrap();
+                    assert_eq!((m.host_ip.as_str(), m.host_port, m.sandbox_port), ("127.0.0.1", 49152, 3000), "{said}");
+                    assert_eq!(fake.log(), ["--version", "port ls n --format json", "port publish n 3000 --format json"], "{said}");
+                }
+                let m = assigned_mapping(PUBLISHED_054, "127.0.0.1", 3000).unwrap();
+                assert_eq!(m.proto, "tcp4");
+                assert_eq!(m.spec(), "127.0.0.1:49152:3000", "the unpublish spec: no protocol, which 0.54 reads as tcp4");
+                // Nothing readable said: the new row in `port ls` is the answer.
+                let published = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let p = published.clone();
+                let fake = ports_fake("sbx version 0.54.0", move |a| match a[1].as_str() {
+                    "publish" => {
+                        p.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Output::ok("{\"unexpected\": true}")
+                    }
+                    _ if p.load(std::sync::atomic::Ordering::SeqCst) => Output::ok(LS_054),
+                    _ => Output::ok("[]"),
+                });
+                let m = Sbx::new(fake).port_publish(&sb("n"), "127.0.0.1", None, 3000).await.unwrap();
+                assert_eq!((m.host_ip.as_str(), m.host_port, m.proto.as_str()), ("127.0.0.1", 49152, "tcp4"));
+            })),
+            ("an_automatic_host_port_on_another_ip_is_refused_before_sbx_runs", Box::pin(async {
+                let fake = ports_fake("sbx version 0.54.0", |_| Output::ok(PUBLISHED_054));
+                let e = Sbx::new(fake.clone()).port_publish(&sb("n"), "127.0.0.2", None, 3000).await.unwrap_err();
+                assert_eq!(format!("{e:#}"), AUTO_PORT_LOOPBACK_ONLY);
+                assert!(fake.log().is_empty(), "{:?}", fake.log());
+            })),
+            ("a_bad_port_spec_never_reaches_sbx", Box::pin(async {
+                let fake = ports_fake("sbx version 0.54.0", |_| Output::ok(""));
+                let sbx = Sbx::new(fake.clone());
+                for bad in ["--force", "127.0.0.1:1:2:3", "a:1", "", ":1", "1/sctp", "1 2"] {
+                    assert!(sbx.publish(&sb("n"), bad).await.is_err(), "{bad:?}");
+                    assert!(sbx.unpublish(&sb("n"), bad).await.is_err(), "{bad:?}");
+                }
+                for bad in ["0.0.0.0.0", "localhost", "-1", "::1"] {
+                    assert!(sbx.port_publish(&sb("n"), bad, None, 3000).await.is_err(), "{bad:?}");
+                }
+                assert!(sbx.port_publish(&sb("n"), "127.0.0.1", None, 0).await.is_err());
+                assert!(fake.log().iter().all(|c| c == "--version"), "{:?}", fake.log());
+            })),
+            ("the_assigned_port_is_read_out_of_what_sbx_said", Box::pin(async {
+                assert_eq!(assigned_host_port("[{\"host_port\":5,\"sandbox_port\":3000}]", "127.0.0.1", 3000), Some(5));
+                assert_eq!(assigned_host_port("warning: x\nhttp://127.0.0.1:61000 → sandbox 3000", "127.0.0.1", 3000), Some(61000));
+                assert_eq!(assigned_host_port("done", "127.0.0.1", 3000), None);
+                assert_eq!(unpublish_spec_054("127.0.0.1:49152:3000"), "49152:3000");
+                assert_eq!(unpublish_spec_054("127.0.0.1:49152:3000/tcp4"), "49152:3000");
+                assert_eq!(unpublish_spec_054("127.0.0.1:49152:3000/tcp"), "127.0.0.1:49152:3000/tcp");
+                assert_eq!(unpublish_spec_054("127.0.0.2:4200:3000"), "127.0.0.2:4200:3000");
+                assert_eq!(unpublish_spec_054("4200:3000"), "4200:3000");
+                assert_eq!(assigned_host_port("127.0.0.2:5 -> 3000", "127.0.0.1", 3000), None, "another loopback's mapping is not this one");
+                assert_eq!(assigned_host_port(r#"[{"host_ip":"127.0.0.2","host_port":5,"sandbox_port":3000}]"#, "127.0.0.1", 3000), None);
+                assert_eq!(assigned_host_port(r#"{"error":"x"}"#, "127.0.0.1", 3000), None, "an unknown shape is no port, not an error");
+            })),
+        ]).await;
     }
 
     #[tokio::test]
