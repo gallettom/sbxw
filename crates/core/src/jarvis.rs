@@ -2164,35 +2164,43 @@ mod tests {
         assert!(plan(&again, &[change(json!({"kind": "emphasis_switch", "file": "myapp", "enabled": true}))]).unwrap_err().contains("already"));
     }
 
+    /// A kit that could do harm is refused at parse: a name that is not
+    /// Jarvis's or not narrow, a path out of home or into sbxw's or Claude's
+    /// settings, code that runs by itself or replaces the agent, an unknown
+    /// field or kind.
     #[test]
-    fn kit_names_are_jarvis_and_narrow() {
-        assert!(valid_kit("jarvis-node-tools") && valid_kit("jarvis-x1"));
-        for bad in ["jarvis-", "node", "jarvis-Up", "jarvis-a/b", "jarvis-..", &format!("jarvis-{}", "a".repeat(41))] {
-            assert!(!valid_kit(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_kit_path_cannot_leave_home_or_touch_sbxw_or_claude_settings() {
-        for bad in ["../etc/passwd", "a/../../x", "/etc/x", "./x", "a//b", ".sbxw/relay.js", ".sbxw", ".claude/settings.json", ".claude.json", ".claude/settings.local.json", "a\nb", "${{x}}"] {
-            assert!(check_path(bad).is_err(), "{bad:?}");
-            let e = plan(&world(), &[kit_write("jarvis-x", json!([{"path": bad, "content": "x"}]))]).unwrap_err();
-            assert!(e.starts_with("change 1 (kit_write): "), "{e}");
-        }
-        assert!(check_path(".claude/commands/hello.md").is_ok() && check_path("bin/tool.sh").is_ok());
-    }
-
-    #[test]
-    fn code_that_runs_by_itself_or_replaces_the_agent_is_refused() {
-        for bad in [".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile",
-            ".local/bin/claude", ".local/bin/x/claude", ".ssh/authorized_keys", ".ssh", ".claude/CLAUDE.md", ".claude/hooks/pre.sh", ".claude/hooks"] {
-            assert!(check_path(bad).is_err(), "{bad}");
-        }
-        assert!(check_path(".bashrc").unwrap_err().contains("bin/"), "says what to use instead");
-        assert!(check_path(".claude/CLAUDE.md").unwrap_err().contains("context"));
-        for ok in [".inputrc", ".claude/skills/x/.bashrc", "notes/.profile", ".local/bin/claude-helper", ".local/bin/tool", "docs/.ssh/x", "x/.claude/CLAUDE.md", ".claude/commands/hooks.md"] {
-            assert!(check_path(ok).is_ok(), "{ok}");
-        }
+    fn a_kit_that_could_harm_is_refused_at_parse() {
+        crate::cases::all(&[
+            ("kit_names_are_jarvis_and_narrow", &|| {
+                assert!(valid_kit("jarvis-node-tools") && valid_kit("jarvis-x1"));
+                for bad in ["jarvis-", "node", "jarvis-Up", "jarvis-a/b", "jarvis-..", &format!("jarvis-{}", "a".repeat(41))] {
+                    assert!(!valid_kit(bad), "{bad}");
+                }
+            }),
+            ("a_kit_path_cannot_leave_home_or_touch_sbxw_or_claude_settings", &|| {
+                for bad in ["../etc/passwd", "a/../../x", "/etc/x", "./x", "a//b", ".sbxw/relay.js", ".sbxw", ".claude/settings.json", ".claude.json", ".claude/settings.local.json", "a\nb", "${{x}}"] {
+                    assert!(check_path(bad).is_err(), "{bad:?}");
+                    let e = plan(&world(), &[kit_write("jarvis-x", json!([{"path": bad, "content": "x"}]))]).unwrap_err();
+                    assert!(e.starts_with("change 1 (kit_write): "), "{e}");
+                }
+                assert!(check_path(".claude/commands/hello.md").is_ok() && check_path("bin/tool.sh").is_ok());
+            }),
+            ("code_that_runs_by_itself_or_replaces_the_agent_is_refused", &|| {
+                for bad in [".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile",
+                    ".local/bin/claude", ".local/bin/x/claude", ".ssh/authorized_keys", ".ssh", ".claude/CLAUDE.md", ".claude/hooks/pre.sh", ".claude/hooks"] {
+                    assert!(check_path(bad).is_err(), "{bad}");
+                }
+                assert!(check_path(".bashrc").unwrap_err().contains("bin/"), "says what to use instead");
+                assert!(check_path(".claude/CLAUDE.md").unwrap_err().contains("context"));
+                for ok in [".inputrc", ".claude/skills/x/.bashrc", "notes/.profile", ".local/bin/claude-helper", ".local/bin/tool", "docs/.ssh/x", "x/.claude/CLAUDE.md", ".claude/commands/hooks.md"] {
+                    assert!(check_path(ok).is_ok(), "{ok}");
+                }
+            }),
+            ("an_unknown_field_or_kind_is_refused_at_parse", &|| {
+                assert!(serde_json::from_value::<Change>(json!({"kind": "kit_write", "kit": "jarvis-x", "spec": "x"})).is_err());
+                assert!(serde_json::from_value::<Change>(json!({"kind": "shell", "cmd": "rm"})).is_err());
+            }),
+        ]);
     }
 
     #[test]
@@ -2208,12 +2216,6 @@ mod tests {
         let mixed = plan(&world(), &[change(json!({"kind": "kits_line", "file": "daemon", "add": ["sbxw:retro", "sbxw:ssh-agent"]}))]).unwrap();
         assert_eq!(mixed[0].view.risk, Risk::High);
         assert_eq!(bundled_risk("some-new-kit"), Risk::High, "unknown is high");
-    }
-
-    #[test]
-    fn an_unknown_field_or_kind_is_refused_at_parse() {
-        assert!(serde_json::from_value::<Change>(json!({"kind": "kit_write", "kit": "jarvis-x", "spec": "x"})).is_err());
-        assert!(serde_json::from_value::<Change>(json!({"kind": "shell", "cmd": "rm"})).is_err());
     }
 
     #[test]
@@ -2502,85 +2504,86 @@ mod tests {
         change(json!({"kind": "desktop_screen", "name": name, "content": content}))
     }
 
+    /// A desktop screen override: it replaces the built-in, then changes the
+    /// override; removing it restores the built-in; it is checked before
+    /// anything is planned, and never approved by voice.
     #[test]
-    fn a_desktop_screen_replaces_the_built_in_then_changes_the_override() {
-        let w = desktop_world();
-        let next = TOPBAR.replace("text{ \"sbxw\",", "text{ \"Open\",").replace("intent(\"toggle_jarvis_panel\")", "intent(\"stop_sandbox\", { sandbox = \"x\" })");
-        let p = plan(&w, &[screen("topbar", &next)]).unwrap();
-        let v = &p[0].view;
-        assert_eq!((v.kind.as_str(), v.risk), ("desktop_screen", Risk::High));
-        assert!(v.title.contains("replaces the built-in topbar screen") && v.title.contains("/h/.sbxw/desktop/screens/topbar.luau"), "{}", v.title);
-        assert!(v.diff.contains("--- /h/.sbxw/desktop/builtin/screens/topbar.luau\n+++ /h/.sbxw/desktop/screens/topbar.luau\n"), "{}", v.diff);
-        assert!(v.diff.contains("-      text{ \"sbxw\", weight") && v.diff.contains("+      text{ \"Open\", weight"), "{}", v.diff);
-        assert!(v.diff.contains("#   stop_sandbox (risk: direct), NEW") && v.diff.contains("#   set_layout (risk: direct)\n"), "{}", v.diff);
-        assert!(v.diff.contains("# This list is a hint: a screen can hide an intent name; read the diff.\n") && !v.diff.contains("hides its name"), "{}", v.diff);
-        assert_eq!(
-            v.intents.as_ref().unwrap(),
-            &vec![IntentHint { name: "set_layout".into(), risk: "direct".into(), new: false }, IntentHint { name: "stop_sandbox".into(), risk: "direct".into(), new: true }]
-        );
-        let Op::WriteScreen { name, content } = &p[0].op else { panic!("{:?}", p[0].op) };
-        assert_eq!((name.as_str(), content.as_str()), ("topbar", next.as_str()));
+    fn a_desktop_screen_override_is_checked_planned_and_removed() {
+        crate::cases::all(&[
+            ("a_desktop_screen_replaces_the_built_in_then_changes_the_override", &|| {
+                let w = desktop_world();
+                let next = TOPBAR.replace("text{ \"sbxw\",", "text{ \"Open\",").replace("intent(\"toggle_jarvis_panel\")", "intent(\"stop_sandbox\", { sandbox = \"x\" })");
+                let p = plan(&w, &[screen("topbar", &next)]).unwrap();
+                let v = &p[0].view;
+                assert_eq!((v.kind.as_str(), v.risk), ("desktop_screen", Risk::High));
+                assert!(v.title.contains("replaces the built-in topbar screen") && v.title.contains("/h/.sbxw/desktop/screens/topbar.luau"), "{}", v.title);
+                assert!(v.diff.contains("--- /h/.sbxw/desktop/builtin/screens/topbar.luau\n+++ /h/.sbxw/desktop/screens/topbar.luau\n"), "{}", v.diff);
+                assert!(v.diff.contains("-      text{ \"sbxw\", weight") && v.diff.contains("+      text{ \"Open\", weight"), "{}", v.diff);
+                assert!(v.diff.contains("#   stop_sandbox (risk: direct), NEW") && v.diff.contains("#   set_layout (risk: direct)\n"), "{}", v.diff);
+                assert!(v.diff.contains("# This list is a hint: a screen can hide an intent name; read the diff.\n") && !v.diff.contains("hides its name"), "{}", v.diff);
+                assert_eq!(
+                    v.intents.as_ref().unwrap(),
+                    &vec![IntentHint { name: "set_layout".into(), risk: "direct".into(), new: false }, IntentHint { name: "stop_sandbox".into(), risk: "direct".into(), new: true }]
+                );
+                let Op::WriteScreen { name, content } = &p[0].op else { panic!("{:?}", p[0].op) };
+                assert_eq!((name.as_str(), content.as_str()), ("topbar", next.as_str()));
 
-        // With an override in place: the diff is against it, the title says "your".
-        let mut o = desktop_world();
-        o.desktop.overrides.insert("topbar".into(), next.clone());
-        let again = format!("{next}-- tidy\n");
-        let p = plan(&o, &[screen("topbar", &again)]).unwrap();
-        assert!(p[0].view.title.contains("changes your topbar screen"), "{}", p[0].view.title);
-        assert!(p[0].view.diff.contains("--- /h/.sbxw/desktop/screens/topbar.luau\n+++ /h/.sbxw/desktop/screens/topbar.luau\n") && p[0].view.diff.contains("+-- tidy\n"), "{}", p[0].view.diff);
-        assert!(p[0].view.diff.contains("#   stop_sandbox (risk: direct)\n"), "not new against the override: {}", p[0].view.diff);
-        assert!(plan(&o, &[screen("topbar", &next)]).unwrap_err().contains("already is exactly this"));
-        assert!(plan(&w, &[screen("topbar", TOPBAR)]).unwrap_err().contains("already is exactly this"));
+                // With an override in place: the diff is against it, the title says "your".
+                let mut o = desktop_world();
+                o.desktop.overrides.insert("topbar".into(), next.clone());
+                let again = format!("{next}-- tidy\n");
+                let p = plan(&o, &[screen("topbar", &again)]).unwrap();
+                assert!(p[0].view.title.contains("changes your topbar screen"), "{}", p[0].view.title);
+                assert!(p[0].view.diff.contains("--- /h/.sbxw/desktop/screens/topbar.luau\n+++ /h/.sbxw/desktop/screens/topbar.luau\n") && p[0].view.diff.contains("+-- tidy\n"), "{}", p[0].view.diff);
+                assert!(p[0].view.diff.contains("#   stop_sandbox (risk: direct)\n"), "not new against the override: {}", p[0].view.diff);
+                assert!(plan(&o, &[screen("topbar", &next)]).unwrap_err().contains("already is exactly this"));
+                assert!(plan(&w, &[screen("topbar", TOPBAR)]).unwrap_err().contains("already is exactly this"));
 
-        // Two in a row in one proposal: the second sees the first.
-        let p = plan(&w, &[screen("topbar", &next), screen("topbar", &again)]).unwrap();
-        assert!(p[1].view.title.contains("changes your topbar screen"), "{}", p[1].view.title);
-    }
+                // Two in a row in one proposal: the second sees the first.
+                let p = plan(&w, &[screen("topbar", &next), screen("topbar", &again)]).unwrap();
+                assert!(p[1].view.title.contains("changes your topbar screen"), "{}", p[1].view.title);
+            }),
+            ("removing_a_screen_override_restores_the_built_in", &|| {
+                let mut w = desktop_world();
+                assert!(plan(&w, &[change(json!({"kind": "desktop_screen_remove", "name": "topbar"}))]).unwrap_err().contains("already uses its built-in"));
+                w.desktop.overrides.insert("topbar".into(), "return { render = function() return text{ \"mine\" } end }\n".into());
+                let p = plan(&w, &[change(json!({"kind": "desktop_screen_remove", "name": "topbar"}))]).unwrap();
+                let v = &p[0].view;
+                assert_eq!((v.kind.as_str(), v.risk), ("desktop_screen_remove", Risk::High));
+                assert!(v.title.contains("restores the built-in"), "{}", v.title);
+                assert!(v.diff.contains("--- /h/.sbxw/desktop/screens/topbar.luau\n+++ /h/.sbxw/desktop/builtin/screens/topbar.luau\n"), "{}", v.diff);
+                assert!(v.diff.contains("#   set_layout (risk: direct), NEW") && v.diff.contains("#   toggle_jarvis_panel (risk: direct), NEW"), "the built-in emits what the override did not: {}", v.diff);
+                assert!(matches!(&p[0].op, Op::RemoveScreen { name } if name == "topbar"));
+            }),
+            ("a_desktop_screen_is_checked_before_anything_is_planned", &|| {
+                let w = desktop_world();
+                let e = plan(&w, &[screen("settings", "return {}\n")]).unwrap_err();
+                assert!(e.contains("no 'settings' screen") && e.contains("jarvis, sandboxes, topbar") && e.contains("no place to show a new screen"), "{e}");
+                for bad in ["", "Topbar", "../topbar", "top bar", "a/b", &"a".repeat(41)] {
+                    assert!(plan(&w, &[screen(bad, "return {}\n")]).unwrap_err().contains("is not a screen name"), "{bad:?}");
+                }
+                assert!(plan(&w, &[screen("topbar", "a\0b")]).unwrap_err().contains("NUL"));
+                assert!(plan(&w, &[screen("topbar", &"x".repeat(MAX_SCREEN + 1))]).unwrap_err().contains("at most 64 KB"));
+                assert!(plan(&w, &[screen("topbar", &"x".repeat(MAX_SCREEN))]).is_ok());
+                assert!(plan(&w, &[screen("topbar", " \n")]).unwrap_err().contains("remove your override"));
+                assert!(serde_json::from_value::<Change>(json!({"kind": "desktop_screen", "name": "topbar"})).is_err(), "content is required");
+                assert!(serde_json::from_value::<Change>(json!({"kind": "desktop_screen", "name": "topbar", "content": "x", "path": "/etc/x"})).is_err(), "no path from the agent");
 
-    #[test]
-    fn removing_a_screen_override_restores_the_built_in() {
-        let mut w = desktop_world();
-        assert!(plan(&w, &[change(json!({"kind": "desktop_screen_remove", "name": "topbar"}))]).unwrap_err().contains("already uses its built-in"));
-        w.desktop.overrides.insert("topbar".into(), "return { render = function() return text{ \"mine\" } end }\n".into());
-        let p = plan(&w, &[change(json!({"kind": "desktop_screen_remove", "name": "topbar"}))]).unwrap();
-        let v = &p[0].view;
-        assert_eq!((v.kind.as_str(), v.risk), ("desktop_screen_remove", Risk::High));
-        assert!(v.title.contains("restores the built-in"), "{}", v.title);
-        assert!(v.diff.contains("--- /h/.sbxw/desktop/screens/topbar.luau\n+++ /h/.sbxw/desktop/builtin/screens/topbar.luau\n"), "{}", v.diff);
-        assert!(v.diff.contains("#   set_layout (risk: direct), NEW") && v.diff.contains("#   toggle_jarvis_panel (risk: direct), NEW"), "the built-in emits what the override did not: {}", v.diff);
-        assert!(matches!(&p[0].op, Op::RemoveScreen { name } if name == "topbar"));
-    }
-
-    #[test]
-    fn a_desktop_screen_is_checked_before_anything_is_planned() {
-        let w = desktop_world();
-        let e = plan(&w, &[screen("settings", "return {}\n")]).unwrap_err();
-        assert!(e.contains("no 'settings' screen") && e.contains("jarvis, sandboxes, topbar") && e.contains("no place to show a new screen"), "{e}");
-        for bad in ["", "Topbar", "../topbar", "top bar", "a/b", &"a".repeat(41)] {
-            assert!(plan(&w, &[screen(bad, "return {}\n")]).unwrap_err().contains("is not a screen name"), "{bad:?}");
-        }
-        assert!(plan(&w, &[screen("topbar", "a\0b")]).unwrap_err().contains("NUL"));
-        assert!(plan(&w, &[screen("topbar", &"x".repeat(MAX_SCREEN + 1))]).unwrap_err().contains("at most 64 KB"));
-        assert!(plan(&w, &[screen("topbar", &"x".repeat(MAX_SCREEN))]).is_ok());
-        assert!(plan(&w, &[screen("topbar", " \n")]).unwrap_err().contains("remove your override"));
-        assert!(serde_json::from_value::<Change>(json!({"kind": "desktop_screen", "name": "topbar"})).is_err(), "content is required");
-        assert!(serde_json::from_value::<Change>(json!({"kind": "desktop_screen", "name": "topbar", "content": "x", "path": "/etc/x"})).is_err(), "no path from the agent");
-
-        // The app never ran: said in plain words, nothing proposed.
-        let mut none = world();
-        none.desktop.builtin_dir = "/h/.sbxw/desktop/builtin".into();
-        let e = plan(&none, &[screen("topbar", "return {}\n")]).unwrap_err();
-        assert!(e.contains("desktop app has not run on this machine yet") && e.contains("/h/.sbxw/desktop/builtin"), "{e}");
-        assert!(plan(&none, &[change(json!({"kind": "desktop_screen_remove", "name": "topbar"}))]).unwrap_err().contains("has not run"));
-    }
-
-    #[test]
-    fn a_desktop_screen_is_never_approved_by_voice() {
-        let p = plan(&desktop_world(), &[screen("topbar", "return { render = function() return text{ \"hi\" } end }\n")]).unwrap();
-        let mut b = Book::default();
-        b.propose("j1".into(), "a calmer top bar", vec![], p.into_iter().map(|x| x.view).collect(), 1).unwrap();
-        assert!(matches!(b.begin("j1", Via::Voice, false), Err(ApproveError::Conflict(_))));
-        b.begin("j1", Via::Click, false).unwrap();
+                // The app never ran: said in plain words, nothing proposed.
+                let mut none = world();
+                none.desktop.builtin_dir = "/h/.sbxw/desktop/builtin".into();
+                let e = plan(&none, &[screen("topbar", "return {}\n")]).unwrap_err();
+                assert!(e.contains("desktop app has not run on this machine yet") && e.contains("/h/.sbxw/desktop/builtin"), "{e}");
+                assert!(plan(&none, &[change(json!({"kind": "desktop_screen_remove", "name": "topbar"}))]).unwrap_err().contains("has not run"));
+            }),
+            ("a_desktop_screen_is_never_approved_by_voice", &|| {
+                let p = plan(&desktop_world(), &[screen("topbar", "return { render = function() return text{ \"hi\" } end }\n")]).unwrap();
+                let mut b = Book::default();
+                b.propose("j1".into(), "a calmer top bar", vec![], p.into_iter().map(|x| x.view).collect(), 1).unwrap();
+                assert!(matches!(b.begin("j1", Via::Voice, false), Err(ApproveError::Conflict(_))));
+                b.begin("j1", Via::Click, false).unwrap();
+            }),
+        ]);
     }
 
     /// Approval compares the views: a moved override or built-in changes the

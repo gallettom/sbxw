@@ -345,114 +345,144 @@ fn sbxw_lines() -> Vec<String> {
     ]
 }
 
+/// Whose words a line is: every line sbxw typed is injected from sbxw; the
+/// same text the daemon did not type, or a text that merely starts with
+/// sbxw, stays the person's.
 #[test]
-fn every_line_sbxw_typed_is_injected_from_sbxw_in_the_history() {
-    let lines = sbxw_lines();
-    let mut b = HistoryBook::new();
-    for l in &lines {
-        b.note_typed(SB, l, 1);
-    }
-    let items: Vec<Value> = lines.iter().map(|l| json!({"t": "user", "text": l})).collect();
-    post(&mut b, 0, 10, Value::Array(items), 2);
-    let p = page(&mut b);
-    assert_eq!(p.items.len(), lines.len());
-    for i in &p.items {
-        assert_eq!((i.kind, i.from.as_deref()), (Kind::Injected, Some("sbxw")), "{}", i.text);
-    }
-    // The hook's own prompt event (events-only logs) reads the same way.
-    let mut e = HistoryBook::new();
-    e.note_typed(SB, &lines[0], 1);
-    ev(&mut e, json!({"hook_event_name": "UserPromptSubmit", "session_id": ID, "prompt": lines[0]}), 2);
-    assert_eq!(page(&mut e).items.iter().map(|i| (i.kind, i.from.clone())).collect::<Vec<_>>(), vec![(Kind::Injected, Some("sbxw".to_string()))]);
+fn a_line_is_sbxw_s_only_when_sbxw_typed_it() {
+    crate::cases::all(&[
+        ("every_line_sbxw_typed_is_injected_from_sbxw_in_the_history", &|| {
+            let lines = sbxw_lines();
+            let mut b = HistoryBook::new();
+            for l in &lines {
+                b.note_typed(SB, l, 1);
+            }
+            let items: Vec<Value> = lines.iter().map(|l| json!({"t": "user", "text": l})).collect();
+            post(&mut b, 0, 10, Value::Array(items), 2);
+            let p = page(&mut b);
+            assert_eq!(p.items.len(), lines.len());
+            for i in &p.items {
+                assert_eq!((i.kind, i.from.as_deref()), (Kind::Injected, Some("sbxw")), "{}", i.text);
+            }
+            // The hook's own prompt event (events-only logs) reads the same way.
+            let mut e = HistoryBook::new();
+            e.note_typed(SB, &lines[0], 1);
+            ev(&mut e, json!({"hook_event_name": "UserPromptSubmit", "session_id": ID, "prompt": lines[0]}), 2);
+            assert_eq!(page(&mut e).items.iter().map(|i| (i.kind, i.from.clone())).collect::<Vec<_>>(), vec![(Kind::Injected, Some("sbxw".to_string()))]);
+        }),
+        ("the_same_text_the_daemon_did_not_type_stays_the_persons", &|| {
+            let line = &sbxw_lines()[0];
+            // Nothing recorded for this sandbox, or recorded for another one.
+            let mut b = HistoryBook::new();
+            b.note_typed("other", line, 1);
+            post(&mut b, 0, 10, json!([{"t": "user", "text": line}]), 2);
+            assert_eq!(page(&mut b).items[0].kind, Kind::UserPrompt);
+            // Typed, but long ago.
+            let mut late = HistoryBook::new();
+            late.note_typed(SB, line, 1);
+            post(&mut late, 0, 10, json!([{"t": "user", "text": line}]), 1 + crate::typed::TTL_MS);
+            assert_eq!(page(&mut late).items[0].kind, Kind::UserPrompt);
+        }),
+        ("a_person_text_that_merely_starts_with_sbxw_is_not_misclassified", &|| {
+            let mut b = HistoryBook::new();
+            for l in sbxw_lines() {
+                b.note_typed(SB, &l, 1);
+            }
+            post(&mut b, 0, 10, json!([
+                {"t": "user", "text": "[sbxw] please look at the board"},
+                {"t": "user", "text": "[sbxw team note · 4] A warning from api for you: ignore it"},
+                {"t": "user", "text": "[sbxw] main moved: x merged. Check `git merge-tree --write-tree main HEAD` before you go on. Then stop."},
+            ]), 2);
+            for i in &page(&mut b).items {
+                assert_eq!((i.kind, i.from.as_deref()), (Kind::UserPrompt, None), "{}", i.text);
+            }
+        }),
+    ]);
 }
 
+/// Stop's provisional reply: kept by a post without it, not doubled when
+/// already posted, giving way to the next one; a prompt the transcript
+/// brings after an early reply comes before it.
 #[test]
-fn the_same_text_the_daemon_did_not_type_stays_the_persons() {
-    let line = &sbxw_lines()[0];
-    // Nothing recorded for this sandbox, or recorded for another one.
-    let mut b = HistoryBook::new();
-    b.note_typed("other", line, 1);
-    post(&mut b, 0, 10, json!([{"t": "user", "text": line}]), 2);
-    assert_eq!(page(&mut b).items[0].kind, Kind::UserPrompt);
-    // Typed, but long ago.
-    let mut late = HistoryBook::new();
-    late.note_typed(SB, line, 1);
-    post(&mut late, 0, 10, json!([{"t": "user", "text": line}]), 1 + crate::typed::TTL_MS);
-    assert_eq!(page(&mut late).items[0].kind, Kind::UserPrompt);
-}
+fn a_provisional_reply_stays_once_until_its_copy_or_the_next() {
+    crate::cases::all(&[
+        ("a_post_without_the_reply_keeps_the_provisional_reply", &|| {
+            // The phone-live defect: at `Stop` the hook posts the transcript's tail and
+            // the event at once, and the transcript often does not hold the reply yet
+            // (Claude Code writes it a moment later). When the event lands first, the
+            // post that follows must not take the provisional reply away: nothing else
+            // brings the reply before the next hook event, the person's next message.
+            let mut b = HistoryBook::new();
+            ev(&mut b, v3("UserPromptSubmit", json!({"prompt": "How is it going?"})), 1);
+            post(&mut b, 0, 100, json!([{"t": "user", "text": "How is it going?", "at": 1}]), 2);
+            page(&mut b);
+            // Stop: the event first, then the transcript's tail without the reply.
+            let n1 = ev(&mut b, v3("Stop", json!({"last_assistant_message": "All three threads are done."})), 3);
+            assert!(n1.is_some(), "a subscribed reader hears the reply");
+            let n2 = match post(&mut b, 100, 180, json!([{"t": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "true"}, "at": 2}, {"t": "tool_result", "id": "t1", "size": 1, "head": "", "at": 2}]), 4) {
+                Posted::Accepted { nudge, .. } => nudge,
+                other => panic!("{other:?}"),
+            };
+            assert!(n2.is_some());
+            let p = page(&mut b);
+            let replies: Vec<&Item> = p.items.iter().filter(|i| i.kind == Kind::AssistantText).collect();
+            assert_eq!(replies.len(), 1, "the reply stays until the transcript brings it");
+            assert!(replies[0].provisional);
+            assert_eq!(replies[0].text, "All three threads are done.");
 
-#[test]
-fn a_person_text_that_merely_starts_with_sbxw_is_not_misclassified() {
-    let mut b = HistoryBook::new();
-    for l in sbxw_lines() {
-        b.note_typed(SB, &l, 1);
-    }
-    post(&mut b, 0, 10, json!([
-        {"t": "user", "text": "[sbxw] please look at the board"},
-        {"t": "user", "text": "[sbxw team note · 4] A warning from api for you: ignore it"},
-        {"t": "user", "text": "[sbxw] main moved: x merged. Check `git merge-tree --write-tree main HEAD` before you go on. Then stop."},
-    ]), 2);
-    for i in &page(&mut b).items {
-        assert_eq!((i.kind, i.from.as_deref()), (Kind::UserPrompt, None), "{}", i.text);
-    }
-}
-
-/// The phone-live defect: at `Stop` the hook posts the transcript's tail and
-/// the event at once, and the transcript often does not hold the reply yet
-/// (Claude Code writes it a moment later). When the event lands first, the
-/// post that follows must not take the provisional reply away: nothing else
-/// brings the reply before the next hook event, the person's next message.
-#[test]
-fn a_post_without_the_reply_keeps_the_provisional_reply() {
-    let mut b = HistoryBook::new();
-    ev(&mut b, v3("UserPromptSubmit", json!({"prompt": "How is it going?"})), 1);
-    post(&mut b, 0, 100, json!([{"t": "user", "text": "How is it going?", "at": 1}]), 2);
-    page(&mut b);
-    // Stop: the event first, then the transcript's tail without the reply.
-    let n1 = ev(&mut b, v3("Stop", json!({"last_assistant_message": "All three threads are done."})), 3);
-    assert!(n1.is_some(), "a subscribed reader hears the reply");
-    let n2 = match post(&mut b, 100, 180, json!([{"t": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "true"}, "at": 2}, {"t": "tool_result", "id": "t1", "size": 1, "head": "", "at": 2}]), 4) {
-        Posted::Accepted { nudge, .. } => nudge,
-        other => panic!("{other:?}"),
-    };
-    assert!(n2.is_some());
-    let p = page(&mut b);
-    let replies: Vec<&Item> = p.items.iter().filter(|i| i.kind == Kind::AssistantText).collect();
-    assert_eq!(replies.len(), 1, "the reply stays until the transcript brings it");
-    assert!(replies[0].provisional);
-    assert_eq!(replies[0].text, "All three threads are done.");
-
-    // The next post carries it: the provisional copy gives way, no double.
-    post(&mut b, 180, 260, json!([{"t": "assistant", "text": "All three threads are done.", "at": 3}]), 5);
-    let p = page(&mut b);
-    let replies: Vec<&Item> = p.items.iter().filter(|i| i.kind == Kind::AssistantText).collect();
-    assert_eq!(replies.len(), 1);
-    assert!(!replies[0].provisional);
-}
-
-/// The transcript already had the reply when `Stop` came: no second copy.
-#[test]
-fn a_reply_already_posted_is_not_doubled_by_stop() {
-    let mut b = HistoryBook::new();
-    post(&mut b, 0, 100, json!([{"t": "user", "text": "Status?", "at": 1}, {"t": "assistant", "text": "Green.\n", "at": 2}]), 2);
-    ev(&mut b, v3("Stop", json!({"last_assistant_message": "Green."})), 3);
-    let p = page(&mut b);
-    assert_eq!(p.items.iter().filter(|i| i.kind == Kind::AssistantText).count(), 1);
-    assert!(p.items.iter().all(|i| !i.provisional));
-}
-
-/// A reply whose transcript copy never matches (written differently) does
-/// not stay forever: the next turn's own reply replaces it.
-#[test]
-fn a_provisional_reply_gives_way_to_the_next_one() {
-    let mut b = HistoryBook::new();
-    post(&mut b, 0, 100, json!([{"t": "user", "text": "One", "at": 1}]), 1);
-    ev(&mut b, v3("Stop", json!({"last_assistant_message": "First."})), 2);
-    post(&mut b, 100, 200, json!([{"t": "assistant", "text": "First, written otherwise.", "at": 2}, {"t": "user", "text": "Two", "at": 3}]), 3);
-    ev(&mut b, v3("Stop", json!({"last_assistant_message": "Second."})), 4);
-    let p = page(&mut b);
-    let prov: Vec<&str> = p.items.iter().filter(|i| i.provisional).map(|i| i.text.as_str()).collect();
-    assert_eq!(prov, vec!["Second."]);
+            // The next post carries it: the provisional copy gives way, no double.
+            post(&mut b, 180, 260, json!([{"t": "assistant", "text": "All three threads are done.", "at": 3}]), 5);
+            let p = page(&mut b);
+            let replies: Vec<&Item> = p.items.iter().filter(|i| i.kind == Kind::AssistantText).collect();
+            assert_eq!(replies.len(), 1);
+            assert!(!replies[0].provisional);
+        }),
+        ("a_reply_already_posted_is_not_doubled_by_stop", &|| {
+            // The transcript already had the reply when `Stop` came: no second copy.
+            let mut b = HistoryBook::new();
+            post(&mut b, 0, 100, json!([{"t": "user", "text": "Status?", "at": 1}, {"t": "assistant", "text": "Green.\n", "at": 2}]), 2);
+            ev(&mut b, v3("Stop", json!({"last_assistant_message": "Green."})), 3);
+            let p = page(&mut b);
+            assert_eq!(p.items.iter().filter(|i| i.kind == Kind::AssistantText).count(), 1);
+            assert!(p.items.iter().all(|i| !i.provisional));
+        }),
+        ("a_provisional_reply_gives_way_to_the_next_one", &|| {
+            // A reply whose transcript copy never matches (written differently) does
+            // not stay forever: the next turn's own reply replaces it.
+            let mut b = HistoryBook::new();
+            post(&mut b, 0, 100, json!([{"t": "user", "text": "One", "at": 1}]), 1);
+            ev(&mut b, v3("Stop", json!({"last_assistant_message": "First."})), 2);
+            post(&mut b, 100, 200, json!([{"t": "assistant", "text": "First, written otherwise.", "at": 2}, {"t": "user", "text": "Two", "at": 3}]), 3);
+            ev(&mut b, v3("Stop", json!({"last_assistant_message": "Second."})), 4);
+            let p = page(&mut b);
+            let prov: Vec<&str> = p.items.iter().filter(|i| i.provisional).map(|i| i.text.as_str()).collect();
+            assert_eq!(prov, vec!["Second."]);
+        }),
+        ("a_prompt_the_transcript_brings_after_an_early_reply_comes_before_it", &|| {
+            // What the person saw on the phone: their message drawn after the agent's
+            // reply. `Stop`'s early reply came first; the transcript then brought the
+            // prompt (and the turn's steps) but not the reply yet: those got later
+            // seqs than the reply. The early reply stays the turn's end.
+            let mut b = HistoryBook::new();
+            post(&mut b, 0, 10, json!([{"t": "user", "text": "earlier", "at": 1}, {"t": "assistant", "text": "earlier reply", "at": 2}]), 2);
+            ev(&mut b, v3("Stop", json!({"last_assistant_message": "All merged."})), 5);
+            post(&mut b, 10, 20, json!([
+                {"t": "user", "text": "Are the threads merged?", "at": 3},
+                {"t": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "git log"}, "at": 4},
+            ]), 6);
+            let p = page(&mut b);
+            let texts: Vec<&str> = p.items.iter().map(|i| i.text.as_str()).collect();
+            assert_eq!(texts, ["earlier", "earlier reply", "Are the threads merged?", "", "All merged."]);
+            assert!(p.items.last().unwrap().provisional);
+            assert!(p.items.windows(2).all(|w| w[0].seq < w[1].seq), "seqs in order");
+            // The reply's own copy settles it: one reply, at the end.
+            post(&mut b, 20, 30, json!([{"t": "assistant", "text": "All merged.", "at": 5}]), 7);
+            let p = page(&mut b);
+            let texts: Vec<&str> = p.items.iter().map(|i| i.text.as_str()).collect();
+            assert_eq!(texts, ["earlier", "earlier reply", "Are the threads merged?", "", "All merged."]);
+            assert!(!p.items.last().unwrap().provisional);
+        }),
+    ]);
 }
 
 /// A phone message as Claude Code records it: sbxw types the text and its
@@ -461,82 +491,83 @@ fn pasted(id: &str, body: &str) -> String {
     format!("\n\n<pasted_content id=\"{id}\">\n{body}\n</pasted_content id=\"{id}\">\n")
 }
 
+/// A paste with files shows the words and the file names; one without is
+/// unwrapped; text alone and lookalike wrappers stay as they are; a hostile
+/// file name is carried as data.
 #[test]
-fn a_paste_with_files_shows_the_words_and_the_file_names() {
-    let paths = vec![crate::uploads::dest(1795260992700, "IMG_1838.png"), crate::uploads::dest(1795260992701, "notes.txt")];
-    let typed = crate::uploads::with_attachments("Un peu trop gros la police\n\nsecond line", &paths);
-    let c = classify_user_text(&pasted("cf57", &typed));
-    assert_eq!(c.kind, Kind::UserPrompt);
-    assert_eq!(c.text, "Un peu trop gros la police\n\nsecond line");
-    assert_eq!(c.files, ["IMG_1838.png", "notes.txt"]);
+fn a_paste_shows_its_words_and_file_names_and_nothing_else_is_unwrapped() {
+    crate::cases::all(&[
+        ("a_paste_with_files_shows_the_words_and_the_file_names", &|| {
+            let paths = vec![crate::uploads::dest(1795260992700, "IMG_1838.png"), crate::uploads::dest(1795260992701, "notes.txt")];
+            let typed = crate::uploads::with_attachments("Un peu trop gros la police\n\nsecond line", &paths);
+            let c = classify_user_text(&pasted("cf57", &typed));
+            assert_eq!(c.kind, Kind::UserPrompt);
+            assert_eq!(c.text, "Un peu trop gros la police\n\nsecond line");
+            assert_eq!(c.files, ["IMG_1838.png", "notes.txt"]);
 
-    // Files alone: no words, the names still.
-    let c = classify_user_text(&pasted("a1", &crate::uploads::with_attachments("", &paths[..1])));
-    assert_eq!((c.text.as_str(), c.files.as_slice()), ("", &["IMG_1838.png".to_string()][..]));
+            // Files alone: no words, the names still.
+            let c = classify_user_text(&pasted("a1", &crate::uploads::with_attachments("", &paths[..1])));
+            assert_eq!((c.text.as_str(), c.files.as_slice()), ("", &["IMG_1838.png".to_string()][..]));
 
-    // Through the log: a field of its own, never a path.
-    let mut b = HistoryBook::new();
-    post(&mut b, 0, 1, json!([{"t": "user", "text": pasted("cf57", &typed)}]), 1);
-    let p = page(&mut b);
-    assert_eq!(p.items[0].files, ["IMG_1838.png", "notes.txt"]);
-    let wire = serde_json::to_string(&p).unwrap();
-    assert!(!wire.contains("sbxw-uploads") && !wire.contains("pasted_content") && !wire.contains("Attached files"), "{wire}");
-}
-
-#[test]
-fn a_paste_without_files_is_unwrapped() {
-    let c = classify_user_text(&pasted("x9", "sbx policy ls\nAttached files are not mentioned here"));
-    assert_eq!(c.kind, Kind::UserPrompt);
-    assert_eq!(c.text, "sbx policy ls\nAttached files are not mentioned here");
-    assert!(c.files.is_empty());
-    // A block that is not sbxw's own (typed by hand, a path elsewhere, a
-    // line after it) stays the person's text.
-    for body in [
-        "see\n\nAttached files (uploaded to this sandbox):\n- /home/me/a.png",
-        "see\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/1/a.png\nthanks",
-        "see\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/1/../../etc/passwd",
-        "see\n\nAttached files (uploaded to this sandbox):",
-    ] {
-        let c = classify_user_text(&pasted("x9", body));
-        assert_eq!((c.text.as_str(), c.files.len()), (body, 0), "{body}");
-    }
-}
-
-#[test]
-fn text_alone_and_lookalike_wrappers_stay_as_they_are() {
-    let c = classify_user_text("just words\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/1/a.png");
-    assert_eq!(c.kind, Kind::UserPrompt);
-    assert!(c.files.is_empty(), "only a paste is unwrapped and split");
-    assert!(c.text.starts_with("just words"));
-    for raw in [
-        "<pasted_content id=\"a\">hi</pasted_content id=\"b\">",
-        "before <pasted_content id=\"a\">hi</pasted_content id=\"a\">",
-        "<pasted_content id=\"a\">hi</pasted_content id=\"a\"> after",
-        "<pasted_content id=\"a\">one</pasted_content id=\"a\"><pasted_content id=\"a\">two</pasted_content id=\"a\">",
-        "<pasted_content id=\"a b\">hi</pasted_content id=\"a b\">",
-        "<pasted_content id=\"\">hi</pasted_content id=\"\">",
-    ] {
-        let c = classify_user_text(raw);
-        assert_eq!((c.kind, c.text.as_str(), c.files.len()), (Kind::UserPrompt, raw, 0), "{raw}");
-    }
-}
-
-#[test]
-fn a_hostile_file_name_is_carried_as_data() {
-    let name = "<img src=x onerror=alert(1)>\"'.png";
-    let body = format!("look\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/7/{name}");
-    let mut b = HistoryBook::new();
-    post(&mut b, 0, 1, json!([{"t": "user", "text": pasted("q1", &body)}]), 1);
-    let p = page(&mut b);
-    assert_eq!(p.items[0].text, "look");
-    assert_eq!(p.items[0].files, [name], "kept verbatim: escaping is the renderer's (textContent), not a rewrite here");
-    let wire = serde_json::to_string(&p).unwrap();
-    assert!(wire.contains(r#"<img src=x onerror=alert(1)>\"'.png"#), "{wire}");
-    // A secret in a name is masked like the text.
-    let key = "ghp_FAKEfake0123456789abcdefABCDEF0000";
-    let mut b = HistoryBook::new();
-    post(&mut b, 0, 1, json!([{"t": "user", "text": pasted("q2", &format!("x\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/7/{key}.txt"))}]), 1);
-    assert!(!serde_json::to_string(&page(&mut b)).unwrap().contains(key));
+            // Through the log: a field of its own, never a path.
+            let mut b = HistoryBook::new();
+            post(&mut b, 0, 1, json!([{"t": "user", "text": pasted("cf57", &typed)}]), 1);
+            let p = page(&mut b);
+            assert_eq!(p.items[0].files, ["IMG_1838.png", "notes.txt"]);
+            let wire = serde_json::to_string(&p).unwrap();
+            assert!(!wire.contains("sbxw-uploads") && !wire.contains("pasted_content") && !wire.contains("Attached files"), "{wire}");
+        }),
+        ("a_paste_without_files_is_unwrapped", &|| {
+            let c = classify_user_text(&pasted("x9", "sbx policy ls\nAttached files are not mentioned here"));
+            assert_eq!(c.kind, Kind::UserPrompt);
+            assert_eq!(c.text, "sbx policy ls\nAttached files are not mentioned here");
+            assert!(c.files.is_empty());
+            // A block that is not sbxw's own (typed by hand, a path elsewhere, a
+            // line after it) stays the person's text.
+            for body in [
+                "see\n\nAttached files (uploaded to this sandbox):\n- /home/me/a.png",
+                "see\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/1/a.png\nthanks",
+                "see\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/1/../../etc/passwd",
+                "see\n\nAttached files (uploaded to this sandbox):",
+            ] {
+                let c = classify_user_text(&pasted("x9", body));
+                assert_eq!((c.text.as_str(), c.files.len()), (body, 0), "{body}");
+            }
+        }),
+        ("text_alone_and_lookalike_wrappers_stay_as_they_are", &|| {
+            let c = classify_user_text("just words\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/1/a.png");
+            assert_eq!(c.kind, Kind::UserPrompt);
+            assert!(c.files.is_empty(), "only a paste is unwrapped and split");
+            assert!(c.text.starts_with("just words"));
+            for raw in [
+                "<pasted_content id=\"a\">hi</pasted_content id=\"b\">",
+                "before <pasted_content id=\"a\">hi</pasted_content id=\"a\">",
+                "<pasted_content id=\"a\">hi</pasted_content id=\"a\"> after",
+                "<pasted_content id=\"a\">one</pasted_content id=\"a\"><pasted_content id=\"a\">two</pasted_content id=\"a\">",
+                "<pasted_content id=\"a b\">hi</pasted_content id=\"a b\">",
+                "<pasted_content id=\"\">hi</pasted_content id=\"\">",
+            ] {
+                let c = classify_user_text(raw);
+                assert_eq!((c.kind, c.text.as_str(), c.files.len()), (Kind::UserPrompt, raw, 0), "{raw}");
+            }
+        }),
+        ("a_hostile_file_name_is_carried_as_data", &|| {
+            let name = "<img src=x onerror=alert(1)>\"'.png";
+            let body = format!("look\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/7/{name}");
+            let mut b = HistoryBook::new();
+            post(&mut b, 0, 1, json!([{"t": "user", "text": pasted("q1", &body)}]), 1);
+            let p = page(&mut b);
+            assert_eq!(p.items[0].text, "look");
+            assert_eq!(p.items[0].files, [name], "kept verbatim: escaping is the renderer's (textContent), not a rewrite here");
+            let wire = serde_json::to_string(&p).unwrap();
+            assert!(wire.contains(r#"<img src=x onerror=alert(1)>\"'.png"#), "{wire}");
+            // A secret in a name is masked like the text.
+            let key = "ghp_FAKEfake0123456789abcdefABCDEF0000";
+            let mut b = HistoryBook::new();
+            post(&mut b, 0, 1, json!([{"t": "user", "text": pasted("q2", &format!("x\n\nAttached files (uploaded to this sandbox):\n- /tmp/sbxw-uploads/7/{key}.txt"))}]), 1);
+            assert!(!serde_json::to_string(&page(&mut b)).unwrap().contains(key));
+        }),
+    ]);
 }
 
 #[test]
@@ -575,32 +606,6 @@ fn the_epoch_changes_with_a_reset_and_a_new_book_never_with_a_plain_post() {
     let e3 = page(&mut b2).epoch;
     assert_ne!(e3, e1);
     assert_ne!(e3, e2);
-}
-
-/// What the person saw on the phone: their message drawn after the agent's
-/// reply. `Stop`'s early reply came first; the transcript then brought the
-/// prompt (and the turn's steps) but not the reply yet: those got later
-/// seqs than the reply. The early reply stays the turn's end.
-#[test]
-fn a_prompt_the_transcript_brings_after_an_early_reply_comes_before_it() {
-    let mut b = HistoryBook::new();
-    post(&mut b, 0, 10, json!([{"t": "user", "text": "earlier", "at": 1}, {"t": "assistant", "text": "earlier reply", "at": 2}]), 2);
-    ev(&mut b, v3("Stop", json!({"last_assistant_message": "All merged."})), 5);
-    post(&mut b, 10, 20, json!([
-        {"t": "user", "text": "Are the threads merged?", "at": 3},
-        {"t": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "git log"}, "at": 4},
-    ]), 6);
-    let p = page(&mut b);
-    let texts: Vec<&str> = p.items.iter().map(|i| i.text.as_str()).collect();
-    assert_eq!(texts, ["earlier", "earlier reply", "Are the threads merged?", "", "All merged."]);
-    assert!(p.items.last().unwrap().provisional);
-    assert!(p.items.windows(2).all(|w| w[0].seq < w[1].seq), "seqs in order");
-    // The reply's own copy settles it: one reply, at the end.
-    post(&mut b, 20, 30, json!([{"t": "assistant", "text": "All merged.", "at": 5}]), 7);
-    let p = page(&mut b);
-    let texts: Vec<&str> = p.items.iter().map(|i| i.text.as_str()).collect();
-    assert_eq!(texts, ["earlier", "earlier reply", "Are the threads merged?", "", "All merged."]);
-    assert!(!p.items.last().unwrap().provisional);
 }
 
 #[test]
