@@ -302,10 +302,10 @@ async fn a_message_with_files_is_refused_in_every_state_a_plain_one_is_and_keeps
     hook(&app, &sb, "s1", json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}));
     hook(&app, &sb, "s1", json!({"hook_event_name": "Stop", "stop_hook_active": false, "last_assistant_message": "done"}));
     // A prompt that appears while typing: not submitted, the id kept.
-    let late = app.clone();
-    let sb2 = sb.clone();
+    // It appears once the paste is in, before the Return.
+    let (late, sb2, file2) = (app.clone(), sb.clone(), file.clone());
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        typed(&file2, sbxw_core::terminal::PASTE_END).await;
         hook(&late, &sb2, "s1", json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}));
     });
     let r = send_msg(&app, &router, &token, "lead1", "keep going", &[&id]).await;
@@ -420,7 +420,7 @@ async fn count_total_and_one_at_a_time_caps() {
         let (app, router, tb) = (app.clone(), router.clone(), tb.clone());
         tokio::spawn(async move { go(&app, &router, up_req("lead2", Some("slow.png"), &tb).body(Body::from_stream(rx)).unwrap()).await })
     };
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(crate::testing::until(|| !app.remote_access.lock().unwrap().uploading.is_empty()).await, "the first upload streams");
     assert_eq!(reason(&upload(&app, &router, &tb, "lead1", "c.png", PNG).await), (StatusCode::CONFLICT, json!("busy")));
     assert_eq!(upload(&app, &router, &ta, "lead1", "d.png", PNG).await.status, StatusCode::CONFLICT, "a is full on lead1, not busy");
     drop(tx);

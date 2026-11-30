@@ -213,6 +213,8 @@ mod tests {
         settle_within(&mut rx, None, Duration::from_millis(200), bound).await;
         let took = start.elapsed();
         flood.abort();
-        assert!(took >= bound && took < bound + Duration::from_millis(400), "took {took:?}");
+        // The flood never stops: without the bound settle_within would not
+        // return at all. The upper margin only allows for a loaded machine.
+        assert!(took >= bound && took < bound + Duration::from_secs(5), "took {took:?}");
     }
 }

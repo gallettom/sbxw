@@ -471,7 +471,9 @@ mod tests {
         let mut rx = link.state();
         let t = Instant::now();
         assert!(matches!(link.settle(Duration::from_secs(20)).await, LinkState::Down { .. }));
-        assert!(t.elapsed() < Duration::from_secs(5), "settle returns after the first failed attempt");
+        // Its bound is 20 s: well under it means it returned after the first
+        // failed attempt; the margin allows for a loaded machine.
+        assert!(t.elapsed() < Duration::from_secs(10), "settle returns after the first failed attempt: {:?}", t.elapsed());
         tokio::time::sleep(Duration::from_millis(700)).await;
         assert!(matches!(*rx.borrow(), LinkState::Down { .. }));
         assert!(w.log().matches("-M -N").count() >= 2, "{}", w.log());

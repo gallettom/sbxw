@@ -2,6 +2,7 @@
 // markup it produces for hostile text, and what a press calls.
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
+import { growth } from './growth.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -43,7 +44,7 @@ test('a folder link hands its path, trailing slash and all, to the opener', () =
   assert.deepEqual(calls, [['box', '/tmp/sbxw-chat/test/graph-lookup/']]);
 });
 
-test('hostile text yields text or one inert button', () => {
+test('hostile text yields text or one inert button; fences, code spans and links render as they always did', () => {
   const hostile = ['<img src=x onerror=alert(1)> a/b.md', '`a/b.md"><script>`', 'a/"b.md', "a/'b.md", 'a/<b>.md',
     'x\na/b.md\ny', 'javascript:alert(1)//a/b.md', 'a/b c.md', 'a/b.md?x=<svg>', '`a/b`.md'];
   for (const t of hostile) {
@@ -59,18 +60,50 @@ test('hostile text yields text or one inert button', () => {
   }
   const { html } = render('<b>a/b.md</b>');
   assert.match(html, /&lt;b&gt;/);
+  // Fences, code spans and links render exactly as before their scans were
+  // made linear (chatFences, chatLinks): today's output, row by row.
+  const exact = [
+    ["```js\nlet a = 1;\n```\nafter", "<pre><code>let a = 1;</code></pre><p>after</p>"],
+    ["```\nno language\n```", "<pre><code>no language</code></pre>"],
+    ["before\n```py\nx\n```\nbetween\n```\ny\n```", "<p>before</p><pre><code>x</code></pre><p>between</p><pre><code>y</code></pre>"],
+    ["```js\nnever closed", "<p>```js<br>never closed</p>"],
+    ["``` no newline ```", "<p>``<code> no newline </code>``</p>"],
+    ["two ``` fences ``` on one line\n```\nreal\n```", "<p>two </p><pre><code></code></pre><p>real<br>```</p>"],
+    ["inline `a ``b`` c` and `x` and ``y``", "<p>inline <code>a </code><code>b</code><code> c</code> and <code>x</code> and `<code>y</code>`</p>"],
+    ["`[x](https://a.org)` and `**b**`", "<p><code>[x](https://a.org)</code> and <code>**b**</code></p>"],
+    ["[a [b](https://x.org)", "<p><a href=\"https://x.org\" target=\"_blank\" rel=\"noopener noreferrer\">a [b</a></p>"],
+    ["[[a]](https://x.org)", "<p>[[a]](https://x.org)</p>"],
+    ["[a](https://x.org", "<p>[a](https://x.org</p>"],
+    ["[a](https://x.org) [b](http://y.org/p?q=1) tail", "<p><a href=\"https://x.org\" target=\"_blank\" rel=\"noopener noreferrer\">a</a> <a href=\"http://y.org/p?q=1\" target=\"_blank\" rel=\"noopener noreferrer\">b</a> tail</p>"],
+    ["[a]](https://x.org)", "<p>[a]](https://x.org)</p>"],
+    ["[a](https://x.org/(b))", "<p><a href=\"https://x.org/(b\" target=\"_blank\" rel=\"noopener noreferrer\">a</a>)</p>"],
+    ["[a](ftp://x.org)", "<p>[a](ftp://x.org)</p>"],
+    ["[a\nb](https://x.org)", "<p>[a<br>b](https://x.org)</p>"],
+    ["[`a/b.md`](https://x.org)", "<p><a href=\"https://x.org\" target=\"_blank\" rel=\"noopener noreferrer\">a/b.md</a></p>"],
+    ["[a](https://x.org/`c`)", "<p>[a](https://x.org/<code>c</code>)</p>"],
+    ["[a](https://x.org [b](https://y.org)", "<p>[a](https://x.org <a href=\"https://y.org\" target=\"_blank\" rel=\"noopener noreferrer\">b</a></p>"],
+    ["[](https://x.org)", "<p>[](https://x.org)</p>"],
+  ];
+  const bad = exact.filter(([t, want]) => render(t).html !== want).map(([t, want]) => `${JSON.stringify(t)}: ${render(t).html}, want ${want}`);
+  assert.deepEqual(bad, [], 'markup changed');
 });
 
-test('a 20,000 character reply stays fast', () => {
-  const texts = [
-    'word '.repeat(4000), 'a/'.repeat(10000), 'a'.repeat(20000), '*'.repeat(20000), 'a.'.repeat(10000),
-    ('see docs/a.md. ').repeat(1300), '`'.repeat(20000), '[x]('.repeat(4000), ('x/y.md:' ).repeat(2800),
-  ];
-  for (const t of texts) {
-    const t0 = performance.now();
-    md(t, { paths: [] });
-    assert.ok(performance.now() - t0 < 1500, `${performance.now() - t0}ms for ${t.slice(0, 10)}`);
+// Guards against a quadratic or runaway pass in chatMarkdown on long hostile
+// replies: each reply costs about ten times more at ten times the length
+// (growth.mjs), and is rendered whole at 20,000 characters.
+test('a reply ten times longer costs about ten times more, up to 20,000 characters', () => {
+  const texts = {
+    words: (n) => 'word '.repeat(n / 5), slashes: (n) => 'a/'.repeat(n / 2), letters: (n) => 'a'.repeat(n),
+    stars: (n) => '*'.repeat(n), dots: (n) => 'a.'.repeat(n / 2), sentences: (n) => 'see docs/a.md. '.repeat(Math.round(n / 15)),
+    backticks: (n) => '`'.repeat(n), 'open links': (n) => '[x]('.repeat(n / 4), 'path:line': (n) => 'x/y.md:'.repeat(Math.round(n / 7)),
+    brackets: (n) => '['.repeat(n), 'open addresses': (n) => '[a](https://x'.repeat(Math.round(n / 13)),
+  };
+  const bad = [];
+  for (const [name, make] of Object.entries(texts)) {
+    const r = growth((t) => md(t, { paths: [] }), make, 2000);
+    if (!r.ok) bad.push(`${name}: ${r.say}`);
   }
+  assert.deepEqual(bad, [], 'cost grew faster than the input');
 });
 
 test('the person\'s own text is never linked: chatLine only renders ai through markdown', () => {

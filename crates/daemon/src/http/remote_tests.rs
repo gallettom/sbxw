@@ -124,11 +124,62 @@ fn remote_paths() -> BTreeSet<String> {
 
 // ── 1. The route walk (Q20) ──────────────────────────────────────────────
 
+/// The remote router holds exactly ROUTES; every remote data route refuses
+/// the UI token and no token; the UI listener refuses a device token. (The
+/// walk of every UI route stays apart: 750 requests, the slowest here.)
 #[tokio::test]
-async fn the_remote_router_holds_exactly_its_list() {
-    let (_d, app) = on();
-    let got = router_paths(&remote_router(app));
-    assert_eq!(got, remote_paths(), "a route was added to or removed from the remote router without updating ROUTES");
+async fn the_remote_listener_holds_its_routes_and_each_listener_refuses_the_other_s_token() {
+    crate::testing::cases(vec![
+        ("the_remote_router_holds_exactly_its_list", Box::pin(async {
+            let (_d, app) = on();
+            let got = router_paths(&remote_router(app));
+            assert_eq!(got, remote_paths(), "a route was added to or removed from the remote router without updating ROUTES");
+        })),
+        ("every_remote_data_route_refuses_the_ui_token_and_no_token", Box::pin(async {
+            let (_d, app) = on();
+            let router = remote_router(app.clone());
+            let ui = app.ui_token.clone();
+            for (i, (method, path)) in ROUTES.iter().filter(|(_, p)| p.starts_with("/r/") && !p.starts_with("/r/pair/")).enumerate() {
+                let p = concrete(path);
+                // One source per route: the bad-cookie limit (10 per source) must
+                // not be what answers once the list passes ten data routes.
+                let src = format!("100.64.0.{}", i + 1);
+                // And the global failure cap (30 a minute, whatever the source) must
+                // not be either, once the list passes thirty data routes: it has its
+                // own test (`failed_tokens_are_rate_limited_and_the_global_cap_holds`).
+                app.remote_reset_limits_for_tests();
+                let tries: Vec<(&str, Option<String>, Option<String>)> = vec![
+                    ("none", None, None),
+                    ("bearer", Some(format!("Bearer {ui}")), None),
+                    ("ui cookie", None, Some(format!("sbxw_ui={ui}"))),
+                    ("ui token as device cookie", None, Some(format!("{COOKIE}={ui}"))),
+                    ("agent-style token", Some("Bearer sbxw_0000".into()), None),
+                ];
+                for (what, auth, cookie) in tries {
+                    let mut b = req(method, &p).header("x-forwarded-for", &src);
+                    if let Some(a) = auth {
+                        b = b.header(header::AUTHORIZATION, a);
+                    }
+                    if let Some(c) = cookie {
+                        b = b.header(header::COOKIE, c);
+                    }
+                    let r = send(&router, b.body(Body::from("{}")).unwrap()).await;
+                    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {p} with {what}: {}", r.text());
+                }
+            }
+        })),
+        ("the_ui_listener_refuses_a_device_token", Box::pin(async {
+            let (_d, app) = on();
+            let token = pair(&app, &remote_router(app.clone()), "phone").await;
+            let ui = crate::http::ui_router(app.clone());
+            for path in ["/api/remote", "/api/sessions", "/api/remote/devices"] {
+                for (name, value) in [(header::COOKIE, format!("{COOKIE}={token}")), (header::COOKIE, format!("sbxw_ui={token}")), (header::AUTHORIZATION, format!("Bearer {token}"))] {
+                    let r = Request::builder().uri(path).header(header::HOST, "127.0.0.1:7681").header(name, value).body(Body::empty()).unwrap();
+                    assert_eq!(send(&ui, r).await.status, StatusCode::UNAUTHORIZED, "{path}");
+                }
+            }
+        })),
+    ]).await;
 }
 
 #[tokio::test]
@@ -163,54 +214,6 @@ async fn every_ui_route_is_absent_from_the_remote_listener() {
         }
     }
     assert!(walked > 750);
-}
-
-#[tokio::test]
-async fn every_remote_data_route_refuses_the_ui_token_and_no_token() {
-    let (_d, app) = on();
-    let router = remote_router(app.clone());
-    let ui = app.ui_token.clone();
-    for (i, (method, path)) in ROUTES.iter().filter(|(_, p)| p.starts_with("/r/") && !p.starts_with("/r/pair/")).enumerate() {
-        let p = concrete(path);
-        // One source per route: the bad-cookie limit (10 per source) must
-        // not be what answers once the list passes ten data routes.
-        let src = format!("100.64.0.{}", i + 1);
-        // And the global failure cap (30 a minute, whatever the source) must
-        // not be either, once the list passes thirty data routes: it has its
-        // own test (`failed_tokens_are_rate_limited_and_the_global_cap_holds`).
-        app.remote_reset_limits_for_tests();
-        let tries: Vec<(&str, Option<String>, Option<String>)> = vec![
-            ("none", None, None),
-            ("bearer", Some(format!("Bearer {ui}")), None),
-            ("ui cookie", None, Some(format!("sbxw_ui={ui}"))),
-            ("ui token as device cookie", None, Some(format!("{COOKIE}={ui}"))),
-            ("agent-style token", Some("Bearer sbxw_0000".into()), None),
-        ];
-        for (what, auth, cookie) in tries {
-            let mut b = req(method, &p).header("x-forwarded-for", &src);
-            if let Some(a) = auth {
-                b = b.header(header::AUTHORIZATION, a);
-            }
-            if let Some(c) = cookie {
-                b = b.header(header::COOKIE, c);
-            }
-            let r = send(&router, b.body(Body::from("{}")).unwrap()).await;
-            assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {p} with {what}: {}", r.text());
-        }
-    }
-}
-
-#[tokio::test]
-async fn the_ui_listener_refuses_a_device_token() {
-    let (_d, app) = on();
-    let token = pair(&app, &remote_router(app.clone()), "phone").await;
-    let ui = crate::http::ui_router(app.clone());
-    for path in ["/api/remote", "/api/sessions", "/api/remote/devices"] {
-        for (name, value) in [(header::COOKIE, format!("{COOKIE}={token}")), (header::COOKIE, format!("sbxw_ui={token}")), (header::AUTHORIZATION, format!("Bearer {token}"))] {
-            let r = Request::builder().uri(path).header(header::HOST, "127.0.0.1:7681").header(name, value).body(Body::empty()).unwrap();
-            assert_eq!(send(&ui, r).await.status, StatusCode::UNAUTHORIZED, "{path}");
-        }
-    }
 }
 
 // ── 2. Pairing and the token ─────────────────────────────────────────────
@@ -563,7 +566,8 @@ pub(super) async fn leader(app: &Arc<App>, dir: &std::path::Path, name: &str) ->
         .get_or_open(&SessionKey::agent(&sb), 0, || async move { Ok(crate::pty::Spawn { program: "sh".into(), args: vec!["-c".into(), script], env: vec![] }) })
         .await
         .unwrap();
-    for _ in 0..100 {
+    // Bounded at 20 s, only to stop a hang.
+    for _ in 0..1000 {
         if sbxw_core::terminal::bracketed_paste_enabled(&s.replay()) {
             break;
         }
@@ -591,8 +595,10 @@ pub(super) fn takes_answer(app: &Arc<App>, sb: &SandboxRef, file: &std::path::Pa
     });
 }
 
+/// What the fake leader has received once it holds `want`, waiting at most
+/// 20 s (only to stop a hang); what it holds then otherwise.
 pub(super) async fn typed(file: &std::path::Path, want: &[u8]) -> Vec<u8> {
-    for _ in 0..50 {
+    for _ in 0..200 {
         let got = std::fs::read(file).unwrap_or_default();
         if got.windows(want.len()).any(|w| w == want) {
             return got;
@@ -839,25 +845,79 @@ async fn interrupt_is_one_escape() {
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "no raw input rides along");
 }
 
+/// Rule (docs/security.md, remote access): a phone line is typed only into
+/// the prompt, and every refusal types nothing. One leader goes through the
+/// texts and the states that refuse, then the one wait for anything typed
+/// regardless (200 ms: a write reaches the fake's file in well under a
+/// millisecond; a slow machine can only make it miss a bug, never fail a
+/// correct run), then the two that go. Cases of the former tests
+/// a_message_is_refused_unless_it_lands_in_the_prompt,
+/// model_is_an_id_of_the_list_never_text,
+/// command_lines_and_controls_are_refused_with_a_reason,
+/// an_alias_that_would_make_a_command_is_refused,
+/// a_working_leader_is_still_typed_only_messages_not_model_or_lead_lines and
+/// a_leader_waiting_for_the_person_is_still_refused_working_or_not.
 #[tokio::test]
-async fn model_is_an_id_of_the_list_never_text() {
+async fn a_phone_line_is_typed_only_into_the_prompt_and_no_refusal_types_anything() {
     let (d, app) = on();
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;
-    let (_sb, file) = leader(&app, d.path(), "lead1").await;
+    let (sb, file) = leader(&app, d.path(), "lead1").await;
+    // Command lines and controls, with a reason.
+    for (text, reason) in [("!ls", "command"), ("/mcp", "command"), ("# note", "command"), ("ok\n/login", "command"), ("a\tb", "control"), ("a\u{202e}b", "control"), ("  ", "empty")] {
+        let r = message(&router, &token, text).await;
+        assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::BAD_REQUEST, json!(reason)), "command or control {text:?}: {}", r.text());
+        assert!(r.json()["error"].as_str().is_some_and(|e| !e.is_empty()), "command or control {text:?}: an error is said");
+    }
+    // A model is an id of the list, never text.
     let r = call(&router, "GET", "/r/models", Some(&token), json!({})).await;
-    assert_eq!(r.status, StatusCode::OK);
-    // Not in the configured list, or not an id at all: nothing is typed.
+    assert_eq!(r.status, StatusCode::OK, "models: listed");
     for id in ["claude-not-in-the-list", "opus\r/lead", "--help", ""] {
         let r = call(&router, "POST", "/r/leaders/lead1/model", Some(&token), json!({"id": id})).await;
-        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{id:?}: {}", r.text());
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "model {id:?}: {}", r.text());
     }
     let r = call(&router, "POST", "/r/leaders/lead1/model", Some(&token), json!({"id": "x", "text": "/lead"})).await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "no free text rides along");
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "model: no free text rides along");
     let r = call(&router, "POST", "/r/leaders/nosuch/model", Some(&token), json!({"id": "x"})).await;
-    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "model: of no leader");
+    // An alias that would make a command.
+    std::fs::write(app.store.paths.anonymise(), "[replace]\n\"Bobby\" = \"/permissions\"\n").unwrap();
+    let r = message(&router, &token, "Bobby says hi").await;
+    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::BAD_REQUEST, json!("command")), "alias: {}", r.text());
+    std::fs::remove_file(app.store.paths.anonymise()).unwrap();
+    // A pending question: answered by /answer only.
+    hook(&app, &sb, "s1", json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+        "tool_input": {"questions": [{"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]}}));
+    let r = message(&router, &token, "A").await;
+    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::CONFLICT, json!("needs_mac")), "a pending question: {}", r.text());
+    hook(&app, &sb, "s1", json!({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion"}));
+    // Working: a model line is not typed (a message would be: see
+    // a_working_leader_takes_a_message_claude_code_queues_and_can_be_interrupted).
+    hook(&app, &sb, "s1", json!({"hook_event_name": "UserPromptSubmit", "prompt": "build it"}));
+    let models = call(&router, "GET", "/r/models", Some(&token), json!({})).await.json();
+    let id = models["models"][0]["id"].as_str().expect("a configured model").to_string();
+    let r = call(&router, "POST", "/r/leaders/lead1/model", Some(&token), json!({"id": id})).await;
+    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::CONFLICT, json!("busy")), "no /model line while working: {}", r.text());
+    // Waiting for the person, working or not.
+    hook(&app, &sb, "s1", json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}));
+    assert_eq!(state_of(&router, &token, "lead1").await, "attention", "waiting for the person");
+    let r = message(&router, &token, "yes").await;
+    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::CONFLICT, json!("needs_mac")), "waiting for the person: {}", r.text());
+    // A tool call just announced: its permission prompt may be on its way.
+    hook(&app, &sb, "s1", json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cargo test"}}));
+    let r = message(&router, &token, "hello").await;
+    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::CONFLICT, json!("busy")), "a tool call just announced: {}", r.text());
+    hook(&app, &sb, "s1", json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}));
+    hook(&app, &sb, "s1", json!({"hook_event_name": "Stop", "stop_hook_active": false, "last_assistant_message": "done"}));
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(std::fs::read(&file).unwrap_or_default().is_empty(), "nothing typed");
+    assert!(std::fs::read(&file).unwrap_or_default().is_empty(), "nothing typed by any refusal: {:?}", std::fs::read(&file).unwrap_or_default());
+    // Idle: typed as one paste, then one Return; two lines likewise.
+    let r = message(&router, &token, "hello there").await;
+    assert_eq!(r.status, StatusCode::OK, "idle: {}", r.text());
+    assert_eq!(typed(&file, b"\x1b[201~\r").await, b"\x1b[200~hello there\x1b[201~\r", "idle: one paste, one Return");
+    let r = message(&router, &token, "first line\nsecond line").await;
+    assert_eq!(r.status, StatusCode::OK, "two lines: {}", r.text());
+    assert_eq!(typed(&file, b"second line\x1b[201~\r").await, b"\x1b[200~hello there\x1b[201~\r\x1b[200~first line\nsecond line\x1b[201~\r", "two lines: one paste, one Return");
 }
 
 #[tokio::test]
@@ -935,8 +995,15 @@ async fn off_means_no_listener_and_nothing_answers() {
     app.remote_disable().await;
     app.remote_disable().await;
     assert!(app.remote_listen_addr().is_none());
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(raw_get(addr).await.is_none(), "no listener once off");
+    let mut open = true;
+    for _ in 0..200 {
+        open = raw_get(addr).await.is_some();
+        if !open {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!open, "no listener once off");
     let st = app.remote_status();
     assert!(!st.enabled && !st.listening);
     assert_eq!(st.keep_awake, "off");
@@ -1086,32 +1153,6 @@ async fn message(router: &Router, token: &str, text: &str) -> Reply {
 }
 
 #[tokio::test]
-async fn a_message_is_refused_unless_it_lands_in_the_prompt() {
-    let (d, app) = on();
-    let router = remote_router(app.clone());
-    let token = pair(&app, &router, "phone").await;
-    let (sb, file) = leader(&app, d.path(), "lead1").await;
-    // A pending question: answered by /answer only.
-    hook(&app, &sb, "s1", json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
-        "tool_input": {"questions": [{"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]}}));
-    let r = message(&router, &token, "A").await;
-    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::CONFLICT, json!("needs_mac")), "{}", r.text());
-    hook(&app, &sb, "s1", json!({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion"}));
-    // A tool call just announced: its permission prompt may be on its way.
-    hook(&app, &sb, "s1", json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "cargo test"}}));
-    let r = message(&router, &token, "hello").await;
-    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::CONFLICT, json!("busy")), "{}", r.text());
-    hook(&app, &sb, "s1", json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}));
-    hook(&app, &sb, "s1", json!({"hook_event_name": "Stop", "stop_hook_active": false, "last_assistant_message": "done"}));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(std::fs::read(&file).unwrap_or_default().is_empty(), "nothing typed so far");
-    // Idle: typed as one paste, then one Return.
-    let r = message(&router, &token, "hello there").await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    assert_eq!(typed(&file, b"\x1b[201~\r").await, b"\x1b[200~hello there\x1b[201~\r");
-}
-
-#[tokio::test]
 async fn without_bracketed_paste_nothing_is_typed() {
     let (d, app) = on();
     let router = remote_router(app.clone());
@@ -1138,10 +1179,11 @@ async fn a_prompt_that_appears_while_typing_stops_the_return() {
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;
     let (sb, file) = leader(&app, d.path(), "lead1").await;
-    let late = app.clone();
-    let sb2 = sb.clone();
+    // The prompt appears once the paste is in, before the Return (which
+    // waits at least for the echo's timeout and HOOK_GRACE).
+    let (late, sb2, file2) = (app.clone(), sb.clone(), file.clone());
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        typed(&file2, sbxw_core::terminal::PASTE_END).await;
         hook(&late, &sb2, "s1", json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}));
     });
     let r = message(&router, &token, "keep going").await;
@@ -1149,25 +1191,6 @@ async fn a_prompt_that_appears_while_typing_stops_the_return() {
     let got = typed(&file, b"\x1b[201~").await;
     assert_eq!(got, b"\x1b[200~keep going\x1b[201~", "the paste, never the Return: {got:?}");
     assert_eq!(app.remote_journal(10).last().map(|e| e.kind), Some(Kind::Refused));
-}
-
-#[tokio::test]
-async fn command_lines_and_controls_are_refused_with_a_reason() {
-    let (d, app) = on();
-    let router = remote_router(app.clone());
-    let token = pair(&app, &router, "phone").await;
-    let (_sb, file) = leader(&app, d.path(), "lead1").await;
-    for (text, reason) in [("!ls", "command"), ("/mcp", "command"), ("# note", "command"), ("ok\n/login", "command"), ("a\tb", "control"), ("a\u{202e}b", "control"), ("  ", "empty")] {
-        let r = message(&router, &token, text).await;
-        assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::BAD_REQUEST, json!(reason)), "{text:?}: {}", r.text());
-        assert!(r.json()["error"].as_str().is_some_and(|e| !e.is_empty()));
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(std::fs::read(&file).unwrap_or_default().is_empty());
-    // Two lines of plain text: one paste, one Return.
-    let r = message(&router, &token, "first line\nsecond line").await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    assert_eq!(typed(&file, b"\x1b[201~\r").await, b"\x1b[200~first line\nsecond line\x1b[201~\r");
 }
 
 #[tokio::test]
@@ -1228,19 +1251,6 @@ async fn info_logs_name_a_device_and_a_kind_only() {
 // ── Second review: S1 (masking), S2 (idle only), S4 (one typing lock) ───
 
 #[tokio::test]
-async fn an_alias_that_would_make_a_command_is_refused() {
-    let (d, app) = on();
-    std::fs::write(app.store.paths.anonymise(), "[replace]\n\"Bobby\" = \"/permissions\"\n").unwrap();
-    let router = remote_router(app.clone());
-    let token = pair(&app, &router, "phone").await;
-    let (_sb, file) = leader(&app, d.path(), "lead1").await;
-    let r = message(&router, &token, "Bobby says hi").await;
-    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::BAD_REQUEST, json!("command")), "{}", r.text());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(std::fs::read(&file).unwrap_or_default().is_empty());
-}
-
-#[tokio::test]
 async fn a_working_leader_takes_a_message_claude_code_queues_and_can_be_interrupted() {
     let (d, app) = on();
     let router = remote_router(app.clone());
@@ -1259,21 +1269,6 @@ async fn a_working_leader_takes_a_message_claude_code_queues_and_can_be_interrup
 }
 
 #[tokio::test]
-async fn a_working_leader_is_still_typed_only_messages_not_model_or_lead_lines() {
-    let (d, app) = on();
-    let router = remote_router(app.clone());
-    let token = pair(&app, &router, "phone").await;
-    let (sb, file) = leader(&app, d.path(), "lead1").await;
-    hook(&app, &sb, "s1", json!({"hook_event_name": "UserPromptSubmit", "prompt": "build it"}));
-    let models = call(&router, "GET", "/r/models", Some(&token), json!({})).await.json();
-    let id = models["models"][0]["id"].as_str().expect("a configured model").to_string();
-    let r = call(&router, "POST", "/r/leaders/lead1/model", Some(&token), json!({"id": id})).await;
-    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::CONFLICT, json!("busy")), "{}", r.text());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(std::fs::read(&file).unwrap_or_default().is_empty(), "no /model line while working");
-}
-
-#[tokio::test]
 async fn a_working_leader_that_asks_before_the_return_gets_no_return() {
     let (d, app) = on();
     let router = remote_router(app.clone());
@@ -1281,10 +1276,11 @@ async fn a_working_leader_that_asks_before_the_return_gets_no_return() {
     let (sb, file) = leader(&app, d.path(), "lead1").await;
     hook(&app, &sb, "s1", json!({"hook_event_name": "UserPromptSubmit", "prompt": "build it"}));
     // Working, then Attention between the paste and the Return.
-    let late = app.clone();
-    let sb2 = sb.clone();
+    // The prompt appears once the paste is in, before the Return (which
+    // waits at least for the echo's timeout and HOOK_GRACE).
+    let (late, sb2, file2) = (app.clone(), sb.clone(), file.clone());
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        typed(&file2, sbxw_core::terminal::PASTE_END).await;
         hook(&late, &sb2, "s1", json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}));
     });
     let r = message(&router, &token, "keep going").await;
@@ -1298,37 +1294,22 @@ async fn a_working_leader_that_asks_before_the_return_gets_no_return() {
 }
 
 #[tokio::test]
-async fn a_leader_waiting_for_the_person_is_still_refused_working_or_not() {
-    let (d, app) = on();
-    let router = remote_router(app.clone());
-    let token = pair(&app, &router, "phone").await;
-    let (sb, file) = leader(&app, d.path(), "lead1").await;
-    hook(&app, &sb, "s1", json!({"hook_event_name": "UserPromptSubmit", "prompt": "build it"}));
-    hook(&app, &sb, "s1", json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}));
-    assert_eq!(state_of(&router, &token, "lead1").await, "attention");
-    let r = message(&router, &token, "yes").await;
-    assert_eq!((r.status, r.json()["reason"].clone()), (StatusCode::CONFLICT, json!("needs_mac")), "{}", r.text());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(std::fs::read(&file).unwrap_or_default().is_empty(), "nothing typed");
-}
-
-#[tokio::test]
 async fn sbxw_lines_wait_for_a_phone_message_to_finish() {
     let (d, app) = on();
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;
     let (sb, file) = leader(&app, d.path(), "lead1").await;
-    let other = app.clone();
-    let sb2 = sb.clone();
+    // sbxw's line comes while the phone's paste is being typed, its Return not yet sent.
+    let (other, sb2, file2) = (app.clone(), sb.clone(), file.clone());
     let note = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        typed(&file2, sbxw_core::terminal::PASTE_START).await;
         other.push_text(&sb2, sbxw_core::session::SessionKind::Agent, "[sbxw] main moved").await
     });
     let r = message(&router, &token, "PHONE TEXT").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     note.await.unwrap().unwrap();
     let got = String::from_utf8_lossy(&typed(&file, b"main moved").await).into_owned();
-    let got = { let mut g = got; for _ in 0..40 { if g.matches('\r').count() >= 2 { break; } tokio::time::sleep(Duration::from_millis(100)).await; g = String::from_utf8_lossy(&std::fs::read(&file).unwrap_or_default()).into_owned(); } g };
+    let got = { let mut g = got; for _ in 0..200 { if g.matches('\r').count() >= 2 { break; } tokio::time::sleep(Duration::from_millis(100)).await; g = String::from_utf8_lossy(&std::fs::read(&file).unwrap_or_default()).into_owned(); } g };
     assert!(got.starts_with("\u{1b}[200~PHONE TEXT\u{1b}[201~\r"), "the phone's paste and its Return first, whole: {got:?}");
     assert!(got.ends_with('\r') && got.contains("main moved"), "{got:?}");
 }

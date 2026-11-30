@@ -77,8 +77,14 @@ test('silent on any error: outside a repository, nothing and exit 0', () => {
   assert.equal(r.stdout, '');
 });
 
-test('fast: well under its two seconds', () => {
-  const t = Date.now();
-  run(wt, 'api');
-  assert.ok(Date.now() - t < 2000);
+// Guards the hook's own deadline (1.8 s from its start, every git call bounded
+// by what is left): its work costs under two seconds more than starting node
+// on the same script outside a thread, which exits before any git call. The
+// baseline is measured in the same test, so a loaded machine's slow start of
+// node is not counted against the hook.
+test('fast: its work stays under two seconds more than starting it', () => {
+  const ms = (thread) => { const t = performance.now(); run(wt, thread); return performance.now() - t; };
+  const start = Math.min(ms(undefined), ms(undefined));
+  const work = Math.min(ms('api'), ms('api'));
+  assert.ok(work - start < 2000, `${work.toFixed(0)} ms, of which ${start.toFixed(0)} ms to start node`);
 });

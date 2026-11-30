@@ -2,6 +2,7 @@
 //! plans again, told once which; nothing acts on a plan while Team is off;
 //! another sandbox never does; and a thread merged by hand reads as such.
 
+use crate::testing::git;
 use crate::app::App;
 use crate::pty::PtySession;
 use crate::testing::app;
@@ -97,16 +98,6 @@ async fn approved_done(app: &Arc<App>, sb: &SandboxRef) -> String {
 
 fn typed(dir: &Path, name: &str) -> String {
     String::from_utf8_lossy(&std::fs::read(dir.join(format!("{name}.typed"))).unwrap_or_default()).into_owned()
-}
-
-async fn typed_soon(dir: &Path, name: &str, what: &str) -> bool {
-    for _ in 0..100 {
-        if typed(dir, name).contains(what) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    false
 }
 
 /// The person's scenario: three threads at work, Team off, Team on again a
@@ -236,17 +227,6 @@ async fn a_refused_plan_stays_out_when_team_comes_back() {
     assert!(!typed(d.path(), "reopen-refused").contains("Lead mode is on again"), "nothing given back, nothing typed");
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.email=someone@example.invalid", "-c", "user.name=Ada", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 #[tokio::test]
 async fn a_thread_merged_by_hand_reads_as_merged_outside_sbxw() {

@@ -4,6 +4,8 @@
 // and the one client: right route, once, same origin, never retried.
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
+import { growth } from './growth.mjs';
+import { cases, casesAsync } from './cases.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -36,7 +38,7 @@ const fnSource = (src, name) => {
   return src.slice(a, src.indexOf('\n}\n', a) + 2);
 };
 test('the escaping and Markdown code equals its source in assets/js/chat-core.js', () => {
-  for (const name of ['chatEscape', 'chatInline', 'chatMarkdown', 'chatBlock']) {
+  for (const name of ['chatEscape', 'chatInline', 'chatLinks', 'chatFences', 'chatMarkdown', 'chatBlock']) {
     assert.equal(fnSource(coreSrc, name), fnSource(chatSrc, name), `${name} drifted: copy it again from chat-core.js`);
   }
 });
@@ -93,13 +95,21 @@ test('a file path stays plain text (no Files tab on the phone)', () => {
   assert.doesNotMatch(html, /<button|data-file/);
   assert.match(html, /<code>src\/main.rs:12<\/code>/);
 });
-test('20,000 characters render quickly and stay safe', () => {
-  for (const s of ['x'.repeat(20000), '*'.repeat(20000), '<'.repeat(20000), '[a]('.repeat(5000), '`*'.repeat(10000), ('**a* '.repeat(4000)), '`'.repeat(20000), '['.repeat(20000)]) {
-    const t = Date.now();
-    const html = rc.rcAgentHtml(s);
-    assert.ok(Date.now() - t < 1500, `took ${Date.now() - t} ms`);
-    assertSafe(html, `long ${s.slice(0, 6)}`);
+// Guards against a quadratic or runaway pass in rcAgentHtml on long hostile
+// replies: each costs about ten times more at ten times the length
+// (growth.mjs), and the 20,000-character one renders safe.
+test('20,000 hostile characters render safe, at about ten times the cost of 2,000', () => {
+  const texts = {
+    x: (n) => 'x'.repeat(n), '*': (n) => '*'.repeat(n), '<': (n) => '<'.repeat(n), '[a](': (n) => '[a]('.repeat(n / 4),
+    '`*': (n) => '`*'.repeat(n / 2), '**a*': (n) => '**a* '.repeat(n / 5), '`': (n) => '`'.repeat(n), '[': (n) => '['.repeat(n), 'open addresses': (n) => '[a](https://x'.repeat(Math.round(n / 13)),
+  };
+  const bad = [];
+  for (const [name, make] of Object.entries(texts)) {
+    const r = growth((s) => rc.rcAgentHtml(s), make, 2000);
+    if (!r.ok) bad.push(`${name}: ${r.say}`);
+    assertSafe(rc.rcAgentHtml(r.large), `long ${name}`);
   }
+  assert.deepEqual(bad, [], 'cost grew faster than the input');
 });
 
 // ── Rows from a recorded history ──
@@ -133,76 +143,84 @@ test('older and newer pages merge by seq; a provisional reply gives way', () => 
 });
 
 // ── Leaders ──
-test('leaders: those that need you first, then working, then idle', () => {
-  const l = plain(rc.rcLeaders(fx.leaders));
-  assert.deepEqual(l.map(x => x.sandbox), ['shop', 'docs', 'payments-service-with-a-very-long-sandbox-name', 'website']);
-  assert.deepEqual(plain(rc.rcLeaders({ leaders: [] })), []);
-  assert.deepEqual(plain(rc.rcLeaders({ leaders: [{ name: 'no sandbox' }, null] })), []);
-});
-test('a question the phone can answer, and one that needs the Mac', () => {
-  const [shop, docs] = rc.rcLeaders(fx.leaders);
-  assert.equal(rc.rcPending(shop).kind, 'question');
-  assert.equal(rc.rcPending(docs).kind, 'mac');
-  assert.doesNotMatch(rc.rcPending(docs).text, /Waits for you/, 'the fixed phrase is not repeated in the card');
-  assert.equal(rc.rcPending({ state: 'idle', asks: false }), null);
-  // Steps without `answerable` are not answered from the phone.
-  assert.equal(rc.rcPending({ ...shop, answerable: false }).kind, 'mac');
-});
-test('a multi-select step takes several options, a single-select step one', () => {
-  const one = { text: 'Which?', options: ['A', 'B', 'C'] };
-  const many = { text: 'Which ones?', options: ['A', 'B', 'C'], multi: true };
-  assert.deepEqual(plain(rc.rcAnswerPick([], one, 1)), [1]);
-  assert.deepEqual(plain(rc.rcAnswerPick([1], one, 2)), [2], 'a new tap replaces');
-  assert.deepEqual(plain(rc.rcAnswerPick([2], many, 0)), [0, 2], 'sorted');
-  assert.deepEqual(plain(rc.rcAnswerPick([0, 2], many, 2)), [0], 'a second tap unticks');
-  assert.deepEqual(plain(rc.rcAnswers([[0], [1, 2], [1]])), [[1], [2, 3], [2]], '1-based on the wire');
-  const leader = { asks: true, answerable: true, steps: [one, many] };
-  assert.equal(rc.rcPending(leader).steps[1].multi, true, 'the flag reaches the card');
-});
-test('an answer typed but not taken says to answer on the Mac', () => {
-  const notTaken = { ok: false, status: 409, data: { error: 'not taken: the question is still open at the Mac, answer it there' } };
-  assert.match(rc.rcAnswerFail(notTaken), /^Answer not taken: .*Answer it on the Mac\.$/);
-  assert.match(rc.rcAnswerFail({ ok: false, status: 409, data: { error: 'two sessions' } }), /^Answer not sent: the session is not waiting/);
-  assert.match(rc.rcAnswerFail({ ok: false, status: 0, unreachable: true }), /unreachable/);
-});
-test('the fixed activity phrase, left out where it repeats the state', () => {
-  const [shop, docs, pay, web] = rc.rcLeaders(fx.leaders);
-  assert.deepEqual([shop, docs, pay, web].map(rc.rcActivity), ['Asks a question', 'Waits for you at the Mac', '', 'Waiting for a message']);
-  assert.equal(rc.rcActivity({ state: 'idle', activity: 42 }), '');
-});
-test('last activity in short words', () => {
-  const now = 1_000_000_000;
-  assert.deepEqual([0, now - 5e3, now - 4 * 60e3, now - 3 * 3600e3, now - 2 * 86400e3].map(t => rc.rcAgo(t, now)), ['', 'now', '4 min', '3 h', '2 d']);
-});
+// The leaders, case by case: those that need you first; a question the
+// phone can answer and one that needs the Mac; multi- and single-select
+// steps; an answer not taken; the activity phrase and the last activity.
+test('leaders: their order, what the phone can answer, and their activity in short words', () => cases({
+  'leaders: those that need you first, then working, then idle': () => {
+    const l = plain(rc.rcLeaders(fx.leaders));
+    assert.deepEqual(l.map(x => x.sandbox), ['shop', 'docs', 'payments-service-with-a-very-long-sandbox-name', 'website']);
+    assert.deepEqual(plain(rc.rcLeaders({ leaders: [] })), []);
+    assert.deepEqual(plain(rc.rcLeaders({ leaders: [{ name: 'no sandbox' }, null] })), []);
+  },
+  'a question the phone can answer, and one that needs the Mac': () => {
+    const [shop, docs] = rc.rcLeaders(fx.leaders);
+    assert.equal(rc.rcPending(shop).kind, 'question');
+    assert.equal(rc.rcPending(docs).kind, 'mac');
+    assert.doesNotMatch(rc.rcPending(docs).text, /Waits for you/, 'the fixed phrase is not repeated in the card');
+    assert.equal(rc.rcPending({ state: 'idle', asks: false }), null);
+    // Steps without `answerable` are not answered from the phone.
+    assert.equal(rc.rcPending({ ...shop, answerable: false }).kind, 'mac');
+  },
+  'a multi-select step takes several options, a single-select step one': () => {
+    const one = { text: 'Which?', options: ['A', 'B', 'C'] };
+    const many = { text: 'Which ones?', options: ['A', 'B', 'C'], multi: true };
+    assert.deepEqual(plain(rc.rcAnswerPick([], one, 1)), [1]);
+    assert.deepEqual(plain(rc.rcAnswerPick([1], one, 2)), [2], 'a new tap replaces');
+    assert.deepEqual(plain(rc.rcAnswerPick([2], many, 0)), [0, 2], 'sorted');
+    assert.deepEqual(plain(rc.rcAnswerPick([0, 2], many, 2)), [0], 'a second tap unticks');
+    assert.deepEqual(plain(rc.rcAnswers([[0], [1, 2], [1]])), [[1], [2, 3], [2]], '1-based on the wire');
+    const leader = { asks: true, answerable: true, steps: [one, many] };
+    assert.equal(rc.rcPending(leader).steps[1].multi, true, 'the flag reaches the card');
+  },
+  'an answer typed but not taken says to answer on the Mac': () => {
+    const notTaken = { ok: false, status: 409, data: { error: 'not taken: the question is still open at the Mac, answer it there' } };
+    assert.match(rc.rcAnswerFail(notTaken), /^Answer not taken: .*Answer it on the Mac\.$/);
+    assert.match(rc.rcAnswerFail({ ok: false, status: 409, data: { error: 'two sessions' } }), /^Answer not sent: the session is not waiting/);
+    assert.match(rc.rcAnswerFail({ ok: false, status: 0, unreachable: true }), /unreachable/);
+  },
+  'the fixed activity phrase, left out where it repeats the state': () => {
+    const [shop, docs, pay, web] = rc.rcLeaders(fx.leaders);
+    assert.deepEqual([shop, docs, pay, web].map(rc.rcActivity), ['Asks a question', 'Waits for you at the Mac', '', 'Waiting for a message']);
+    assert.equal(rc.rcActivity({ state: 'idle', activity: 42 }), '');
+  },
+  'last activity in short words': () => {
+    const now = 1_000_000_000;
+    assert.deepEqual([0, now - 5e3, now - 4 * 60e3, now - 3 * 3600e3, now - 2 * 86400e3].map(t => rc.rcAgo(t, now)), ['', 'now', '4 min', '3 h', '2 d']);
+  },
+}));
 
 // ── Pairing ──
-test('the pairing code comes from the fragment only', () => {
-  assert.equal(rc.rcPairCode('#pair=AbC-12_xyz'), 'AbC-12_xyz');
-  assert.equal(rc.rcPairCode('#x=1&pair=abcd1234'), 'abcd1234');
-  for (const bad of ['', '#', '#abcd1234', '#pair=', '#pair=<script>', '#pair=ab', '#pair=a b c d', `#pair=${'a'.repeat(129)}`]) {
-    assert.equal(rc.rcPairCode(bad), null, bad);
-  }
-});
-test('every pairing answer maps to one plain state', () => {
-  const r = (status, data) => ({ ok: status >= 200 && status < 300, status, data, unreachable: status === 0 || status === 502 });
-  assert.equal(rc.rcPairState(r(200, fx.pair_start), 'start'), 'pending');
-  assert.equal(rc.rcPairState(r(403, { error: 'this pairing code is not valid' }), 'start'), 'invalid');
-  assert.equal(rc.rcPairState(r(429, null), 'start'), 'limited');
-  assert.equal(rc.rcPairState(r(0, null), 'start'), 'unreachable');
-  assert.equal(rc.rcPairState(r(502, null), 'start'), 'unreachable');
-  for (const s of ['pending', 'refused', 'expired', 'paired']) assert.equal(rc.rcPairState(r(200, { state: s }), 'status'), s);
-  assert.equal(rc.rcPairState(r(200, { state: 'weird' }), 'status'), 'failed');
-  assert.equal(rc.rcPairState(r(429, null), 'status'), 'limited');
-  for (const s of ['refused', 'expired', 'limited', 'invalid', 'unreachable']) assert.ok(rc.RC_PAIR_TEXT[s].length > 10);
-  assert.match(rc.RC_PAIR_TEXT.pending, /type these six digits/);
-  assert.equal(rc.RC_PAIR_TEXT.expired, 'This request expired. Open the new link from your Mac.');
-});
-test('a device name: prefilled from the platform, cleaned, at most 40 characters', () => {
-  assert.equal(rc.rcDeviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 'iPhone'), 'iPhone');
-  assert.equal(rc.rcDeviceName('Mozilla/5.0 (Linux; Android 15; Pixel) Mobile', 'Linux'), 'Android phone');
-  assert.equal(rc.rcCleanName(`  a\u0000b\n  c ${'x'.repeat(80)}`).length, 40);
-  assert.equal(rc.rcCleanName(' my\tphone '), 'my phone');
-});
+// Pairing, case by case.
+test('pairing: the code from the fragment only, one plain state per answer, a clean device name', () => cases({
+  'the pairing code comes from the fragment only': () => {
+    assert.equal(rc.rcPairCode('#pair=AbC-12_xyz'), 'AbC-12_xyz');
+    assert.equal(rc.rcPairCode('#x=1&pair=abcd1234'), 'abcd1234');
+    for (const bad of ['', '#', '#abcd1234', '#pair=', '#pair=<script>', '#pair=ab', '#pair=a b c d', `#pair=${'a'.repeat(129)}`]) {
+      assert.equal(rc.rcPairCode(bad), null, bad);
+    }
+  },
+  'every pairing answer maps to one plain state': () => {
+    const r = (status, data) => ({ ok: status >= 200 && status < 300, status, data, unreachable: status === 0 || status === 502 });
+    assert.equal(rc.rcPairState(r(200, fx.pair_start), 'start'), 'pending');
+    assert.equal(rc.rcPairState(r(403, { error: 'this pairing code is not valid' }), 'start'), 'invalid');
+    assert.equal(rc.rcPairState(r(429, null), 'start'), 'limited');
+    assert.equal(rc.rcPairState(r(0, null), 'start'), 'unreachable');
+    assert.equal(rc.rcPairState(r(502, null), 'start'), 'unreachable');
+    for (const s of ['pending', 'refused', 'expired', 'paired']) assert.equal(rc.rcPairState(r(200, { state: s }), 'status'), s);
+    assert.equal(rc.rcPairState(r(200, { state: 'weird' }), 'status'), 'failed');
+    assert.equal(rc.rcPairState(r(429, null), 'status'), 'limited');
+    for (const s of ['refused', 'expired', 'limited', 'invalid', 'unreachable']) assert.ok(rc.RC_PAIR_TEXT[s].length > 10);
+    assert.match(rc.RC_PAIR_TEXT.pending, /type these six digits/);
+    assert.equal(rc.RC_PAIR_TEXT.expired, 'This request expired. Open the new link from your Mac.');
+  },
+  'a device name: prefilled from the platform, cleaned, at most 40 characters': () => {
+    assert.equal(rc.rcDeviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 'iPhone'), 'iPhone');
+    assert.equal(rc.rcDeviceName('Mozilla/5.0 (Linux; Android 15; Pixel) Mobile', 'Linux'), 'Android phone');
+    assert.equal(rc.rcCleanName(`  a\u0000b\n  c ${'x'.repeat(80)}`).length, 40);
+    assert.equal(rc.rcCleanName(' my\tphone '), 'my phone');
+  },
+}));
 
 // ── The client ──
 function fakeFetch(answer) {
@@ -759,72 +777,74 @@ test('iPhone dictation: words at the caret, final and interim apart, the languag
 
 // ── Dictation that never stops or stays deaf in silence ──
 const SR = list => list.map(([t, f]) => ({ 0: { transcript: t }, isFinal: f }));
-test('dictation preview: the END of a long text, older words cut at the start with an ellipsis', () => {
-  const long = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ');
-  const t = plain(rc.rcTail(long, 'and the newest interim', 80));
-  assert.equal(t.cut, true);
-  assert.equal(t.interim, 'and the newest interim', 'the interim, newest, is whole');
-  assert.ok(t.final.startsWith('…'), t.final);
-  assert.ok(t.final.endsWith('word59'), 'the last final word is shown');
-  assert.ok(`${t.final} ${t.interim}`.length <= 80);
-  assert.ok(!t.final.includes('word0 '), 'the first words are cut');
-  assert.match(t.final, /^…word\d+ /, 'cut on a word');
-  // Only interim, very long: its end.
-  const i = plain(rc.rcTail('', long, 50));
-  assert.equal(i.final, '…');
-  assert.ok(i.interim.endsWith('word59') && i.interim.length <= 49);
-  // Short: untouched.
-  assert.deepEqual(plain(rc.rcTail('one two', 'three', 140)), { final: 'one two', interim: 'three', cut: false });
-});
-
-test('dictation ends: every way says a sentence; words kept are said kept', () => {
-  const T = rc.RC_DICT_TEXT;
-  const e = o => plain(rc.rcSpeechEnd(o));
-  assert.deepEqual(e({ reason: 'person', words: true }), { text: T.added, tone: 'ok' });
-  assert.deepEqual(e({ reason: 'person', words: false }), { text: T.nothing, tone: 'warn' });
-  assert.equal(e({ error: 'no-speech', reason: 'self' }).text, T.nothing);
-  assert.equal(e({ reason: 'self', words: true }).text, `${T.stoppedSelf} ${T.kept}`);
-  assert.equal(e({ reason: 'self', words: false }).text, T.nothing);
-  assert.equal(e({ error: 'audio-capture', words: false }).text, T.taken);
-  assert.equal(e({ error: 'audio-capture', words: true }).text, `${T.taken} ${T.kept}`);
-  assert.equal(e({ error: 'network', words: true }).text, `${T.network} ${T.kept}`);
-  assert.equal(e({ error: 'not-allowed' }).text, T.refused);
-  assert.equal(e({ error: 'service-not-allowed' }).text, T.refused);
-  assert.equal(e({ error: 'language-not-supported' }).text, T.language);
-  assert.equal(e({ error: 'aborted', reason: 'nostart' }).text, T.noStart);
-  assert.equal(e({ reason: 'hidden', words: true }).text, `${T.hidden} ${T.kept}`);
-  assert.equal(e({ reason: 'time', words: true }).text, `${T.time} ${T.kept}`);
-  for (const error of ['', 'no-speech', 'aborted', 'audio-capture', 'network', 'not-allowed', 'service-not-allowed', 'language-not-supported', 'bad-grammar', 'other']) {
-    for (const reason of ['person', 'self', 'hidden', 'time', 'nostart']) {
-      for (const words of [true, false]) {
-        const o = e({ error, reason, words });
-        assert.ok(o.text && o.text.length > 10, `${error}/${reason}/${words}: a sentence`);
-        assert.ok(['ok', 'warn'].includes(o.tone));
+// Dictation that never stops or stays deaf in silence, case by case: the
+// preview, the ends, the restarts.
+test('dictation: its preview, how it ends, and when it restarts', () => cases({
+  'dictation preview: the END of a long text, older words cut at the start with an ellipsis': () => {
+    const long = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ');
+    const t = plain(rc.rcTail(long, 'and the newest interim', 80));
+    assert.equal(t.cut, true);
+    assert.equal(t.interim, 'and the newest interim', 'the interim, newest, is whole');
+    assert.ok(t.final.startsWith('…'), t.final);
+    assert.ok(t.final.endsWith('word59'), 'the last final word is shown');
+    assert.ok(`${t.final} ${t.interim}`.length <= 80);
+    assert.ok(!t.final.includes('word0 '), 'the first words are cut');
+    assert.match(t.final, /^…word\d+ /, 'cut on a word');
+    // Only interim, very long: its end.
+    const i = plain(rc.rcTail('', long, 50));
+    assert.equal(i.final, '…');
+    assert.ok(i.interim.endsWith('word59') && i.interim.length <= 49);
+    // Short: untouched.
+    assert.deepEqual(plain(rc.rcTail('one two', 'three', 140)), { final: 'one two', interim: 'three', cut: false });
+  },
+  'dictation ends: every way says a sentence; words kept are said kept': () => {
+    const T = rc.RC_DICT_TEXT;
+    const e = o => plain(rc.rcSpeechEnd(o));
+    assert.deepEqual(e({ reason: 'person', words: true }), { text: T.added, tone: 'ok' });
+    assert.deepEqual(e({ reason: 'person', words: false }), { text: T.nothing, tone: 'warn' });
+    assert.equal(e({ error: 'no-speech', reason: 'self' }).text, T.nothing);
+    assert.equal(e({ reason: 'self', words: true }).text, `${T.stoppedSelf} ${T.kept}`);
+    assert.equal(e({ reason: 'self', words: false }).text, T.nothing);
+    assert.equal(e({ error: 'audio-capture', words: false }).text, T.taken);
+    assert.equal(e({ error: 'audio-capture', words: true }).text, `${T.taken} ${T.kept}`);
+    assert.equal(e({ error: 'network', words: true }).text, `${T.network} ${T.kept}`);
+    assert.equal(e({ error: 'not-allowed' }).text, T.refused);
+    assert.equal(e({ error: 'service-not-allowed' }).text, T.refused);
+    assert.equal(e({ error: 'language-not-supported' }).text, T.language);
+    assert.equal(e({ error: 'aborted', reason: 'nostart' }).text, T.noStart);
+    assert.equal(e({ reason: 'hidden', words: true }).text, `${T.hidden} ${T.kept}`);
+    assert.equal(e({ reason: 'time', words: true }).text, `${T.time} ${T.kept}`);
+    for (const error of ['', 'no-speech', 'aborted', 'audio-capture', 'network', 'not-allowed', 'service-not-allowed', 'language-not-supported', 'bad-grammar', 'other']) {
+      for (const reason of ['person', 'self', 'hidden', 'time', 'nostart']) {
+        for (const words of [true, false]) {
+          const o = e({ error, reason, words });
+          assert.ok(o.text && o.text.length > 10, `${error}/${reason}/${words}: a sentence`);
+          assert.ok(['ok', 'warn'].includes(o.tone));
+        }
       }
     }
-  }
-  // The status line while it records or listens, and when it hears nothing.
-  assert.equal(plain(rc.rcStatus({ rec: 'recording', quiet: true })).text, T.quietMac);
-  assert.equal(plain(rc.rcStatus({ rec: 'listening', quiet: true })).text, T.quietIphone);
-  assert.deepEqual(plain(rc.rcStatus({ hint: { text: 'x', tone: 'warn' } })), { text: 'x', tone: 'warn' });
-  assert.deepEqual(plain(rc.rcStatus({ hint: 'y' })), { text: 'y', tone: 'info' });
-});
-
-test('dictation restarts: only after a clean end by itself, with words, visible, at most twice', () => {
-  const ok = { error: '', reason: 'self', hidden: false, restarts: 0, heard: true, ms: 5000, total: 5000 };
-  assert.equal(rc.rcSpeechRestart(ok), true);
-  assert.equal(rc.rcSpeechRestart({ ...ok, restarts: rc.RC_SPEECH_RESTARTS }), false, 'at most twice');
-  for (const error of ['no-speech', 'aborted', 'audio-capture', 'network', 'not-allowed']) assert.equal(rc.rcSpeechRestart({ ...ok, error }), false, error);
-  for (const reason of ['person', 'hidden', 'time', 'nostart']) assert.equal(rc.rcSpeechRestart({ ...ok, reason }), false, reason);
-  assert.equal(rc.rcSpeechRestart({ ...ok, hidden: true }), false);
-  assert.equal(rc.rcSpeechRestart({ ...ok, heard: false }), false, 'silence: no restart');
-  assert.equal(rc.rcSpeechRestart({ ...ok, ms: 300 }), false, 'a round that ends at once: no restart');
-  assert.equal(rc.rcSpeechRestart({ ...ok, total: 120000 }), false);
-  // A recogniser that ends after every round: the restarts stop.
-  let n = 0, restarts = 0;
-  while (rc.rcSpeechRestart({ ...ok, restarts }) && n < 100) { restarts++; n++; }
-  assert.equal(n, rc.RC_SPEECH_RESTARTS);
-});
+    // The status line while it records or listens, and when it hears nothing.
+    assert.equal(plain(rc.rcStatus({ rec: 'recording', quiet: true })).text, T.quietMac);
+    assert.equal(plain(rc.rcStatus({ rec: 'listening', quiet: true })).text, T.quietIphone);
+    assert.deepEqual(plain(rc.rcStatus({ hint: { text: 'x', tone: 'warn' } })), { text: 'x', tone: 'warn' });
+    assert.deepEqual(plain(rc.rcStatus({ hint: 'y' })), { text: 'y', tone: 'info' });
+  },
+  'dictation restarts: only after a clean end by itself, with words, visible, at most twice': () => {
+    const ok = { error: '', reason: 'self', hidden: false, restarts: 0, heard: true, ms: 5000, total: 5000 };
+    assert.equal(rc.rcSpeechRestart(ok), true);
+    assert.equal(rc.rcSpeechRestart({ ...ok, restarts: rc.RC_SPEECH_RESTARTS }), false, 'at most twice');
+    for (const error of ['no-speech', 'aborted', 'audio-capture', 'network', 'not-allowed']) assert.equal(rc.rcSpeechRestart({ ...ok, error }), false, error);
+    for (const reason of ['person', 'hidden', 'time', 'nostart']) assert.equal(rc.rcSpeechRestart({ ...ok, reason }), false, reason);
+    assert.equal(rc.rcSpeechRestart({ ...ok, hidden: true }), false);
+    assert.equal(rc.rcSpeechRestart({ ...ok, heard: false }), false, 'silence: no restart');
+    assert.equal(rc.rcSpeechRestart({ ...ok, ms: 300 }), false, 'a round that ends at once: no restart');
+    assert.equal(rc.rcSpeechRestart({ ...ok, total: 120000 }), false);
+    // A recogniser that ends after every round: the restarts stop.
+    let n = 0, restarts = 0;
+    while (rc.rcSpeechRestart({ ...ok, restarts }) && n < 100) { restarts++; n++; }
+    assert.equal(n, rc.RC_SPEECH_RESTARTS);
+  },
+}));
 
 // The microphone, used again quickly (an iPhone keeps the audio session a
 // moment after a recogniser ends: a take started in that time hears nothing).
@@ -840,109 +860,108 @@ function micModel() {
   };
 }
 
-test('dictation: a take started while the previous one is still ending waits', () => {
-  const m = micModel();
-  m.at(1000); m.hold('take1');
-  // Stop tapped: the recogniser has not said `end` yet.
-  m.at(1200);
-  assert.equal(m.gate(0), 'wait', 'never two recognisers at once');
-  assert.equal(m.gate(rc.RC_MIC_WAIT_MS - 1), 'wait');
-  // Still not ended past the bounded wait: busy, said, nothing starts.
-  assert.equal(m.gate(rc.RC_MIC_WAIT_MS), 'busy');
-  assert.equal(rc.RC_DICT_TEXT.busy, 'Microphone busy, try again in a second.');
-  // Ended: a short settle, then it starts.
-  m.at(1500); m.end('take1');
-  assert.equal(m.gate(300), 'wait', 'just ended: settle');
-  m.at(1500 + rc.RC_MIC_SETTLE_MS);
-  assert.equal(m.gate(300 + rc.RC_MIC_SETTLE_MS), 'go');
-  // The settle never turns into "busy" and never runs past the bound.
-  m.hold('x'); m.at(5000); m.end('x');
-  assert.equal(m.gate(rc.RC_MIC_WAIT_MS), 'go');
-  assert.ok(rc.RC_MIC_SETTLE_MS < rc.RC_MIC_WAIT_MS);
-});
-
-test('dictation: a second take after the first really ended starts', () => {
-  const m = micModel();
-  assert.equal(m.gate(), 'go', 'first take: at once, in the tap');
-  m.at(0); m.hold('take1'); m.at(3000); m.end('take1');
-  m.at(3000 + rc.RC_MIC_SETTLE_MS);
-  assert.equal(m.gate(), 'go');
-  // Mac mode: a stream and two contexts (wave, decode) all let go.
-  m.hold('stream'); m.hold('wave'); m.hold('decode');
-  m.at(9000); m.end('stream'); m.end('wave');
-  assert.equal(m.gate(), 'wait', 'a context still closing');
-  m.end('decode'); m.at(9000 + rc.RC_MIC_SETTLE_MS);
-  assert.equal(m.gate(), 'go');
-  // Five quick takes in a row: each starts once the one before ended.
-  let t = 20000;
-  for (let i = 0; i < 5; i++) {
-    let waited = 0;
-    while (m.gate(waited) === 'wait') { waited += 100; m.at(t + waited); }
-    assert.equal(m.gate(waited), 'go', `take ${i + 1}`);
-    t += waited; m.at(t); m.hold(i); t += 800; m.at(t); m.end(i);
-  }
-});
-
-test('dictation: "nothing heard" only after audio actually started', () => {
-  const q = o => rc.rcMicQuiet({ quietMs: 3000, heardMs: 8000, ...o });
-  // No audio yet (a recogniser that has not said audiostart, a context
-  // that is suspended): never "nothing heard", however long.
-  assert.equal(q({ now: 60000, audioAt: 0 }), false);
-  // Audio for less than the quiet time: not yet.
-  assert.equal(q({ now: 5000, audioAt: 4000 }), false, 'a slow start is not counted');
-  assert.equal(q({ now: 7000, audioAt: 4000 }), true);
-  // Words heard: the longer pause counts from the last one.
-  assert.equal(q({ now: 10000, audioAt: 4000, heardAt: 5000 }), false);
-  assert.equal(q({ now: 13000, audioAt: 4000, heardAt: 5000 }), true);
-  // Words of an earlier round do not count for this one.
-  assert.equal(q({ now: 21000, audioAt: 20000, heardAt: 15000 }), false);
-  assert.equal(q({ now: 23000, audioAt: 20000, heardAt: 15000 }), true);
-  // The Mac's level meter: one quiet time.
-  assert.equal(rc.rcMicQuiet({ now: 4000, audioAt: 500, heardAt: 1000, quietMs: 3000 }), true);
-  assert.equal(rc.rcMicQuiet({ now: 3900, audioAt: 500, heardAt: 1000, quietMs: 3000 }), false);
-});
-
-test('dictation: the page holds the microphone until each user really ended', () => {
-  const page = pageSrc;
-  // A recogniser is held until its own `end`, registered before onend.
-  assert.match(page, /micHold\(r\);\s*\n\s*try \{ r\.addEventListener\('end', \(\) => micRelease\(r\)\); \} catch/);
-  // Ended in the UI first: aborted, released on `end` or after the bound.
-  assert.match(page, /if \(micUsers\.has\(r\)\) \{\s*try \{ r\.abort\(\); \} catch \(_\) \{\}\s*setTimeout\(\(\) => micRelease\(r\), RC_MIC_WAIT_MS \+ 1000\);/);
-  // A tap starts at once only when the gate says go; else it waits or says busy.
-  assert.match(page, /if \(micGateNow\(\) === 'go'\) \{ go\(\); return; \}/);
-  assert.match(page, /if \(g === 'busy'\) \{ say\(RC_DICT_TEXT\.busy, 'warn'\); return; \}/);
-  // A restart waits too.
-  assert.match(page, /speech\.waiting = true;\s*\n\s*speech\.audioAt = 0;\s*\n\s*micReady\(\)\.then/);
-  // Streams and contexts: released on every path.
-  assert.match(page, /const release = \(\) => \{ stream\.getTracks\(\)\.forEach\(t => t\.stop\(\)\); micRelease\(stream\); \};/);
-  assert.match(page, /rec\.stream\?\.getTracks\(\)\.forEach\(t => t\.stop\(\)\);\s*\n\s*micRelease\(rec\.stream\);/);
-  assert.equal((page.match(/closeCtx\(/g) || []).length, 3, 'defined, the wave, the decoder');
-  // The quiet line goes through rcMicQuiet in both modes; no other verdict.
-  assert.equal((page.match(/setQuiet\(rcMicQuiet\(/g) || []).length, 2);
-  assert.doesNotMatch(page, /Date\.now\(\) - speech\.roundAt >= QUIET_MS/);
-});
-
-test('dictation: a final text is inserted once', () => {
-  // Re-delivered as the same, or as cumulative, within one round.
-  assert.equal(plain(rc.rcSpeechRound(SR([['Hello there', true], ['hello there.', true]]))).final, 'hello there.');
-  assert.equal(plain(rc.rcSpeechRound(SR([['Plan the table', true], ['Plan the table and the index', true]]))).final, 'Plan the table and the index');
-  // Each final carrying the whole text so far, after separate finals.
-  assert.equal(plain(rc.rcSpeechRound(SR([['add an', true], ['index', true], ['Add an index on the id', true]]))).final, 'Add an index on the id');
-  assert.equal(plain(rc.rcSpeechRound(SR([['add an index', true], ['add an index', true], ['on the id', true]]))).final, 'add an index on the id', 'A A B gives A B');
-  // Distinct sentences stay; a one-word repeat is a person's.
-  assert.equal(plain(rc.rcSpeechRound(SR([['one two', true], ['three four', true]]))).final, 'one two three four');
-  assert.equal(plain(rc.rcSpeechRound(SR([['yes', true], ['yes', true]]))).final, 'yes yes');
-  // Recomputed from the whole list: the same event twice gives the same text.
-  const list = SR([['a b c', true], ['d', false]]);
-  assert.deepEqual(plain(rc.rcSpeechRound(list)), plain(rc.rcSpeechRound(list)));
-  // After a restart: the first result repeats the last of the round before.
-  const r2 = plain(rc.rcSpeechRound(SR([['add an index', true], ['then', false]]), 'add an index'));
-  assert.equal(r2.final, '');
-  assert.equal(r2.interim, 'then');
-  assert.equal(plain(rc.rcSpeechRound(SR([['Add an index on the id', true]]), 'add an index')).final, 'on the id');
-  assert.equal(plain(rc.rcSpeechRound(SR([['and more', true]]), 'add an index')).final, 'and more');
-  assert.equal(plain(rc.rcSpeechRound(SR([['and more', true]]), 'add an index')).last, 'and more');
-});
+// Dictation takes, case by case.
+test('dictation takes: one at a time, nothing heard only after audio, the microphone held, a final text once', () => cases({
+  'dictation: a take started while the previous one is still ending waits': () => {
+    const m = micModel();
+    m.at(1000); m.hold('take1');
+    // Stop tapped: the recogniser has not said `end` yet.
+    m.at(1200);
+    assert.equal(m.gate(0), 'wait', 'never two recognisers at once');
+    assert.equal(m.gate(rc.RC_MIC_WAIT_MS - 1), 'wait');
+    // Still not ended past the bounded wait: busy, said, nothing starts.
+    assert.equal(m.gate(rc.RC_MIC_WAIT_MS), 'busy');
+    assert.equal(rc.RC_DICT_TEXT.busy, 'Microphone busy, try again in a second.');
+    // Ended: a short settle, then it starts.
+    m.at(1500); m.end('take1');
+    assert.equal(m.gate(300), 'wait', 'just ended: settle');
+    m.at(1500 + rc.RC_MIC_SETTLE_MS);
+    assert.equal(m.gate(300 + rc.RC_MIC_SETTLE_MS), 'go');
+    // The settle never turns into "busy" and never runs past the bound.
+    m.hold('x'); m.at(5000); m.end('x');
+    assert.equal(m.gate(rc.RC_MIC_WAIT_MS), 'go');
+    assert.ok(rc.RC_MIC_SETTLE_MS < rc.RC_MIC_WAIT_MS);
+  },
+  'dictation: a second take after the first really ended starts': () => {
+    const m = micModel();
+    assert.equal(m.gate(), 'go', 'first take: at once, in the tap');
+    m.at(0); m.hold('take1'); m.at(3000); m.end('take1');
+    m.at(3000 + rc.RC_MIC_SETTLE_MS);
+    assert.equal(m.gate(), 'go');
+    // Mac mode: a stream and two contexts (wave, decode) all let go.
+    m.hold('stream'); m.hold('wave'); m.hold('decode');
+    m.at(9000); m.end('stream'); m.end('wave');
+    assert.equal(m.gate(), 'wait', 'a context still closing');
+    m.end('decode'); m.at(9000 + rc.RC_MIC_SETTLE_MS);
+    assert.equal(m.gate(), 'go');
+    // Five quick takes in a row: each starts once the one before ended.
+    let t = 20000;
+    for (let i = 0; i < 5; i++) {
+      let waited = 0;
+      while (m.gate(waited) === 'wait') { waited += 100; m.at(t + waited); }
+      assert.equal(m.gate(waited), 'go', `take ${i + 1}`);
+      t += waited; m.at(t); m.hold(i); t += 800; m.at(t); m.end(i);
+    }
+  },
+  'dictation: "nothing heard" only after audio actually started': () => {
+    const q = o => rc.rcMicQuiet({ quietMs: 3000, heardMs: 8000, ...o });
+    // No audio yet (a recogniser that has not said audiostart, a context
+    // that is suspended): never "nothing heard", however long.
+    assert.equal(q({ now: 60000, audioAt: 0 }), false);
+    // Audio for less than the quiet time: not yet.
+    assert.equal(q({ now: 5000, audioAt: 4000 }), false, 'a slow start is not counted');
+    assert.equal(q({ now: 7000, audioAt: 4000 }), true);
+    // Words heard: the longer pause counts from the last one.
+    assert.equal(q({ now: 10000, audioAt: 4000, heardAt: 5000 }), false);
+    assert.equal(q({ now: 13000, audioAt: 4000, heardAt: 5000 }), true);
+    // Words of an earlier round do not count for this one.
+    assert.equal(q({ now: 21000, audioAt: 20000, heardAt: 15000 }), false);
+    assert.equal(q({ now: 23000, audioAt: 20000, heardAt: 15000 }), true);
+    // The Mac's level meter: one quiet time.
+    assert.equal(rc.rcMicQuiet({ now: 4000, audioAt: 500, heardAt: 1000, quietMs: 3000 }), true);
+    assert.equal(rc.rcMicQuiet({ now: 3900, audioAt: 500, heardAt: 1000, quietMs: 3000 }), false);
+  },
+  'dictation: the page holds the microphone until each user really ended': () => {
+    const page = pageSrc;
+    // A recogniser is held until its own `end`, registered before onend.
+    assert.match(page, /micHold\(r\);\s*\n\s*try \{ r\.addEventListener\('end', \(\) => micRelease\(r\)\); \} catch/);
+    // Ended in the UI first: aborted, released on `end` or after the bound.
+    assert.match(page, /if \(micUsers\.has\(r\)\) \{\s*try \{ r\.abort\(\); \} catch \(_\) \{\}\s*setTimeout\(\(\) => micRelease\(r\), RC_MIC_WAIT_MS \+ 1000\);/);
+    // A tap starts at once only when the gate says go; else it waits or says busy.
+    assert.match(page, /if \(micGateNow\(\) === 'go'\) \{ go\(\); return; \}/);
+    assert.match(page, /if \(g === 'busy'\) \{ say\(RC_DICT_TEXT\.busy, 'warn'\); return; \}/);
+    // A restart waits too.
+    assert.match(page, /speech\.waiting = true;\s*\n\s*speech\.audioAt = 0;\s*\n\s*micReady\(\)\.then/);
+    // Streams and contexts: released on every path.
+    assert.match(page, /const release = \(\) => \{ stream\.getTracks\(\)\.forEach\(t => t\.stop\(\)\); micRelease\(stream\); \};/);
+    assert.match(page, /rec\.stream\?\.getTracks\(\)\.forEach\(t => t\.stop\(\)\);\s*\n\s*micRelease\(rec\.stream\);/);
+    assert.equal((page.match(/closeCtx\(/g) || []).length, 3, 'defined, the wave, the decoder');
+    // The quiet line goes through rcMicQuiet in both modes; no other verdict.
+    assert.equal((page.match(/setQuiet\(rcMicQuiet\(/g) || []).length, 2);
+    assert.doesNotMatch(page, /Date\.now\(\) - speech\.roundAt >= QUIET_MS/);
+  },
+  'dictation: a final text is inserted once': () => {
+    // Re-delivered as the same, or as cumulative, within one round.
+    assert.equal(plain(rc.rcSpeechRound(SR([['Hello there', true], ['hello there.', true]]))).final, 'hello there.');
+    assert.equal(plain(rc.rcSpeechRound(SR([['Plan the table', true], ['Plan the table and the index', true]]))).final, 'Plan the table and the index');
+    // Each final carrying the whole text so far, after separate finals.
+    assert.equal(plain(rc.rcSpeechRound(SR([['add an', true], ['index', true], ['Add an index on the id', true]]))).final, 'Add an index on the id');
+    assert.equal(plain(rc.rcSpeechRound(SR([['add an index', true], ['add an index', true], ['on the id', true]]))).final, 'add an index on the id', 'A A B gives A B');
+    // Distinct sentences stay; a one-word repeat is a person's.
+    assert.equal(plain(rc.rcSpeechRound(SR([['one two', true], ['three four', true]]))).final, 'one two three four');
+    assert.equal(plain(rc.rcSpeechRound(SR([['yes', true], ['yes', true]]))).final, 'yes yes');
+    // Recomputed from the whole list: the same event twice gives the same text.
+    const list = SR([['a b c', true], ['d', false]]);
+    assert.deepEqual(plain(rc.rcSpeechRound(list)), plain(rc.rcSpeechRound(list)));
+    // After a restart: the first result repeats the last of the round before.
+    const r2 = plain(rc.rcSpeechRound(SR([['add an index', true], ['then', false]]), 'add an index'));
+    assert.equal(r2.final, '');
+    assert.equal(r2.interim, 'then');
+    assert.equal(plain(rc.rcSpeechRound(SR([['Add an index on the id', true]]), 'add an index')).final, 'on the id');
+    assert.equal(plain(rc.rcSpeechRound(SR([['and more', true]]), 'add an index')).final, 'and more');
+    assert.equal(plain(rc.rcSpeechRound(SR([['and more', true]]), 'add an index')).last, 'and more');
+  },
+}));
 
 test('the Mac path: a format the phone records, no empty or tiny clip, the answer as a sentence', () => {
   const T = rc.RC_DICT_TEXT;
@@ -1014,52 +1033,75 @@ test('a plan\'s model changes: only threads of the plan, models of the list, and
 });
 
 // ── Plan phone-sandboxes (API.md 2.4, v1.5) ──
-test('the picker: team leaders first, then sandboxes, those that need you first in each', () => {
-  const g = rc.rcGroups({ leaders: [
-    { sandbox: 'calm', kind: 'sandbox', state: 'idle', last_at: 9 },
-    { sandbox: 'web', kind: 'leader', state: 'idle', last_at: 5 },
-    { sandbox: 'asks', kind: 'sandbox', state: 'attention', asks: true, last_at: 1 },
-    { sandbox: 'old', state: 'working', last_at: 2 },
-  ] });
-  assert.deepEqual(plain(g.map(x => [x.title, x.items.map(i => i.sandbox)])), [['Team leaders', ['old', 'web']], ['Sandboxes', ['asks', 'calm']]],
-    'an entry with no kind is a leader (a daemon before v1.5)');
-  const one = plain(rc.rcGroups({ leaders: [{ sandbox: 'a', kind: 'sandbox', state: 'idle' }] }));
-  assert.deepEqual(one.map(x => [x.title, x.count]), [['Team leaders', 0], ['Sandboxes', 1]], 'both groups stay, with their counts');
-  assert.equal(one[0].empty, 'No team leader running');
-  const none = plain(rc.rcGroups({ leaders: [] }));
-  assert.deepEqual(none.map(x => [x.kind, x.count, x.icon, x.empty]), [['leader', 0, 'home-i-team', 'No team leader running'], ['sandbox', 0, 'home-i-box', 'No other sandbox running']]);
-});
-test('the Waiting for you tiles: the Approvals kinds, colours and icons, 0 dimmed', () => {
-  const t = plain(rc.rcWaiting({ plans: 2, merges: 0, network: '3', stopped: 4 }));
-  assert.deepEqual(t.map(x => [x.what, x.n, x.zero]), [['plans', 2, false], ['merges', 0, true], ['network', 3, false]], 'stopped sandboxes are no tile');
-  assert.deepEqual(t.map(x => [x.cls, x.icon]), [['rc-k-plans', 'ap-i-plans'], ['rc-k-merges', 'ap-i-merges'], ['rc-k-network', 'ap-i-network']]);
-  assert.ok(plain(rc.rcWaiting(null)).every(x => x.n === 0 && x.zero), 'no counts: all zero');
-});
-test('the home: stopped sandboxes are a third group, last, only when there are any', () => {
-  const leaders = { leaders: [{ sandbox: 'web', kind: 'leader', state: 'idle' }, { sandbox: 'a', kind: 'sandbox', state: 'idle' }] };
-  const stopped = [
-    { name: 'old', agent: 'claude', chat: false, workspace: '/Users/me/dev/old', created_at: 'x' },
-    { name: 'notes', agent: '', chat: true, workspace: null },
-    { name: '', agent: 'claude' }, null, { agent: 'claude' },
-  ];
-  const g = plain(rc.rcGroups(leaders, stopped));
-  assert.deepEqual(g.map(x => [x.kind, x.title, x.count]), [['leader', 'Team leaders', 1], ['sandbox', 'Sandboxes', 1], ['stopped', 'Stopped sandboxes', 2]]);
-  assert.equal(g[2].icon, 'ap-i-stopped');
-  assert.deepEqual(g[2].items, [{ name: 'old', line: ['claude', '/Users/me/dev/old'] }, { name: 'notes', line: ['chat'] }], 'a name, then the agent (or chat) and the path; no name, no card');
-  for (const none of [undefined, null, [], 'x', [{ agent: 'claude' }]]) {
-    assert.deepEqual(plain(rc.rcGroups(leaders, none)).map(x => x.kind), ['leader', 'sandbox'], `no stopped group for ${JSON.stringify(none)}`);
-  }
-  assert.deepEqual(plain(rc.rcStopped([{ name: 'x', agent: 7, workspace: { a: 1 } }])), [{ name: 'x', line: [] }], 'odd fields are dropped');
-});
-test('the stopped group folds past three entries, until Show all', () => {
-  const n = k => Array.from({ length: k }, (_, i) => `s${i}`);
-  for (const k of [0, 1, 3]) assert.deepEqual(plain(rc.rcFold(n(k), false)), { shown: n(k), rest: 0, open: false }, `${k}: never folded`);
-  assert.deepEqual(plain(rc.rcFold(n(4), false)), { shown: n(3), rest: 1, open: false });
-  assert.deepEqual(plain(rc.rcFold(n(9), false)), { shown: n(3), rest: 6, open: false });
-  assert.deepEqual(plain(rc.rcFold(n(9), true)), { shown: n(9), rest: 6, open: true }, 'opened: all, with Show fewer');
-  assert.deepEqual(plain(rc.rcFold(n(2), true)), { shown: n(2), rest: 0, open: false }, 'nothing to fold');
-  assert.deepEqual(plain(rc.rcFold(null, false)), { shown: [], rest: 0, open: false });
-});
+// The phone-sandboxes home (API.md 2.4, v1.5), case by case.
+test('the home and its picker: groups, tiles, cards and read-only entries', () => cases({
+  'the picker: team leaders first, then sandboxes, those that need you first in each': () => {
+    const g = rc.rcGroups({ leaders: [
+      { sandbox: 'calm', kind: 'sandbox', state: 'idle', last_at: 9 },
+      { sandbox: 'web', kind: 'leader', state: 'idle', last_at: 5 },
+      { sandbox: 'asks', kind: 'sandbox', state: 'attention', asks: true, last_at: 1 },
+      { sandbox: 'old', state: 'working', last_at: 2 },
+    ] });
+    assert.deepEqual(plain(g.map(x => [x.title, x.items.map(i => i.sandbox)])), [['Team leaders', ['old', 'web']], ['Sandboxes', ['asks', 'calm']]],
+      'an entry with no kind is a leader (a daemon before v1.5)');
+    const one = plain(rc.rcGroups({ leaders: [{ sandbox: 'a', kind: 'sandbox', state: 'idle' }] }));
+    assert.deepEqual(one.map(x => [x.title, x.count]), [['Team leaders', 0], ['Sandboxes', 1]], 'both groups stay, with their counts');
+    assert.equal(one[0].empty, 'No team leader running');
+    const none = plain(rc.rcGroups({ leaders: [] }));
+    assert.deepEqual(none.map(x => [x.kind, x.count, x.icon, x.empty]), [['leader', 0, 'home-i-team', 'No team leader running'], ['sandbox', 0, 'home-i-box', 'No other sandbox running']]);
+  },
+  'the Waiting for you tiles: the Approvals kinds, colours and icons, 0 dimmed': () => {
+    const t = plain(rc.rcWaiting({ plans: 2, merges: 0, network: '3', stopped: 4 }));
+    assert.deepEqual(t.map(x => [x.what, x.n, x.zero]), [['plans', 2, false], ['merges', 0, true], ['network', 3, false]], 'stopped sandboxes are no tile');
+    assert.deepEqual(t.map(x => [x.cls, x.icon]), [['rc-k-plans', 'ap-i-plans'], ['rc-k-merges', 'ap-i-merges'], ['rc-k-network', 'ap-i-network']]);
+    assert.ok(plain(rc.rcWaiting(null)).every(x => x.n === 0 && x.zero), 'no counts: all zero');
+  },
+  'the home: stopped sandboxes are a third group, last, only when there are any': () => {
+    const leaders = { leaders: [{ sandbox: 'web', kind: 'leader', state: 'idle' }, { sandbox: 'a', kind: 'sandbox', state: 'idle' }] };
+    const stopped = [
+      { name: 'old', agent: 'claude', chat: false, workspace: '/Users/me/dev/old', created_at: 'x' },
+      { name: 'notes', agent: '', chat: true, workspace: null },
+      { name: '', agent: 'claude' }, null, { agent: 'claude' },
+    ];
+    const g = plain(rc.rcGroups(leaders, stopped));
+    assert.deepEqual(g.map(x => [x.kind, x.title, x.count]), [['leader', 'Team leaders', 1], ['sandbox', 'Sandboxes', 1], ['stopped', 'Stopped sandboxes', 2]]);
+    assert.equal(g[2].icon, 'ap-i-stopped');
+    assert.deepEqual(g[2].items, [{ name: 'old', line: ['claude', '/Users/me/dev/old'] }, { name: 'notes', line: ['chat'] }], 'a name, then the agent (or chat) and the path; no name, no card');
+    for (const none of [undefined, null, [], 'x', [{ agent: 'claude' }]]) {
+      assert.deepEqual(plain(rc.rcGroups(leaders, none)).map(x => x.kind), ['leader', 'sandbox'], `no stopped group for ${JSON.stringify(none)}`);
+    }
+    assert.deepEqual(plain(rc.rcStopped([{ name: 'x', agent: 7, workspace: { a: 1 } }])), [{ name: 'x', line: [] }], 'odd fields are dropped');
+  },
+  'the stopped group folds past three entries, until Show all': () => {
+    const n = k => Array.from({ length: k }, (_, i) => `s${i}`);
+    for (const k of [0, 1, 3]) assert.deepEqual(plain(rc.rcFold(n(k), false)), { shown: n(k), rest: 0, open: false }, `${k}: never folded`);
+    assert.deepEqual(plain(rc.rcFold(n(4), false)), { shown: n(3), rest: 1, open: false });
+    assert.deepEqual(plain(rc.rcFold(n(9), false)), { shown: n(3), rest: 6, open: false });
+    assert.deepEqual(plain(rc.rcFold(n(9), true)), { shown: n(9), rest: 6, open: true }, 'opened: all, with Show fewer');
+    assert.deepEqual(plain(rc.rcFold(n(2), true)), { shown: n(2), rest: 0, open: false }, 'nothing to fold');
+    assert.deepEqual(plain(rc.rcFold(null, false)), { shown: [], rest: 0, open: false });
+  },
+  'a card info line: only what is known': () => {
+    const models = [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }];
+    assert.deepEqual(plain(rc.rcLeaderInfo({ model: 'claude-opus-5-5', threads_working: 2, canvas_new: 1, tickets_planned: 3 }, models)), { parts: ['Opus 5.5', '2 threads working', '3 planned'], canvas: 1 });
+    assert.deepEqual(plain(rc.rcLeaderInfo({ model: 'odd-id', threads_working: 1 }, models)), { parts: ['odd-id', '1 thread working'], canvas: 0 }, 'the id when the list lacks it');
+    assert.deepEqual(plain(rc.rcLeaderInfo({}, [])), { parts: [], canvas: 0 });
+    assert.deepEqual(plain(rc.rcLeaderInfo({ threads_working: 0, canvas_new: 'x', tickets_planned: -2 }, null)), { parts: [], canvas: 0 });
+  },
+  'a read-only entry says why, and Send says it too': () => {
+    const two = { sandbox: 'a', kind: 'sandbox', state: 'idle', read_only: 'several_sessions' };
+    const bare = { sandbox: 'b', kind: 'sandbox', state: 'idle', read_only: 'no_terminal' };
+    assert.match(rc.rcReadOnly(two), /several sessions/);
+    assert.match(rc.rcReadOnly(bare), /no terminal/);
+    assert.equal(rc.rcReadOnlyShort(two), 'Read only: several sessions open');
+    assert.equal(rc.rcSendGate(two), rc.rcReadOnly(two), 'Send waits with the reason');
+    assert.equal(rc.rcSendGate({ ...two, state: 'working' }), rc.rcReadOnly(two), 'read only before working');
+    for (const odd of ['__proto__', 'toString', 'something new']) assert.match(rc.rcReadOnly({ read_only: odd }), /^Read only/);
+    assert.equal(rc.rcReadOnly({ state: 'idle' }), '');
+    assert.equal(rc.rcSendGate({ state: 'idle', kind: 'sandbox' }), '');
+  },
+}));
+
 test('the sprite: kind icons are outlines (a circle in the sprite is never a filled dot)', () => {
   const css = read('../../assets/remote/remote.css');
   const html = read('../../assets/remote/index.html');
@@ -1070,25 +1112,6 @@ test('the sprite: kind icons are outlines (a circle in the sprite is never a fil
   const sprite = html.slice(html.indexOf('<svg class="rc-sprite"'), html.indexOf('</svg>', html.indexOf('<svg class="rc-sprite"')));
   assert.match(sprite, /id="ap-i-network"[^]*?<circle cx="12" cy="12" r="9"\/>/, 'the globe is a circle, outlined by the rule above');
   assert.doesNotMatch(sprite, /fill=|style=/, 'no symbol sets its own fill');
-});
-test('a card info line: only what is known', () => {
-  const models = [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }];
-  assert.deepEqual(plain(rc.rcLeaderInfo({ model: 'claude-opus-5-5', threads_working: 2, canvas_new: 1, tickets_planned: 3 }, models)), { parts: ['Opus 5.5', '2 threads working', '3 planned'], canvas: 1 });
-  assert.deepEqual(plain(rc.rcLeaderInfo({ model: 'odd-id', threads_working: 1 }, models)), { parts: ['odd-id', '1 thread working'], canvas: 0 }, 'the id when the list lacks it');
-  assert.deepEqual(plain(rc.rcLeaderInfo({}, [])), { parts: [], canvas: 0 });
-  assert.deepEqual(plain(rc.rcLeaderInfo({ threads_working: 0, canvas_new: 'x', tickets_planned: -2 }, null)), { parts: [], canvas: 0 });
-});
-test('a read-only entry says why, and Send says it too', () => {
-  const two = { sandbox: 'a', kind: 'sandbox', state: 'idle', read_only: 'several_sessions' };
-  const bare = { sandbox: 'b', kind: 'sandbox', state: 'idle', read_only: 'no_terminal' };
-  assert.match(rc.rcReadOnly(two), /several sessions/);
-  assert.match(rc.rcReadOnly(bare), /no terminal/);
-  assert.equal(rc.rcReadOnlyShort(two), 'Read only: several sessions open');
-  assert.equal(rc.rcSendGate(two), rc.rcReadOnly(two), 'Send waits with the reason');
-  assert.equal(rc.rcSendGate({ ...two, state: 'working' }), rc.rcReadOnly(two), 'read only before working');
-  for (const odd of ['__proto__', 'toString', 'something new']) assert.match(rc.rcReadOnly({ read_only: odd }), /^Read only/);
-  assert.equal(rc.rcReadOnly({ state: 'idle' }), '');
-  assert.equal(rc.rcSendGate({ state: 'idle', kind: 'sandbox' }), '');
 });
 test('the page no longer says "leader" where it means either kind', () => {
   const html = read('../../assets/remote/index.html');

@@ -12,6 +12,7 @@
 
 #![allow(unused_imports, dead_code)]
 
+use crate::testing::git;
 use super::remote::remote_router;
 use crate::app::App;
 use axum::body::Body;
@@ -223,11 +224,6 @@ fn assertion(p: &mut Phone, ch: &[u8]) -> Value {
     json!({ "id": b64url_encode(&id), "client_data_json": b64url_encode(&cd), "authenticator_data": b64url_encode(&ad), "signature": b64url_encode(&sig) })
 }
 
-fn git(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 
 // ── Second pass ──────────────────────────────────────────────────────────

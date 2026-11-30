@@ -54,6 +54,13 @@ impl PlanWaiter {
     }
 }
 
+/// Tests: how many `plan_wait` calls are parked on plan `id`, so a test waits
+/// for one to be parked instead of sleeping. Reads only.
+#[cfg(test)]
+pub(crate) fn plan_waiters_of(id: &str) -> usize {
+    PlanWaiter::count(id)
+}
+
 impl Drop for PlanWaiter {
     fn drop(&mut self) {
         let mut w = plan_waiters().lock().unwrap();

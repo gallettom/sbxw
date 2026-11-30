@@ -1480,31 +1480,115 @@ mod tests {
         assert_eq!(out[0].origin, SessionOrigin::Tty, "unknown never demotes");
     }
 
+    /// What is a summons and what is not: an idle reminder, a login and the
+    /// notices of a working session are not; what needs the person is at once
+    /// and holds until answered; a message after a reminder starts a turn.
     #[test]
-    fn an_idle_reminder_is_not_a_summons() {
-        let mut book = AgentBook::new();
-        let stop = json!({"hook_event_name": "Stop", "session_id": "s1"});
-        let idle = json!({"hook_event_name": "Notification", "session_id": "s1",
-            "notification_type": "idle_prompt", "message": "Claude is waiting for your input"});
-        let perm = json!({"hook_event_name": "Notification", "session_id": "s1",
-            "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"});
-        let auth = json!({"hook_event_name": "Notification", "session_id": "s1",
-            "notification_type": "auth_success", "message": "Authenticated"});
-        let tool = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash"});
-        book.apply("n", &ev(&stop), SessionOrigin::Tty, true, 1);
-        let out = book.apply("n", &ev(&idle), SessionOrigin::Tty, true, 2);
-        assert_eq!(out[0].state, SessionState::Idle);
-        let out = book.apply("n", &ev(&auth), SessionOrigin::Tty, true, 3);
-        assert_eq!(out[0].state, SessionState::Idle, "a login is not a summons");
-        let out = book.apply("n", &ev(&perm), SessionOrigin::Tty, true, 4);
-        assert_eq!(out[0].state, SessionState::Attention);
-        // Esc on the permission prompt: no `Stop`, only the idle reminder.
-        let out = book.apply("n", &ev(&idle), SessionOrigin::Tty, true, 5);
-        assert_eq!(out[0].state, SessionState::Idle, "an interrupted ask settles");
-        // Esc mid-tool: likewise.
-        book.apply("n", &ev(&tool), SessionOrigin::Tty, true, 6);
-        let out = book.apply("n", &ev(&idle), SessionOrigin::Tty, true, 7);
-        assert_eq!(out[0].state, SessionState::Idle, "an interrupted turn settles");
+    fn what_asks_the_person_and_what_does_not() {
+        crate::cases::all(&[
+            ("an_idle_reminder_is_not_a_summons", &|| {
+                let mut book = AgentBook::new();
+                let stop = json!({"hook_event_name": "Stop", "session_id": "s1"});
+                let idle = json!({"hook_event_name": "Notification", "session_id": "s1",
+                    "notification_type": "idle_prompt", "message": "Claude is waiting for your input"});
+                let perm = json!({"hook_event_name": "Notification", "session_id": "s1",
+                    "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"});
+                let auth = json!({"hook_event_name": "Notification", "session_id": "s1",
+                    "notification_type": "auth_success", "message": "Authenticated"});
+                let tool = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash"});
+                book.apply("n", &ev(&stop), SessionOrigin::Tty, true, 1);
+                let out = book.apply("n", &ev(&idle), SessionOrigin::Tty, true, 2);
+                assert_eq!(out[0].state, SessionState::Idle);
+                let out = book.apply("n", &ev(&auth), SessionOrigin::Tty, true, 3);
+                assert_eq!(out[0].state, SessionState::Idle, "a login is not a summons");
+                let out = book.apply("n", &ev(&perm), SessionOrigin::Tty, true, 4);
+                assert_eq!(out[0].state, SessionState::Attention);
+                // Esc on the permission prompt: no `Stop`, only the idle reminder.
+                let out = book.apply("n", &ev(&idle), SessionOrigin::Tty, true, 5);
+                assert_eq!(out[0].state, SessionState::Idle, "an interrupted ask settles");
+                // Esc mid-tool: likewise.
+                book.apply("n", &ev(&tool), SessionOrigin::Tty, true, 6);
+                let out = book.apply("n", &ev(&idle), SessionOrigin::Tty, true, 7);
+                assert_eq!(out[0].state, SessionState::Idle, "an interrupted turn settles");
+            }),
+            ("a_notice_while_working_is_not_a_summons", &|| {
+                // The reported case: a thread runs `cargo test` in the foreground, a
+                // message from its lead arrives, Claude Code posts notices meanwhile;
+                // none of them asks anything of the person.
+                let mut book = AgentBook::new();
+                let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "run the tests"});
+                let bash = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "cargo test"}});
+                let done = json!({"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash"});
+                state_after(&mut book, &prompt, 1);
+                state_after(&mut book, &bash, 2);
+                let notices = [
+                    note("agent_completed", "Lead session finished"),
+                    note("elicitation_complete", "MCP server \"x\" confirmed elicitation 1 complete"),
+                    note("elicitation_response", "Elicitation response for server \"x\": accept"),
+                    note("push_notification", "Tests are running"),
+                    note("plugin_notification", "Plugin says hi"),
+                    note("computer_use_exit", "Claude is done using your computer"),
+                    note("quota_auto_resume_fired", "Usage limit reset, Claude is continuing your task"),
+                    note("model_refusal_fallback", "Retrying on another model"),
+                    note("auth_storage_failure", "Claude Code login needs attention"),
+                    note("auth_success", "Claude Code login successful"),
+                    note("a_type_from_next_year", "Something happened"),
+                ];
+                for (i, n) in notices.iter().enumerate() {
+                    let out = state_after(&mut book, n, 3 + i as u64);
+                    assert_eq!(out.state, SessionState::Working, "{n}");
+                    assert_eq!(out.activity.as_deref(), Some("$ cargo test"), "a notice does not replace the activity: {n}");
+                }
+                assert_eq!(state_after(&mut book, &done, 20).state, SessionState::Working);
+            }),
+            ("what_needs_the_person_still_summons_at_once_and_holds_until_answered", &|| {
+                let bash = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "rm -rf build"}});
+                let done = json!({"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash"});
+                for n in [
+                    note("permission_prompt", "Claude needs your permission to use Bash"),
+                    note("elicitation_dialog", "Claude Code needs your input"),
+                    note("elicitation_url_dialog", "An MCP server needs your input"),
+                    note("worker_permission_prompt", "worker needs permission for Bash"),
+                    note("agent_needs_input", "Teammate setup needs your input"),
+                    // No type: an older Claude Code, or a dialog of today's that names
+                    // none ("Claude needs your permission", a plan to approve).
+                    note("", "Claude needs your permission"),
+                    note("", "Claude Code needs your approval for the plan"),
+                ] {
+                    let mut book = AgentBook::new();
+                    state_after(&mut book, &bash, 1);
+                    let out = state_after(&mut book, &n, 2);
+                    assert_eq!(out.state, SessionState::Attention, "{n}");
+                    // A notice meanwhile does not answer it.
+                    let out = state_after(&mut book, &note("agent_completed", "Lead session finished"), 3);
+                    assert_eq!(out.state, SessionState::Attention, "a notice does not clear a summons: {n}");
+                    assert_eq!(state_after(&mut book, &done, 4).state, SessionState::Working, "answered: {n}");
+                }
+            }),
+            ("an_idle_reminder_then_a_message_starts_a_turn", &|| {
+                let stop = json!({"hook_event_name": "Stop", "session_id": "s1", "last_assistant_message": "Waiting for the lead."});
+                let idle = note("idle_prompt", "Claude is waiting for your input");
+                let perm = note("permission_prompt", "Claude needs your permission to use Bash");
+                let injected = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1",
+                    "prompt": "<cross-session-message from=\"Lead session\">Go on with the routes.</cross-session-message>"});
+                let tool = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Read", "tool_input": {"file_path": "/w/a.rs"}});
+                // After a finished turn, the reminder is idle, not "wants you".
+                let mut book = AgentBook::new();
+                state_after(&mut book, &stop, 1);
+                assert_eq!(state_after(&mut book, &idle, 2).state, SessionState::Idle);
+                let out = state_after(&mut book, &injected, 3);
+                assert_eq!(out.state, SessionState::Working, "an injected message starts a turn");
+                assert_eq!(out.last_input_from, Some("injected"));
+                // A real summons, then the message: the first evidence of work clears it,
+                // whether the turn opens with the prompt or straight with a tool.
+                for first in [&injected, &tool] {
+                    let mut book = AgentBook::new();
+                    state_after(&mut book, &stop, 1);
+                    assert_eq!(state_after(&mut book, &perm, 2).state, SessionState::Attention);
+                    assert_eq!(state_after(&mut book, first, 3).state, SessionState::Working, "{first}");
+                }
+            }),
+        ]);
     }
 
     /// A `Notification` as Claude Code 2.1 posts it (`message`, and
@@ -1520,89 +1604,6 @@ mod tests {
 
     fn state_after(book: &mut AgentBook, e: &Value, now: u64) -> SessionInfo {
         book.apply("n", &ev(e), SessionOrigin::Tty, true, now).remove(0)
-    }
-
-    /// The reported case: a thread runs `cargo test` in the foreground, a
-    /// message from its lead arrives, Claude Code posts notices meanwhile;
-    /// none of them asks anything of the person.
-    #[test]
-    fn a_notice_while_working_is_not_a_summons() {
-        let mut book = AgentBook::new();
-        let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "run the tests"});
-        let bash = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "cargo test"}});
-        let done = json!({"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash"});
-        state_after(&mut book, &prompt, 1);
-        state_after(&mut book, &bash, 2);
-        let notices = [
-            note("agent_completed", "Lead session finished"),
-            note("elicitation_complete", "MCP server \"x\" confirmed elicitation 1 complete"),
-            note("elicitation_response", "Elicitation response for server \"x\": accept"),
-            note("push_notification", "Tests are running"),
-            note("plugin_notification", "Plugin says hi"),
-            note("computer_use_exit", "Claude is done using your computer"),
-            note("quota_auto_resume_fired", "Usage limit reset, Claude is continuing your task"),
-            note("model_refusal_fallback", "Retrying on another model"),
-            note("auth_storage_failure", "Claude Code login needs attention"),
-            note("auth_success", "Claude Code login successful"),
-            note("a_type_from_next_year", "Something happened"),
-        ];
-        for (i, n) in notices.iter().enumerate() {
-            let out = state_after(&mut book, n, 3 + i as u64);
-            assert_eq!(out.state, SessionState::Working, "{n}");
-            assert_eq!(out.activity.as_deref(), Some("$ cargo test"), "a notice does not replace the activity: {n}");
-        }
-        assert_eq!(state_after(&mut book, &done, 20).state, SessionState::Working);
-    }
-
-    #[test]
-    fn what_needs_the_person_still_summons_at_once_and_holds_until_answered() {
-        let bash = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "rm -rf build"}});
-        let done = json!({"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash"});
-        for n in [
-            note("permission_prompt", "Claude needs your permission to use Bash"),
-            note("elicitation_dialog", "Claude Code needs your input"),
-            note("elicitation_url_dialog", "An MCP server needs your input"),
-            note("worker_permission_prompt", "worker needs permission for Bash"),
-            note("agent_needs_input", "Teammate setup needs your input"),
-            // No type: an older Claude Code, or a dialog of today's that names
-            // none ("Claude needs your permission", a plan to approve).
-            note("", "Claude needs your permission"),
-            note("", "Claude Code needs your approval for the plan"),
-        ] {
-            let mut book = AgentBook::new();
-            state_after(&mut book, &bash, 1);
-            let out = state_after(&mut book, &n, 2);
-            assert_eq!(out.state, SessionState::Attention, "{n}");
-            // A notice meanwhile does not answer it.
-            let out = state_after(&mut book, &note("agent_completed", "Lead session finished"), 3);
-            assert_eq!(out.state, SessionState::Attention, "a notice does not clear a summons: {n}");
-            assert_eq!(state_after(&mut book, &done, 4).state, SessionState::Working, "answered: {n}");
-        }
-    }
-
-    #[test]
-    fn an_idle_reminder_then_a_message_starts_a_turn() {
-        let stop = json!({"hook_event_name": "Stop", "session_id": "s1", "last_assistant_message": "Waiting for the lead."});
-        let idle = note("idle_prompt", "Claude is waiting for your input");
-        let perm = note("permission_prompt", "Claude needs your permission to use Bash");
-        let injected = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1",
-            "prompt": "<cross-session-message from=\"Lead session\">Go on with the routes.</cross-session-message>"});
-        let tool = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Read", "tool_input": {"file_path": "/w/a.rs"}});
-        // After a finished turn, the reminder is idle, not "wants you".
-        let mut book = AgentBook::new();
-        state_after(&mut book, &stop, 1);
-        assert_eq!(state_after(&mut book, &idle, 2).state, SessionState::Idle);
-        let out = state_after(&mut book, &injected, 3);
-        assert_eq!(out.state, SessionState::Working, "an injected message starts a turn");
-        assert_eq!(out.last_input_from, Some("injected"));
-        // A real summons, then the message: the first evidence of work clears it,
-        // whether the turn opens with the prompt or straight with a tool.
-        for first in [&injected, &tool] {
-            let mut book = AgentBook::new();
-            state_after(&mut book, &stop, 1);
-            assert_eq!(state_after(&mut book, &perm, 2).state, SessionState::Attention);
-            assert_eq!(state_after(&mut book, first, 3).state, SessionState::Working, "{first}");
-        }
     }
 
     #[test]
@@ -1996,45 +1997,49 @@ mod tests {
         assert!(book.snapshot(|_| true, 4).is_empty());
     }
 
+    /// The session's model: from its hooks and the status line, kept across
+    /// events; absent (omitted on the wire) when nothing names one.
     #[test]
-    fn the_model_comes_from_hooks_and_the_status_line() {
-        let mut book = AgentBook::new();
-        let opus = || ModelReport::new(Some("claude-opus-5-5"), Some("Opus 5.5")).unwrap();
-        // Reported before the session's first hook: kept, applied on arrival.
-        assert!(book.report_model("n", "s1", opus(), true, 1).is_empty());
-        let out = book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "s1"})), SessionOrigin::Tty, true, 2);
-        assert_eq!((out[0].model.as_deref(), out[0].model_name.as_deref()), (Some("claude-opus-5-5"), Some("Opus 5.5")));
-        // The same again broadcasts nothing; another does.
-        assert!(book.report_model("n", "s1", opus(), true, 3).is_empty());
-        let haiku = ModelReport::new(Some("claude-haiku-5-5"), Some("Haiku 5.5")).unwrap();
-        let out = book.report_model("n", "s1", haiku, true, 4);
-        assert_eq!(out[0].model.as_deref(), Some("claude-haiku-5-5"));
-        // A hook naming the same id bare keeps the display name; one naming
-        // none changes nothing.
-        let bare = json!({"hook_event_name": "SessionStart", "session_id": "s1", "model": "claude-haiku-5-5"});
-        let out = book.apply("n", &ev(&bare), SessionOrigin::Tty, true, 5);
-        assert_eq!(out[0].model_name.as_deref(), Some("Haiku 5.5"));
-        let out = book.apply("n", &ev(&json!({"hook_event_name": "Stop", "session_id": "s1"})), SessionOrigin::Tty, true, 6);
-        assert_eq!(out[0].model.as_deref(), Some("claude-haiku-5-5"));
-        // A hook with the status line's shape, and a new id with no name.
-        let obj = json!({"hook_event_name": "Stop", "session_id": "s1", "model": {"id": "claude-sonnet-5-5", "display_name": "Sonnet 5.5"}});
-        assert_eq!(book.apply("n", &ev(&obj), SessionOrigin::Tty, true, 7)[0].model_name.as_deref(), Some("Sonnet 5.5"));
-        let other = json!({"hook_event_name": "Stop", "session_id": "s1", "model": "claude-x"});
-        let out = book.apply("n", &ev(&other), SessionOrigin::Tty, true, 8);
-        assert_eq!((out[0].model.as_deref(), out[0].model_name.as_deref()), (Some("claude-x"), None));
-    }
-
-    #[test]
-    fn no_model_stays_absent() {
-        let mut book = AgentBook::new();
-        let out = book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "s"})), SessionOrigin::Tty, true, 1);
-        assert_eq!((out[0].model.as_ref(), out[0].model_name.as_ref()), (None, None));
-        let v = serde_json::to_value(&out[0]).unwrap();
-        assert!(v.get("model").is_none() && v.get("model_name").is_none(), "omitted, not null");
-        assert!(ModelReport::new(Some("  "), Some("x")).is_none(), "a blank id is no report");
-        assert!(ModelReport::new(None, Some("Opus")).is_none());
-        let junk = json!({"hook_event_name": "Stop", "session_id": "s", "model": 3});
-        assert_eq!(book.apply("n", &ev(&junk), SessionOrigin::Tty, true, 2)[0].model, None);
+    fn the_model_comes_from_hooks_and_the_status_line_or_stays_absent() {
+        crate::cases::all(&[
+            ("the_model_comes_from_hooks_and_the_status_line", &|| {
+                let mut book = AgentBook::new();
+                let opus = || ModelReport::new(Some("claude-opus-5-5"), Some("Opus 5.5")).unwrap();
+                // Reported before the session's first hook: kept, applied on arrival.
+                assert!(book.report_model("n", "s1", opus(), true, 1).is_empty());
+                let out = book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "s1"})), SessionOrigin::Tty, true, 2);
+                assert_eq!((out[0].model.as_deref(), out[0].model_name.as_deref()), (Some("claude-opus-5-5"), Some("Opus 5.5")));
+                // The same again broadcasts nothing; another does.
+                assert!(book.report_model("n", "s1", opus(), true, 3).is_empty());
+                let haiku = ModelReport::new(Some("claude-haiku-5-5"), Some("Haiku 5.5")).unwrap();
+                let out = book.report_model("n", "s1", haiku, true, 4);
+                assert_eq!(out[0].model.as_deref(), Some("claude-haiku-5-5"));
+                // A hook naming the same id bare keeps the display name; one naming
+                // none changes nothing.
+                let bare = json!({"hook_event_name": "SessionStart", "session_id": "s1", "model": "claude-haiku-5-5"});
+                let out = book.apply("n", &ev(&bare), SessionOrigin::Tty, true, 5);
+                assert_eq!(out[0].model_name.as_deref(), Some("Haiku 5.5"));
+                let out = book.apply("n", &ev(&json!({"hook_event_name": "Stop", "session_id": "s1"})), SessionOrigin::Tty, true, 6);
+                assert_eq!(out[0].model.as_deref(), Some("claude-haiku-5-5"));
+                // A hook with the status line's shape, and a new id with no name.
+                let obj = json!({"hook_event_name": "Stop", "session_id": "s1", "model": {"id": "claude-sonnet-5-5", "display_name": "Sonnet 5.5"}});
+                assert_eq!(book.apply("n", &ev(&obj), SessionOrigin::Tty, true, 7)[0].model_name.as_deref(), Some("Sonnet 5.5"));
+                let other = json!({"hook_event_name": "Stop", "session_id": "s1", "model": "claude-x"});
+                let out = book.apply("n", &ev(&other), SessionOrigin::Tty, true, 8);
+                assert_eq!((out[0].model.as_deref(), out[0].model_name.as_deref()), (Some("claude-x"), None));
+            }),
+            ("no_model_stays_absent", &|| {
+                let mut book = AgentBook::new();
+                let out = book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "s"})), SessionOrigin::Tty, true, 1);
+                assert_eq!((out[0].model.as_ref(), out[0].model_name.as_ref()), (None, None));
+                let v = serde_json::to_value(&out[0]).unwrap();
+                assert!(v.get("model").is_none() && v.get("model_name").is_none(), "omitted, not null");
+                assert!(ModelReport::new(Some("  "), Some("x")).is_none(), "a blank id is no report");
+                assert!(ModelReport::new(None, Some("Opus")).is_none());
+                let junk = json!({"hook_event_name": "Stop", "session_id": "s", "model": 3});
+                assert_eq!(book.apply("n", &ev(&junk), SessionOrigin::Tty, true, 2)[0].model, None);
+            }),
+        ]);
     }
 
     #[test]
@@ -2050,70 +2055,74 @@ mod tests {
         assert!(book.early.is_empty());
     }
 
+    /// The session's cost: coalesced and added up per sandbox; absent when
+    /// nothing reports one.
     #[test]
-    fn costs_coalesce_and_add_up_per_sandbox() {
-        let mut book = AgentBook::new();
-        let usd = |u: f64| CostReport::new(Some(u), Some(1000), Some(3), Some(1));
-        // Reported before the first hook: applied on arrival.
-        assert!(book.report("n", "a", None, usd(0.10), true, 1).is_empty());
-        let out = book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "a"})), SessionOrigin::Tty, true, 2);
-        assert_eq!((out[0].cost_usd, out[0].lines_added, out[0].duration_ms), (Some(0.10), Some(3), Some(1000)));
-        // The event at 2 carried it: a change within 30 s of it waits, and is
-        // still read by a snapshot; one 30 s after goes out.
-        assert!(book.report("n", "a", None, usd(0.20), true, 3).is_empty());
-        assert!(book.report("n", "a", None, usd(0.30), true, 10_000).is_empty());
-        assert_eq!(book.snapshot(|_| true, 10_001)[0].cost_usd, Some(0.30));
-        assert_eq!(book.report("n", "a", None, usd(0.35), true, 40_000)[0].cost_usd, Some(0.35), "due 30 s after the last event");
-        assert!(book.report("n", "a", None, usd(0.40), true, 41_000).is_empty());
-        assert_eq!(book.snapshot(|_| true, 41_001)[0].cost_usd, Some(0.40));
-        // With a model change it goes out at once.
-        let opus = ModelReport::new(Some("claude-opus-5-5"), None);
-        let out = book.report("n", "a", opus, usd(0.50), true, 42_000);
-        assert_eq!(out[0].cost_usd, Some(0.50));
-        // A session gone quiet: the tick sends its last change once.
-        assert!(book.report("n", "a", None, usd(0.60), true, 50_000).is_empty());
-        assert!(book.flush_costs(|_| true, 60_000).is_empty(), "not 30 s yet");
-        assert_eq!(book.flush_costs(|_| true, 72_000)[0].cost_usd, Some(0.60));
-        assert!(book.flush_costs(|_| true, 200_000).is_empty(), "nothing pending");
-        // A hook event carries the latest cost and clears what was pending.
-        assert!(!book.report("n", "a", None, usd(0.70), true, 210_000).is_empty());
-        assert!(book.report("n", "a", None, usd(0.80), true, 211_000).is_empty());
-        let out = book.apply("n", &ev(&json!({"hook_event_name": "Stop", "session_id": "a"})), SessionOrigin::Tty, true, 212_000);
-        assert_eq!(out[0].cost_usd, Some(0.80));
-        assert!(book.flush_costs(|_| true, 500_000).is_empty());
+    fn costs_add_up_per_sandbox_or_stay_absent() {
+        crate::cases::all(&[
+            ("costs_coalesce_and_add_up_per_sandbox", &|| {
+                let mut book = AgentBook::new();
+                let usd = |u: f64| CostReport::new(Some(u), Some(1000), Some(3), Some(1));
+                // Reported before the first hook: applied on arrival.
+                assert!(book.report("n", "a", None, usd(0.10), true, 1).is_empty());
+                let out = book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "a"})), SessionOrigin::Tty, true, 2);
+                assert_eq!((out[0].cost_usd, out[0].lines_added, out[0].duration_ms), (Some(0.10), Some(3), Some(1000)));
+                // The event at 2 carried it: a change within 30 s of it waits, and is
+                // still read by a snapshot; one 30 s after goes out.
+                assert!(book.report("n", "a", None, usd(0.20), true, 3).is_empty());
+                assert!(book.report("n", "a", None, usd(0.30), true, 10_000).is_empty());
+                assert_eq!(book.snapshot(|_| true, 10_001)[0].cost_usd, Some(0.30));
+                assert_eq!(book.report("n", "a", None, usd(0.35), true, 40_000)[0].cost_usd, Some(0.35), "due 30 s after the last event");
+                assert!(book.report("n", "a", None, usd(0.40), true, 41_000).is_empty());
+                assert_eq!(book.snapshot(|_| true, 41_001)[0].cost_usd, Some(0.40));
+                // With a model change it goes out at once.
+                let opus = ModelReport::new(Some("claude-opus-5-5"), None);
+                let out = book.report("n", "a", opus, usd(0.50), true, 42_000);
+                assert_eq!(out[0].cost_usd, Some(0.50));
+                // A session gone quiet: the tick sends its last change once.
+                assert!(book.report("n", "a", None, usd(0.60), true, 50_000).is_empty());
+                assert!(book.flush_costs(|_| true, 60_000).is_empty(), "not 30 s yet");
+                assert_eq!(book.flush_costs(|_| true, 72_000)[0].cost_usd, Some(0.60));
+                assert!(book.flush_costs(|_| true, 200_000).is_empty(), "nothing pending");
+                // A hook event carries the latest cost and clears what was pending.
+                assert!(!book.report("n", "a", None, usd(0.70), true, 210_000).is_empty());
+                assert!(book.report("n", "a", None, usd(0.80), true, 211_000).is_empty());
+                let out = book.apply("n", &ev(&json!({"hook_event_name": "Stop", "session_id": "a"})), SessionOrigin::Tty, true, 212_000);
+                assert_eq!(out[0].cost_usd, Some(0.80));
+                assert!(book.flush_costs(|_| true, 500_000).is_empty());
 
-        // The sandbox's total: every session, live or ended while it runs.
-        book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "b", "sbxw_thread": "t"})), SessionOrigin::Tty, true, 3);
-        book.report("n", "b", None, usd(1.25), true, 4);
-        assert_eq!(book.sandbox_cost("n"), Some(2.05));
-        book.apply("n", &ev(&json!({"hook_event_name": "SessionEnd", "session_id": "b"})), SessionOrigin::Tty, true, 5);
-        assert_eq!(book.sandbox_cost("n"), Some(2.05), "an ended session stays counted");
-        book.forget_thread("n", "nope", 6);
-        // The same session id restarted (no SessionEnd): its old run stays.
-        book.report("n", "a", None, usd(0.05), true, 600_000);
-        assert_eq!(book.sandbox_cost("n"), Some(2.10), "1.25 ended + 0.80 old run + 0.05");
-        // Stopped: forgotten, and the next run starts from nothing.
-        book.reconcile(&["other".into()], 7);
-        assert_eq!(book.sandbox_cost("n"), None);
-    }
-
-    #[test]
-    fn no_cost_stays_absent() {
-        let mut book = AgentBook::new();
-        let out = book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "s"})), SessionOrigin::Tty, true, 1);
-        let v = serde_json::to_value(&out[0]).unwrap();
-        for k in ["cost_usd", "duration_ms", "lines_added", "lines_removed"] {
-            assert!(v.get(k).is_none(), "{k} omitted, not null");
-        }
-        assert_eq!(book.sandbox_cost("n"), None);
-        // An older script: no cost, nothing broadcast, nothing kept.
-        assert!(book.report("n", "s", None, None, true, 2).is_empty());
-        assert!(book.report("n", "never", None, None, true, 2).is_empty());
-        assert!(book.early.is_empty());
-        for bad in [f64::NAN, f64::INFINITY, -1.0, 2e6] {
-            assert!(CostReport::new(Some(bad), None, None, None).is_none(), "{bad}");
-        }
-        assert!(CostReport::new(None, Some(5), None, None).is_none(), "no dollars, no report");
+                // The sandbox's total: every session, live or ended while it runs.
+                book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "b", "sbxw_thread": "t"})), SessionOrigin::Tty, true, 3);
+                book.report("n", "b", None, usd(1.25), true, 4);
+                assert_eq!(book.sandbox_cost("n"), Some(2.05));
+                book.apply("n", &ev(&json!({"hook_event_name": "SessionEnd", "session_id": "b"})), SessionOrigin::Tty, true, 5);
+                assert_eq!(book.sandbox_cost("n"), Some(2.05), "an ended session stays counted");
+                book.forget_thread("n", "nope", 6);
+                // The same session id restarted (no SessionEnd): its old run stays.
+                book.report("n", "a", None, usd(0.05), true, 600_000);
+                assert_eq!(book.sandbox_cost("n"), Some(2.10), "1.25 ended + 0.80 old run + 0.05");
+                // Stopped: forgotten, and the next run starts from nothing.
+                book.reconcile(&["other".into()], 7);
+                assert_eq!(book.sandbox_cost("n"), None);
+            }),
+            ("no_cost_stays_absent", &|| {
+                let mut book = AgentBook::new();
+                let out = book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "s"})), SessionOrigin::Tty, true, 1);
+                let v = serde_json::to_value(&out[0]).unwrap();
+                for k in ["cost_usd", "duration_ms", "lines_added", "lines_removed"] {
+                    assert!(v.get(k).is_none(), "{k} omitted, not null");
+                }
+                assert_eq!(book.sandbox_cost("n"), None);
+                // An older script: no cost, nothing broadcast, nothing kept.
+                assert!(book.report("n", "s", None, None, true, 2).is_empty());
+                assert!(book.report("n", "never", None, None, true, 2).is_empty());
+                assert!(book.early.is_empty());
+                for bad in [f64::NAN, f64::INFINITY, -1.0, 2e6] {
+                    assert!(CostReport::new(Some(bad), None, None, None).is_none(), "{bad}");
+                }
+                assert!(CostReport::new(None, Some(5), None, None).is_none(), "no dollars, no report");
+            }),
+        ]);
     }
 
     #[test]
@@ -2131,34 +2140,32 @@ mod tests {
         StepShape { options, multi: false }
     }
 
+    /// The keys that answer a round, row by row: one single-select question
+    /// submits on its own Return (Claude Code hides the review tab), several
+    /// end on Submit answers, a multi-select step toggles with Space then
+    /// presses Next.
     #[test]
-    fn one_single_select_question_submits_on_its_own_return() {
-        // Claude Code hides the review tab for one single-select question.
-        assert_eq!(answer_keystrokes(&[vec![2]], &[single(3)]), [D, E]);
-        assert_eq!(answer_keystrokes(&[vec![1]], &[single(2)]), [E]);
-        let clamped = answer_keystrokes(&[vec![9]], &[single(2)]);
-        assert_eq!(clamped, [D, E], "one down at most, then return");
-    }
-
-    #[test]
-    fn three_single_select_questions_end_on_submit_answers() {
-        let k = answer_keystrokes(&[vec![2], vec![1], vec![3]], &[single(3), single(2), single(4)]);
-        assert_eq!(k, [D, E, E, D, D, E, E], "each return moves a tab on; the last presses Submit answers");
-    }
-
-    #[test]
-    fn a_multi_select_step_toggles_with_space_then_presses_next() {
+    fn a_round_is_answered_with_the_keys_claude_code_expects() {
         let multi = StepShape { options: 4, multi: true };
-        // Options 2 and 3 of 4: down, space, down, space; then from option 3
-        // past option 4 and "Other" onto the button: three downs; return.
-        let k = answer_keystrokes(&[vec![3, 2]], &[multi]);
-        assert_eq!(k, [D, S, D, S, D, D, D, E, E], "a lone multi-select step still has its review tab");
-        // The reported case: three questions, the middle one multi-select.
-        let k = answer_keystrokes(&[vec![1], vec![2, 3], vec![2]], &[single(3), multi, single(2)]);
-        assert_eq!(k, [E, D, S, D, S, D, D, D, E, D, E, E]);
-        // A repeated or out of range pick toggles once, never off again.
-        let k = answer_keystrokes(&[vec![1, 1, 9]], &[multi]);
-        assert_eq!(k, [S, D, D, D, S, D, D, E, E]);
+        let rows: &[(&str, &[Vec<u32>], &[StepShape], &[&[u8]])] = &[
+            ("one single-select question, option 2 of 3", &[vec![2]], &[single(3)], &[D, E]),
+            ("one single-select question, option 1 of 2", &[vec![1]], &[single(2)], &[E]),
+            ("one single-select question, out of range: one down at most, then return", &[vec![9]], &[single(2)], &[D, E]),
+            ("three single-select questions: each return moves a tab on; the last presses Submit answers", &[vec![2], vec![1], vec![3]], &[single(3), single(2), single(4)], &[D, E, E, D, D, E, E]),
+            // Options 2 and 3 of 4: down, space, down, space; then from option 3
+            // past option 4 and "Other" onto the button: three downs; return.
+            ("a lone multi-select step still has its review tab", &[vec![3, 2]], &[multi], &[D, S, D, S, D, D, D, E, E]),
+            ("the reported case: three questions, the middle one multi-select", &[vec![1], vec![2, 3], vec![2]], &[single(3), multi, single(2)], &[E, D, S, D, S, D, D, D, E, D, E, E]),
+            ("a repeated or out of range pick toggles once, never off again", &[vec![1, 1, 9]], &[multi], &[S, D, D, D, S, D, D, E, E]),
+        ];
+        let bad: Vec<String> = rows
+            .iter()
+            .filter_map(|(case, picks, shapes, want)| {
+                let got = answer_keystrokes(picks, shapes);
+                (got != *want).then(|| format!("{case}: {got:?}, want {want:?}"))
+            })
+            .collect();
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     #[test]
@@ -2342,103 +2349,100 @@ mod tests {
         assert!(book.can_type_into("sbxw-2").is_ok());
     }
 
-    /// Claude Code's own word (hook v4) marks a background session whatever
-    /// its process is named.
+    /// Why a session cannot be answered, one case per reason: background (by
+    /// Claude Code's word or by a version-named process), several interactive
+    /// sessions, no terminal, an old hook, remote.
     #[test]
-    fn claude_code_s_own_word_marks_a_background_session() {
-        let mut book = AgentBook::new();
-        let mut v = term("SessionStart", "job", "400:1");
-        v["hook_version"] = 4.into();
-        v["session_kind"] = "bg".into();
-        let out = book.apply("n", &ev(&v), SessionOrigin::Tty, true, 1);
-        assert_eq!(out[0].kind, Some(RecordKind::Background));
-        assert_eq!(out[0].unanswerable.as_deref().map(|u| u.reason), Some("background"));
-        // Sticky: a later event without the word does not make it a terminal's.
-        let out = book.apply("n", &ev(&term("Stop", "job", "400:1")), SessionOrigin::Tty, true, 2);
-        assert_eq!(out[0].kind, Some(RecordKind::Background));
-        // An interactive session's v4 event says nothing of the kind.
-        let mut v = term("SessionStart", "me", "401:1");
-        v["hook_version"] = 4.into();
-        let out = book.apply("n", &ev(&v), SessionOrigin::Tty, true, 3);
-        assert_eq!(info_of(&out, "me").kind, None);
-        assert!(info_of(&out, "me").answerable, "the job is not counted");
-    }
-
-    /// The v3 reading (a versioned process name) is a heuristic in the safe
-    /// direction: a real terminal session whose process is named like a
-    /// version is shown as background, listed, and never answerable.
-    #[test]
-    fn a_version_named_terminal_is_shown_as_background_never_answerable() {
-        let mut book = AgentBook::new();
-        let mut v = term("SessionStart", "odd", "500:1");
-        v["ancestry"] = json!(["node", "bash", "2.1.300"]);
-        let out = book.apply("n", &ev(&v), SessionOrigin::Tty, true, 1);
-        assert_eq!(out.len(), 1, "listed, its own record");
-        assert_eq!(out[0].kind, Some(RecordKind::Background));
-        assert!(!out[0].answerable);
-        assert!(book.answerable("n").is_err());
-        assert_eq!(book.can_type_into("n"), Ok(()), "nothing to type into: the main session is brought up");
-    }
-
-    #[test]
-    fn a_background_session_alone_is_not_answerable() {
-        let mut book = AgentBook::new();
-        let out = book.apply("n", &ev(&bg_start("spare", "300:7", &["300:7"])), SessionOrigin::Tty, true, 1);
-        assert!(!out[0].answerable, "even with sbxw's terminal open, it is not that terminal's");
-        let u = out[0].unanswerable.as_deref().copied().unwrap();
-        assert_eq!((u.reason, u.sessions, u.tty), ("background", 0, 0));
-        assert!(book.answerable("n").is_err());
-        let wire = serde_json::to_value(&out[0]).unwrap();
-        assert_eq!(wire["kind"], "background");
-        assert_eq!(wire["unanswerable"]["reason"], "background");
-    }
-
-    #[test]
-    fn several_interactive_sessions_say_how_many() {
-        let mut book = AgentBook::new();
-        for (n, id) in ["a", "b", "c"].iter().enumerate() {
-            book.apply("n", &ev(&term("SessionStart", id, &format!("{}:1", 10 + n))), SessionOrigin::Tty, true, 1 + n as u64);
-        }
-        let snap = book.snapshot(|_| true, 9);
-        for i in &snap {
-            let u = i.unanswerable.as_deref().copied().expect("a reason");
-            assert_eq!((u.reason, u.sessions, u.tty, u.hook_version), ("several_sessions", 3, 3, 3));
-        }
-        // A thread's session carries none: its own terminal reaches it.
-        let mut t = term("SessionStart", "t", "20:1");
-        t["sbxw_thread"] = "t1".into();
-        let out = book.apply("n", &ev(&t), SessionOrigin::Remote, true, 10);
-        assert_eq!(info_of(&out, "t").unanswerable, None);
-        assert_eq!(info_of(&out, "a").unanswerable.as_deref().copied().unwrap().sessions, 3, "a thread is not in the main checkout");
-    }
-
-    #[test]
-    fn no_terminal_is_its_own_reason() {
-        let mut book = AgentBook::new();
-        book.apply("n", &ev(&term("SessionStart", "a", "10:1")), SessionOrigin::Tty, false, 1);
-        let snap = book.snapshot(|_| false, 2);
-        let u = snap[0].unanswerable.as_deref().copied().unwrap();
-        assert_eq!((u.reason, u.sessions, u.tty), ("no_terminal", 1, 1));
-        // The terminal opened: answerable, no reason.
-        let snap = book.snapshot(|_| true, 3);
-        assert!(snap[0].answerable && snap[0].unanswerable.is_none());
-    }
-
-    #[test]
-    fn an_old_hook_sandbox_says_so() {
-        let mut book = AgentBook::new();
-        let s = |id: &str| json!({"hook_event_name": "SessionStart", "session_id": id, "hook_version": 2});
-        book.apply("n", &ev(&s("a")), SessionOrigin::Tty, true, 1);
-        book.apply("n", &ev(&s("b")), SessionOrigin::Tty, true, 2);
-        let snap = book.snapshot(|_| true, 3);
-        let u = snap[0].unanswerable.as_deref().copied().unwrap();
-        assert_eq!((u.reason, u.sessions, u.hook_version), ("old_hook", 2, 2));
-        // A remote session beside the one terminal session says it is remote.
-        let mut book = AgentBook::new();
-        book.apply("n", &ev(&term("SessionStart", "a", "10:1")), SessionOrigin::Tty, true, 1);
-        let out = book.apply("n", &ev(&term("SessionStart", "ssh", "11:1")), SessionOrigin::Remote, true, 2);
-        assert_eq!(info_of(&out, "ssh").unanswerable.as_deref().map(|u| u.reason), Some("remote"));
-        assert!(info_of(&out, "a").answerable);
+    fn every_unanswerable_reason_is_said_with_its_counts() {
+        crate::cases::all(&[
+            ("claude_code_s_own_word_marks_a_background_session", &|| {
+                // Claude Code's own word (hook v4) marks a background session whatever
+                // its process is named.
+                let mut book = AgentBook::new();
+                let mut v = term("SessionStart", "job", "400:1");
+                v["hook_version"] = 4.into();
+                v["session_kind"] = "bg".into();
+                let out = book.apply("n", &ev(&v), SessionOrigin::Tty, true, 1);
+                assert_eq!(out[0].kind, Some(RecordKind::Background));
+                assert_eq!(out[0].unanswerable.as_deref().map(|u| u.reason), Some("background"));
+                // Sticky: a later event without the word does not make it a terminal's.
+                let out = book.apply("n", &ev(&term("Stop", "job", "400:1")), SessionOrigin::Tty, true, 2);
+                assert_eq!(out[0].kind, Some(RecordKind::Background));
+                // An interactive session's v4 event says nothing of the kind.
+                let mut v = term("SessionStart", "me", "401:1");
+                v["hook_version"] = 4.into();
+                let out = book.apply("n", &ev(&v), SessionOrigin::Tty, true, 3);
+                assert_eq!(info_of(&out, "me").kind, None);
+                assert!(info_of(&out, "me").answerable, "the job is not counted");
+            }),
+            ("a_version_named_terminal_is_shown_as_background_never_answerable", &|| {
+                // The v3 reading (a versioned process name) is a heuristic in the safe
+                // direction: a real terminal session whose process is named like a
+                // version is shown as background, listed, and never answerable.
+                let mut book = AgentBook::new();
+                let mut v = term("SessionStart", "odd", "500:1");
+                v["ancestry"] = json!(["node", "bash", "2.1.300"]);
+                let out = book.apply("n", &ev(&v), SessionOrigin::Tty, true, 1);
+                assert_eq!(out.len(), 1, "listed, its own record");
+                assert_eq!(out[0].kind, Some(RecordKind::Background));
+                assert!(!out[0].answerable);
+                assert!(book.answerable("n").is_err());
+                assert_eq!(book.can_type_into("n"), Ok(()), "nothing to type into: the main session is brought up");
+            }),
+            ("a_background_session_alone_is_not_answerable", &|| {
+                let mut book = AgentBook::new();
+                let out = book.apply("n", &ev(&bg_start("spare", "300:7", &["300:7"])), SessionOrigin::Tty, true, 1);
+                assert!(!out[0].answerable, "even with sbxw's terminal open, it is not that terminal's");
+                let u = out[0].unanswerable.as_deref().copied().unwrap();
+                assert_eq!((u.reason, u.sessions, u.tty), ("background", 0, 0));
+                assert!(book.answerable("n").is_err());
+                let wire = serde_json::to_value(&out[0]).unwrap();
+                assert_eq!(wire["kind"], "background");
+                assert_eq!(wire["unanswerable"]["reason"], "background");
+            }),
+            ("several_interactive_sessions_say_how_many", &|| {
+                let mut book = AgentBook::new();
+                for (n, id) in ["a", "b", "c"].iter().enumerate() {
+                    book.apply("n", &ev(&term("SessionStart", id, &format!("{}:1", 10 + n))), SessionOrigin::Tty, true, 1 + n as u64);
+                }
+                let snap = book.snapshot(|_| true, 9);
+                for i in &snap {
+                    let u = i.unanswerable.as_deref().copied().expect("a reason");
+                    assert_eq!((u.reason, u.sessions, u.tty, u.hook_version), ("several_sessions", 3, 3, 3));
+                }
+                // A thread's session carries none: its own terminal reaches it.
+                let mut t = term("SessionStart", "t", "20:1");
+                t["sbxw_thread"] = "t1".into();
+                let out = book.apply("n", &ev(&t), SessionOrigin::Remote, true, 10);
+                assert_eq!(info_of(&out, "t").unanswerable, None);
+                assert_eq!(info_of(&out, "a").unanswerable.as_deref().copied().unwrap().sessions, 3, "a thread is not in the main checkout");
+            }),
+            ("no_terminal_is_its_own_reason", &|| {
+                let mut book = AgentBook::new();
+                book.apply("n", &ev(&term("SessionStart", "a", "10:1")), SessionOrigin::Tty, false, 1);
+                let snap = book.snapshot(|_| false, 2);
+                let u = snap[0].unanswerable.as_deref().copied().unwrap();
+                assert_eq!((u.reason, u.sessions, u.tty), ("no_terminal", 1, 1));
+                // The terminal opened: answerable, no reason.
+                let snap = book.snapshot(|_| true, 3);
+                assert!(snap[0].answerable && snap[0].unanswerable.is_none());
+            }),
+            ("an_old_hook_sandbox_says_so", &|| {
+                let mut book = AgentBook::new();
+                let s = |id: &str| json!({"hook_event_name": "SessionStart", "session_id": id, "hook_version": 2});
+                book.apply("n", &ev(&s("a")), SessionOrigin::Tty, true, 1);
+                book.apply("n", &ev(&s("b")), SessionOrigin::Tty, true, 2);
+                let snap = book.snapshot(|_| true, 3);
+                let u = snap[0].unanswerable.as_deref().copied().unwrap();
+                assert_eq!((u.reason, u.sessions, u.hook_version), ("old_hook", 2, 2));
+                // A remote session beside the one terminal session says it is remote.
+                let mut book = AgentBook::new();
+                book.apply("n", &ev(&term("SessionStart", "a", "10:1")), SessionOrigin::Tty, true, 1);
+                let out = book.apply("n", &ev(&term("SessionStart", "ssh", "11:1")), SessionOrigin::Remote, true, 2);
+                assert_eq!(info_of(&out, "ssh").unanswerable.as_deref().map(|u| u.reason), Some("remote"));
+                assert!(info_of(&out, "a").answerable);
+            }),
+        ]);
     }
 
     /// Retirement never drops a live interactive session because a list

@@ -5,6 +5,7 @@
 //! the route walk. A software authenticator (`webauthn::soft`) plays the
 //! phone. Every test runs in a temporary sbxw home with a scripted sbx.
 
+use crate::testing::git;
 use super::remote::{remote_router, ROUTES};
 use crate::app::App;
 use axum::body::Body;
@@ -333,54 +334,94 @@ async fn a_plan_is_approved_or_refused_with_a_passkey() {
     assert!(journal(&w).iter().any(|e| e.kind == Kind::PlanApprove && e.target.as_deref() == Some(id2.as_str())));
 }
 
-/// Every assertion check, through the route: refused, nothing done.
+/// Each forged assertion, a missing or invalid one, and an expired
+/// challenge are refused, and nothing is done. Each case has its own world,
+/// so the rate limiter and the single-use challenges start fresh in each.
 #[tokio::test]
-async fn each_forged_assertion_is_refused_and_nothing_is_done() {
-    let w = world();
-    let mut p = enrolled(&w, "phone").await;
-    let id = pending_plan(&w, "myapp", "goal");
-    let t = Twist::default;
-    let cases = vec![
-        ("wrong challenge", Twist { challenge: Some(vec![5u8; 32]), ..t() }),
-        ("wrong origin", Twist { origin: Some("https://sbxw.tail2.ts.net".into()), ..t() }),
-        ("wrong type", Twist { typ: Some("webauthn.create".into()), ..t() }),
-        ("wrong rp id hash", Twist { rp_id: Some("sbxw.tail2.ts.net".into()), ..t() }),
-        ("UV not set", Twist { flags: FLAG_UP, ..t() }),
-        ("UP not set", Twist { flags: FLAG_UV, ..t() }),
-        ("bad signature", Twist { bad_signature: true, ..t() }),
-        ("another key", Twist { other_key: true, ..t() }),
-        ("cross origin", Twist { cross_origin: Some(json!(true)), ..t() }),
-    ];
-    for (what, twist) in cases {
-        let r = approve_plan(&w, &mut p, &id, &twist).await;
-        assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("passkey")), "{what}: {}", r.text());
-        assert_eq!(plan_state(&w, &id), PlanState::Pending, "{what}: nothing done");
-        // The limiter would stop the run: start each case from a clean slate.
-        reset_failures(&w);
-    }
-    // Malformed: not base64url, oversized, not JSON, a credential that is not this device's.
-    for (what, mangle) in [
-        ("padding", Box::new(|a: &mut Value| a["signature"] = json!(format!("{}==", a["signature"].as_str().unwrap()))) as Box<dyn Fn(&mut Value)>),
-        ("oversized client data", Box::new(|a: &mut Value| a["client_data_json"] = json!(b64url_encode(&[b'a'; 2100])))),
-        ("not JSON", Box::new(|a: &mut Value| a["client_data_json"] = json!(b64url_encode(b"not json")))),
-        ("another credential", Box::new(|a: &mut Value| a["id"] = json!(b64url_encode(&[9u8; 32])))),
-        ("truncated authData", Box::new(|a: &mut Value| a["authenticator_data"] = json!(b64url_encode(&[0u8; 36])))),
-    ] {
-        let ch = challenge(&w, &p, "plan_approve", &id, &format!("/r/plans/{id}"), None).await.unwrap();
-        let mut a = assertion(&mut p, &ch, &t());
-        mangle(&mut a);
-        let r = act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await;
-        assert_eq!(r.status, StatusCode::FORBIDDEN, "{what}: {}", r.text());
-        assert_eq!(plan_state(&w, &id), PlanState::Pending, "{what}");
-        reset_failures(&w);
-    }
-    // Hostile JSON shapes: refused by the extractor, no panic.
-    for body in [json!({}), json!({"assertion": {}}), json!({"assertion": "x"}), json!({"assertion": {"id": 1}}), json!({"assertion": null, "extra": 1})] {
-        let r = call(&w.router, "POST", &format!("/r/plans/{id}/approve"), Some(&p.token), body.clone()).await;
-        assert!(r.status.is_client_error(), "{body}: {}", r.status);
-    }
-    assert_eq!(plan_state(&w, &id), PlanState::Pending);
-    assert!(journal(&w).iter().any(|e| e.kind == Kind::PasskeyFailed));
+async fn no_bad_or_missing_assertion_does_anything() {
+    crate::testing::cases(vec![
+        ("each_forged_assertion_is_refused_and_nothing_is_done", Box::pin(async {
+            // Every assertion check, through the route: refused, nothing done.
+            let w = world();
+            let mut p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "goal");
+            let t = Twist::default;
+            let cases = vec![
+                ("wrong challenge", Twist { challenge: Some(vec![5u8; 32]), ..t() }),
+                ("wrong origin", Twist { origin: Some("https://sbxw.tail2.ts.net".into()), ..t() }),
+                ("wrong type", Twist { typ: Some("webauthn.create".into()), ..t() }),
+                ("wrong rp id hash", Twist { rp_id: Some("sbxw.tail2.ts.net".into()), ..t() }),
+                ("UV not set", Twist { flags: FLAG_UP, ..t() }),
+                ("UP not set", Twist { flags: FLAG_UV, ..t() }),
+                ("bad signature", Twist { bad_signature: true, ..t() }),
+                ("another key", Twist { other_key: true, ..t() }),
+                ("cross origin", Twist { cross_origin: Some(json!(true)), ..t() }),
+            ];
+            for (what, twist) in cases {
+                let r = approve_plan(&w, &mut p, &id, &twist).await;
+                assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("passkey")), "{what}: {}", r.text());
+                assert_eq!(plan_state(&w, &id), PlanState::Pending, "{what}: nothing done");
+                // The limiter would stop the run: start each case from a clean slate.
+                reset_failures(&w);
+            }
+            // Malformed: not base64url, oversized, not JSON, a credential that is not this device's.
+            for (what, mangle) in [
+                ("padding", Box::new(|a: &mut Value| a["signature"] = json!(format!("{}==", a["signature"].as_str().unwrap()))) as Box<dyn Fn(&mut Value)>),
+                ("oversized client data", Box::new(|a: &mut Value| a["client_data_json"] = json!(b64url_encode(&[b'a'; 2100])))),
+                ("not JSON", Box::new(|a: &mut Value| a["client_data_json"] = json!(b64url_encode(b"not json")))),
+                ("another credential", Box::new(|a: &mut Value| a["id"] = json!(b64url_encode(&[9u8; 32])))),
+                ("truncated authData", Box::new(|a: &mut Value| a["authenticator_data"] = json!(b64url_encode(&[0u8; 36])))),
+            ] {
+                let ch = challenge(&w, &p, "plan_approve", &id, &format!("/r/plans/{id}"), None).await.unwrap();
+                let mut a = assertion(&mut p, &ch, &t());
+                mangle(&mut a);
+                let r = act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await;
+                assert_eq!(r.status, StatusCode::FORBIDDEN, "{what}: {}", r.text());
+                assert_eq!(plan_state(&w, &id), PlanState::Pending, "{what}");
+                reset_failures(&w);
+            }
+            // Hostile JSON shapes: refused by the extractor, no panic.
+            for body in [json!({}), json!({"assertion": {}}), json!({"assertion": "x"}), json!({"assertion": {"id": 1}}), json!({"assertion": null, "extra": 1})] {
+                let r = call(&w.router, "POST", &format!("/r/plans/{id}/approve"), Some(&p.token), body.clone()).await;
+                assert!(r.status.is_client_error(), "{body}: {}", r.status);
+            }
+            assert_eq!(plan_state(&w, &id), PlanState::Pending);
+            assert!(journal(&w).iter().any(|e| e.kind == Kind::PasskeyFailed));
+        })),
+        ("without_a_valid_assertion_nothing_is_done", Box::pin(async {
+            let w = world();
+            let mut p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "goal");
+            // The device cookie alone.
+            let r = call(&w.router, "POST", &format!("/r/plans/{id}/approve"), Some(&p.token), json!({})).await;
+            assert!(r.status.is_client_error());
+            // A well-formed assertion with no challenge issued.
+            let a = assertion(&mut p, &[1u8; 32], &Twist::default());
+            assert_eq!(act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await.status, StatusCode::FORBIDDEN);
+            // A device without a passkey: told so.
+            let q = pair(&w, "no face id").await;
+            let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&q.token), json!({})).await;
+            assert_eq!(d.status, StatusCode::OK, "it sees the items");
+            let body = json!({ "kind": "plan_approve", "target": id, "digest": d.json()["digest"] });
+            let r = call(&w.router, "POST", "/r/approvals/challenge", Some(&q.token), body).await;
+            assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("no_passkey")));
+            assert!(r.json()["error"].as_str().unwrap().contains("Approving needs Face ID"));
+            let ov = call(&w.router, "GET", "/r/approvals", Some(&q.token), json!({})).await.json();
+            assert_eq!((ov["level2"].as_bool(), ov["passkey"].as_bool()), (Some(true), Some(false)));
+            assert_eq!(plan_state(&w, &id), PlanState::Pending);
+        })),
+        ("an_expired_challenge_is_refused", Box::pin(async {
+            let w = world();
+            let mut p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "goal");
+            let ch = challenge(&w, &p, "plan_approve", &id, &format!("/r/plans/{id}"), None).await.unwrap();
+            // Age it past its 60 s.
+            w.app.remote_access.lock().unwrap().level2.challenges.age_for_tests(&p.id, 1);
+            let a = assertion(&mut p, &ch, &Twist::default());
+            assert_eq!(act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await.status, StatusCode::FORBIDDEN);
+            assert_eq!(plan_state(&w, &id), PlanState::Pending);
+        })),
+    ]).await;
 }
 
 fn reset_failures(w: &World) {
@@ -432,19 +473,6 @@ async fn a_challenge_is_single_use_for_this_device_action_and_target() {
 }
 
 #[tokio::test]
-async fn an_expired_challenge_is_refused() {
-    let w = world();
-    let mut p = enrolled(&w, "phone").await;
-    let id = pending_plan(&w, "myapp", "goal");
-    let ch = challenge(&w, &p, "plan_approve", &id, &format!("/r/plans/{id}"), None).await.unwrap();
-    // Age it past its 60 s.
-    w.app.remote_access.lock().unwrap().level2.challenges.age_for_tests(&p.id, 1);
-    let a = assertion(&mut p, &ch, &Twist::default());
-    assert_eq!(act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(plan_state(&w, &id), PlanState::Pending);
-}
-
-#[tokio::test]
 async fn a_counter_that_goes_back_drops_the_passkey_and_zero_is_always_fine() {
     let w = world();
     let mut p = enrolled(&w, "phone").await;
@@ -465,50 +493,74 @@ async fn a_counter_that_goes_back_drops_the_passkey_and_zero_is_always_fine() {
     assert_eq!(r.json()["reason"], "no_passkey");
 }
 
+/// A plan edited, a network request answered elsewhere, a model changed
+/// after the challenge: refused as changed, nothing done (each case its own
+/// world).
 #[tokio::test]
-async fn without_a_valid_assertion_nothing_is_done() {
-    let w = world();
-    let mut p = enrolled(&w, "phone").await;
-    let id = pending_plan(&w, "myapp", "goal");
-    // The device cookie alone.
-    let r = call(&w.router, "POST", &format!("/r/plans/{id}/approve"), Some(&p.token), json!({})).await;
-    assert!(r.status.is_client_error());
-    // A well-formed assertion with no challenge issued.
-    let a = assertion(&mut p, &[1u8; 32], &Twist::default());
-    assert_eq!(act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await.status, StatusCode::FORBIDDEN);
-    // A device without a passkey: told so.
-    let q = pair(&w, "no face id").await;
-    let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&q.token), json!({})).await;
-    assert_eq!(d.status, StatusCode::OK, "it sees the items");
-    let body = json!({ "kind": "plan_approve", "target": id, "digest": d.json()["digest"] });
-    let r = call(&w.router, "POST", "/r/approvals/challenge", Some(&q.token), body).await;
-    assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("no_passkey")));
-    assert!(r.json()["error"].as_str().unwrap().contains("Approving needs Face ID"));
-    let ov = call(&w.router, "GET", "/r/approvals", Some(&q.token), json!({})).await.json();
-    assert_eq!((ov["level2"].as_bool(), ov["passkey"].as_bool()), (Some(true), Some(false)));
-    assert_eq!(plan_state(&w, &id), PlanState::Pending);
-}
-
-#[tokio::test]
-async fn a_plan_edited_after_the_challenge_is_changed() {
-    let w = world();
-    let mut p = enrolled(&w, "phone").await;
-    let id = pending_plan(&w, "myapp", "the goal shown");
-    let ch = challenge(&w, &p, "plan_approve", &id, &format!("/r/plans/{id}"), None).await.unwrap();
-    {
-        let mut book = w.app.plans.lock().unwrap();
-        let mut list = book.list();
-        list.iter_mut().filter(|pl| pl.id == id).for_each(|pl| pl.threads[0].goal = "a different goal".into());
-        *book = sbxw_core::plans::PlanBook::load(list);
-    }
-    let a = assertion(&mut p, &ch, &Twist::default());
-    let r = act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await;
-    assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::CONFLICT, Some("changed")), "{}", r.text());
-    assert_eq!(plan_state(&w, &id), PlanState::Pending);
-    assert!(journal(&w).iter().any(|e| e.kind == Kind::Changed));
-    // A digest the phone holds from before the change: no challenge either.
-    let r = call(&w.router, "POST", "/r/approvals/challenge", Some(&p.token), json!({ "kind": "plan_approve", "target": id, "digest": "0".repeat(64) })).await;
-    assert_eq!(r.json()["reason"], "changed");
+async fn what_changed_after_its_challenge_is_refused_as_changed() {
+    crate::testing::cases(vec![
+        ("a_plan_edited_after_the_challenge_is_changed", Box::pin(async {
+            let w = world();
+            let mut p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "the goal shown");
+            let ch = challenge(&w, &p, "plan_approve", &id, &format!("/r/plans/{id}"), None).await.unwrap();
+            {
+                let mut book = w.app.plans.lock().unwrap();
+                let mut list = book.list();
+                list.iter_mut().filter(|pl| pl.id == id).for_each(|pl| pl.threads[0].goal = "a different goal".into());
+                *book = sbxw_core::plans::PlanBook::load(list);
+            }
+            let a = assertion(&mut p, &ch, &Twist::default());
+            let r = act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await;
+            assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::CONFLICT, Some("changed")), "{}", r.text());
+            assert_eq!(plan_state(&w, &id), PlanState::Pending);
+            assert!(journal(&w).iter().any(|e| e.kind == Kind::Changed));
+            // A digest the phone holds from before the change: no challenge either.
+            let r = call(&w.router, "POST", "/r/approvals/challenge", Some(&p.token), json!({ "kind": "plan_approve", "target": id, "digest": "0".repeat(64) })).await;
+            assert_eq!(r.json()["reason"], "changed");
+        })),
+        ("a_network_request_answered_elsewhere_is_changed", Box::pin(async {
+            let w = world();
+            let mut p = enrolled(&w, "phone").await;
+            w.sbx.lock().unwrap().approvals = vec![network_request("network:abc", "api.example.com:443", json!([{ "id": "dismiss", "label": "Dismiss" }]))];
+            let ch = challenge(&w, &p, "network_respond", "network:abc", "/r/network/network:abc", Some("dismiss")).await.unwrap();
+            w.sbx.lock().unwrap().approvals.clear();
+            let a = assertion(&mut p, &ch, &Twist::default());
+            let r = act(&w, &p, "/r/network/network:abc/respond", a, Some("dismiss")).await;
+            assert_eq!(r.json()["reason"], "changed", "{}", r.text());
+            assert!(!w.fake.called("policy approval respond"));
+        })),
+        ("a_model_changed_after_the_challenge_is_changed", Box::pin(async {
+            let w = world();
+            let mut p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "goal");
+            // Another model at the act than at the challenge.
+            let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-haiku-5-5" })).await);
+            let a = assertion(&mut p, &ch, &Twist::default());
+            let r = approve_with(&w, &p, &id, a, json!({ "alpha": "claude-opus-5-5" })).await;
+            assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::CONFLICT, Some("changed")), "{}", r.text());
+            // The change dropped at the act.
+            let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-haiku-5-5" })).await);
+            let a = assertion(&mut p, &ch, &Twist::default());
+            assert_eq!(approve_with(&w, &p, &id, a, json!({})).await.json()["reason"], "changed");
+            // A change added at the act to a challenge made without one.
+            let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({})).await);
+            let a = assertion(&mut p, &ch, &Twist::default());
+            assert_eq!(approve_with(&w, &p, &id, a, json!({ "alpha": "claude-haiku-5-5" })).await.json()["reason"], "changed");
+            // The plan's proposed model changes on the Mac after the challenge.
+            let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-haiku-5-5" })).await);
+            {
+                let mut book = w.app.plans.lock().unwrap();
+                let mut list = book.list();
+                list.iter_mut().filter(|pl| pl.id == id).for_each(|pl| pl.threads[0].model = Some("claude-opus-5-5".into()));
+                *book = sbxw_core::plans::PlanBook::load(list);
+            }
+            let a = assertion(&mut p, &ch, &Twist::default());
+            assert_eq!(approve_with(&w, &p, &id, a, json!({ "alpha": "claude-haiku-5-5" })).await.json()["reason"], "changed");
+            assert_eq!(plan_state(&w, &id), PlanState::Pending, "nothing started");
+            assert!(journal(&w).iter().filter(|e| e.kind == Kind::Changed).count() >= 4);
+        })),
+    ]).await;
 }
 
 /// The test command the lead proposed is shown on the phone, covered by the
@@ -551,11 +603,6 @@ async fn the_phone_shows_the_test_command_and_approves_it_as_shown() {
 
 // ── Merges, on a real repository ─────────────────────────────────────────
 
-fn git(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 /// A workspace repo with `main` and a thread branch `sbxw/alpha` one commit
 /// ahead; an approved plan whose thread is done; its merge proposed.
@@ -747,19 +794,6 @@ async fn the_network_detail_carries_its_request_as_the_list_does() {
     assert!(r["detail"].as_str().unwrap().contains("default deny"));
     assert!(d["digest"].as_str().is_some_and(|x| x.len() == 64));
     assert!(d.get("host").is_none(), "not flat any more");
-}
-
-#[tokio::test]
-async fn a_network_request_answered_elsewhere_is_changed() {
-    let w = world();
-    let mut p = enrolled(&w, "phone").await;
-    w.sbx.lock().unwrap().approvals = vec![network_request("network:abc", "api.example.com:443", json!([{ "id": "dismiss", "label": "Dismiss" }]))];
-    let ch = challenge(&w, &p, "network_respond", "network:abc", "/r/network/network:abc", Some("dismiss")).await.unwrap();
-    w.sbx.lock().unwrap().approvals.clear();
-    let a = assertion(&mut p, &ch, &Twist::default());
-    let r = act(&w, &p, "/r/network/network:abc/respond", a, Some("dismiss")).await;
-    assert_eq!(r.json()["reason"], "changed", "{}", r.text());
-    assert!(!w.fake.called("policy approval respond"));
 }
 
 // ── Removing a stopped sandbox ───────────────────────────────────────────
@@ -1276,93 +1310,65 @@ async fn approve_with(w: &World, p: &Phone, id: &str, a: Value, models: Value) -
     call(&w.router, "POST", &format!("/r/plans/{id}/approve"), Some(&p.token), json!({ "assertion": a, "models": models })).await
 }
 
+/// A model the phone picks for a plan: one of the list or a live one is
+/// approved with it; one not in the list, unknown, or on another thread is
+/// refused (each case its own world).
 #[tokio::test]
-async fn a_plan_is_approved_with_a_model_the_phone_changed() {
-    let w = world();
-    let mut p = enrolled(&w, "phone").await;
-    let id = pending_plan(&w, "myapp", "goal");
-    let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&p.token), json!({})).await.json();
-    let listed: Vec<&str> = d["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
-    assert!(listed.contains(&"claude-haiku-5-5"), "the detail carries the configured list: {listed:?}");
-    let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-haiku-5-5" })).await);
-    let a = assertion(&mut p, &ch, &Twist::default());
-    let r = approve_with(&w, &p, &id, a, json!({ "alpha": "claude-haiku-5-5" })).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    let plan = w.app.plan(&id).unwrap();
-    assert_eq!(plan.state, PlanState::Approved);
-    assert_eq!(plan.threads[0].model.as_deref(), Some("claude-haiku-5-5"));
-    assert_eq!((plan.threads[0].goal.as_str(), plan.threads[0].scope.as_str()), ("goal", "crates/x"), "nothing else of the thread changed");
+async fn a_plan_s_model_from_the_phone_is_one_it_may_choose() {
+    crate::testing::cases(vec![
+        ("a_plan_is_approved_with_a_model_the_phone_changed", Box::pin(async {
+            let w = world();
+            let mut p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "goal");
+            let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&p.token), json!({})).await.json();
+            let listed: Vec<&str> = d["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+            assert!(listed.contains(&"claude-haiku-5-5"), "the detail carries the configured list: {listed:?}");
+            let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-haiku-5-5" })).await);
+            let a = assertion(&mut p, &ch, &Twist::default());
+            let r = approve_with(&w, &p, &id, a, json!({ "alpha": "claude-haiku-5-5" })).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+            let plan = w.app.plan(&id).unwrap();
+            assert_eq!(plan.state, PlanState::Approved);
+            assert_eq!(plan.threads[0].model.as_deref(), Some("claude-haiku-5-5"));
+            assert_eq!((plan.threads[0].goal.as_str(), plan.threads[0].scope.as_str()), ("goal", "crates/x"), "nothing else of the thread changed");
+        })),
+        ("a_model_not_in_the_list_or_on_another_thread_is_refused", Box::pin(async {
+            let w = world();
+            let p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "goal");
+            for (models, what) in [
+                (json!({ "alpha": "claude-made-up-9" }), "not in the list"),
+                (json!({ "alpha": "Claude-Haiku-5-5" }), "not exactly in the list"),
+                (json!({ "gamma": "claude-haiku-5-5" }), "not a thread of the plan"),
+                (json!({ "alpha": 3 }), "not an id"),
+            ] {
+                let r = challenge_models(&w, &p, &id, models).await;
+                assert!(r.status.is_client_error(), "{what}: {}", r.text());
+                assert_ne!(r.json()["reason"], "changed", "{what}");
+            }
+            // Models on another action: refused.
+            let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&p.token), json!({})).await;
+            let r = call(&w.router, "POST", "/r/approvals/challenge", Some(&p.token), json!({ "kind": "plan_refuse", "target": id, "digest": d.json()["digest"], "models": { "alpha": "claude-haiku-5-5" } })).await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+            assert_eq!(plan_state(&w, &id), PlanState::Pending);
+        })),
+        ("a_live_only_model_is_offered_and_accepted_an_unknown_one_refused", Box::pin(async {
+            let w = world();
+            *w.app.models_live.lock().unwrap() = Some(vec![sbxw_core::models::LiveModel { id: "claude-fable-5-2".into(), label: "Claude Fable 5.2".into(), created_at: 9 }]);
+            let mut p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "goal");
+            let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&p.token), json!({})).await.json();
+            let listed: Vec<&str> = d["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+            assert_eq!(listed.first(), Some(&"claude-fable-5-2"), "live first: {listed:?}");
+            assert!(listed.contains(&"claude-haiku-5-5"), "configured ones stay: {listed:?}");
+            let r = challenge_models(&w, &p, &id, json!({ "alpha": "claude-fable-6-0" })).await;
+            assert!(r.status.is_client_error(), "{}", r.text());
+            let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-fable-5-2" })).await);
+            let a = assertion(&mut p, &ch, &Twist::default());
+            let r = approve_with(&w, &p, &id, a, json!({ "alpha": "claude-fable-5-2" })).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+            assert_eq!(w.app.plan(&id).unwrap().threads[0].model.as_deref(), Some("claude-fable-5-2"));
+        })),
+    ]).await;
 }
 
-#[tokio::test]
-async fn a_model_not_in_the_list_or_on_another_thread_is_refused() {
-    let w = world();
-    let p = enrolled(&w, "phone").await;
-    let id = pending_plan(&w, "myapp", "goal");
-    for (models, what) in [
-        (json!({ "alpha": "claude-made-up-9" }), "not in the list"),
-        (json!({ "alpha": "Claude-Haiku-5-5" }), "not exactly in the list"),
-        (json!({ "gamma": "claude-haiku-5-5" }), "not a thread of the plan"),
-        (json!({ "alpha": 3 }), "not an id"),
-    ] {
-        let r = challenge_models(&w, &p, &id, models).await;
-        assert!(r.status.is_client_error(), "{what}: {}", r.text());
-        assert_ne!(r.json()["reason"], "changed", "{what}");
-    }
-    // Models on another action: refused.
-    let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&p.token), json!({})).await;
-    let r = call(&w.router, "POST", "/r/approvals/challenge", Some(&p.token), json!({ "kind": "plan_refuse", "target": id, "digest": d.json()["digest"], "models": { "alpha": "claude-haiku-5-5" } })).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
-    assert_eq!(plan_state(&w, &id), PlanState::Pending);
-}
-
-#[tokio::test]
-async fn a_live_only_model_is_offered_and_accepted_an_unknown_one_refused() {
-    let w = world();
-    *w.app.models_live.lock().unwrap() = Some(vec![sbxw_core::models::LiveModel { id: "claude-fable-5-2".into(), label: "Claude Fable 5.2".into(), created_at: 9 }]);
-    let mut p = enrolled(&w, "phone").await;
-    let id = pending_plan(&w, "myapp", "goal");
-    let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&p.token), json!({})).await.json();
-    let listed: Vec<&str> = d["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
-    assert_eq!(listed.first(), Some(&"claude-fable-5-2"), "live first: {listed:?}");
-    assert!(listed.contains(&"claude-haiku-5-5"), "configured ones stay: {listed:?}");
-    let r = challenge_models(&w, &p, &id, json!({ "alpha": "claude-fable-6-0" })).await;
-    assert!(r.status.is_client_error(), "{}", r.text());
-    let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-fable-5-2" })).await);
-    let a = assertion(&mut p, &ch, &Twist::default());
-    let r = approve_with(&w, &p, &id, a, json!({ "alpha": "claude-fable-5-2" })).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    assert_eq!(w.app.plan(&id).unwrap().threads[0].model.as_deref(), Some("claude-fable-5-2"));
-}
-
-#[tokio::test]
-async fn a_model_changed_after_the_challenge_is_changed() {
-    let w = world();
-    let mut p = enrolled(&w, "phone").await;
-    let id = pending_plan(&w, "myapp", "goal");
-    // Another model at the act than at the challenge.
-    let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-haiku-5-5" })).await);
-    let a = assertion(&mut p, &ch, &Twist::default());
-    let r = approve_with(&w, &p, &id, a, json!({ "alpha": "claude-opus-5-5" })).await;
-    assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::CONFLICT, Some("changed")), "{}", r.text());
-    // The change dropped at the act.
-    let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-haiku-5-5" })).await);
-    let a = assertion(&mut p, &ch, &Twist::default());
-    assert_eq!(approve_with(&w, &p, &id, a, json!({})).await.json()["reason"], "changed");
-    // A change added at the act to a challenge made without one.
-    let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({})).await);
-    let a = assertion(&mut p, &ch, &Twist::default());
-    assert_eq!(approve_with(&w, &p, &id, a, json!({ "alpha": "claude-haiku-5-5" })).await.json()["reason"], "changed");
-    // The plan's proposed model changes on the Mac after the challenge.
-    let ch = challenge_bytes(&challenge_models(&w, &p, &id, json!({ "alpha": "claude-haiku-5-5" })).await);
-    {
-        let mut book = w.app.plans.lock().unwrap();
-        let mut list = book.list();
-        list.iter_mut().filter(|pl| pl.id == id).for_each(|pl| pl.threads[0].model = Some("claude-opus-5-5".into()));
-        *book = sbxw_core::plans::PlanBook::load(list);
-    }
-    let a = assertion(&mut p, &ch, &Twist::default());
-    assert_eq!(approve_with(&w, &p, &id, a, json!({ "alpha": "claude-haiku-5-5" })).await.json()["reason"], "changed");
-    assert_eq!(plan_state(&w, &id), PlanState::Pending, "nothing started");
-    assert!(journal(&w).iter().filter(|e| e.kind == Kind::Changed).count() >= 4);
-}

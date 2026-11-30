@@ -979,10 +979,15 @@ mod tests {
         assert_eq!(c[0].subject, "subject with \u{1f} unit");
     }
 
-    fn commit_as(dir: &Path, who: &str, msg: &str) {
+    /// A commit by `who` at `at` (seconds since the epoch), for author and
+    /// committer: commits ordered by time without waiting for a second to pass.
+    fn commit_as(dir: &Path, who: &str, msg: &str, at: i64) {
+        let date = format!("@{at} +0000");
         let ok = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
             .args(["-c", &format!("user.name={who}"), "-c", "user.email=secret.person@example.org", "commit", "-q", "--no-verify", "-am", msg])
             .output()
             .unwrap()
@@ -1007,7 +1012,7 @@ mod tests {
             std::fs::write(w.join("a.txt"), "one\n").unwrap();
             std::fs::write(w.join("logo.png"), [0u8, 159, 146, 150, 0, 1, 2]).unwrap();
             run(w, &["add", "."]);
-            commit_as(w, "Ada", "First commit\n\nWhy it exists.");
+            commit_as(w, "Ada", "First commit\n\nWhy it exists.", 1_700_000_000);
             run(w, &["worktree", "add", "-q", "-b", "sbxw/views", ".sbxw-worktrees/views"]);
             let wt = w.join(".sbxw-worktrees/views");
             std::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
@@ -1015,11 +1020,9 @@ mod tests {
             let big: String = (0..3000).map(|i| format!("line {i:05} of a long file that fills the patch quickly\n")).collect();
             std::fs::write(wt.join("big.txt"), big).unwrap();
             run(&wt, &["add", "."]);
-            std::thread::sleep(std::time::Duration::from_millis(1100));
-            commit_as(&wt, "Bo", "Thread work");
-            std::thread::sleep(std::time::Duration::from_millis(1100));
+            commit_as(&wt, "Bo", "Thread work", 1_700_000_060);
             std::fs::write(w.join("a.txt"), "one\nmain\n").unwrap();
-            commit_as(w, "Ada", "Main work");
+            commit_as(w, "Ada", "Main work", 1_700_000_120);
 
             let all = commits(&h, w, &CommitAsk { branch: None, before: None, limit: 50 }).await.unwrap();
             let subjects: Vec<&str> = all.commits.iter().map(|c| c.subject.as_str()).collect();

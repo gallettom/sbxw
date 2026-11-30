@@ -5,6 +5,7 @@
 // Every text is invented.
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
+import { growth } from './growth.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -200,17 +201,22 @@ test('a resumed transcript names the session it came from', () => {
   assert.equal(api.readTail(t.path, {}, SID).prior, 'aaaa-old');
 });
 
-test('reading a full chunk stays well under the hook\'s budget', () => {
+// Guards against a quadratic pass in readTail, which runs inside the hook's
+// 2 s budget: a full 256 KB chunk costs about ten times a 25.6 KB one
+// (growth.mjs), and yields its items.
+test('reading a full chunk costs about ten times a tenth of one', () => {
   const api = load();
-  const t = transcript();
-  let body = '';
-  while (body.length < 256 * 1024) body += said({ type: 'text', text: 'w'.repeat(500) }, { type: 'tool_use', id: 't', name: 'Bash', input: { command: 'ls' } });
-  writeFileSync(t.path, body);
-  const t0 = process.hrtime.bigint();
-  const piece = api.readTail(t.path, {}, SID);
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(piece.items.length > 100);
-  assert.ok(ms < 100, `took ${ms} ms`);
+  const make = (n) => {
+    const t = transcript();
+    let body = '';
+    while (body.length < n) body += said({ type: 'text', text: 'w'.repeat(500) }, { type: 'tool_use', id: 't', name: 'Bash', input: { command: 'ls' } });
+    body = body.slice(0, body.lastIndexOf('\n', n) + 1);
+    writeFileSync(t.path, body);
+    return { path: t.path, length: body.length };
+  };
+  const r = growth((f) => api.readTail(f.path, {}, SID), make, 25.6 * 1024);
+  assert.ok(api.readTail(r.large.path, {}, SID).items.length > 100);
+  assert.ok(r.ok, `cost grew faster than the chunk: ${r.say}`);
 });
 
 // The bug seen on the phone: the daemon restarted while the hook had caught
@@ -285,9 +291,12 @@ test('a daemon that does not answer never holds the hook past its budget', async
   const t = transcript();
   const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-state-'));
   writeFileSync(t.path, user('hello'));
+  // The 100 ms budget is the real timeout under test: the post never answers,
+  // so without it sync never ends. The bound, 100 times the budget, only
+  // stops that hang; a loaded machine does not reach it.
   const t0 = Date.now();
   const info = await api.sync(t.path, SID, dir, () => {}, { budgetMs: 100 });
-  assert.ok(Date.now() - t0 < 1000);
+  assert.ok(Date.now() - t0 < 10000, `${Date.now() - t0} ms`);
   assert.equal(info.status, 0);
   assert.deepEqual(api.loadState(dir, SID), {}, 'nothing kept: the same piece is posted again next time');
   // Down (refused at once): nothing kept either.

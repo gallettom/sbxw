@@ -192,17 +192,66 @@ function chatInline(s, files) {
     text = out + text.slice(at);
   }
   const plain = h => h.replace(/<button[^>]*>([^<]*)<\/button>/, '$1');
-  return chatEscape(text)
+  const html = chatEscape(text)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?![\w*])/g, '$1<em>$2</em>')
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\uE000-\uE003]+)\)/g, (_, label, url) =>
-      `<a href="${url}" target="_blank" rel="noopener noreferrer">${label.replace(/\uE002(\d+)\uE003/g, (_m, n) => plain(links[n]))}</a>`)
+    .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?![\w*])/g, '$1<em>$2</em>');
+  return chatLinks(html, (label, url) =>
+    `<a href="${url}" target="_blank" rel="noopener noreferrer">${label.replace(/\uE002(\d+)\uE003/g, (_m, n) => plain(links[n]))}</a>`)
     .replace(/\uE000(\d+)\uE001/g, (_, n) => `<code>${chatEscape(codes[n])}</code>`)
     .replace(/\uE002(\d+)\uE003/g, (_, n) => links[n]);
 }
 
+// `[label](http(s)://url)` in `s` replaced by `make(label, url)`: the same
+// matches as s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\uE000-\uE003]+)\)/g, ...),
+// found in one pass. The regex tried that at every `[`, and from each one read
+// the label and the address to their end: 20,000 `[` cost 20,000² reads. A
+// label runs to the first `]` or newline, so every `[` inside a label that
+// failed fails at the same place; an address runs to the first space, `)` or
+// placeholder, so every address starting inside one that failed fails at the
+// same place. Neither is read twice.
+function chatLinks(s, make) {
+  const isUrlChar = c => !/[\s)\uE000-\uE003]/.test(c);
+  let out = '';
+  let at = 0;
+  let urlFail = -1; // an address run starting before this index ends without `)`
+  for (let i = s.indexOf('['); i !== -1; i = s.indexOf('[', i)) {
+    let e = i + 1;
+    while (e < s.length && s[e] !== ']' && s[e] !== '\n') e++;
+    if (e === i + 1 || s[e] !== ']' || s[e + 1] !== '(') { i = Math.max(e, i + 1); continue; }
+    const u = e + 2;
+    const scheme = s.startsWith('https://', u) ? 8 : s.startsWith('http://', u) ? 7 : 0;
+    if (!scheme || u + scheme < urlFail) { i = e; continue; }
+    let r = u + scheme;
+    while (r < s.length && isUrlChar(s[r])) r++;
+    if (r === u + scheme || s[r] !== ')') { urlFail = r; i = e; continue; }
+    out += s.slice(at, i) + make(s.slice(i + 1, e), s.slice(u, r));
+    at = i = r + 1;
+  }
+  return out + s.slice(at);
+}
+
+// The same parts as text.split(/```[^\n]*\n([\s\S]*?)```/): text, fenced
+// code, text, ... The regex, at each ``` with no newline after it, read to the
+// end of the text before failing: 20,000 backticks cost 20,000² reads. When
+// one ``` has no newline after it, or no closing ``` after that newline,
+// neither has any later one, so the first failure ends the search.
+function chatFences(text) {
+  const parts = [];
+  let at = 0;
+  for (;;) {
+    const i = text.indexOf('```', at);
+    const j = i === -1 ? -1 : text.indexOf('\n', i + 3);
+    const k = j === -1 ? -1 : text.indexOf('```', j + 1);
+    if (k === -1) break;
+    parts.push(text.slice(at, i), text.slice(j + 1, k));
+    at = k + 3;
+  }
+  parts.push(text.slice(at));
+  return parts;
+}
+
 function chatMarkdown(text, files) {
-  return text.split(/```[^\n]*\n([\s\S]*?)```/).map((part, i) => {
+  return chatFences(text).map((part, i) => {
     if (i % 2) return `<pre><code>${chatEscape(part.replace(/\n$/, ''))}</code></pre>`;
     return part.split(/\n\s*\n/).map(b => chatBlock(b, files)).join('');
   }).join('');
