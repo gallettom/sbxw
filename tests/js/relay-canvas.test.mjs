@@ -157,6 +157,26 @@ test("team_note's answer names who may not be able to read it", async () => {
   const threads = d.seen.filter((x) => x.body.thread === 'pages');
   assert.equal(threads.length, 2, 'both calls reached the daemon as the thread');
   for (const t of threads) assert.ok(!('agent_proc' in t.body) && !('session_name' in t.body), `${t.path}: a thread sends no caller ids`);
+  // The lead's own tools: lead_ack and propose_merge from a main session
+  // send its agent process and its session name (Claude Code's session
+  // registry, found by its messaging socket); from a thread, neither.
+  const named = sandbox(d.port);
+  mkdirSync(join(named, '.claude', 'sessions'), { recursive: true });
+  writeFileSync(join(named, '.claude', 'sessions', '1.json'), JSON.stringify({ messagingSocketPath: '/tmp/sock-main', name: 'main-b' }));
+  const mainEnv = { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/sock-main', CLAUDE_CONFIG_DIR: join(named, '.claude') };
+  for (const [tool, path, args] of [['lead_ack', '/api/lead/ack', {}], ['propose_merge', '/api/plans/propose_merge', { plan_id: 'p-1', order: [] }]]) {
+    const before = d.seen.length;
+    await call(named, tool, args, mainEnv);
+    const sent = d.seen.slice(before).find((x) => x.path === path);
+    assert.ok(sent, `${tool} reached the daemon`);
+    assert.match(sent.body.agent_proc, /^\d+:\d+$/, `${tool}: a main session sends its agent process`);
+    assert.equal(sent.body.session_name, 'main-b', `${tool}: a main session sends its session name`);
+    const n = d.seen.length;
+    await call(named, tool, args, { ...mainEnv, SBXW_THREAD: 'pages' });
+    const t = d.seen.slice(n).find((x) => x.path === path);
+    assert.ok(t, `${tool} reached the daemon as the thread`);
+    assert.ok(!('agent_proc' in t.body) && !('session_name' in t.body), `${tool}: a thread sends no caller ids`);
+  }
   } finally {
     d.server.close();
   }

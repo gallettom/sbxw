@@ -154,10 +154,25 @@ impl App {
     /// message's id. Refused for a session kind that is not an agent, an
     /// empty text, or a full inbox.
     pub fn deliver(&self, sandbox: &SandboxRef, to: &SessionKind, kind: Kind, source: &str, text: &str, key: Option<&str>) -> Result<String, String> {
+        self.deliver_addressed(sandbox, to, kind, source, text, key, None)
+    }
+
+    /// [`App::deliver`] to the main session of `sandbox`, for agent process
+    /// `proc` only, addressed in the same step as it is filed (sbxw's "you
+    /// no longer lead" line, for an old copy of the lead's conversation).
+    pub(crate) fn deliver_to_proc(&self, sandbox: &SandboxRef, kind: Kind, source: &str, text: &str, key: Option<&str>, proc: &str) -> Result<String, String> {
+        self.deliver_addressed(sandbox, &SessionKind::Agent, kind, source, text, key, Some(proc))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_addressed(&self, sandbox: &SandboxRef, to: &SessionKind, kind: Kind, source: &str, text: &str, key: Option<&str>, proc: Option<&str>) -> Result<String, String> {
         let to = to_of(to).ok_or("only an agent session has an inbox")?;
         // The main session's inbox, in a sandbox with a lead, is its lead's
         // process's: an old copy of its conversation is not offered it.
-        let lead = (to == To::Main).then(|| self.lead_recs.lock().unwrap().get(sandbox).and_then(|r| r.proc.clone())).flatten();
+        let lead = match proc {
+            Some(p) => Some(p.to_string()),
+            None => (to == To::Main).then(|| self.lead_recs.lock().unwrap().get(sandbox).and_then(|r| r.proc.clone())).flatten(),
+        };
         let id = {
             let mut inbox = self.inbox.lock().unwrap();
             let id = inbox.add(&sandbox.to_string(), to.clone(), kind, source, text, key, now_ms()).map_err(|e| match e {
@@ -246,6 +261,11 @@ impl App {
         }
         let to = self.inbox_recipient(sandbox, ev)?;
         let session = ev["session_id"].as_str()?;
+        if to == To::Main {
+            // A line for a process that is gone, or that leads now, is dropped
+            // before anything is offered (svc::lead).
+            self.lead_notices_sweep(sandbox);
+        }
         // A Stop that already kept the agent going: only what is new, so an
         // ack that never comes cannot keep it going for ever.
         let fresh_only = event == "Stop" && ev["stop_hook_active"].as_bool().unwrap_or(false);

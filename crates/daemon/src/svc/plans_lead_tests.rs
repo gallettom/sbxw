@@ -299,6 +299,11 @@ fn pev(sid: &str, event: &str, proc: &str, attach: Option<&str>, name: &str) -> 
     v
 }
 
+/// What the hook answering `ev` would print of `sb`'s inbox now.
+fn offered(app: &App, sb: &SandboxRef, ev: &Value) -> String {
+    app.inbox_offer(sb, ev, 9_000).map(|i| i.offer.context).unwrap_or_default()
+}
+
 #[tokio::test]
 async fn a_restart_with_two_live_copies_of_the_lead_ends_with_one_lead() {
     use crate::svc::lead::{Caller, NOT_THE_LEAD};
@@ -324,6 +329,15 @@ async fn a_restart_with_two_live_copies_of_the_lead_ends_with_one_lead() {
     again.ingest_hook(&sb, resume.clone());
     assert!(again.leading().is_empty(), "the copy beside a live lead process waits for the take-over");
     assert!(again.session_start_context(&sb, &resume).is_some_and(|c| c.contains("lead_ack")), "the take-over");
+    // The hook route offers the inbox after the take-over, in the same
+    // answer: the session that leads now is not told it does not, with or
+    // without its process in the event; the old process is.
+    let mut bare = resume.clone();
+    bare.as_object_mut().unwrap().remove("agent_proc");
+    for e in [resume.clone(), bare, pev("s1", "UserPromptSubmit", "200:2", Some(&n2), "main-b")] {
+        assert!(!offered(&again, &sb, &e).contains("You no longer lead"), "{e}");
+    }
+    assert!(offered(&again, &sb, &pev("s1", "PostToolUse", "100:1", Some(&n1), "main-a")).contains("You no longer lead"));
     again.lead_ack_from(&sb, None, Caller::new(Some("200:2"), Some("main-b"))).unwrap();
     assert_eq!(again.leading(), vec!["lr".to_string()]);
     assert_eq!(again.require_leading_from(&sb, None, Caller::new(Some("100:1"), None)), Err(NOT_THE_LEAD.to_string()), "one lead");
@@ -344,6 +358,19 @@ async fn a_restart_with_two_live_copies_of_the_lead_ends_with_one_lead() {
     assert_eq!(third.require_leading_from(&sb, None, Caller::new(Some("200:2"), None)), Err(NOT_THE_LEAD.to_string()));
     let told = third.inbox.lock().unwrap().pending("lr", &sbxw_core::inbox::To::Main).iter().filter(|m| m.proc.as_deref() == Some("200:2")).count();
     assert_eq!(told, 1, "the old process is told, once");
+    // Across the restart: the lead's process is never offered the line, an
+    // old process's line read back from disk is offered to it alone, and
+    // a line for a process that is gone is dropped.
+    assert!(!offered(&third, &sb, &pev("s1", "UserPromptSubmit", "300:3", Some(&n3), "main-c")).contains("You no longer lead"));
+    let lines = |a: &App| a.inbox.lock().unwrap().pending("lr", &sbxw_core::inbox::To::Main).iter().filter(|m| m.text == sbxw_core::messages::LEAD_MOVED_OLD).map(|m| m.proc.clone()).collect::<Vec<_>>();
+    assert!(!lines(&third).contains(&Some("300:3".to_string())), "{:?}", lines(&third));
+    assert!(lines(&third).iter().all(Option::is_some), "every line names its process: {:?}", lines(&third));
+    assert!(offered(&third, &sb, &pev("s1", "PostToolUse", "200:2", Some(&n2), "main-b")).contains("You no longer lead"));
+    // The person ends the old copy (End session forgets its process).
+    third.agents.lock().unwrap().forget_proc("lr", "200:2");
+    third.ingest_hook(&sb, pev("s1", "PostToolUse", "300:3", Some(&n3), "main-c"));
+    assert!(!offered(&third, &sb, &pev("s1", "PostToolUse", "300:3", Some(&n3), "main-c")).contains("You no longer lead"));
+    assert!(!lines(&third).contains(&Some("200:2".to_string())), "the line of an ended process is dropped: {:?}", lines(&third));
     assert!(third.require_leading_from(&sb, None, Caller::new(Some("300:3"), None)).is_ok());
     assert!(typed(d.path(), "lr").is_empty(), "nothing typed");
 }

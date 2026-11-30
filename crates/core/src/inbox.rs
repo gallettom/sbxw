@@ -208,6 +208,15 @@ impl Book {
         Ok(id)
     }
 
+    /// [`Self::add`], addressed to agent process `proc` in the same step:
+    /// there is no moment when another process may be offered it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_to_proc(&mut self, sandbox: &str, to: To, kind: Kind, source: &str, text: &str, key: Option<&str>, proc: &str, now: u64) -> Result<String, Refused> {
+        let id = self.add(sandbox, to, kind, source, text, key, now)?;
+        self.set_proc(&id, proc);
+        Ok(id)
+    }
+
     /// What waits for `to` of `sandbox`, oldest first.
     pub fn pending(&self, sandbox: &str, to: &To) -> Vec<&Message> {
         self.messages.iter().filter(|m| m.sandbox == sandbox && &m.to == to).collect()
@@ -292,10 +301,11 @@ impl Book {
 
     /// The messages of `sandbox`'s main session waiting for process `from`
     /// (or for none) go to process `to` instead (the lead moved), but for
-    /// those whose key is `keep`. Returns how many moved.
+    /// those whose key starts with `keep`: a line for one process (sbxw's
+    /// "you no longer lead") stays that process's. Returns how many moved.
     pub fn readdress_main(&mut self, sandbox: &str, from: Option<&str>, to: &str, keep: &str) -> usize {
         let mut n = 0;
-        for m in self.messages.iter_mut().filter(|m| m.sandbox == sandbox && m.to == To::Main && m.key.as_deref() != Some(keep)) {
+        for m in self.messages.iter_mut().filter(|m| m.sandbox == sandbox && m.to == To::Main && !m.key.as_deref().is_some_and(|k| k.starts_with(keep))) {
             if m.proc.as_deref() == from || m.proc.is_none() {
                 m.proc = Some(to.to_string());
                 m.offers = 0;
@@ -443,10 +453,22 @@ mod tests {
         b.set_proc(&old, "100:1");
         assert!(b.offer_to_proc("app", &To::Main, "s1", Some("200:2"), 31, 9_500, false).is_none());
         assert!(b.offer("app", &To::Main, "s1", 31, 9_500, false).is_none());
-        assert_eq!(b.readdress_main("app", Some("100:1"), "200:2", "lead-moved:100:1"), 1);
+        assert_eq!(b.readdress_main("app", Some("100:1"), "200:2", "lead-moved:"), 1);
         assert_eq!(b.offer_to_proc("app", &To::Main, "s1", Some("200:2"), 32, 9_500, false).unwrap().ids, [lead.clone()]);
         assert_eq!(b.offer_to_proc("app", &To::Main, "s1", Some("100:1"), 32, 9_500, false).unwrap().ids, [old.clone()]);
         assert_eq!(b.waiting_where(32, |m| m.proc.as_deref() == Some("300:3")), vec![]);
+        // Filed addressed (no moment with no process or the lead's), it
+        // keeps its process across a reload and a second move (200:2 to
+        // 300:3), even a line for a process that is not the one moving;
+        // a hook that does not say its process is never offered it.
+        let older = b.add_to_proc("app", To::Main, Kind::Notice, "sbxw", "you no longer lead", Some("lead-moved:50:5"), "50:5", 33).unwrap();
+        assert_eq!(b.pending("app", &To::Main).iter().find(|m| m.id == older).unwrap().proc.as_deref(), Some("50:5"));
+        let mut b = Book::parse_lenient(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(b.readdress_main("app", Some("200:2"), "300:3", "lead-moved:"), 1);
+        let procs: Vec<(String, Option<String>)> = b.pending("app", &To::Main).iter().map(|m| (m.id.clone(), m.proc.clone())).collect();
+        assert_eq!(procs, vec![(lead.clone(), Some("300:3".into())), (old.clone(), Some("100:1".into())), (older.clone(), Some("50:5".into()))]);
+        assert!(b.offer_to_proc("app", &To::Main, "s9", None, 34, 9_500, false).is_none());
+        assert!(b.offer_to_proc("app", &To::Main, "s9", Some("300:3"), 34, 9_500, false).unwrap().ids == [lead.clone()]);
     }
 
     #[test]
