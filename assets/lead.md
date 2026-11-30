@@ -200,7 +200,9 @@ it prints, then read the diff.
 
 **Give all your review feedback before the battery.** Read each thread's diff,
 not only its report; run `scripts/lead-review.sh`; check the goal's cases
-against the tests the thread wrote; and send every correction back to the
+against the tests the thread wrote, and that each new test has its `New test
+<name>: <why>` line, with a reason the repository's test policy accepts
+(sbxw's: `desktop/docs/testing.md`, "Writing one"); and send every correction back to the
 threads first. Propose the merge only when you have nothing left to ask. In a
 plan with a CI branch, `propose_merge` is what starts the battery, so a finding
 after it costs a second battery.

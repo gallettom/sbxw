@@ -9,6 +9,9 @@ sessions are not bound by them, except the writing rules at the end.
 - Set `CARGO_TARGET_DIR` on every cargo command, to a git-ignored dir under your worktree
   (`$PWD/target`). Run tests with `scripts/run-suite.sh crates|js|desktop|all`, and only the
   tests of what you touched while working; `desktop/docs/testing.md` is the one description.
+- Before writing a test, look for one that already checks the case; if none does, add the case
+  to the nearest existing test. A new test needs a `New test <name>: <why>` line in its commit
+  and in your report (procedure: `desktop/docs/testing.md`, "Writing one").
 - One heavy job (build, test run, clippy) at a time. Delete your target dirs and scratch
   worktrees when you are done.
 - Never write to `/etc/sandbox-persistent.sh`.
