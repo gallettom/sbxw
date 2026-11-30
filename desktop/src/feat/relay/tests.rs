@@ -4,6 +4,8 @@ use crate::feat::Standin;
 fn fixture(name: &str) -> J {
     let raw = match name {
         "basic" => include_str!("../../../fixtures/relay/basic.json"),
+        // Written by the daemon from a live run (sbxw-daemon's clarify fixture test).
+        "clarify" => include_str!("../../../fixtures/kanban/clarify.json"),
         _ => include_str!("../../../fixtures/relay/answered.json"),
     };
     let v: J = serde_json::from_str(raw).unwrap();
@@ -41,7 +43,7 @@ fn ui(acts: &[Action]) -> J {
 #[test]
 fn routing_and_releasing_are_approvals_and_refusing_is_direct() {
     for s in INTENTS {
-        let gated = matches!(s.name, "relay_route" | "relay_send" | "follow_send" | "follow_choose");
+        let gated = matches!(s.name, "relay_route" | "relay_send" | "relay_publish" | "follow_send" | "follow_choose");
         assert_eq!(matches!(s.risk, Risk::Approval(_)), gated, "{}", s.name);
         // No intent takes a file or an image.
         assert!(s.args.iter().all(|(k, _, _)| !matches!(*k, "path" | "paths" | "file" | "files" | "data" | "url")), "{}", s.name);
@@ -124,6 +126,49 @@ fn a_rounds_answers_are_masked_before_the_dialog_shows_them() {
     assert!(c.lines.iter().any(|l| l.contains("1 piece of personal data masked")));
     // A masking that failed sends nothing.
     assert!((p.build)(&Ctx { data: &d }, &p.asked, &json!({ "ok": false, "error": "rules file" })).unwrap_err().contains("masking"));
+
+    // A round about a ticket whose issue may be asked (the daemon's own
+    // answer): "Ask on the issue" opens the questions only, editable, under
+    // the fixed first line shown apart; publishing is masked first, then
+    // ONE dialog shows exactly what is posted and where.
+    let d = fixture("clarify");
+    let mut st = State::default();
+    let a = run(&mut st, &d, "relay_open", json!({ "id": "r-2" })).unwrap();
+    let iss = &ui(&a)["issue"]["r-2"];
+    assert_eq!((iss["offered"].as_bool(), iss["editing"].as_bool(), iss["key"].as_str()), (Some(true), Some(false), Some("acme/web#3")));
+    assert!(run(&mut st, &d, "relay_set", json!({ "id": "r-2", "field": "issue", "value": "x" })).is_err(), "not before Ask on the issue");
+    let a = run(&mut st, &d, "relay_issue", json!({ "id": "r-2", "on": true })).unwrap();
+    let iss = &ui(&a)["issue"]["r-2"];
+    assert_eq!((iss["editing"].as_bool(), iss["text"].as_str()), (Some(true), Some("1. Browsers\nWhich browsers?")), "the questions, no recommendation");
+    assert_eq!(iss["head"], "[sbxw agent] Question from the lead of web:");
+    run(&mut st, &d, "relay_set", json!({ "id": "r-2", "field": "issue", "value": "Which browsers? Ask Jeanne Martin." })).unwrap();
+    let a = run(&mut st, &d, "relay_publish", json!({ "id": "r-2" })).unwrap();
+    admit(spec("relay_publish").risk, "relay_publish", a.clone()).unwrap();
+    let [Action::Prepare(p)] = a.as_slice() else { panic!("{a:?}") };
+    assert_eq!((p.call.path.as_str(), p.call.body["text"].as_str()), ("/api/voice/anonymise", Some("Which browsers? Ask Jeanne Martin.")));
+    let mut raw = d.clone();
+    let (_, masked) = crate::feat::answer_from(&mut raw, "POST", "/api/voice/anonymise", &p.call.body, &mut |_, _| {});
+    let c = (p.build)(&Ctx { data: &d }, &p.asked, &masked).unwrap();
+    assert_eq!(c.call.path, "/api/relay/r-2/publish");
+    assert_eq!(c.call.body, json!({ "text": "Which browsers? Ask Personne A." }));
+    assert_eq!(c.preview.as_ref().unwrap().text, "[sbxw agent] Question from the lead of web:\n\nWhich browsers? Ask Personne A.");
+    assert!(c.title.contains("acme/web#3"));
+    assert!(c.lines.iter().any(|l| l.contains("T-3 goes back to Backlog")) && c.lines.iter().any(|l| l.contains("leave T-3 out of the plan")), "{:?}", c.lines);
+    assert!((p.build)(&Ctx { data: &d }, &p.asked, &json!({ "ok": false, "error": "rules file" })).unwrap_err().contains("Not published"));
+    // Published through the stand-in: settled, said so, the text forgotten.
+    let mut raw = d.clone();
+    let (code, _) = crate::feat::answer_from(&mut raw, "POST", "/api/relay/r-2/publish", &c.call.body, &mut |_, _| {});
+    assert_eq!(code, 200);
+    let r = raw["relay"]["requests"].as_array().unwrap().iter().find(|r| r["id"] == "r-2").unwrap().clone();
+    assert_eq!((r["state"].as_str(), r["ticket"]["published"].as_bool()), (Some("approved"), Some(true)));
+    // A round about a ticket with no issue: not offered, and why.
+    let iss = &ui(&run(&mut st, &d, "relay_open", json!({ "id": "r-3" })).unwrap())["issue"]["r-3"];
+    assert_eq!(iss["offered"], false);
+    assert!(iss["why_not"].as_str().unwrap().contains("no tracker issue"));
+    assert!(run(&mut st, &d, "relay_issue", json!({ "id": "r-3", "on": true })).unwrap_err().contains("no tracker issue"));
+    assert!(run(&mut st, &d, "relay_publish", json!({ "id": "r-3" })).is_err());
+    // The round already published: nothing more.
+    assert!(run(&mut st, &d, "relay_publish", json!({ "id": "r-1" })).is_err());
 }
 
 #[test]
@@ -310,4 +355,56 @@ fn several_new_requests_are_one_notice_on_the_oldest() {
     let two = relay_data(json!([req("r-2", 300, json!({})), req("r-1", 100, json!({}))]));
     let n = notices(&st.on_data(&Ctx { data: &two }, "relay", &empty["relay"], &two["relay"]));
     assert_eq!(n, vec![("2 requests from agents wait for you".to_string(), Some(("relay_open".to_string(), json!({ "id": "r-1" }))))]);
+}
+
+// ── The screen ────────────────────────────────────────────────────────────
+
+/// Every key and every text of a rendered tree.
+fn walk(n: &crate::luau::Node, keys: &mut Vec<String>, texts: &mut Vec<String>) {
+    if let Some(k) = crate::screen::key_of(n) {
+        keys.push(k);
+    }
+    if !n.text.is_empty() {
+        texts.push(n.text.clone());
+    }
+    n.children.iter().for_each(|c| walk(c, keys, texts));
+}
+
+/// New test a_round_about_a_ticket_is_drawn_with_ask_on_the_issue_or_why_not:
+/// no relay test renders the Requests panel's screen; this one does, on the
+/// daemon's own answer (fixtures/kanban/clarify.json), in each state.
+#[test]
+fn a_round_about_a_ticket_is_drawn_with_ask_on_the_issue_or_why_not() {
+    let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+    h.load(SCREEN, include_str!("../../../screens/relay.luau")).unwrap();
+    let d = fixture("clarify");
+    let mut draw = |st: &mut State, steps: &[(&'static str, J)]| {
+        for (name, args) in steps {
+            run(st, &d, name, args.clone()).unwrap();
+        }
+        let data = json!({ "relay": d["relay"], "relay_ui": st.ui(&Ctx { data: &d }), "sandboxes": d["sandboxes"], "app": {} });
+        let node = h.render(&data).unwrap();
+        let (mut k, mut t) = (vec![], vec![]);
+        walk(&node, &mut k, &mut t);
+        (k, t)
+    };
+    let mut st = State::default();
+    let (k, _) = draw(&mut st, &[("relay_open", json!({ "id": "r-2" }))]);
+    assert!(k.iter().any(|x| x == "relay-issue-open-r-2"), "Ask on the issue is drawn: {k:?}");
+    assert!(k.iter().any(|x| x == "relay-send-r-2"), "beside the answer form");
+    let (k, t) = draw(&mut st, &[("relay_issue", json!({ "id": "r-2", "on": true }))]);
+    for want in ["relay-issue-head-r-2", "relay-issue-text-r-2", "relay-publish-r-2", "relay-issue-back-r-2"] {
+        assert!(k.iter().any(|x| x == want), "{want} drawn");
+    }
+    assert!(!k.iter().any(|x| x == "relay-send-r-2"), "the editor replaces the answer form");
+    assert!(t.iter().any(|x| x == "[sbxw agent] Question from the lead of web:"), "the fixed first line, apart");
+    let (k, _) = draw(&mut st, &[("relay_issue", json!({ "id": "r-2", "on": false }))]);
+    assert!(k.iter().any(|x| x == "relay-issue-open-r-2") && !k.iter().any(|x| x == "relay-issue-head-r-2"), "back to answering");
+    // Not offered: why, and no button.
+    let (k, t) = draw(&mut st, &[("relay_open", json!({ "id": "r-3" }))]);
+    assert!(!k.iter().any(|x| x == "relay-issue-open-r-3"));
+    assert!(t.iter().any(|x| x.contains("About ticket T-4") && x.contains("no tracker issue")), "the reason is shown");
+    // The round already published says so.
+    let (_, t) = draw(&mut st, &[("relay_open", json!({ "id": "r-1" }))]);
+    assert!(t.iter().any(|x| x.starts_with("Published on issue acme/web#1.")), "{t:?}");
 }

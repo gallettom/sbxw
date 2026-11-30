@@ -972,15 +972,18 @@ fn save_and_disconnect_ask_first_and_post_their_route() {
     let out = st.act(&Ctx { data: &d }, &asked("kanban_source_field", json!({ "repo": "not a repo" }))).unwrap();
     assert!(last_set(&out, SOURCE_UI)["save_why"].as_str().unwrap().contains("owner/name"));
     assert!(st.act(&Ctx { data: &d }, &asked("kanban_source_save", json!({}))).unwrap_err().contains("owner/name"));
-    let out = st.act(&Ctx { data: &d }, &asked("kanban_source_field", json!({ "repo": "acme/web-app", "auto_close": true }))).unwrap();
+    assert_eq!(f["ask_on_issue"], false, "questions on the issue: off by default");
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_source_field", json!({ "repo": "acme/web-app", "auto_close": true, "ask_on_issue": true }))).unwrap();
     assert!(last_set(&out, SOURCE_UI)["save_why"].is_null());
+    let w = last_set(&out, SOURCE_UI)["writes"].as_str().unwrap().to_string();
+    assert!(w.contains("the lead's questions") && w.contains("only when you press Send") && w.contains("[sbxw agent]"), "the dialog says the truth with the checkbox on: {w}");
     let out = st.act(&Ctx { data: &d }, &asked("kanban_source_save", json!({}))).unwrap();
     // The core's own rule: an Approval answers with its one Confirm, or nothing runs.
     let out = crate::shell::admit(spec("kanban_source_save").unwrap().risk, "kanban_source_save", out).expect("only the core's dialog");
     let c = confirm_of(&out);
     assert_eq!(c.call.path, "/api/tickets/web-app/source");
-    assert_eq!(c.call.body, json!({ "tracker": "github", "repo": "acme/web-app", "label": "sbxw", "auto_close": true }));
-    assert!(c.lines.iter().any(|l| l.contains("one comment and one state label per issue") && l.contains("your own account")), "{:?}", c.lines);
+    assert_eq!(c.call.body, json!({ "tracker": "github", "repo": "acme/web-app", "label": "sbxw", "auto_close": true, "ask_on_issue": true }));
+    assert!(c.lines.iter().any(|l| l.contains("one comment and one state label per issue") && l.contains("your own account") && l.contains("only when you press Send")), "{:?}", c.lines);
     assert!(c.lines.iter().any(|l| l.contains("closes its issue")));
     // Confirmed: the dialog closes, the source and the board are read again.
     let (v, after) = drive(&mut st, &mut d, vec![Action::Call(c.call)]);

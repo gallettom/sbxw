@@ -37,6 +37,26 @@ pub fn route(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u1
         }
         return Some((200, if v["requests"].is_array() { v.clone() } else { json!({ "requests": [] }) }));
     }
+    if let Some(c) = match_path("/api/relay/{id}/publish", bare).filter(|_| method == "POST") {
+        // "Ask on the issue", with the daemon's checks and its fixed answer.
+        let id = c[0].1.clone();
+        let list = st.data["relay"]["requests"].as_array_mut()?;
+        let Some(r) = list.iter_mut().find(|r| r["id"] == id.as_str()) else { return bad(format!("no request '{id}'")) };
+        if r["kind"] != "ask" || !matches!(r["state"].as_str(), Some("pending" | "answered")) || r["ticket"]["offered"] != true {
+            return Some((409, json!({ "ok": false, "error": r["ticket"]["why_not"].as_str().unwrap_or("this round cannot be published on an issue") })));
+        }
+        if body["text"].as_str().is_none_or(|t| t.trim().is_empty()) {
+            return Some((409, json!({ "ok": false, "error": "nothing to publish: write the text first" })));
+        }
+        let (key, num) = (r["ticket"]["key"].as_str().unwrap_or("").to_string(), r["ticket"]["num"].as_str().unwrap_or("").to_string());
+        r["state"] = "approved".into();
+        r["ticket"]["published"] = true.into();
+        r["answer"] = format!("[sbxw] The person did not answer this round here: they published your questions as a comment on issue {key}. Ticket {num} is back in Backlog, waiting for clarification there: leave {num} out of the plan.").into();
+        r["updated_ms"] = now_ms().into();
+        let r = r.clone();
+        (st.publish)("relay", r);
+        return Some((200, json!({ "ok": true })));
+    }
     if (method, bare) == ("POST", "/api/voice/anonymise") {
         // Fixture daemons only (the stand-in binary answers this itself), with its rule.
         let t = body["text"].as_str().unwrap_or("");

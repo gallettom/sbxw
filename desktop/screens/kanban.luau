@@ -175,6 +175,36 @@ local function panel(t, ow)
   elseif nz(t.move_why) and not t.thread_card then
     kids[#kids + 1] = text{ t.move_why, size = "xs", color = "text-muted", wrap = true }
   end
+  if t.summary and t.summary.offered then
+    local sm = t.summary
+    kids[#kids + 1] = column{ gap = 8, w = "full", pad = 8, radius = "sm", border = "blue", key = "kanban-summary-offer",
+      text{ sm.label or "Post a summary on the issue?", size = "sm", weight = "semibold", color = "text-bright" },
+      text{ sm.note or "", size = "xs", color = "text-muted", wrap = true },
+      text{ sm.head or "", size = "xs", mono = true, color = "text-muted", wrap = true, key = "kanban-summary-head", help = "Its first line, fixed" },
+      textarea{ id = "kanban-summary-text", value = sm.text or "", rows = 6, on = "summary_text" },
+      row{ gap = 8, w = "full",
+        button{ "Not now", variant = "ghost", dense = true, on = "summary_no", key = "kanban-summary-no", help = "No summary on the issue; not asked again" },
+        spacer{},
+        button{ "Post on the issue…", icon = "send", tone = "blue", dense = true, on = "summary_post", key = "kanban-summary-post", disabled = sm.post_why ~= nil, help = sm.post_why or "Shown to you before it is posted" } } }
+  elseif t.summary and nz(t.summary.label) then
+    kids[#kids + 1] = text{ t.summary.label, size = "xs", color = "text-muted", key = "kanban-summary-done" }
+  end
+  if #(t.rounds or {}) > 0 then
+    local q = { gap = 8, w = "full", key = "kanban-rounds", text{ "Questions on its issue", size = "xs", color = "text-muted" } }
+    for _, r in ipairs(t.rounds) do
+      local rk = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", key = r.el,
+        row{ gap = 8, w = "full", dot{ tone = r.tone or "neutral" }, text{ r.state_label or "", size = "xs", grow = 1, wrap = true }, text{ r.when or "", size = "xs", color = "text-muted" } },
+        text{ r.question or "", size = "sm", wrap = true, color = "text" },
+        text{ r.comments_label or "", size = "xs", color = "text-muted" } }
+      for _, c in ipairs(r.comments or {}) do
+        rk[#rk + 1] = column{ gap = 2, w = "full", px = 8,
+          row{ gap = 8, text{ c.author or "someone", size = "xs", weight = "semibold", mono = true }, text{ c.at or "", size = "xs", color = "text-muted" } },
+          text{ c.text or "", size = "sm", wrap = true } }
+      end
+      q[#q + 1] = column(rk)
+    end
+    kids[#kids + 1] = column(q)
+  end
   if t.thread then
     local th = t.thread
     kids[#kids + 1] = row{ gap = 8, w = "full", wrap = true, key = "kanban-thread",
@@ -262,6 +292,9 @@ return {
     edit = function() return intent("kanban_edit", {}) end,
     delete = function() return intent("kanban_delete", {}) end,
     send = function() return intent("kanban_send", {}) end,
+    summary_text = function(_, _, t) return intent("kanban_summary_text", { text = t or "" }) end,
+    summary_no = function() return intent("kanban_summary_decline", {}) end,
+    summary_post = function() return intent("kanban_summary_post", {}) end,
     file = function(_, id) return intent("kanban_file", { file = id }) end,
     remove_file = function(_, id) return intent("kanban_remove_file", { file = id }) end,
     move = function(_, to) return intent("kanban_move", { to = to }) end,
