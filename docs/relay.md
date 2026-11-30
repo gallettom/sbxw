@@ -299,6 +299,32 @@ with Jarvis's voice: the intro, then each question with its
 recommendation. Click again to stop. Nothing is read in full on its own;
 with the voice on, a short spoken cue says a round has arrived.
 
+### A round about a ticket: Ask on the issue
+
+The lead, while it reads a Planned ticket no thread works on yet and before
+you approve a plan, may name that ticket for the whole round
+(`ask_user_questions`' `ticket`, `"T-14"`). sbxw checks it itself: the asker
+is the sandbox's lead (not a thread), the ticket is one of that sandbox's,
+Planned, with no thread. Otherwise the round opens as an ordinary one and
+the tool's answer starts with why the ticket was ignored.
+
+When the ticket comes from a tracker whose source has **Agents may ask
+questions on the issue** ticked (see
+[Tracker sources](threads-and-lead.md#questions-on-the-issue)), the round
+also offers **Ask on the issue**: instead of answering, you publish the
+questions as a new comment on the ticket's issue. The text offered is the
+round's questions only (each title and question, numbered; never the
+lead's recommendations), editable, under a fixed first line you cannot
+remove: `[sbxw agent] Question from the lead of <sandbox>:`. It is masked
+for personal data by the daemon before anything is queued; a masking that
+fails sends nothing. When the button is not offered, the round says why (no
+tracker issue, ticket sync off, the checkbox off). On Send the ticket goes
+back to Backlog marked **needs clarification**, and the round is settled
+with fixed words telling the lead the questions were published on the
+issue, that the ticket is back in Backlog and must be left out of the plan.
+The route is the UI's only (`POST /api/relay/:id/publish {text}`); no agent
+route reaches it.
+
 ## The inbox: how sbxw hands an agent text
 
 Whatever sbxw has for an agent session of its own accord (a relay answer the
