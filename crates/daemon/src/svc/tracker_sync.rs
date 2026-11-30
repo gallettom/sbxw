@@ -21,7 +21,7 @@
 
 use crate::app::{now_ms, App};
 use sbxw_core::tickets::{self, Column};
-use sbxw_core::tracker::{self, ErrorKind, Failure, Issue, Source, SourceDraft, Status, Sync as SyncFile, SyncState, WriteBack, POLL_MS};
+use sbxw_core::tracker::{self, ErrorKind, Failure, Issue, Source, SourceDraft, Status, Sync as SyncFile, SyncState, WriteBack, WriteKind, POLL_MS};
 use sbxw_core::SandboxRef;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -139,6 +139,7 @@ impl App {
             "repo": src.as_ref().map(|x| x.repo.clone()).unwrap_or_default(),
             "label": src.as_ref().map(|x| x.label.clone()).unwrap_or_else(|| tracker::DEFAULT_LABEL.to_string()),
             "auto_close": src.as_ref().is_some_and(|x| x.auto_close),
+            "ask_on_issue": src.as_ref().is_some_and(|x| x.ask_on_issue),
             "detected": detected,
             "status": {
                 "state": state,
@@ -165,7 +166,14 @@ impl App {
     pub fn tracker_source_set(&self, sb: &SandboxRef, d: SourceDraft) -> Result<(), String> {
         let s = sb.to_string();
         let src = d.check()?;
-        self.tracker_update(&s, |x| {
+        let dropped = self.tracker_update(&s, |x| {
+            // The checkbox turned off: what the person published and is not
+            // sent yet stays here (nothing more goes to the tracker).
+            let before = x.queue.len();
+            if !src.ask_on_issue {
+                x.queue.retain(|w| w.kind == WriteKind::State);
+            }
+            let dropped = before - x.queue.len();
             let same = x.source.as_ref().is_some_and(|o| o.tracker == src.tracker && o.repo == src.repo && o.label == src.label);
             // Another repository: what was queued for the old one is
             // discarded, as on a disconnect.
@@ -177,8 +185,10 @@ impl App {
                 x.status = Status { state: SyncState::Syncing, last_ok_ms: x.status.last_ok_ms, ..Default::default() };
                 x.last_poll_ms = 0;
             }
+            dropped
         })?;
-        tracing::info!("tracker sync of {s}: source set ({}, auto-close {})", src.tracker.id(), src.auto_close);
+        tracing::info!("tracker sync of {s}: source set ({}, auto-close {}, questions on the issue {}){}", src.tracker.id(), src.auto_close, src.ask_on_issue, if dropped > 0 { format!(", {dropped} published text(s) not sent discarded") } else { String::new() });
+        self.relay_tickets_refresh(&s);
         self.tracker.refresh.lock().unwrap().insert(s.clone());
         self.tickets_changed(&s, None, "source");
         self.tracker_wake();
@@ -205,6 +215,7 @@ impl App {
             Ok::<_, String>(gone)
         })?;
         self.tickets_remove_files(&s, &gone);
+        self.relay_tickets_refresh(&s);
         tracing::info!("tracker sync of {s}: source removed, {} Backlog ticket(s) dropped, {dropped} queued write-back(s) discarded", gone.len());
         self.tickets_changed(&s, None, "source");
         self.tracker_wake();
@@ -221,6 +232,20 @@ impl App {
         Ok(())
     }
 
+    /// Queues a text the person published (a question, a summary) for
+    /// issue `key`: saved before this returns, sent and retried like every
+    /// write-back, never dropped while the source is on.
+    pub(crate) fn tracker_queue_post(&self, sb: &str, n: u32, key: &str, kind: WriteKind, ref_id: &str, body: &str) -> Result<(), String> {
+        if self.tracker_with(sb, |x| x.source.is_none()) {
+            return Err("ticket sync is off for this sandbox".into());
+        }
+        let now = now_ms();
+        self.tracker_update(sb, |x| x.push(WriteBack { n, key: key.into(), kind, ref_id: ref_id.into(), comment: body.into(), queued_ms: now, next_ms: now, ..Default::default() }))?;
+        tracing::info!("tracker sync of {sb}: a {kind:?} for {} queued", tickets::num(n));
+        self.tracker_wake();
+        Ok(())
+    }
+
     // ── Column changes ───────────────────────────────────────────────────
 
     /// Queues a write-back for each imported ticket past Backlog whose live
@@ -233,20 +258,30 @@ impl App {
         let book = self.tickets_with(sb, |b| b.clone());
         let now = now_ms();
         let mut items = vec![];
-        let mut moved: Vec<(u32, Column)> = vec![];
+        let mut moved: Vec<(u32, Column, Option<tickets::Mark>)> = vec![];
+        let mut offers: Vec<(u32, String)> = vec![];
         for t in &book.tickets {
             let Some(o) = &t.origin else { continue };
-            if o.planned_ms.is_none() {
+            // A Backlog ticket is written back only while its question waits
+            // on the issue, and only with the checkbox on.
+            let mark = t.clarify_mark().filter(|_| src.ask_on_issue);
+            if o.planned_ms.is_none() && mark.is_none() {
                 continue;
             }
             let (col, marks, _) = tickets::ticket_column(t, &by);
-            if o.reported == Some(col) {
+            if o.reported == Some(col) && o.reported_mark == mark {
                 continue;
             }
-            moved.push((t.n, col));
+            moved.push((t.n, col, mark));
+            // Merged to main for real: the summary is offered, once.
+            let mine = o.key.starts_with(&format!("{}#", src.repo));
+            if src.ask_on_issue && mine && o.summary.is_none() && tracker::closes(col, &marks) && o.reported != Some(Column::Merged) {
+                let report = t.link.as_ref().and_then(|l| by.get(l.plan.as_str()).and_then(|p| p.threads.iter().find(|x| x.name == l.thread)).map(|x| x.summary.clone())).unwrap_or_default();
+                offers.push((t.n, report));
+            }
             let thread = t.link.as_ref().map(|l| l.thread.as_str());
             let commit = t.link.as_ref().and_then(|l| by.get(l.plan.as_str()).and_then(|p| p.merged_results().filter(|r| r.thread == l.thread).find_map(|r| r.commit.clone())));
-            let (Some(label), Some(comment)) = (tracker::state_label(col), tracker::comment_text(col, &marks, thread, commit.as_deref())) else { continue };
+            let (Some(label), Some(comment)) = (tracker::state_label_of(col, &marks), tracker::comment_text(col, &marks, thread, commit.as_deref())) else { continue };
             items.push(WriteBack {
                 n: t.n,
                 key: o.key.clone(),
@@ -273,10 +308,14 @@ impl App {
         }
         let saved = self.tickets_with(sb, |b| {
             let mut next = b.clone();
-            for (n, col) in &moved {
+            for (n, col, mark) in &moved {
                 if let Some(o) = next.tickets.iter_mut().find(|t| t.n == *n).and_then(|t| t.origin.as_mut()) {
                     o.reported = Some(*col);
+                    o.reported_mark = *mark;
                 }
+            }
+            for (n, text) in &offers {
+                next.offer_summary(*n, text, now);
             }
             self.tickets_save(&next)?;
             *b = next;
@@ -285,7 +324,10 @@ impl App {
         if let Err(e) = saved {
             tracing::warn!("tracker sync of {sb}: {e}");
         }
-        tracing::info!("tracker sync of {sb}: {queued} write-back(s) queued");
+        tracing::info!("tracker sync of {sb}: {queued} write-back(s) queued{}", if offers.is_empty() { String::new() } else { format!(", {} summary offer(s) made", offers.len()) });
+        if !offers.is_empty() {
+            self.tickets_changed(sb, None, "synced");
+        }
         self.tracker_wake();
     }
 
@@ -415,10 +457,66 @@ impl App {
             if complete { "" } else { " (more pages than read: none removed)" },
             imported.len()
         );
-        if changed || !imported.is_empty() {
+        let answered = self.tracker_read_answers(sb, src, n).await;
+        if changed || !imported.is_empty() || answered {
             self.tracker_column_check(sb);
         }
         self.tickets_changed(sb, None, "synced");
+    }
+
+    /// The comments on the issues of tickets whose question waits there
+    /// (posted, with the checkbox on), at most [`tracker::MAX_COMMENT_READS`]
+    /// per sync. Returns whether a ticket changed.
+    async fn tracker_read_answers(&self, sb: &str, src: &Source, n: &sbxw_core::SandboxName) -> bool {
+        if !src.ask_on_issue {
+            return false;
+        }
+        let ours = format!("{}#", src.repo);
+        let due: Vec<(u32, String, u64, Option<String>)> = self.tickets_with(sb, |b| {
+            b.tickets
+                .iter()
+                .filter_map(|t| {
+                    let r = t.open_round()?;
+                    let o = t.origin.as_ref()?;
+                    (r.posted_ms.is_some() && o.key.starts_with(&ours)).then(|| (t.n, o.key.clone(), r.asked_ms, r.comment_id.clone()))
+                })
+                .take(tracker::MAX_COMMENT_READS)
+                .collect()
+        });
+        let mut changed = false;
+        for (tn, key, since, skip) in due {
+            match self.sync_script(n, &tracker::comments(src.tracker, &key, since.saturating_sub(60_000)), LIST_BOUND).await {
+                Ok(v) => {
+                    let got = tracker::answers(&v, skip.as_deref());
+                    if got.is_empty() {
+                        continue;
+                    }
+                    let r = self.tickets_with(sb, |b| {
+                        let mut next = b.clone();
+                        if !next.round_answers(tn, got, now_ms()) {
+                            return Ok(false);
+                        }
+                        self.tickets_save(&next)?;
+                        *b = next;
+                        Ok::<_, String>(true)
+                    });
+                    match r {
+                        Ok(c) => {
+                            if c {
+                                tracing::info!("tracker sync of {sb}: answers on the issue of {}", tickets::num(tn));
+                            }
+                            changed |= c;
+                        }
+                        Err(e) => tracing::warn!("tracker sync of {sb}: {e}"),
+                    }
+                }
+                Err(f) => {
+                    self.tracker_failed(sb, src, &f);
+                    break;
+                }
+            }
+        }
+        changed
     }
 
     /// The listed issues into the book: new ones imported into Backlog,
@@ -540,7 +638,7 @@ impl App {
             match self.tracker_send(sb, src, n, &w).await {
                 Ok(()) => {
                     let _ = self.tracker_update(sb, |x| {
-                        if x.queue.first().is_some_and(|h| h.n == w.n && h.key == w.key && h.queued_ms == w.queued_ms) {
+                        if x.queue.first().is_some_and(|h| h.n == w.n && h.key == w.key && h.kind == w.kind && h.queued_ms == w.queued_ms) {
                             x.queue.remove(0);
                         }
                         if x.status.state == SyncState::Failed {
@@ -568,12 +666,47 @@ impl App {
         let done = |step: &str| w.done.iter().any(|d| d == step);
         let mark = |step: &'static str| {
             let _ = self.tracker_update(sb, |x| {
-                if let Some(h) = x.queue.first_mut().filter(|h| h.n == w.n && h.queued_ms == w.queued_ms) {
+                if let Some(h) = x.queue.first_mut().filter(|h| h.n == w.n && h.kind == w.kind && h.queued_ms == w.queued_ms) {
                     h.done.push(step.into());
                 }
             });
         };
-        if !done("comment") {
+        if w.kind != WriteKind::State {
+            if done("post") {
+                return Ok(());
+            }
+            // A retry looks first: the last try may have posted it and lost
+            // the answer. A tool that cannot list leaves it to post again.
+            let mut found: Option<Option<String>> = None;
+            if w.attempts > 0 {
+                if let Ok(v) = self.sync_script(n, &tracker::comments(t, &w.key, w.queued_ms.saturating_sub(60_000)), LIST_BOUND).await {
+                    let want = tickets::clean(&w.comment, tracker::MAX_PUBLISH, true);
+                    found = v.get("comments").and_then(Value::as_array).and_then(|a| {
+                        a.iter().find(|c| tickets::clean(c.get("body").and_then(Value::as_str).unwrap_or(""), tracker::MAX_PUBLISH, true) == want).map(|c| c.get("id").and_then(tracker::comment_id))
+                    });
+                }
+            }
+            let id = match found {
+                Some(id) => {
+                    tracing::info!("tracker sync of {sb}: the {:?} for {} was already on its issue", w.kind, tickets::num(w.n));
+                    id
+                }
+                None => self.sync_script(n, &tracker::post(t, &w.key, &w.comment), WRITE_BOUND).await?.get("comment_id").and_then(tracker::comment_id),
+            };
+            mark("post");
+            if w.kind == WriteKind::Question {
+                let _ = self.tickets_with(sb, |b| {
+                    let mut next = b.clone();
+                    if next.round_posted(&w.key, &w.ref_id, id, now_ms()) {
+                        self.tickets_save(&next)?;
+                        *b = next;
+                    }
+                    Ok::<_, String>(())
+                });
+            }
+            return Ok(());
+        }
+        if !done("comment") && !w.comment.is_empty() {
             let id = self
                 .tickets_with(sb, |b| b.by_key(&w.key).and_then(|t| t.origin.as_ref()).and_then(|o| o.comment_id.clone()))
                 .or_else(|| self.tracker_with(sb, |x| x.comments.get(&w.key).cloned()));

@@ -170,7 +170,7 @@ test('list: the table falls through to the second candidate when the first is ab
   assert.ok(!g.calls().some(c => c.name === 'list_issues'));
 });
 
-test('comment: created with its id; an update is unsupported by this server; through mcp-exec too', async () => {
+test('comment: created with its id; an update is unsupported by this server; through mcp-exec too; post always makes a new one', async () => {
   let g = await gw({ tools: newer() });
   let a = await go(g, { op: 'comment', tracker: 'github', key: 'acme/shop#7', comment_id: null, body: 'sbxw: In progress' });
   assert.deepEqual(a, { ok: true, comment_id: '99887766' });
@@ -184,11 +184,9 @@ test('comment: created with its id; an update is unsupported by this server; thr
   assert.deepEqual(a, { ok: true, comment_id: '555' });
   a = await go(g, { op: 'comment', tracker: 'github', key: 'acme/shop#7', comment_id: 5, body: 'y' });
   assert.equal(a.error.kind, 'unsupported', 'via mcp-exec, a tool the server lacks is unsupported, not missing_server');
-});
-
-test('post: always a new comment, never an edit, even with sbxw\'s comment known', async () => {
-  const g = await gw({ tools: newer() });
-  let a = await go(g, { op: 'post', tracker: 'github', key: 'acme/shop#7', body: '[sbxw agent] Question from the lead of web:\n\nWhich browsers?' });
+  // post: always a new comment, never an edit, even with sbxw's comment known.
+  g = await gw({ tools: newer() });
+  a = await go(g, { op: 'post', tracker: 'github', key: 'acme/shop#7', body: '[sbxw agent] Question from the lead of web:\n\nWhich browsers?' });
   assert.deepEqual(a, { ok: true, comment_id: '99887766' });
   const made = g.calls().filter(c => c.name === 'add_issue_comment');
   assert.equal(made.length, 1);

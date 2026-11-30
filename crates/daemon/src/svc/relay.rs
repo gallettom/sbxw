@@ -187,19 +187,47 @@ impl App {
         question: &str,
         client_key: Option<&str>,
     ) -> Result<RelayRequest, String> {
+        self.relay_open_about(from, thread, kind, question, client_key, None, &[])
+    }
+
+    /// `relay_open_keyed` with the ticket a round of questions names
+    /// (`ask_user_questions`' `ticket`) and its questions (title, question):
+    /// checked here ([`App::ticket_ask`]). A ticket that does not pass is
+    /// ignored, the round opens as an ordinary one, and `ticket_note` says
+    /// why for the asker.
+    #[allow(clippy::too_many_arguments)]
+    pub fn relay_open_about(
+        &self,
+        from: &SandboxRef,
+        thread: Option<&ThreadName>,
+        kind: RelayKind,
+        question: &str,
+        client_key: Option<&str>,
+        ticket: Option<&str>,
+        questions: &[(String, String)],
+    ) -> Result<RelayRequest, String> {
+        let about = ticket.map(str::trim).filter(|t| !t.is_empty()).map(|raw| {
+            if kind != RelayKind::Ask {
+                return Err("a ticket goes with a round of questions (ask_user_questions) only".to_string());
+            }
+            self.ticket_ask(from, thread, raw, questions)
+        });
+        let (ticket, note) = match about {
+            None => (None, None),
+            Some(Ok(t)) => (Some(t), None),
+            Some(Err(why)) => (None, Some(format!("The ticket was ignored ({why}): the round is an ordinary one, answered here."))),
+        };
         let max = if kind == RelayKind::Ask { relay::MAX_ROUND } else { relay::MAX_QUESTION };
         let question = messages::clip_text(question, max);
         if question.is_empty() {
             return Err("empty question".into());
         }
-        let (req, new) = self.relay.lock().unwrap().open_keyed(
-            &from.to_string(),
-            thread.map(|t| t.as_str()),
-            kind,
-            &question,
-            client_key,
-            now_ms(),
-        );
+        let (req, new) = {
+            let mut book = self.relay.lock().unwrap();
+            let (req, new) = book.open_keyed(&from.to_string(), thread.map(|t| t.as_str()), kind, &question, client_key, now_ms());
+            let req = if new && (ticket.is_some() || note.is_some()) { book.set_ticket(&req.id, ticket, note).unwrap_or(req) } else { req };
+            (req, new)
+        };
         if !new {
             tracing::info!("relay: '{from}' opened {} again (same client key): the same request", req.id);
             return Ok(req);
@@ -395,6 +423,70 @@ impl App {
         let shots: Vec<Shot> = relay::parse_shots(images)?;
         let req = self.relay_settle(id, |book| book.approve(id, edited.as_deref(), shots, now_ms()))?;
         tracing::info!("relay: {id} approved → '{}'", req.from);
+        Ok(())
+    }
+
+    /// The source of sandbox `sb` changed: each open round about one of its
+    /// tickets says again whether "Ask on the issue" is offered.
+    pub(crate) fn relay_tickets_refresh(&self, sb: &str) {
+        let open: Vec<RelayRequest> = self.relay.lock().unwrap().list().into_iter().filter(|r| !r.state.is_final() && r.ticket.as_ref().is_some_and(|t| t.sandbox == sb)).collect();
+        for r in open {
+            let Some(mut ta) = r.ticket.clone() else { continue };
+            let (offered, why_not) = match self.tickets_with(sb, |b| b.get(ta.n).cloned()) {
+                Some(t) => self.ticket_issue_offer(sb, &t),
+                None => (false, Some(format!("Ticket {} no longer exists.", ta.num))),
+            };
+            if (offered, &why_not) == (ta.offered, &ta.why_not) {
+                continue;
+            }
+            ta.offered = offered;
+            ta.why_not = why_not;
+            let changed = self.relay.lock().unwrap().set_ticket(&r.id, Some(ta), r.ticket_note.clone());
+            if let Some(req) = changed {
+                self.relay_changed(req);
+            }
+        }
+    }
+
+    /// "Ask on the issue": the person publishes round `id`'s questions
+    /// (`text`, as they edited it) on its ticket's issue instead of
+    /// answering. Everything is checked again here: the round open and
+    /// about a ticket, the ticket still Planned with no thread, the source
+    /// still allowing it. The text is masked (a failed masking sends
+    /// nothing) under its fixed first line; the ticket goes back to Backlog
+    /// with the question kept; the comment is queued; the round is settled
+    /// with a fixed answer telling the lead. Only the UI's route calls this.
+    pub fn relay_publish(self: &Arc<Self>, id: &str, text: &str) -> Result<(), String> {
+        let req = self.relay.lock().unwrap().get(id).cloned().ok_or_else(|| format!("no request '{id}'"))?;
+        if req.kind != RelayKind::Ask || req.state.is_final() {
+            return Err(format!("request {id} is not an open round of questions"));
+        }
+        let ta = req.ticket.clone().ok_or_else(|| format!("request {id} is about no ticket"))?;
+        if req.from != ta.sandbox {
+            return Err(format!("request {id} names a ticket of another sandbox"));
+        }
+        let sb = ta.sandbox.clone();
+        let n = ta.n;
+        let t = self.tickets_with(&sb, |b| b.get(n).cloned()).ok_or_else(|| format!("ticket {} no longer exists", ta.num))?;
+        if t.link.is_some() || t.in_backlog() || self.ticket_column(&sb, &t) != sbxw_core::tickets::Column::Planned {
+            return Err(format!("{} is no longer a Planned ticket no thread works on: answer the questions here", ta.num));
+        }
+        let (offered, why) = self.ticket_issue_offer(&sb, &t);
+        if !offered {
+            return Err(why.unwrap_or_default());
+        }
+        let body = self.issue_text(&sbxw_core::tracker::question_head(&sb), text)?;
+        let key = t.origin.as_ref().map(|o| o.key.clone()).unwrap_or_default();
+        let before = t.clone();
+        self.tickets_update(&sb, Some(n), "asked", |b| b.ask_back(n, id, &body, now_ms()).map(|_| ()))?;
+        if let Err(e) = self.tracker_queue_post(&sb, n, &key, sbxw_core::tracker::WriteKind::Question, id, &body) {
+            self.ticket_restore(&sb, before);
+            return Err(e);
+        }
+        self.tracker_column_check(&sb);
+        let answer = sbxw_core::tracker::published_answer(&key, n);
+        self.relay_settle(id, |book| book.approve(id, Some(&answer), Vec::new(), now_ms()))?;
+        tracing::info!("relay: {id} published on the issue of {} in {sb}; the ticket is back in Backlog", ta.num);
         Ok(())
     }
 

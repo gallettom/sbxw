@@ -1145,11 +1145,12 @@ impl Book {
     }
 
     /// Issue `key` was closed (`closed`) or lost its filter label: a Backlog
-    /// ticket goes (returned, so its files go too); any other is marked
-    /// `closed upstream`, and its work goes on.
+    /// ticket goes (returned, so its files go too), but one whose question
+    /// waits on the issue (the person's to plan or delete); any other is
+    /// marked `closed upstream`, and its work goes on.
     pub fn drop_upstream(&mut self, n: u32, closed: bool, now: u64) -> Option<Ticket> {
         let i = self.tickets.iter().position(|t| t.n == n)?;
-        if self.tickets[i].in_backlog() {
+        if self.tickets[i].in_backlog() && self.tickets[i].clarify_mark().is_none() {
             return Some(self.tickets.remove(i));
         }
         let t = &mut self.tickets[i];
@@ -1170,10 +1171,12 @@ impl Book {
         None
     }
 
-    /// The source was turned off: imported Backlog tickets go (returned);
+    /// The source was turned off: imported Backlog tickets go (returned),
+    /// but those whose question was asked on their issue (they stay in
+    /// Backlog for the person to plan, their question and comments kept);
     /// the others keep their origin.
     pub fn drop_backlog(&mut self) -> Vec<Ticket> {
-        let (gone, keep): (Vec<Ticket>, Vec<Ticket>) = std::mem::take(&mut self.tickets).into_iter().partition(|t| t.in_backlog());
+        let (gone, keep): (Vec<Ticket>, Vec<Ticket>) = std::mem::take(&mut self.tickets).into_iter().partition(|t| t.in_backlog() && t.clarify_mark().is_none());
         self.tickets = keep;
         gone
     }

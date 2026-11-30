@@ -188,7 +188,7 @@ impl App {
     }
 
     /// The column a ticket is in now.
-    fn ticket_column(&self, sb: &str, t: &Ticket) -> Column {
+    pub(crate) fn ticket_column(&self, sb: &str, t: &Ticket) -> Column {
         let plans = self.plans_of(Some(sb));
         let by: HashMap<&str, &Plan> = plans.iter().map(|p| (p.id.as_str(), p)).collect();
         tickets::ticket_column(t, &by).0
@@ -403,6 +403,111 @@ impl App {
         });
         tracing::info!("tickets: {} sent to the lead of {s} ({sent:?})", tickets::num(n));
         Ok(sent)
+    }
+
+    // ── Questions and summaries on a ticket's issue ──────────────────────
+
+    /// Whether the person may publish on ticket `t`'s issue, and why not:
+    /// its sandbox's source is on, on the issue's repository, with "Agents
+    /// may ask questions on the issue" ticked.
+    pub(crate) fn ticket_issue_offer(&self, sb: &str, t: &Ticket) -> (bool, Option<String>) {
+        let Some(o) = &t.origin else { return (false, Some("This ticket has no tracker issue: answer the questions here.".into())) };
+        let src = self.tracker_with(sb, |x| x.source.clone());
+        match src {
+            Some(s) if s.tracker == o.tracker && o.key.starts_with(&format!("{}#", s.repo)) => {
+                if s.ask_on_issue {
+                    (true, None)
+                } else {
+                    (false, Some(format!("\"Agents may ask questions on the issue\" is off in this sandbox's {} source: tick it in the Kanban's source dialog to publish on {}.", o.tracker.title(), o.key)))
+                }
+            }
+            _ => (false, Some(format!("Ticket sync with {} is off for this sandbox: its issue {} cannot be written.", o.tracker.title(), o.key))),
+        }
+    }
+
+    /// The ticket a round of questions names (`ask_user_questions`'s
+    /// `ticket`), checked: asked by the sandbox's lead (not a thread), about
+    /// one of its Planned tickets no thread works on. `Err`: why it is
+    /// ignored, for the asker.
+    pub(crate) fn ticket_ask(&self, me: &SandboxRef, thread: Option<&sbxw_core::ThreadName>, raw: &str, questions: &[(String, String)]) -> Result<sbxw_core::relay::TicketAsk, String> {
+        let s = me.to_string();
+        let n = tickets::parse_num(raw).ok_or_else(|| format!("\"{}\" is not a ticket number (T-14)", tickets::clip(&tickets::clean(raw, 40, false), 20)))?;
+        let id = tickets::num(n);
+        if let Some(t) = thread {
+            return Err(format!("only the lead asks about a ticket, and this round comes from thread {t}"));
+        }
+        let t = self.tickets_with(&s, |b| b.get(n).cloned()).filter(|t| t.source == tickets::Source::Person && !t.in_backlog()).ok_or_else(|| format!("this sandbox has no ticket {id}"))?;
+        if t.link.is_some() || self.ticket_column(&s, &t) != Column::Planned {
+            return Err(format!("{id} is not a Planned ticket no thread works on: a ticket is asked about only before its plan"));
+        }
+        let (offered, why_not) = self.ticket_issue_offer(&s, &t);
+        let o = t.origin.as_ref();
+        Ok(sbxw_core::relay::TicketAsk {
+            sandbox: s.clone(),
+            n,
+            num: id,
+            key: o.map(|o| o.key.clone()).unwrap_or_default(),
+            url: o.map(|o| o.url.clone()).unwrap_or_default(),
+            offered,
+            why_not,
+            draft: sbxw_core::relay::ticket_draft(questions),
+            head: sbxw_core::tracker::question_head(&s),
+        })
+    }
+
+    /// A text the person publishes on an issue, masked for personal data
+    /// here (a masking that fails sends nothing) under its fixed first line.
+    pub(crate) fn issue_text(&self, head: &str, text: &str) -> Result<String, String> {
+        let masked = self.anonymise(text).map_err(|e| format!("the personal-data masking failed, so nothing was sent: {e}"))?;
+        sbxw_core::tracker::published(head, &masked.text)
+    }
+
+    /// The person answers the summary offer of merged ticket `n`: publish
+    /// `text` (masked, under the fixed first line) on its issue, or `None`:
+    /// "Not now", remembered. Only the UI's route calls this.
+    pub fn ticket_summary(&self, sb: &SandboxRef, n: u32, text: Option<&str>) -> Result<Value, String> {
+        let s = sb.to_string();
+        let t = self.tickets_with(&s, |b| b.get(n).cloned()).ok_or_else(|| format!("no ticket {}", tickets::num(n)))?;
+        let waiting = t.origin.as_ref().and_then(|o| o.summary.as_ref()).is_some_and(|x| x.state == tickets::OfferState::Offered);
+        if !waiting {
+            return Err(format!("{} has no summary offer waiting", tickets::num(n)));
+        }
+        let Some(text) = text else {
+            self.tickets_update(&s, Some(n), "edited", |b| b.settle_summary(n, false, now_ms()).map(|_| ()))?;
+            tracing::info!("tickets: no summary for {} in {s} (Not now)", tickets::num(n));
+            return self.ticket_view(sb, n).ok_or_else(|| "the ticket went".into());
+        };
+        if self.ticket_column(&s, &t) != Column::Merged {
+            return Err(format!("{} is not merged", tickets::num(n)));
+        }
+        let (offered, why) = self.ticket_issue_offer(&s, &t);
+        if !offered {
+            return Err(why.unwrap_or_default());
+        }
+        let body = self.issue_text(sbxw_core::tracker::SUMMARY_HEAD, text)?;
+        let key = t.origin.as_ref().map(|o| o.key.clone()).unwrap_or_default();
+        let before = t.clone();
+        self.tickets_update(&s, Some(n), "edited", |b| b.settle_summary(n, true, now_ms()).map(|_| ()))?;
+        if let Err(e) = self.tracker_queue_post(&s, n, &key, sbxw_core::tracker::WriteKind::Summary, "", &body) {
+            self.ticket_restore(&s, before);
+            return Err(e);
+        }
+        tracing::info!("tickets: a summary of {} in {s} queued for its issue", tickets::num(n));
+        self.ticket_view(sb, n).ok_or_else(|| "the ticket went".into())
+    }
+
+    /// Puts ticket `t` back as it was (a step that followed failed).
+    pub(crate) fn ticket_restore(&self, sb: &str, t: Ticket) {
+        let n = t.n;
+        let r = self.tickets_update(sb, Some(n), "edited", |b| {
+            if let Some(x) = b.tickets.iter_mut().find(|x| x.n == n) {
+                *x = t;
+            }
+            Ok(())
+        });
+        if let Err(e) = r {
+            tracing::warn!("tickets of {sb}: {} could not be put back: {e}", tickets::num(n));
+        }
     }
 
     // ── The plans ────────────────────────────────────────────────────────

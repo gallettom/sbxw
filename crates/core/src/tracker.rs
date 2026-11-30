@@ -565,6 +565,17 @@ pub fn published(head: &str, text: &str) -> Result<String, String> {
     Ok(tickets::clean(&body, MAX_PUBLISH, true))
 }
 
+/// What the lead's round answers when the person published it on the
+/// issue: fixed words, from the issue's key and the ticket's number only.
+pub fn published_answer(key: &str, n: u32) -> String {
+    let t = tickets::num(n);
+    format!(
+        "[sbxw] The person did not answer this round here: they published your questions as a comment on issue {key}. \
+         Ticket {t} is back in Backlog, waiting for clarification there: leave {t} out of the plan. \
+         The person moves it to Planned again once it is answered; ticket_read then shows your questions and the comments received."
+    )
+}
+
 /// The first line of the lead's question for sandbox `sandbox`.
 pub fn question_head(sandbox: &str) -> String {
     QUESTION_HEAD.replace("{sandbox}", &tickets::clean(sandbox, 80, false))
