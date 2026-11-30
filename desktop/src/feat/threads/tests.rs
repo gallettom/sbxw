@@ -693,29 +693,7 @@ fn lead_pill(data: &J) -> Extra {
 }
 
 #[test]
-fn a_plan_under_way_with_no_lead_is_not_team_on() {
-    // An approved plan with threads at work, the daemon lists no lead.
-    let mut d = fixture("plan-approved");
-    d["leads"] = json!([]);
-    d["lead_states"] = json!({});
-    assert!(model::plan_under_way(&d, "web-app"));
-    assert!(!model::leading(&d, "web-app"));
-    let e = lead_pill(&d);
-    assert_eq!((e.label.as_str(), e.tone.as_str()), (TEAM_UNLED, "amber"), "{e:?}");
-    assert_eq!(e.intent, Some(("lead_start".into(), json!({ "sandbox": "web-app" }))), "Resume lead posts what Team posts");
-    assert_eq!(view(&Ctx { data: &d })["web-app"]["lead"], "unled");
-    assert_eq!(view(&Ctx { data: &d })["web-app"]["leading"], false);
-    // A pending plan, no lead: the same.
-    let mut d = fixture("plan-pending");
-    d["leads"] = json!([]);
-    assert_eq!(lead_pill(&d).label, TEAM_UNLED);
-    // Resume lead is the Team button's very call.
-    let acts = run(&d, "lead_start", json!({ "sandbox": "web-app" })).unwrap();
-    assert!(matches!(&acts[..], [Action::Call(c)] if c.path == "/api/sandboxes/web-app/lead" && c.then.contains(&"lead_states".to_string())), "{acts:?}");
-}
-
-#[test]
-fn each_lead_state_draws_its_own_pill() {
+fn each_lead_state_draws_its_own_pill_and_a_plan_with_no_lead_is_not_team_on() {
     let mut d = fixture("basic");
     let mut seen = vec![];
     for (state, label, tone, intent) in [
@@ -747,10 +725,28 @@ fn each_lead_state_draws_its_own_pill() {
     // Not read yet (an older daemon): the leads list stands in.
     d.as_object_mut().unwrap().remove("lead_states");
     assert_eq!(lead_pill(&d).label, TEAM_ON);
+    // Not team on: an approved plan with threads at work, the daemon lists no lead.
+    let mut d = fixture("plan-approved");
+    d["leads"] = json!([]);
+    d["lead_states"] = json!({});
+    assert!(model::plan_under_way(&d, "web-app"), "unled: the plan is under way");
+    assert!(!model::leading(&d, "web-app"), "unled: not leading");
+    let e = lead_pill(&d);
+    assert_eq!((e.label.as_str(), e.tone.as_str()), (TEAM_UNLED, "amber"), "{e:?}");
+    assert_eq!(e.intent, Some(("lead_start".into(), json!({ "sandbox": "web-app" }))), "Resume lead posts what Team posts");
+    assert_eq!(view(&Ctx { data: &d })["web-app"]["lead"], "unled", "unled: the view");
+    assert_eq!(view(&Ctx { data: &d })["web-app"]["leading"], false, "unled: the view not leading");
+    // A pending plan, no lead: the same.
+    let mut d = fixture("plan-pending");
+    d["leads"] = json!([]);
+    assert_eq!(lead_pill(&d).label, TEAM_UNLED, "unled: a pending plan too");
+    // Resume lead is the Team button's very call.
+    let acts = run(&d, "lead_start", json!({ "sandbox": "web-app" })).unwrap();
+    assert!(matches!(&acts[..], [Action::Call(c)] if c.path == "/api/sandboxes/web-app/lead" && c.then.contains(&"lead_states".to_string())), "{acts:?}");
 }
 
 #[test]
-fn a_lead_end_or_a_session_event_clears_a_stale_team_on() {
+fn a_dropped_lead_clears_team_on_and_a_fallback_says_its_reason_once() {
     // Both reads follow the drop events and the session event.
     for key in ["leads", "lead_states"] {
         let d = DATA.iter().find(|d| d.key == key).unwrap();
@@ -775,20 +771,17 @@ fn a_lead_end_or_a_session_event_clears_a_stale_team_on() {
     // Dropped without a reason: no notice (the person may have ended it).
     let acts = on_data(&Ctx { data: &d }, "lead_states", &old, &d["lead_states"]);
     assert!(!acts.iter().any(|a| matches!(a, Action::Notice { .. })), "{acts:?}");
-}
-
-#[test]
-fn a_lead_that_falls_back_to_off_says_its_reason_once() {
+    // A lead that falls back to off says its reason, once.
     let d = fixture("basic");
     let old = json!({ "web-app": { "state": "activating", "since_ms": 1 } });
     let new = json!({ "web-app": { "state": "off", "reason": "the session did not confirm in time" } });
     let acts = on_data(&Ctx { data: &d }, "lead_states", &old, &new);
     let said: Vec<&str> = acts.iter().filter_map(|a| if let Action::Notice { text, .. } = a { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(said, ["Team mode for web-app did not start: the session did not confirm in time"]);
+    assert_eq!(said, ["Team mode for web-app did not start: the session did not confirm in time"], "fallback: said once");
     // The next read finds it off already: nothing again.
-    assert!(!on_data(&Ctx { data: &d }, "lead_states", &new, &new).iter().any(|a| matches!(a, Action::Notice { .. })));
+    assert!(!on_data(&Ctx { data: &d }, "lead_states", &new, &new).iter().any(|a| matches!(a, Action::Notice { .. })), "fallback: not again");
     // The first read: nothing either.
-    assert!(!on_data(&Ctx { data: &d }, "lead_states", &J::Null, &new).iter().any(|a| matches!(a, Action::Notice { .. })));
+    assert!(!on_data(&Ctx { data: &d }, "lead_states", &J::Null, &new).iter().any(|a| matches!(a, Action::Notice { .. })), "fallback: not on the first read");
     // A lead that ended with a reason.
     let acts = on_data(&Ctx { data: &d }, "lead_states", &json!({ "web-app": { "state": "leading" } }), &json!({ "web-app": { "reason": "its terminal closed" } }));
     assert!(acts.iter().any(|a| matches!(a, Action::Notice { text, .. } if text == "Team mode for web-app ended: its terminal closed")), "{acts:?}");
@@ -903,82 +896,100 @@ fn controls(n: &crate::luau::Node) -> usize {
     me + n.children.iter().map(controls).sum::<usize>()
 }
 
+/// Rule: each CI state of the plans reads the daemon's words everywhere, and
+/// Merge is offered only when the daemon says it can be: the fixtures carry
+/// the status the stand-in computes; the plan dialog draws its word, detail,
+/// CI branch and Merge (on only when `can_merge`, its help `why_not`); a
+/// merge asked is the confirmation or refused with `why_not`; the pane's
+/// banner says it in one line. One row per fixture, every failing row
+/// reported with its name.
 #[test]
-fn the_fixtures_carry_the_status_the_standin_computes() {
+fn each_ci_state_reads_the_daemons_words_and_offers_merge_only_when_it_can() {
+    let mut bad = vec![];
     for (name, state) in CI_FIXTURES.iter().chain(&[("merge-no-ci", "proposed")]) {
-        let p = &fixture(name)["plans"][0];
-        assert_eq!(p["merge"]["state"], *state, "{name}");
-        let mut want = standin::merge_status(&p["merge"]);
-        if let Some(n) = p["merge_status"]["no_ci_because"].as_str() {
-            want["no_ci_because"] = json!(n);
-        }
-        assert_eq!(p["merge_status"], want, "{name}: the daemon's words, as the stand-in ports them");
-    }
-}
-
-#[test]
-fn each_ci_state_draws_the_daemons_word_and_detail_and_merge_only_when_it_can() {
-    for (name, state) in CI_FIXTURES {
-        let d = fixture(name);
-        let st = &d["plans"][0]["merge_status"];
-        let (_, tree) = plan_screen(&d, "p-1");
-        assert_eq!(find_key(&tree, "merge-word").unwrap_or_else(|| panic!("{name}: no word")).text, st["word"].as_str().unwrap(), "{name}");
-        assert_eq!(find_key(&tree, "merge-detail").unwrap().text, st["detail"].as_str().unwrap(), "{name}");
-        assert_eq!(find_key(&tree, "ci-branch").unwrap().children.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["CI branch", "sbxw/ci-p-1"], "{name}");
-        let button = find_key(&tree, "merge-all");
-        if state == "merged" {
-            assert!(button.is_none(), "{name}: merged to main, no Merge");
-            assert_eq!(st["word"], "Merged to main");
-            continue;
-        }
-        let b = button.unwrap_or_else(|| panic!("{name}: no Merge"));
-        let can = st["can_merge"] == true;
-        assert_eq!(!b.disabled, can, "{name}: Merge is on only when can_merge");
-        assert_eq!(can, state == "merged_ci", "{name}");
-        if can {
-            assert_eq!(b.text, "Merge to main");
-            let ff = find_key(&tree, "merge-ff").expect("says it is a fast-forward").text.clone();
-            assert!(ff.contains("71b0001") && ff.contains("sbxw/ci-p-1") && ff.contains("fast-forwards main"), "{ff}");
-            assert!(find_key(&tree, "merge-why-not").is_none());
-        } else {
-            let why = st["why_not"].as_str().unwrap();
-            assert_eq!(b.help.as_deref(), Some(why), "{name}: its help is why_not");
-            assert!(find_key(&tree, "merge-why-not").unwrap().text.ends_with(why), "{name}: and it is visible");
-        }
-    }
-}
-
-#[test]
-fn a_merge_asked_while_the_ci_branch_cannot_merge_is_refused_with_why_not() {
-    for (name, state) in CI_FIXTURES {
-        let d = fixture(name);
-        let r = run(&d, "plan_merge", json!({ "id": "p-1" }));
-        match state {
-            "merged_ci" => {
-                let c = confirm(r.unwrap());
-                assert_eq!(c.call.path, "/api/plans/p-1/merge", "the same route and body as any merge");
-                assert_eq!(c.call.body, json!({ "close_threads": true }));
-                let all = c.lines.join("\n");
-                assert!(all.contains("A fast-forward: main moves to 71b0001, the tip of sbxw/ci-p-1"), "{all}");
-                assert!(c.preview.unwrap().text.contains("docs: nothing to merge, sbxw/docs is already in main"));
+        bad.extend(crate::test_support::row(name, || {
+            let p = &fixture(name)["plans"][0];
+            assert_eq!(p["merge"]["state"], *state, "the merge state");
+            let mut want = standin::merge_status(&p["merge"]);
+            if let Some(n) = p["merge_status"]["no_ci_because"].as_str() {
+                want["no_ci_because"] = json!(n);
             }
-            "merged" => assert!(r.unwrap_err().contains("merged already"), "{name}"),
-            _ => {
-                let e = r.unwrap_err();
-                assert!(e.ends_with(d["plans"][0]["merge_status"]["why_not"].as_str().unwrap()), "{name}: {e}");
-            }
-        }
+            assert_eq!(p["merge_status"], want, "the daemon's words, as the stand-in ports them");
+        }));
     }
+    for (name, state) in CI_FIXTURES {
+        bad.extend(crate::test_support::row(name, || {
+            let d = fixture(name);
+            let st = &d["plans"][0]["merge_status"];
+            // The plan dialog.
+            let (_, tree) = plan_screen(&d, "p-1");
+            assert_eq!(find_key(&tree, "merge-word").expect("dialog: no word").text, st["word"].as_str().unwrap(), "dialog: the word");
+            assert_eq!(find_key(&tree, "merge-detail").unwrap().text, st["detail"].as_str().unwrap(), "dialog: the detail");
+            assert_eq!(find_key(&tree, "ci-branch").unwrap().children.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["CI branch", "sbxw/ci-p-1"], "dialog: the CI branch");
+            let button = find_key(&tree, "merge-all");
+            let can = st["can_merge"] == true;
+            if state == "merged" {
+                assert!(button.is_none(), "dialog: merged to main, no Merge");
+                assert_eq!(st["word"], "Merged to main", "dialog: merged to main");
+            } else {
+                let b = button.expect("dialog: no Merge");
+                assert_eq!(!b.disabled, can, "dialog: Merge is on only when can_merge");
+                assert_eq!(can, state == "merged_ci", "dialog: can_merge only once merged to CI");
+                if can {
+                    assert_eq!(b.text, "Merge to main", "dialog: the button's word");
+                    let ff = find_key(&tree, "merge-ff").expect("dialog: says it is a fast-forward").text.clone();
+                    assert!(ff.contains("71b0001") && ff.contains("sbxw/ci-p-1") && ff.contains("fast-forwards main"), "dialog: {ff}");
+                    assert!(find_key(&tree, "merge-why-not").is_none(), "dialog: no why-not when it can");
+                } else {
+                    let why = st["why_not"].as_str().unwrap();
+                    assert_eq!(b.help.as_deref(), Some(why), "dialog: its help is why_not");
+                    assert!(find_key(&tree, "merge-why-not").unwrap().text.ends_with(why), "dialog: and it is visible");
+                }
+            }
+            // A merge asked.
+            let r = run(&d, "plan_merge", json!({ "id": "p-1" }));
+            match state {
+                "merged_ci" => {
+                    let c = confirm(r.unwrap());
+                    assert_eq!(c.call.path, "/api/plans/p-1/merge", "merge: the same route and body as any merge");
+                    assert_eq!(c.call.body, json!({ "close_threads": true }), "merge: the body");
+                    let all = c.lines.join("\n");
+                    assert!(all.contains("A fast-forward: main moves to 71b0001, the tip of sbxw/ci-p-1"), "merge: {all}");
+                    assert!(c.preview.unwrap().text.contains("docs: nothing to merge, sbxw/docs is already in main"), "merge: the preview");
+                }
+                "merged" => assert!(r.unwrap_err().contains("merged already"), "merge: merged already"),
+                _ => {
+                    let e = r.unwrap_err();
+                    assert!(e.ends_with(d["plans"][0]["merge_status"]["why_not"].as_str().unwrap()), "merge: refused with why_not: {e}");
+                }
+            }
+            // The pane's banner.
+            let tree = threads_screen(&d);
+            if state == "merged" {
+                assert!(find_key(&tree, "plan-merge-line").is_none(), "banner: nothing to do");
+            } else {
+                assert_eq!(find_key(&tree, "plan-merge-word").expect("banner: no word").text, st["word"].as_str().unwrap(), "banner: the word");
+                assert_eq!(find_key(&tree, "plan-merge-detail").unwrap().text, st["detail"].as_str().unwrap(), "banner: the detail");
+                assert_eq!(find_key(&tree, "plan-merge").is_some(), can, "banner: Merge only when can_merge");
+                assert_eq!(find_key(&tree, "plan-merge-details").is_some(), !can, "banner: Details when it cannot");
+            }
+        }));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
     // Abandon follows the daemon: not while it builds; tested, waiting or failed, yes.
-    assert!(run(&fixture("ci-building"), "plan_merge_abandon", json!({ "id": "p-1" })).unwrap_err().contains("being built"));
+    assert!(run(&fixture("ci-building"), "plan_merge_abandon", json!({ "id": "p-1" })).unwrap_err().contains("being built"), "abandon: not while it builds");
     for name in ["ci-testing", "ci-merged", "ci-stale", "ci-failed-tests"] {
         let c = confirm(run(&fixture(name), "plan_merge_abandon", json!({ "id": "p-1" })).unwrap());
-        assert_eq!(c.call.path, "/api/plans/p-1/merge/abandon", "{name}");
+        assert_eq!(c.call.path, "/api/plans/p-1/merge/abandon", "abandon: {name}");
         let (_, tree) = plan_screen(&fixture(name), "p-1");
-        assert!(find_key(&tree, "merge-abandon").is_some(), "{name}");
+        assert!(find_key(&tree, "merge-abandon").is_some(), "abandon: {name} offers it");
     }
     let (_, tree) = plan_screen(&fixture("ci-building"), "p-1");
-    assert!(find_key(&tree, "merge-abandon").is_none());
+    assert!(find_key(&tree, "merge-abandon").is_none(), "abandon: not offered while it builds");
+    // An older daemon (no merge_status): the banner's words as they were.
+    let tree = threads_screen(&fixture("merge-proposed"));
+    assert_eq!(find_key(&tree, "plan-merge-detail").unwrap().text, "The lead proposes merging its threads", "older daemon: the banner as it was");
+    assert!(find_key(&tree, "plan-merge").is_some(), "older daemon: Merge offered");
 }
 
 #[test]
@@ -1040,28 +1051,6 @@ fn threads_screen(data: &J) -> crate::luau::Node {
     let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
     h.load("threads", include_str!("../../../screens/threads.luau")).unwrap();
     h.render(&d).unwrap()
-}
-
-#[test]
-fn the_pane_banner_says_each_state_in_one_line_and_offers_merge_only_when_it_can() {
-    for (name, state) in CI_FIXTURES {
-        let d = fixture(name);
-        let st = &d["plans"][0]["merge_status"];
-        let tree = threads_screen(&d);
-        if state == "merged" {
-            assert!(find_key(&tree, "plan-merge-line").is_none(), "{name}: nothing to do");
-            continue;
-        }
-        assert_eq!(find_key(&tree, "plan-merge-word").unwrap_or_else(|| panic!("{name}")).text, st["word"].as_str().unwrap(), "{name}");
-        assert_eq!(find_key(&tree, "plan-merge-detail").unwrap().text, st["detail"].as_str().unwrap(), "{name}");
-        let can = st["can_merge"] == true;
-        assert_eq!(find_key(&tree, "plan-merge").is_some(), can, "{name}: Merge only when can_merge");
-        assert_eq!(find_key(&tree, "plan-merge-details").is_some(), !can, "{name}");
-    }
-    // An older daemon (no merge_status): the banner's words as they were.
-    let tree = threads_screen(&fixture("merge-proposed"));
-    assert_eq!(find_key(&tree, "plan-merge-detail").unwrap().text, "The lead proposes merging its threads");
-    assert!(find_key(&tree, "plan-merge").is_some());
 }
 
 #[test]

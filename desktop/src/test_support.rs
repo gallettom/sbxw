@@ -160,3 +160,13 @@ pub fn intent(rt: &mut Runtime<App>, name: &str, args: serde_json::Value) {
     send_intent(rt, name, args);
     settle(rt);
 }
+
+/// Runs one row of a table: None when it passed, else what failed, named by
+/// `case`. A table calls it for every row and reports the failures together
+/// (it does not stop at the first). The failed assertion's own message is
+/// kept: `row("ci-stale", ..)` gives "ci-stale: <the assert's message>".
+pub fn row(case: &str, f: impl FnOnce()) -> Option<String> {
+    let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).err()?;
+    let what = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "a panic with no message".into());
+    Some(format!("{case}: {what}"))
+}
