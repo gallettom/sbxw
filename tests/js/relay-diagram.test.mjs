@@ -105,71 +105,78 @@ test('canvas_add_diagram checks its arguments and the file before posting anythi
   assert.equal(d.seen.length, 0, 'nothing was posted');
 });
 
-test('canvas_add_diagram posts the file once, never names a sandbox, and gives the canvas id', async () => {
-  const d = await fakeDaemon(() => [200, added]);
-  const home = sandbox(d.port);
-  const r = await call(home, 'canvas_add_diagram', { file: 'flow.json', title: 'Release', kind: 'workflow', canvas: 'c-0123456789abcdef' });
-  d.server.close();
-  assert.equal(r.isError, false);
-  assert.match(r.content[0].text, /Diagram d-0123456789ab \("Release", workflow, 2 node\(s\), 1 edge\(s\)\) added to canvas c-0123456789abcdef \("Review"\), round 2\./);
-  assert.match(r.content[0].text, /by its id, c-0123456789abcdef/);
-  assert.equal(d.seen.length, 1);
-  const s = d.seen[0];
-  assert.equal(s.path, '/api/canvas/diagrams');
-  assert.equal(s.auth, 'Bearer sbxw_testtoken');
-  assert.deepEqual(Object.keys(s.body).sort(), ['batch', 'canvas', 'diagram']);
-  assert.deepEqual(s.body.diagram, { json: FLOW, title: 'Release', kind: 'workflow' });
-});
-
-test('a refusal from the daemon is reported as an error', async () => {
-  const d = await fakeDaemon(() => [400, { ok: false, error: 'a canvas holds at most 50 diagrams; start a new canvas' }]);
-  const home = sandbox(d.port);
-  const r = await call(home, 'canvas_add_diagram', { file: 'flow.json' });
-  d.server.close();
-  assert.equal(r.isError, true);
-  assert.match(r.content[0].text, /at most 50 diagrams/);
-});
-
-test('canvas_read saves each changed diagram under generated names, 0600, and refuses a forged id', async () => {
-  const canvas = `c-${randomBytes(8).toString('hex')}`;
-  const id = `d-${randomBytes(6).toString('hex')}`;
-  const json = JSON.stringify({ version: 1, id, kind: 'workflow', title: 'Release', nodes: [{ id: 'a', label: 'Lead review' }] }, null, 2);
-  const d = await fakeDaemon(() => [200, {
-    ok: true,
-    text: 'The person\'s remarks...\nReview round 1: 0 pin(s), 1 changed diagram(s) (below).',
-    diagrams: [
-      { canvas, id, title: 'Release‮', rev: 2, lines: ['Renamed node a from "A" to "Lead review".', 'line\nwith a break'], json },
-      { canvas: '../../etc', id: 'passwd', title: 'Forged', rev: 1, lines: ['x'], json: '{}' },
-      { canvas, id: `d-${randomBytes(6).toString('hex')}`, title: 'Not JSON', rev: 1, lines: [], json: 'not json' },
-    ],
-  }]);
-  const home = sandbox(d.port);
-  try {
-    const r = await call(home, 'canvas_read', {});
-    const text = r.content[0].text;
-    const file = join('/tmp/sbxw-canvas', canvas, `${id}.json`);
-    assert.match(text, new RegExp(`Diagram ${id} "Release" on canvas ${canvas}`));
-    assert.match(text, /- Renamed node a from "A" to "Lead review"\./);
-    assert.match(text, /- linewith a break/);
-    assert.ok(text.includes(`The whole diagram (sbxw's schema): ${file}.`), text);
-    assert.match(text, new RegExp(`replace: "${id}"`));
-    assert.equal(readFileSync(file, 'utf8').trim(), json);
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.equal(statSync(join('/tmp/sbxw-canvas', canvas)).mode & 0o777, 0o700);
-    // The forged and the broken ones: said, not written.
-    assert.equal((text.match(/could not be saved/g) || []).length, 2, text);
-    assert.ok(!existsSync('/tmp/sbxw-canvas/../../etc/passwd.json') && !existsSync('/etc/passwd.json'));
-    assert.deepEqual(readdirSync(join('/tmp/sbxw-canvas', canvas)), [`${id}.json`], 'no temporary file left, nothing else');
-  } finally {
+test('canvas_add_diagram posts the file once, never names a sandbox, gives the canvas id, and reports a refusal', async () => {
+  // canvas_add_diagram posts the file once, never names a sandbox, and gives the canvas id
+  {
+    const d = await fakeDaemon(() => [200, added]);
+    const home = sandbox(d.port);
+    const r = await call(home, 'canvas_add_diagram', { file: 'flow.json', title: 'Release', kind: 'workflow', canvas: 'c-0123456789abcdef' });
     d.server.close();
-    rmSync(join('/tmp/sbxw-canvas', canvas), { recursive: true, force: true });
+    assert.equal(r.isError, false);
+    assert.match(r.content[0].text, /Diagram d-0123456789ab \("Release", workflow, 2 node\(s\), 1 edge\(s\)\) added to canvas c-0123456789abcdef \("Review"\), round 2\./);
+    assert.match(r.content[0].text, /by its id, c-0123456789abcdef/);
+    assert.equal(d.seen.length, 1);
+    const s = d.seen[0];
+    assert.equal(s.path, '/api/canvas/diagrams');
+    assert.equal(s.auth, 'Bearer sbxw_testtoken');
+    assert.deepEqual(Object.keys(s.body).sort(), ['batch', 'canvas', 'diagram']);
+    assert.deepEqual(s.body.diagram, { json: FLOW, title: 'Release', kind: 'workflow' });
+  }
+  // a refusal from the daemon is reported as an error
+  {
+    const d = await fakeDaemon(() => [400, { ok: false, error: 'a canvas holds at most 50 diagrams; start a new canvas' }]);
+    const home = sandbox(d.port);
+    const r = await call(home, 'canvas_add_diagram', { file: 'flow.json' });
+    d.server.close();
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /at most 50 diagrams/);
   }
 });
 
-test('canvas_read without diagrams reads as before', async () => {
-  const d = await fakeDaemon(() => [200, { ok: true, text: 'No new review round: the person has not sent remarks since you last read them.', diagrams: [] }]);
-  const home = sandbox(d.port);
-  const r = await call(home, 'canvas_read', {});
-  d.server.close();
-  assert.equal(r.content[0].text, 'No new review round: the person has not sent remarks since you last read them.');
+test('canvas_read saves each changed diagram under generated names, 0600, refuses a forged id, and reads as before without diagrams', async () => {
+  // canvas_read saves each changed diagram under generated names, 0600, and refuses a forged id
+  {
+    const canvas = `c-${randomBytes(8).toString('hex')}`;
+    const id = `d-${randomBytes(6).toString('hex')}`;
+    const json = JSON.stringify({ version: 1, id, kind: 'workflow', title: 'Release', nodes: [{ id: 'a', label: 'Lead review' }] }, null, 2);
+    const d = await fakeDaemon(() => [200, {
+      ok: true,
+      text: 'The person\'s remarks...\nReview round 1: 0 pin(s), 1 changed diagram(s) (below).',
+      diagrams: [
+        { canvas, id, title: 'Release‮', rev: 2, lines: ['Renamed node a from "A" to "Lead review".', 'line\nwith a break'], json },
+        { canvas: '../../etc', id: 'passwd', title: 'Forged', rev: 1, lines: ['x'], json: '{}' },
+        { canvas, id: `d-${randomBytes(6).toString('hex')}`, title: 'Not JSON', rev: 1, lines: [], json: 'not json' },
+      ],
+    }]);
+    const home = sandbox(d.port);
+    try {
+      const r = await call(home, 'canvas_read', {});
+      const text = r.content[0].text;
+      const file = join('/tmp/sbxw-canvas', canvas, `${id}.json`);
+      assert.match(text, new RegExp(`Diagram ${id} "Release" on canvas ${canvas}`));
+      assert.match(text, /- Renamed node a from "A" to "Lead review"\./);
+      assert.match(text, /- linewith a break/);
+      assert.ok(text.includes(`The whole diagram (sbxw's schema): ${file}.`), text);
+      assert.match(text, new RegExp(`replace: "${id}"`));
+      assert.equal(readFileSync(file, 'utf8').trim(), json);
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.equal(statSync(join('/tmp/sbxw-canvas', canvas)).mode & 0o777, 0o700);
+      // The forged and the broken ones: said, not written.
+      assert.equal((text.match(/could not be saved/g) || []).length, 2, text);
+      assert.ok(!existsSync('/tmp/sbxw-canvas/../../etc/passwd.json') && !existsSync('/etc/passwd.json'));
+      assert.deepEqual(readdirSync(join('/tmp/sbxw-canvas', canvas)), [`${id}.json`], 'no temporary file left, nothing else');
+    } finally {
+      d.server.close();
+      rmSync(join('/tmp/sbxw-canvas', canvas), { recursive: true, force: true });
+    }
+  }
+  // canvas_read without diagrams reads as before
+  {
+    const d = await fakeDaemon(() => [200, { ok: true, text: 'No new review round: the person has not sent remarks since you last read them.', diagrams: [] }]);
+    const home = sandbox(d.port);
+    const r = await call(home, 'canvas_read', {});
+    d.server.close();
+    assert.equal(r.content[0].text, 'No new review round: the person has not sent remarks since you last read them.');
+  }
 });
+
