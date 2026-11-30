@@ -54,6 +54,18 @@ fn pev(sid: &str, event: &str, proc: &str, attach: Option<&str>, name: &str) -> 
     v
 }
 
+/// The same event from a hook that does not say its agent process.
+fn no_proc(mut v: Value) -> Value {
+    v.as_object_mut().unwrap().remove("agent_proc");
+    v
+}
+
+/// How many "you no longer lead" lines wait for agent process `proc` of `sb`.
+fn told_to(app: &App, sb: &str, proc: &str) -> usize {
+    let inbox = app.inbox.lock().unwrap();
+    inbox.pending(sb, &sbxw_core::inbox::To::Main).iter().filter(|m| m.text == sbxw_core::messages::LEAD_MOVED_OLD && m.proc.as_deref() == Some(proc)).count()
+}
+
 /// The same event with Claude Code's `source`.
 fn from(mut v: Value, source: &str) -> Value {
     v["source"] = json!(source);
@@ -330,12 +342,29 @@ async fn a_resumed_copy_takes_the_lead_and_the_old_one_is_refused_and_told() {
     let (st, v) = agent_post(&app, "web-app", "/api/hook", from(pev("s1", "SessionStart", "200:2", Some(&n2), "main-b"), "resume")).await;
     assert_eq!(st, StatusCode::OK);
     assert!(v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or("").contains("lead_ack"), "the terminal's session is given the lead: {v}");
+    assert!(!v.to_string().contains("You no longer lead"), "the session that leads is never told it does not, not even at the SessionStart of its take-over: {v}");
     assert_eq!(state(&app, "web-app"), Some(LeadPhase::Activating));
-    // The old copy is told, through its own hook only.
-    let (_, v) = agent_post(&app, "web-app", "/api/hook", pev("s1", "UserPromptSubmit", "200:2", Some(&n2), "main-b")).await;
-    assert!(!v.to_string().contains("You no longer lead"), "{v}");
+    assert_eq!(told_to(&app, "web-app", "200:2"), 0, "no line is addressed to the process that leads");
+    // The old copy is told, through its own hook only: never the new
+    // process's, at a prompt or a start, saying its process or not (a hook
+    // that does not say it is offered no message addressed to one).
+    for e in [
+        pev("s1", "UserPromptSubmit", "200:2", Some(&n2), "main-b"),
+        from(pev("s1", "SessionStart", "200:2", Some(&n2), "main-b"), "resume"),
+        no_proc(pev("s1", "UserPromptSubmit", "200:2", Some(&n2), "main-b")),
+        no_proc(from(pev("s1", "SessionStart", "200:2", Some(&n2), "main-b"), "resume")),
+    ] {
+        let (_, v) = agent_post(&app, "web-app", "/api/hook", e.clone()).await;
+        assert!(!v.to_string().contains("You no longer lead"), "{e}: {v}");
+    }
     let (_, v) = agent_post(&app, "web-app", "/api/hook", pev("s1", "UserPromptSubmit", "100:1", Some(&n1), "main-a")).await;
     assert!(v.to_string().contains("You no longer lead this sandbox"), "{v}");
+    // Once: printed and acknowledged, it is gone, and not filed again.
+    let (_, a) = agent_post(&app, "web-app", "/api/hook/inbox_ack", json!({"session_id": "s1", "ids": v["sbxw_inbox"]["ids"].clone()})).await;
+    assert_eq!(a["acked"], 1, "{a}");
+    let (_, v) = agent_post(&app, "web-app", "/api/hook", pev("s1", "PostToolUse", "100:1", Some(&n1), "main-a")).await;
+    assert!(!v.to_string().contains("You no longer lead"), "told once: {v}");
+    assert_eq!(told_to(&app, "web-app", "100:1"), 0);
     // The terminal's confirms and leads; the old copy is refused every lead tool.
     let (st, v) = agent_post(&app, "web-app", "/api/lead/ack", json!({"agent_proc": "200:2", "session_name": "main-b"})).await;
     assert_eq!(st, StatusCode::OK, "{v}");

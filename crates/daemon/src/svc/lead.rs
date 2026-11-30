@@ -623,6 +623,7 @@ impl App {
         };
         tracing::info!("plans: the lead of '{sandbox}' is agent process {proc}");
         self.save_lead(sandbox, Some(rec));
+        self.lead_notice_withdraw(sandbox, proc);
         self.lead_copies_seen(sandbox);
         self.send(Event::Lead(sandbox.into()));
     }
@@ -671,8 +672,9 @@ impl App {
     /// once, the main inbox's waiting messages go to `new`, the threads are
     /// told who leads (now, or once its name is known).
     pub(crate) fn lead_moved(&self, sandbox: &SandboxRef, old: &str, new: &str) {
+        self.lead_notice_withdraw(sandbox, new);
         self.lead_tell_old(sandbox, old);
-        let n = self.inbox.lock().unwrap().readdress_main(&sandbox.to_string(), Some(old), new, &old_key(old));
+        let n = self.inbox.lock().unwrap().readdress_main(&sandbox.to_string(), Some(old), new, OLD_KEY_PREFIX);
         if n > 0 {
             self.persist_inbox();
         }
@@ -681,33 +683,90 @@ impl App {
         self.lead_name_seen(sandbox, name.as_deref());
     }
 
-    /// Process `old` of `sandbox` is told, once, that it does not lead.
+    /// Process `old` of `sandbox` is told, once, that it does not lead: the
+    /// line is filed addressed to `old` in the same step, so no other
+    /// process's hook (the lead's, which shares the conversation and its
+    /// session id) is ever offered it. Never the lead's own process.
     fn lead_tell_old(&self, sandbox: &SandboxRef, old: &str) {
+        if self.lead_recs.lock().unwrap().get(sandbox).and_then(|r| r.proc.as_deref().map(str::to_string)).as_deref() == Some(old) {
+            return;
+        }
         if !self.lead_told.lock().unwrap().insert((sandbox.clone(), old.to_string())) {
             return;
         }
         let key = old_key(old);
-        match self.deliver(sandbox, &SessionKind::Agent, sbxw_core::inbox::Kind::Notice, "sbxw", messages::LEAD_MOVED_OLD, Some(&key)) {
-            Ok(id) => {
-                self.inbox.lock().unwrap().set_proc(&id, old);
-                self.persist_inbox();
-            }
-            Err(e) => tracing::warn!("plans: could not tell agent process {old} of '{sandbox}' it no longer leads: {e}"),
+        if let Err(e) = self.deliver_to_proc(sandbox, sbxw_core::inbox::Kind::Notice, "sbxw", messages::LEAD_MOVED_OLD, Some(&key), old) {
+            tracing::warn!("plans: could not tell agent process {old} of '{sandbox}' it no longer leads: {e}");
         }
+    }
+
+    /// Process `proc` of `sandbox` leads now: a "you no longer lead" line
+    /// still waiting for it is withdrawn, and it may be told again if it
+    /// ever stops leading.
+    fn lead_notice_withdraw(&self, sandbox: &SandboxRef, proc: &str) {
+        self.lead_told.lock().unwrap().remove(&(sandbox.clone(), proc.to_string()));
+        let (sb, key) = (sandbox.to_string(), old_key(proc));
+        let n = self.inbox.lock().unwrap().remove_where(|m| m.sandbox == sb && m.key.as_deref() == Some(key.as_str()));
+        if n > 0 {
+            tracing::info!("plans: agent process {proc} of '{sandbox}' leads now: the line telling it it does not is withdrawn");
+            self.persist_inbox();
+        }
+    }
+
+    /// The "you no longer lead" lines of `sandbox` whose process the hooks
+    /// no longer report (ended with End session, exited, or not heard of
+    /// since a daemon restart), or that leads now, are dropped: never
+    /// handed to another process. A process heard of again after a restart
+    /// is told again by [`Self::lead_copies_seen`].
+    pub(crate) fn lead_notices_sweep(&self, sandbox: &SandboxRef) {
+        let sb = sandbox.to_string();
+        let lead = self.lead_recs.lock().unwrap().get(sandbox).and_then(|r| r.proc.clone());
+        let live: Vec<String> = self.agents.lock().unwrap().main_procs(&sb).into_iter().map(|m| m.proc).collect();
+        let gone: Vec<(String, String)> = {
+            let mut inbox = self.inbox.lock().unwrap();
+            let gone: Vec<(String, String)> = inbox
+                .all()
+                .iter()
+                .filter(|m| m.sandbox == sb && m.to == sbxw_core::inbox::To::Main)
+                .filter_map(|m| Some((m, m.key.as_deref()?.strip_prefix(OLD_KEY_PREFIX)?)))
+                .filter(|(m, p)| m.proc.as_deref() != Some(*p) || lead.as_deref() == Some(*p) || !live.iter().any(|l| l == p))
+                .map(|(m, p)| (m.id.clone(), p.to_string()))
+                .collect();
+            inbox.remove_where(|m| gone.iter().any(|(id, _)| *id == m.id));
+            gone
+        };
+        if gone.is_empty() {
+            return;
+        }
+        let mut told = self.lead_told.lock().unwrap();
+        for (_, p) in &gone {
+            told.remove(&(sandbox.clone(), p.clone()));
+            tracing::info!("plans: agent process {p} of '{sandbox}' is gone or leads: its \"no longer lead\" line is dropped");
+        }
+        drop(told);
+        self.persist_inbox();
     }
 
     /// Every main process of `sandbox` that is not its lead's and runs its
     /// lead's conversation (a copy left with no terminal) is told, once,
     /// that it does not lead. After any hook event of the sandbox.
+    ///
+    /// Never the process of sbxw's terminal: that one is not a copy left
+    /// with no terminal but the one that takes the lead over, and its hook
+    /// event is filed (and reaches here) before its `SessionStart` answer
+    /// moves the lead to it. Told then, it was offered the line in the very
+    /// answer that made it lead.
     pub(crate) fn lead_copies_seen(&self, sandbox: &SandboxRef) {
+        self.lead_notices_sweep(sandbox);
         let Some((Some(lead), sid)) = self.lead_recs.lock().unwrap().get(sandbox).map(|r| (r.proc.clone(), r.session_id.clone())) else { return };
+        let terminal = self.terminal_proc(sandbox);
         let copies: Vec<String> = self
             .agents
             .lock()
             .unwrap()
             .main_procs(&sandbox.to_string())
             .into_iter()
-            .filter(|m| m.proc != lead && sid.as_deref() == Some(m.session_id.as_str()))
+            .filter(|m| m.proc != lead && sid.as_deref() == Some(m.session_id.as_str()) && terminal.as_deref() != Some(m.proc.as_str()))
             .map(|m| m.proc)
             .collect();
         let mut changed = false;
@@ -842,8 +901,11 @@ impl App {
 
 /// The inbox key of the line that tells process `proc` it does not lead.
 fn old_key(proc: &str) -> String {
-    format!("lead-moved:{proc}")
+    format!("{OLD_KEY_PREFIX}{proc}")
 }
+
+/// What every such key starts with.
+const OLD_KEY_PREFIX: &str = "lead-moved:";
 
 #[cfg(test)]
 #[path = "lead_tests.rs"]
