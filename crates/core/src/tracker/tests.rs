@@ -1,39 +1,49 @@
 use super::*;
 
+/// Rule: what reaches the sync script (a repository, a source, a path to
+/// fetch) is checked here, exactly where the script would refuse it later.
 #[test]
-fn a_github_repository_is_detected_from_every_remote_form() {
-    for u in [
-        "https://github.com/acme/web.git",
-        "https://github.com/acme/web",
-        "https://github.com/acme/web/",
-        "git@github.com:acme/web.git",
-        "ssh://git@github.com/acme/web.git",
-        "https://token@github.com/acme/web.git",
-    ] {
-        assert_eq!(detect_github(u).as_deref(), Some("acme/web"), "{u}");
-    }
-    for u in ["https://gitlab.com/acme/web.git", "git@example.org:acme/web.git", "https://github.com/acme", "https://github.com/acme/web/tree/main", "", "/local/path"] {
-        assert_eq!(detect_github(u), None, "{u}");
-    }
-}
-
-#[test]
-fn a_source_is_checked_when_set() {
-    let s = SourceDraft { repo: Some(" acme/web.git ".into()), ..Default::default() }.check().unwrap();
-    assert!(!s.ask_on_issue, "questions on the issue are off by default");
-    assert!(SourceDraft { repo: Some("a/b".into()), ask_on_issue: Some(true), ..Default::default() }.check().unwrap().ask_on_issue);
-    let old: Source = serde_json::from_str(r#"{"tracker":"github","repo":"a/b","label":"sbxw","auto_close":true}"#).unwrap();
-    assert!(!old.ask_on_issue);
-    assert_eq!((s.repo.as_str(), s.label.as_str(), s.auto_close, s.tracker), ("acme/web", "sbxw", false, Tracker::Github));
-    // Refused here exactly where the sync script would refuse it later.
-    let long_owner = format!("{}/web", "a".repeat(40));
-    for bad in ["acme", "acme/web/x", "../x", "acme/we b", "", "ac_me/web", "ac.me/web", "-acme/web", "acme/.web", "acme/..", long_owner.as_str()] {
-        assert!(SourceDraft { repo: Some(bad.into()), ..Default::default() }.check().is_err(), "{bad}");
-    }
-    let ok = format!("{}/we_b.x-1", "a-1".repeat(13));
-    assert_eq!(SourceDraft { repo: Some(ok.clone()), ..Default::default() }.check().unwrap().repo, ok);
-    assert!(SourceDraft { repo: Some("a/b".into()), label: Some("sbxw:planned".into()), ..Default::default() }.check().is_err(), "sbxw's own labels are not a filter");
-    assert!(SourceDraft { repo: Some("a/b".into()), label: Some("a,b".into()), ..Default::default() }.check().is_err());
+fn a_repository_a_source_and_a_fetch_path_are_checked_before_use() {
+    crate::cases::all(&[
+        ("a_github_repository_is_detected_from_every_remote_form", &|| {
+            for u in [
+                "https://github.com/acme/web.git",
+                "https://github.com/acme/web",
+                "https://github.com/acme/web/",
+                "git@github.com:acme/web.git",
+                "ssh://git@github.com/acme/web.git",
+                "https://token@github.com/acme/web.git",
+            ] {
+                assert_eq!(detect_github(u).as_deref(), Some("acme/web"), "{u}");
+            }
+            for u in ["https://gitlab.com/acme/web.git", "git@example.org:acme/web.git", "https://github.com/acme", "https://github.com/acme/web/tree/main", "", "/local/path"] {
+                assert_eq!(detect_github(u), None, "{u}");
+            }
+        }),
+        ("a_source_is_checked_when_set", &|| {
+            let s = SourceDraft { repo: Some(" acme/web.git ".into()), ..Default::default() }.check().unwrap();
+            assert!(!s.ask_on_issue, "questions on the issue are off by default");
+            assert!(SourceDraft { repo: Some("a/b".into()), ask_on_issue: Some(true), ..Default::default() }.check().unwrap().ask_on_issue);
+            let old: Source = serde_json::from_str(r#"{"tracker":"github","repo":"a/b","label":"sbxw","auto_close":true}"#).unwrap();
+            assert!(!old.ask_on_issue);
+            assert_eq!((s.repo.as_str(), s.label.as_str(), s.auto_close, s.tracker), ("acme/web", "sbxw", false, Tracker::Github));
+            // Refused here exactly where the sync script would refuse it later.
+            let long_owner = format!("{}/web", "a".repeat(40));
+            for bad in ["acme", "acme/web/x", "../x", "acme/we b", "", "ac_me/web", "ac.me/web", "-acme/web", "acme/.web", "acme/..", long_owner.as_str()] {
+                assert!(SourceDraft { repo: Some(bad.into()), ..Default::default() }.check().is_err(), "{bad}");
+            }
+            let ok = format!("{}/we_b.x-1", "a-1".repeat(13));
+            assert_eq!(SourceDraft { repo: Some(ok.clone()), ..Default::default() }.check().unwrap().repo, ok);
+            assert!(SourceDraft { repo: Some("a/b".into()), label: Some("sbxw:planned".into()), ..Default::default() }.check().is_err(), "sbxw's own labels are not a filter");
+            assert!(SourceDraft { repo: Some("a/b".into()), label: Some("a,b".into()), ..Default::default() }.check().is_err());
+        }),
+        ("fetch_paths_are_checked_before_use", &|| {
+            assert!(fetch_path_ok("/tmp/sbxw-tracker/abc/file.pdf"));
+            for bad in ["/etc/passwd", "/tmp/sbxw-tracker/../x", "/tmp/sbxw-tracker/a b", "/tmp/sbxw-trackerx/a", "/tmp/sbxw-tracker/$(x)"] {
+                assert!(!fetch_path_ok(bad), "{bad}");
+            }
+        }),
+    ]);
 }
 
 #[test]
@@ -156,14 +166,6 @@ fn backoff_grows_and_the_queue_keeps_each_ticket_s_last() {
     // An old queue loads with column changes only.
     let old: WriteBack = serde_json::from_str(r#"{"n":1,"key":"a/b#1","label":"sbxw:planned"}"#).unwrap();
     assert_eq!(old.kind, WriteKind::State);
-}
-
-#[test]
-fn fetch_paths_are_checked_before_use() {
-    assert!(fetch_path_ok("/tmp/sbxw-tracker/abc/file.pdf"));
-    for bad in ["/etc/passwd", "/tmp/sbxw-tracker/../x", "/tmp/sbxw-tracker/a b", "/tmp/sbxw-trackerx/a", "/tmp/sbxw-tracker/$(x)"] {
-        assert!(!fetch_path_ok(bad), "{bad}");
-    }
 }
 
 #[test]
