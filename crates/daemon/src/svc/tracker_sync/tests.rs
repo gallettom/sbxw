@@ -650,3 +650,110 @@ async fn nothing_of_a_ticket_s_text_is_logged() {
         assert!(!text.contains(secret), "{secret} logged:\n{text}");
     }
 }
+
+/// Every number of a time (`*_ms`, `at`, `now`) set to one fixed time, and
+/// a history's steps in a fixed order, so a fixture written from a live run
+/// is the same at every run.
+fn fixed_times(v: &mut Value) {
+    const T: u64 = 1_795_000_000_000;
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                if x.is_u64() && (k.ends_with("_ms") || k == "at" || k == "now") {
+                    *x = T.into();
+                } else {
+                    fixed_times(x);
+                }
+                // Steps made in the same second, in the order of their words.
+                if k == "history" {
+                    if let Some(a) = x.as_array_mut() {
+                        a.sort_by(|p, q| p["text"].as_str().cmp(&q["text"].as_str()));
+                    }
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(fixed_times),
+        _ => {}
+    }
+}
+
+/// New test the_desktops_clarify_fixture_is_the_daemons_answer: it writes
+/// a checked-in fixture and must fail on its own when that file is stale,
+/// as the plans fixture's test does.
+///
+/// What the desktop's Kanban and Requests panel read of a ticket source with
+/// questions on the issue, from a live run of the daemon with the fake
+/// tracker: the board, the tickets' views, the source, the relay's requests,
+/// written as `desktop/fixtures/kanban/clarify.json` and checked against it.
+/// `SBXW_WRITE_KANBAN_FIXTURE=1 cargo test -p sbxw-daemon clarify_fixture`
+/// rewrites it.
+#[tokio::test]
+async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
+    let (_d, app, w) = setup();
+    w.issue(1, "Fix the login redirect", &["sbxw"]);
+    w.issue(2, "Paginate the orders list", &["sbxw"]);
+    w.issue(3, "Export as CSV", &["sbxw"]);
+    set_ask(&app, false, true);
+    app.tracker_tick().await;
+    let n1 = by_key(&app, "acme/web#1").unwrap().n;
+    let n2 = by_key(&app, "acme/web#2").unwrap().n;
+    let n3 = by_key(&app, "acme/web#3").unwrap().n;
+    for n in [n1, n2, n3] {
+        app.ticket_plan(&sb(), n).unwrap();
+    }
+    app.tracker_tick().await;
+    // T-1: asked on its issue, answered there: waiting for a plan.
+    let r = lead_asks(&app, n1);
+    app.relay_publish(&r.id, "Which page should a signed-out person land on?").unwrap();
+    app.tracker_tick().await;
+    w.comments.lock().unwrap().push(json!({ "id": "601", "author": "alice", "created_at": "2026-11-27T11:00:00Z", "body": "The page they came from, or the dashboard." }));
+    refresh(&app).await;
+    // T-2: worked on and merged: the summary is offered.
+    let now = now_ms();
+    let p = app.plans.lock().unwrap().propose("p-1".into(), SANDBOX, "s", vec![th("pages", Some(n2))], Variant::Split, "why", None, now).unwrap();
+    app.tickets_follow(&p);
+    let p = app.plans.lock().unwrap().approve("p-1", vec![th("pages", None)], None, None, now + 1).unwrap();
+    app.tickets_follow(&p);
+    let p = app.plans.lock().unwrap().set_thread(SANDBOX, "pages", ThreadState::Done, "Orders come 50 a page, with a cursor; the list keeps its place on Back.", false, now_ms()).unwrap();
+    app.tickets_follow(&p);
+    let p = app.plans.lock().unwrap().propose_merge("p-1", SANDBOX, vec!["pages".into()], "", vec![], now_ms()).unwrap();
+    app.tickets_follow(&p);
+    let p = {
+        let mut g = app.plans.lock().unwrap();
+        g.start_merge("p-1", None, None, now_ms()).unwrap();
+        g.merge_result("p-1", MergeResult { thread: "pages".into(), ok: true, commit: Some("0123456789abcdef0123".into()), error: None, note: None }, now_ms()).unwrap();
+        g.finish_merge("p-1", now_ms()).unwrap()
+    };
+    app.tickets_follow(&p);
+    app.tracker_tick().await;
+    // T-3: a round waiting, which may be asked on its issue.
+    lead_asks(&app, n3);
+    // T-4, the person's own: a round about it, not offered (no issue).
+    let n4 = app.ticket_create(&sb(), tickets::Draft { title: Some("Dark mode".into()), ..Default::default() }).unwrap()["n"].as_u64().unwrap() as u32;
+    lead_asks(&app, n4);
+
+    let views: serde_json::Map<String, Value> = [n1, n2, n3, n4].iter().map(|n| (format!("{SANDBOX}/{n}"), app.ticket_view(&sb(), *n).unwrap())).collect();
+    assert_eq!(views[&format!("{SANDBOX}/{n2}")]["summary"]["offered"], true);
+    assert_eq!(views[&format!("{SANDBOX}/{n1}")]["rounds"][0]["comments"][0]["author"], "alice");
+    let mut fixture = json!({
+        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue. Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+        "app": { "selected": SANDBOX },
+        "daemon": {
+            "sandboxes": [{ "name": SANDBOX, "agent": "claude", "status": "running", "workspace": "/Users/me/web" }],
+            "sessions": [],
+            "tickets_boards": { SANDBOX: app.tickets_board(Some(&sb()), false) },
+            "tickets_views": views,
+            "tickets_files": {},
+            "tickets_sources": { SANDBOX: app.tracker_source_view(&sb()).await },
+            "relay": { "requests": app.relay_list() },
+        },
+    });
+    fixed_times(&mut fixture);
+    let text = serde_json::to_string_pretty(&fixture).unwrap() + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/fixtures/kanban/clarify.json");
+    if std::env::var_os("SBXW_WRITE_KANBAN_FIXTURE").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(on_disk, text, "{} is not the daemon's answer: rewrite it with SBXW_WRITE_KANBAN_FIXTURE=1", path.display());
+}
