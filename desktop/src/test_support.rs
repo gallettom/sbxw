@@ -55,15 +55,32 @@ pub fn settle(rt: &mut Runtime<App>) {
 }
 
 /// Frames the window, each followed (or preceded) by the app's per-frame
-/// work as main.rs runs it (`App::poll`), until the fixture's link is quiet
-/// for `pace.quiet` frames in a row. Panics with what was still pending once
+/// work as main.rs runs it (`App::poll`), until the fixture's link has been
+/// quiet for `pace.quiet` frames in a row; while a call is under way it
+/// polls without drawing. Panics with what was still pending once
 /// [`DEADLINE`] passes.
 pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
     let end = Instant::now() + DEADLINE;
     let start = Instant::now();
     let (mut waited, mut frames) = (Duration::ZERO, 0);
     let mut quiet = 0;
-    while quiet < pace.quiet {
+    loop {
+        // The link's answers come on threads of its own: wait for them
+        // without drawing (a frame drawn meanwhile only costs time), taking
+        // what arrives as the window's loop does.
+        while let Some(what) = pending(&rt.state) {
+            quiet = 0;
+            assert!(Instant::now() < end, "the window never settled in {DEADLINE:?}: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+            waited += Duration::from_millis(5);
+            let c = *clock;
+            rt.update(|s, tx| {
+                s.poll(c, tx);
+            });
+        }
+        if quiet >= pace.quiet {
+            break;
+        }
         *clock += pace.tick;
         let c = *clock;
         if pace.poll_first {
@@ -77,19 +94,12 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
                 s.poll(c, tx);
             });
         }
-        match pending(&rt.state) {
-            None => quiet += 1,
-            Some(what) => {
-                quiet = 0;
-                assert!(Instant::now() < end, "the window never settled in {DEADLINE:?}: {what}");
-                std::thread::sleep(Duration::from_millis(5));
-                waited += Duration::from_millis(5);
-            }
-        }
         frames += 1;
+        quiet += 1;
     }
-    if std::env::var_os("SBXW_TEST_WAITLOG").is_some() && start.elapsed() > Duration::from_millis(200) {
-        eprintln!("settle {:?}: {frames} frames, {waited:?} asleep on the link", start.elapsed());
+    if std::env::var_os("SBXW_TEST_WAITLOG").is_some() {
+        let test = std::thread::current().name().unwrap_or("?").to_string();
+        eprintln!("WAITLOG {test} {} {frames} {} {}", pace.quiet, waited.as_millis(), start.elapsed().as_millis());
     }
 }
 
