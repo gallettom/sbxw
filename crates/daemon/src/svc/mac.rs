@@ -1060,91 +1060,92 @@ esac
         assert!(calls(d.path()).contains("action default click 1 2"));
     }
 
+    /// Rule (docs/security.md, the virtual Mac): a stopped VM boots, a paused
+    /// one resumes, a running one sbxw did not start is lent, each only after
+    /// the person's yes; a refused boot starts nothing.
     #[tokio::test]
-    async fn booting_a_stopped_vm_waits_for_a_person_and_reports_what_happened() {
-        let (d, app) = app();
-        *app.mac_program_override.lock().unwrap() = Some(fake(d.path(), "stopped"));
-        let a = app.clone();
-        let asker = tokio::spawn(async move { a.mac_start_for(&sb("alpha"), None, "Safari", Duration::from_secs(5)).await });
-        let req = mac_card(&app).await;
-        // The card is up: what must not happen before the yes gets the same
-        // 200 ms it had (a pause here can only miss a bug, never fail a run).
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!calls(d.path()).contains("start"), "nothing boots before the yes");
-        assert!(req.question.contains("Start the virtual Mac"));
-        app.relay_approve(&req.id, None, &[]).unwrap();
-        let got = asker.await.unwrap().unwrap();
-        assert!(got.contains("is up") && got.contains("You hold"), "{got}");
-        assert!(calls(d.path()).contains("start default"));
-        assert_eq!(app.mac.lock().unwrap().book.holder(), Some("alpha"));
-    }
-
-    #[tokio::test]
-    async fn a_refused_boot_starts_nothing() {
-        let (d, app) = app();
-        *app.mac_program_override.lock().unwrap() = Some(fake(d.path(), "stopped"));
-        let a = app.clone();
-        let asker = tokio::spawn(async move { a.mac_start_for(&sb("alpha"), None, "x", Duration::from_secs(5)).await });
-        let req = mac_card(&app).await;
-        app.relay_deny(&req.id, Some("not now")).unwrap();
-        let got = asker.await.unwrap().unwrap();
-        assert!(got.contains("declined") && got.contains("not now"), "{got}");
-        assert!(!calls(d.path()).contains("start"));
-        assert_eq!(app.relay_list().pop().unwrap().state, RelayState::Denied);
-    }
-
-    #[tokio::test]
-    async fn a_paused_vm_resumes_only_after_a_yes() {
-        let (d, app) = app();
-        *app.mac_program_override.lock().unwrap() = Some(fake(d.path(), "paused"));
-        // Even one sbxw paused itself.
-        app.mac.lock().unwrap().book.booted(0);
-        let a = app.clone();
-        let asker = tokio::spawn(async move { a.mac_start_for(&sb("alpha"), None, "x", Duration::from_secs(5)).await });
-        let req = mac_card(&app).await;
-        // The card is up: what must not happen before the yes gets the same
-        // 200 ms it had (a pause here can only miss a bug, never fail a run).
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!calls(d.path()).contains("resume"), "nothing resumes before the yes");
-        assert!(req.question.starts_with("Resume the paused virtual Mac"), "{}", req.question);
-        app.relay_approve(&req.id, None, &[]).unwrap();
-        let got = asker.await.unwrap().unwrap();
-        assert!(got.contains("You hold"), "{got}");
-        assert!(calls(d.path()).contains("resume default"));
-        assert!(app.mac_action_for(&sb("alpha"), "key", &json!({"keys":"return"})).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_running_vm_sbxw_did_not_start_is_lent_only_after_a_yes() {
-        let (d, app) = app();
-        *app.mac_program_override.lock().unwrap() = Some(fake(d.path(), "running"));
-        // No mac_start: a click alone takes nothing.
-        let e = app.mac_action_for(&sb("alpha"), "screenshot", &json!({})).await.unwrap_err();
-        assert!(e.contains("mac_start") && e.contains("approves"), "{e}");
-        assert!(!calls(d.path()).contains("screenshot"));
-        let a = app.clone();
-        let asker = tokio::spawn(async move { a.mac_start_for(&sb("alpha"), None, "x", Duration::from_secs(5)).await });
-        let req = mac_card(&app).await;
-        // The card is up: what must not happen before the yes gets the same
-        // 200 ms it had (a pause here can only miss a bug, never fail a run).
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(app.mac.lock().unwrap().book.holder(), None);
-        assert!(req.question.contains("sbxw did not start it"), "{}", req.question);
-        app.relay_approve(&req.id, None, &[]).unwrap();
-        let got = asker.await.unwrap().unwrap();
-        assert!(got.contains("You hold"), "{got}");
-        // Once lent with a yes, later leases need none, as for a VM sbxw booted.
-        app.mac_release_for(&sb("alpha")).await;
-        let got = app.mac_start_for(&sb("beta"), None, "x", Duration::from_secs(1)).await.unwrap();
-        assert!(got.contains("You hold"), "{got}");
-        assert_eq!(app.relay_list().len(), 1);
-        // Seen stopped: it is no longer the one sbxw was lent.
-        app.mac_release_for(&sb("beta")).await;
-        std::fs::write(d.path().join("vm-state"), "stopped").unwrap();
-        app.mac_status().await;
-        std::fs::write(d.path().join("vm-state"), "running").unwrap();
-        let pending = app.mac_start_for(&sb("beta"), None, "x", Duration::from_millis(50)).await.unwrap();
-        assert!(pending.contains("Waiting on the user"), "{pending}");
+    async fn the_vm_is_booted_resumed_or_lent_only_after_a_yes() {
+        crate::testing::cases(vec![
+            ("booting_a_stopped_vm_waits_for_a_person_and_reports_what_happened", Box::pin(async {
+                let (d, app) = app();
+                *app.mac_program_override.lock().unwrap() = Some(fake(d.path(), "stopped"));
+                let a = app.clone();
+                let asker = tokio::spawn(async move { a.mac_start_for(&sb("alpha"), None, "Safari", Duration::from_secs(5)).await });
+                let req = mac_card(&app).await;
+                // The card is up: what must not happen before the yes gets the same
+                // 200 ms it had (a pause here can only miss a bug, never fail a run).
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(!calls(d.path()).contains("start"), "nothing boots before the yes");
+                assert!(req.question.contains("Start the virtual Mac"));
+                app.relay_approve(&req.id, None, &[]).unwrap();
+                let got = asker.await.unwrap().unwrap();
+                assert!(got.contains("is up") && got.contains("You hold"), "{got}");
+                assert!(calls(d.path()).contains("start default"));
+                assert_eq!(app.mac.lock().unwrap().book.holder(), Some("alpha"));
+            })),
+            ("a_refused_boot_starts_nothing", Box::pin(async {
+                let (d, app) = app();
+                *app.mac_program_override.lock().unwrap() = Some(fake(d.path(), "stopped"));
+                let a = app.clone();
+                let asker = tokio::spawn(async move { a.mac_start_for(&sb("alpha"), None, "x", Duration::from_secs(5)).await });
+                let req = mac_card(&app).await;
+                app.relay_deny(&req.id, Some("not now")).unwrap();
+                let got = asker.await.unwrap().unwrap();
+                assert!(got.contains("declined") && got.contains("not now"), "{got}");
+                assert!(!calls(d.path()).contains("start"));
+                assert_eq!(app.relay_list().pop().unwrap().state, RelayState::Denied);
+            })),
+            ("a_paused_vm_resumes_only_after_a_yes", Box::pin(async {
+                let (d, app) = app();
+                *app.mac_program_override.lock().unwrap() = Some(fake(d.path(), "paused"));
+                // Even one sbxw paused itself.
+                app.mac.lock().unwrap().book.booted(0);
+                let a = app.clone();
+                let asker = tokio::spawn(async move { a.mac_start_for(&sb("alpha"), None, "x", Duration::from_secs(5)).await });
+                let req = mac_card(&app).await;
+                // The card is up: what must not happen before the yes gets the same
+                // 200 ms it had (a pause here can only miss a bug, never fail a run).
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(!calls(d.path()).contains("resume"), "nothing resumes before the yes");
+                assert!(req.question.starts_with("Resume the paused virtual Mac"), "{}", req.question);
+                app.relay_approve(&req.id, None, &[]).unwrap();
+                let got = asker.await.unwrap().unwrap();
+                assert!(got.contains("You hold"), "{got}");
+                assert!(calls(d.path()).contains("resume default"));
+                assert!(app.mac_action_for(&sb("alpha"), "key", &json!({"keys":"return"})).await.is_ok());
+            })),
+            ("a_running_vm_sbxw_did_not_start_is_lent_only_after_a_yes", Box::pin(async {
+                let (d, app) = app();
+                *app.mac_program_override.lock().unwrap() = Some(fake(d.path(), "running"));
+                // No mac_start: a click alone takes nothing.
+                let e = app.mac_action_for(&sb("alpha"), "screenshot", &json!({})).await.unwrap_err();
+                assert!(e.contains("mac_start") && e.contains("approves"), "{e}");
+                assert!(!calls(d.path()).contains("screenshot"));
+                let a = app.clone();
+                let asker = tokio::spawn(async move { a.mac_start_for(&sb("alpha"), None, "x", Duration::from_secs(5)).await });
+                let req = mac_card(&app).await;
+                // The card is up: what must not happen before the yes gets the same
+                // 200 ms it had (a pause here can only miss a bug, never fail a run).
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert_eq!(app.mac.lock().unwrap().book.holder(), None);
+                assert!(req.question.contains("sbxw did not start it"), "{}", req.question);
+                app.relay_approve(&req.id, None, &[]).unwrap();
+                let got = asker.await.unwrap().unwrap();
+                assert!(got.contains("You hold"), "{got}");
+                // Once lent with a yes, later leases need none, as for a VM sbxw booted.
+                app.mac_release_for(&sb("alpha")).await;
+                let got = app.mac_start_for(&sb("beta"), None, "x", Duration::from_secs(1)).await.unwrap();
+                assert!(got.contains("You hold"), "{got}");
+                assert_eq!(app.relay_list().len(), 1);
+                // Seen stopped: it is no longer the one sbxw was lent.
+                app.mac_release_for(&sb("beta")).await;
+                std::fs::write(d.path().join("vm-state"), "stopped").unwrap();
+                app.mac_status().await;
+                std::fs::write(d.path().join("vm-state"), "running").unwrap();
+                let pending = app.mac_start_for(&sb("beta"), None, "x", Duration::from_millis(50)).await.unwrap();
+                assert!(pending.contains("Waiting on the user"), "{pending}");
+            })),
+        ]).await;
     }
 
     #[tokio::test]
@@ -1256,67 +1257,64 @@ esac
         std::sync::Arc::new(std::sync::Mutex::new(rows.to_vec()))
     }
 
+    /// Every way a lease ends takes its ports with it: released, lapsed, taken
+    /// over, taken back by a person, its holder stopped or removed; a port
+    /// approved after the end is not published. Each case has its VM and port.
     #[tokio::test]
-    async fn a_released_lease_takes_its_ports_with_it() {
-        let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
-        app.mac_release_for(&sb("alpha")).await;
-        assert!(unpublished(&fake_sbx), "{:?}", fake_sbx.log());
-        assert!(app.mac.lock().unwrap().ports.is_empty());
-    }
+    async fn every_end_of_a_lease_takes_its_ports_with_it() {
+        crate::testing::cases(vec![
+            ("a_released_lease_takes_its_ports_with_it", Box::pin(async {
+                let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
+                app.mac_release_for(&sb("alpha")).await;
+                assert!(unpublished(&fake_sbx), "{:?}", fake_sbx.log());
+                assert!(app.mac.lock().unwrap().ports.is_empty());
+            })),
+            ("a_lapsed_lease_takes_its_ports_with_it", Box::pin(async {
+                let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
+                app.mac_tick().await;
+                assert!(!unpublished(&fake_sbx), "still held");
+                app.mac.lock().unwrap().book.lease.as_mut().unwrap().last_ms = crate::app::now_ms() - 11 * 60_000;
+                app.mac_tick().await;
+                assert!(unpublished(&fake_sbx), "{:?}", fake_sbx.log());
+                assert!(app.mac.lock().unwrap().ports.is_empty());
+            })),
+            ("a_lease_taken_over_takes_its_ports_with_it", Box::pin(async {
+                let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running"), ("beta", "running")])).await;
+                // Lapsed, and beta's call gets there before the tick does.
+                app.mac.lock().unwrap().book.lease.as_mut().unwrap().last_ms = crate::app::now_ms() - 11 * 60_000;
+                app.mac_action_for(&sb("beta"), "key", &json!({"keys":"return"})).await.unwrap();
+                assert_eq!(app.mac.lock().unwrap().book.holder(), Some("beta"));
+                assert!(unpublished(&fake_sbx), "beta must not see alpha's app: {:?}", fake_sbx.log());
+                assert!(app.mac.lock().unwrap().ports.is_empty());
+            })),
+            ("a_lease_taken_back_by_a_person_takes_its_ports_with_it", Box::pin(async {
+                let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
+                assert_eq!(app.mac_force_release().await.as_deref(), Some("alpha"));
+                assert!(unpublished(&fake_sbx), "{:?}", fake_sbx.log());
+            })),
+            ("a_stopped_or_removed_holder_loses_the_lease_and_its_ports", Box::pin(async {
+                let ls = shared_ls(&[("alpha", "running")]);
+                let (_d, app, fake_sbx) = alpha_with_a_port(ls.clone()).await;
+                *ls.lock().unwrap() = vec![];
+                app.mac_tick().await;
+                assert_eq!(app.mac.lock().unwrap().book.holder(), Some("alpha"), "an empty `sbx ls` is sbx failing, not alpha gone");
+                *ls.lock().unwrap() = vec![("alpha", "stopped")];
+                app.mac_tick().await;
+                assert_eq!(app.mac.lock().unwrap().book.holder(), None);
+                assert!(unpublished(&fake_sbx), "{:?}", fake_sbx.log());
 
-    #[tokio::test]
-    async fn a_lapsed_lease_takes_its_ports_with_it() {
-        let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
-        app.mac_tick().await;
-        assert!(!unpublished(&fake_sbx), "still held");
-        app.mac.lock().unwrap().book.lease.as_mut().unwrap().last_ms = crate::app::now_ms() - 11 * 60_000;
-        app.mac_tick().await;
-        assert!(unpublished(&fake_sbx), "{:?}", fake_sbx.log());
-        assert!(app.mac.lock().unwrap().ports.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_lease_taken_over_takes_its_ports_with_it() {
-        let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running"), ("beta", "running")])).await;
-        // Lapsed, and beta's call gets there before the tick does.
-        app.mac.lock().unwrap().book.lease.as_mut().unwrap().last_ms = crate::app::now_ms() - 11 * 60_000;
-        app.mac_action_for(&sb("beta"), "key", &json!({"keys":"return"})).await.unwrap();
-        assert_eq!(app.mac.lock().unwrap().book.holder(), Some("beta"));
-        assert!(unpublished(&fake_sbx), "beta must not see alpha's app: {:?}", fake_sbx.log());
-        assert!(app.mac.lock().unwrap().ports.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_lease_taken_back_by_a_person_takes_its_ports_with_it() {
-        let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
-        assert_eq!(app.mac_force_release().await.as_deref(), Some("alpha"));
-        assert!(unpublished(&fake_sbx), "{:?}", fake_sbx.log());
-    }
-
-    #[tokio::test]
-    async fn a_stopped_or_removed_holder_loses_the_lease_and_its_ports() {
-        let ls = shared_ls(&[("alpha", "running")]);
-        let (_d, app, fake_sbx) = alpha_with_a_port(ls.clone()).await;
-        *ls.lock().unwrap() = vec![];
-        app.mac_tick().await;
-        assert_eq!(app.mac.lock().unwrap().book.holder(), Some("alpha"), "an empty `sbx ls` is sbx failing, not alpha gone");
-        *ls.lock().unwrap() = vec![("alpha", "stopped")];
-        app.mac_tick().await;
-        assert_eq!(app.mac.lock().unwrap().book.holder(), None);
-        assert!(unpublished(&fake_sbx), "{:?}", fake_sbx.log());
-
-        let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
-        app.mac_sandbox_gone(&sb("alpha")).await;
-        assert_eq!(app.mac.lock().unwrap().book.holder(), None, "removed: told at once");
-        assert!(unpublished(&fake_sbx));
-    }
-
-    #[tokio::test]
-    async fn a_port_approved_after_the_lease_ended_is_not_published() {
-        let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
-        app.mac_release_for(&sb("alpha")).await;
-        assert!(app.mac_publish(&sb("alpha"), 4000).await.is_err());
-        assert!(!fake_sbx.log().iter().any(|c| c.contains(":4000:4000")));
+                let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
+                app.mac_sandbox_gone(&sb("alpha")).await;
+                assert_eq!(app.mac.lock().unwrap().book.holder(), None, "removed: told at once");
+                assert!(unpublished(&fake_sbx));
+            })),
+            ("a_port_approved_after_the_lease_ended_is_not_published", Box::pin(async {
+                let (_d, app, fake_sbx) = alpha_with_a_port(shared_ls(&[("alpha", "running")])).await;
+                app.mac_release_for(&sb("alpha")).await;
+                assert!(app.mac_publish(&sb("alpha"), 4000).await.is_err());
+                assert!(!fake_sbx.log().iter().any(|c| c.contains(":4000:4000")));
+            })),
+        ]).await;
     }
 
     #[tokio::test]
