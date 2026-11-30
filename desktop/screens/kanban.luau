@@ -152,7 +152,9 @@ local function panel(t, ow)
     local pics = { gap = 8, wrap = true }
     local chips = { gap = 8, wrap = true, w = "full" }
     for _, f in ipairs(t.files) do
-      if f.img then pics[#pics + 1] = image{ key = f.img, max_w = 180, max_h = 120 } end
+      -- A press on a preview opens it large (kanban_picture: only a view).
+      if f.img then pics[#pics + 1] = column{ key = f.el_pic, radius = "xs", hover = "hover-subtle", on = "picture", arg = f.id, help = "Show the picture",
+        image{ key = f.img, max_w = 180, max_h = 120 } } end
       chips[#chips + 1] = row{ gap = 4, px = 8, h = 24, radius = "pill", fill = "surface-alt", border = "elevated", key = f.el, on = "file", arg = f.id, help = f.help,
         icon{ f.icon or "file", size = 12, color = "text-muted" },
         text{ f.name or "", size = "xs", truncate = true, max_w = 220 },
@@ -161,6 +163,17 @@ local function panel(t, ow)
     end
     kids[#kids + 1] = column{ gap = 8, w = "full", text{ t.files_label or "Files", size = "xs", color = "text-muted" }, #pics > 0 and row(pics) or false, row(chips),
       t.files_note and text{ t.files_note, size = "xs", color = "text-muted", wrap = true, key = "kanban-files-note" } or false }
+  end
+  -- The issue's files that are not files of the ticket: name, why, its link.
+  if #(t.not_fetched or {}) > 0 then
+    local rows = { gap = 4, w = "full", key = "kanban-not-fetched", text{ "Not fetched from the issue", size = "xs", color = "text-muted" } }
+    for _, f in ipairs(t.not_fetched) do
+      rows[#rows + 1] = row{ gap = 8, w = "full", key = f.el,
+        icon{ "file", size = 12, color = "text-muted" },
+        column{ gap = 2, grow = 1, text{ f.name or "", size = "xs", truncate = true }, text{ f.line or "", size = "xs", color = "text-muted", wrap = true } },
+        f.open and button{ "Open link", icon = "link", variant = "ghost", dense = true, on = "not_fetched", arg = f.i, key = f.el .. "-open", help = "Open its link on the tracker in the browser" } or false }
+    end
+    kids[#kids + 1] = column(rows)
   end
   if t.priorities or t.movable or t.validate then
     local r = { gap = 8, w = "full", wrap = true }
@@ -296,6 +309,8 @@ return {
     summary_no = function() return intent("kanban_summary_decline", {}) end,
     summary_post = function() return intent("kanban_summary_post", {}) end,
     file = function(_, id) return intent("kanban_file", { file = id }) end,
+    picture = function(_, id) return intent("kanban_picture", { file = id }) end,
+    not_fetched = function(_, i) return intent("kanban_not_fetched", { index = i }) end,
     remove_file = function(_, id) return intent("kanban_remove_file", { file = id }) end,
     move = function(_, to) return intent("kanban_move", { to = to }) end,
     priority = function(_, _, v) return intent("kanban_priority", { priority = v }) end,

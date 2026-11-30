@@ -968,14 +968,31 @@ never in `sbxw.toml`, and outlives the sandbox as the tickets do.
 issues that carry the filter label. A new one becomes a ticket in
 **Backlog**, with its title, body and labels (cleaned and clipped like any
 ticket text: data, never instructions), its link, and its attachments
-(at most 10, each at most 8 MB, through the same checks as a file you attach;
-one that does not download is skipped, the ticket keeps its link and says so,
-and the import goes on). The tracker stays the reference for the text: an
+(see **Pictures and files** below). The tracker stays the reference for the text: an
 imported ticket is not edited in sbxw, and while it is in Backlog or Planned
 with no thread its title, body and labels follow the issue. An issue closed
 or no longer labelled removes its Backlog ticket; a ticket past Backlog gets
 the mark **closed upstream** instead, and its work goes on. A ticket you
 delete is not imported again.
+
+**Pictures and files.** The pictures and files an issue's body links on
+GitHub's own hosts (markdown images and links, `<img src>`, bare links; at
+most 10 per issue) become files of its ticket, through the same checks as a
+file you attach (no archives, no programs, 8 MB each); the Kanban draws the
+pictures as previews. They are downloaded at every sync, not only at the
+import, while the ticket is in Backlog or Planned with no thread (the same
+rule as its text): a picture added to the issue later arrives at the next
+sync. A sync makes at most 10 downloads over the whole source, oldest ticket
+first; the rest wait for the next. The download is a plain HTTPS GET from
+the sync sandbox, without your GitHub credentials, following redirects only
+to GitHub's hosts. One that fails stays on the ticket with its link and why,
+in plain words, from a fixed list: refused without signing in (a private
+repository), the sync sandbox's network policy does not open the host, too
+large, leads off GitHub's hosts, gone, not a kind of file a ticket takes,
+the ticket is full, rate limited, or not reached. The last three (and a
+blocked host) are tried again an hour later; the others only when the link
+changes. A link is stored without its query, so a signed link's token is
+never kept. Pictures in an issue's comments are not looked at.
 
 **Backlog is yours.** Only you move a ticket from Backlog to Planned (the
 card's Plan button, `POST /api/tickets/:sandbox/:n/plan` on the UI listener).

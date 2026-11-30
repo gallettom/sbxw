@@ -11,10 +11,17 @@ use serde_json::{json, Value as J};
 pub const CARDS_PAGE: usize = 30;
 /// Pages a column draws at most.
 pub const MAX_PAGES: usize = 4;
-/// Pictures fetched for a ticket's panel (their preview).
-pub const PREVIEWS: usize = 4;
+/// Pictures fetched for a ticket's panel (their preview): as many as an
+/// issue brings (`sbxw_core::tracker::MAX_ATTACHMENTS`).
+pub const PREVIEWS: usize = 10;
 /// A picture's bytes read at most for a preview (the daemon's own cap is 20 MB).
 pub const PREVIEW_MAX: u64 = 21 << 20;
+/// A preview's longest side once decoded (twice the drawn 180 pt), as the
+/// Monitor's (`monitor::pics::FIT`): ten previews stay a few MB.
+pub const FIT: u32 = 360;
+/// A picture opened large: its longest side once decoded (the Monitor's
+/// `ZOOM_FIT`).
+pub const ZOOM_FIT: u32 = 1600;
 
 /// Every column a board may have, in order. `backlog` comes only from a
 /// daemon with ticket sources (an older one has the five others).
@@ -280,9 +287,30 @@ pub fn panel(card: &J, column: Option<&J>, view: Option<&J>, previews: &std::col
                 json!({
                     "id": id, "name": f["name"], "size": f["size"], "icon": f["icon"], "picture": picture,
                     "img": if picture && previews.contains(&img) { img.into() } else { J::Null },
+                    "el_pic": format!("kanban-pic-{id}"),
                     "el": format!("kanban-file-{id}"),
                     "el_remove": format!("kanban-file-remove-{id}"),
-                    "help": if picture { "A picture: its preview is above; press to save it to Downloads and show it" } else { "Save it to your Downloads folder and show it there" },
+                    "help": if picture { "A picture: press its preview above to see it large; press here to save it to Downloads and show it" } else { "Save it to your Downloads folder and show it there" },
+                })
+            })
+            .collect::<Vec<_>>()
+            .into();
+        // The issue's files that are not files of the ticket: their name,
+        // why in the daemon's plain words, and their link (opened only
+        // when it is an http or https one).
+        v["not_fetched"] = t["origin"]["not_fetched"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(crate::feat::kanban::MAX_FILES)
+            .enumerate()
+            .map(|(i, f)| {
+                json!({
+                    "name": f["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("A file"),
+                    "line": f["line"].as_str().map(|l| format!("Not fetched: {l}.")).unwrap_or_else(|| "Not fetched.".into()),
+                    "open": f["url"].as_str().is_some_and(crate::markdown::safe_url),
+                    "i": i,
+                    "el": format!("kanban-nf-{i}"),
                 })
             })
             .collect::<Vec<_>>()

@@ -426,19 +426,16 @@ impl App {
                 Err(f) => return self.tracker_poll_failed(sb, src, &f),
             }
         }
-        let (imported, removed, changed) = match self.tracker_apply(sb, src, &issues, complete) {
+        let (imported, removed, changed, due) = match self.tracker_apply(sb, src, &issues, complete) {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("tracker sync of {sb}: {e}");
                 return self.tracker_poll_failed(sb, src, &Failure::new(ErrorKind::BadAnswer, "the tickets could not be saved"));
             }
         };
-        let sbr = SandboxRef::parse(sb).ok();
-        for (tn, atts) in &imported {
-            for a in atts {
-                if let Some(r) = &sbr {
-                    self.tracker_fetch(r, src, n, *tn, a).await;
-                }
+        if let Ok(r) = SandboxRef::parse(sb) {
+            for (tn, a) in &due {
+                self.tracker_fetch(&r, src, n, *tn, a).await;
             }
         }
         let now = now_ms();
@@ -455,10 +452,10 @@ impl App {
             "tracker sync of {sb}: {} issue(s) listed{}, {} imported, {removed} removed or marked",
             issues.len(),
             if complete { "" } else { " (more pages than read: none removed)" },
-            imported.len()
+            imported
         );
         let answered = self.tracker_read_answers(sb, src, n).await;
-        if changed || !imported.is_empty() || answered {
+        if changed || imported > 0 || answered {
             self.tracker_column_check(sb);
         }
         self.tickets_changed(sb, None, "synced");
@@ -522,8 +519,10 @@ impl App {
     /// The listed issues into the book: new ones imported into Backlog,
     /// known ones updated, and (from a complete listing only) the ones no
     /// longer listed dropped from Backlog or marked `closed upstream`.
+    /// Returns how many were imported, removed or marked, whether the book
+    /// changed, and the attachments to download now (see [`fetches_due`]).
     #[allow(clippy::type_complexity)]
-    fn tracker_apply(&self, sb: &str, src: &Source, issues: &[Issue], complete: bool) -> Result<(Vec<(u32, Vec<tracker::Attachment>)>, usize, bool), String> {
+    fn tracker_apply(&self, sb: &str, src: &Source, issues: &[Issue], complete: bool) -> Result<(usize, usize, bool, Vec<(u32, tracker::Attachment)>), String> {
         let plans = self.plans_of(Some(sb));
         let by: HashMap<&str, &sbxw_core::plans::Plan> = plans.iter().map(|p| (p.id.as_str(), p)).collect();
         let now = now_ms();
@@ -531,7 +530,7 @@ impl App {
         let ours = format!("{}#", src.repo);
         let (r, gone) = self.tickets_with(sb, |b| {
             let mut next = b.clone();
-            let mut imported = vec![];
+            let mut imported = 0;
             let mut gone = vec![];
             let mut marked = 0;
             let mut changed = false;
@@ -542,8 +541,8 @@ impl App {
                 match next.by_key(&i.key).map(|t| (t.n, tickets::ticket_column(t, &by).0)) {
                     Some((tn, col)) => changed |= next.refresh_from(tn, i, col, now),
                     None => match next.import(src.tracker, i, now) {
-                        Ok(tn) => {
-                            imported.push((tn, i.attachments.clone()));
+                        Ok(_) => {
+                            imported += 1;
                             changed = true;
                         }
                         Err(e) => {
@@ -584,44 +583,48 @@ impl App {
                 *b = next;
             }
             let removed = gone.len() + marked;
-            (Ok((imported, removed, changed)), gone)
+            let due = fetches_due(b, src, issues, &by, now);
+            (Ok((imported, removed, changed, due)), gone)
         });
         self.tickets_remove_files(sb, &gone);
         r
     }
 
-    /// One attachment of a new ticket: fetched by the script, read out of
-    /// the sync sandbox, attached through the person's checks. One that
-    /// fails is noted on the ticket, with its link; the import goes on.
+    /// One attachment of an imported ticket's issue: fetched by the script,
+    /// read out of the sync sandbox, attached through the person's checks.
+    /// One that fails is kept on the ticket with its link and why (a closed
+    /// list, never the script's words); the sync goes on.
     async fn tracker_fetch(&self, sb: &SandboxRef, src: &Source, n: &sbxw_core::SandboxName, tn: u32, a: &tracker::Attachment) {
-        let got: Result<(), String> = async {
-            let v = self.sync_script(n, &tracker::fetch(src.tracker, &a.url), FETCH_BOUND).await.map_err(|f| f.kind.id().to_string())?;
-            let path = v.get("path").and_then(Value::as_str).ok_or("no path")?;
-            let name = v.get("name").and_then(Value::as_str).map(tickets::shown_name).unwrap_or_else(|| a.name.clone());
-            let bytes = self.sync_read_out(n, path, tracker::MAX_ATTACHMENT).await?;
-            self.ticket_attach_checked(sb, tn, &name, &bytes).map(|_| ())
+        use tracker::FetchWhy;
+        let s = sb.to_string();
+        let got: Result<(), FetchWhy> = async {
+            if self.tickets_with(&s, |b| b.room(tn, 0)).is_err() {
+                return Err(FetchWhy::Full);
+            }
+            let v = self.sync_script(n, &tracker::fetch(src.tracker, &a.url), FETCH_BOUND).await.map_err(|f| FetchWhy::of(&f))?;
+            let path = v.get("path").and_then(Value::as_str).ok_or(FetchWhy::Failed)?;
+            // The issue's own name for it when it has an extension ("settings.png"), else the download's.
+            let named = a.name.rsplit_once('.').is_some_and(|(b, e)| !b.is_empty() && (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
+            let name = if named { a.name.clone() } else { v.get("name").and_then(Value::as_str).map(tickets::shown_name).unwrap_or_else(|| a.name.clone()) };
+            let bytes = self.sync_read_out(n, path, tracker::MAX_ATTACHMENT).await.map_err(|e| if e.starts_with("over ") { FetchWhy::TooLarge } else { FetchWhy::Failed })?;
+            tickets::sniff(&bytes).map_err(|_| FetchWhy::Refused)?;
+            self.tickets_with(&s, |b| b.room(tn, bytes.len() as u64)).map_err(|_| if bytes.len() as u64 > tickets::MAX_FILE_BYTES { FetchWhy::TooLarge } else { FetchWhy::Full })?;
+            self.ticket_attach_checked(sb, tn, &name, &bytes).map(|_| ()).map_err(|_| FetchWhy::Failed)
         }
         .await;
-        let s = sb.to_string();
-        let ok = got.is_ok();
+        let why = got.err();
         let _ = self.tickets_with(&s, |b| {
             let mut next = b.clone();
-            let Some(t) = next.tickets.iter_mut().find(|t| t.n == tn) else { return Ok(()) };
-            let Some(o) = t.origin.as_mut() else { return Ok(()) };
-            if ok {
-                o.fetched.push(a.url.clone());
-            } else {
-                o.not_fetched.push(a.clone());
-                t.history.push(tickets::Step { at: now_ms(), kind: "file".into(), text: "An attachment of its issue was not fetched: its link is kept".into() });
+            if !next.fetch_outcome(tn, a, why, now_ms()) {
+                return Ok(());
             }
             self.tickets_save(&next)?;
             *b = next;
             Ok::<_, String>(())
         });
-        if let Err(e) = got {
-            // The reason's kind only: an error may quote a name.
-            let why = if e.len() <= 20 && e.chars().all(|c| c.is_ascii_lowercase() || c == '_') { e } else { "refused".into() };
-            tracing::info!("tracker sync of {s}: an attachment of {} not fetched ({why})", tickets::num(tn));
+        if let Some(w) = why {
+            // The reason's id only: never a name or a link.
+            tracing::info!("tracker sync of {s}: an attachment of {} not fetched ({})", tickets::num(tn), w.id());
         }
     }
 
@@ -775,6 +778,33 @@ impl App {
 
 /// The queue's head failed: tried again after a backoff (or the tracker's
 /// rate limit), never dropped.
+/// The attachments of `src`'s listed issues to download in this sync: of
+/// tickets free to change (Backlog or Planned, no thread), the oldest
+/// ticket first, those [`tickets::Origin::fetch_due`] says, at most
+/// [`tracker::MAX_FETCHES`] over the whole source. A picture added to an
+/// issue after its import is fetched this way, as an old ticket's are.
+fn fetches_due(b: &tickets::Book, src: &Source, issues: &[Issue], by: &HashMap<&str, &sbxw_core::plans::Plan>, now: u64) -> Vec<(u32, tracker::Attachment)> {
+    let listed: HashMap<&str, &Issue> = issues.iter().map(|i| (i.key.as_str(), i)).collect();
+    let mut ts: Vec<&tickets::Ticket> = b.tickets.iter().filter(|t| t.origin.as_ref().is_some_and(|o| o.tracker == src.tracker)).collect();
+    ts.sort_by_key(|t| (t.created_ms, t.n));
+    let mut due = vec![];
+    for t in ts {
+        let Some(o) = t.origin.as_ref() else { continue };
+        let Some(i) = listed.get(o.key.as_str()) else { continue };
+        if t.link.is_some() || !matches!(tickets::ticket_column(t, by).0, Column::Backlog | Column::Planned) {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for a in i.attachments.iter().filter(|a| o.fetch_due(a, now) && seen.insert(tracker::link_key(&a.url))) {
+            if due.len() >= tracker::MAX_FETCHES {
+                return due;
+            }
+            due.push((t.n, a.clone()));
+        }
+    }
+    due
+}
+
 fn bump(x: &mut SyncFile, f: &Failure, now: u64) {
     if let Some(h) = x.queue.first_mut() {
         h.attempts += 1;

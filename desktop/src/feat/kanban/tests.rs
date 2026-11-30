@@ -42,6 +42,8 @@ fn drive(st: &mut State, d: &mut J, mut out: Vec<Action>) -> (J, Vec<Action>) {
     while let Some(i) = out.iter().position(|a| matches!(a, Action::Call(_))) {
         let Action::Call(c) = out.remove(i) else { unreachable!() };
         if c.raw.is_some() {
+            // A raw read (a picture) is the test's to answer (`on_bytes`).
+            all.push(Action::Call(c));
             continue;
         }
         let method = if c.method == crate::feat::Method::Post { "POST" } else { "GET" };
@@ -945,6 +947,99 @@ fn an_imported_ticket_is_read_only_and_opens_its_issue_and_shows_its_questions_a
     assert_eq!(v["ticket"]["summary"]["offered"], false);
     assert_eq!(v["ticket"]["summary"]["label"], "No summary on its issue");
     assert!(st.act(&Ctx { data: &d }, &asked("kanban_summary_decline", json!({}))).is_err(), "once");
+
+    // An issue's pictures (the daemon's own answer, T-5; was
+    // an_issue_s_pictures_preview_open_large_and_say_why_when_not_fetched):
+    // a preview of each, kept small; a press opens one large in the
+    // Kanban's own dialog (only a view); the files not fetched say why and
+    // open their link.
+    let v = ui_of(&st, &d);
+    let (v, out) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-5") }));
+    let files = v["ticket"]["files"].as_array().unwrap().clone();
+    assert_eq!(files.iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), ["settings.png", "trace.png"]);
+    let reads: Vec<Call> = out.iter().filter_map(|a| match a { Action::Call(c) if c.tag.starts_with("kb-img:") => Some(c.clone()), _ => None }).collect();
+    assert_eq!(reads.len(), 2, "each picture read for its preview");
+    let big = png_of(2400, 1500);
+    for c in &reads {
+        let more = st.on_bytes(&Ctx { data: &d }, c, Ok((200, big.clone(), "image/png".into())));
+        let small = more.iter().find_map(|a| if let Action::Image { bytes, .. } = a { Some(bytes.clone()) } else { None }).expect("a preview");
+        let (w, h) = crate::picture::check(&small, crate::picture::Limits::default()).unwrap();
+        assert!(w.max(h) <= model::FIT, "kept small: {w}x{h}");
+    }
+    let t = ui_of(&st, &d)["ticket"].clone();
+    assert!(t["files"].as_array().unwrap().iter().all(|f| f["img"].is_string() && f["el_pic"].is_string()), "{}", t["files"]);
+    let nf = t["not_fetched"].as_array().unwrap();
+    assert_eq!(nf.len(), 2);
+    assert_eq!(nf[0]["name"], "private.png");
+    assert!(nf[0]["line"].as_str().unwrap().starts_with("Not fetched: GitHub refused it without signing in"), "{}", nf[0]);
+    assert_eq!(nf[1]["line"], "Not fetched: the sync sandbox's network policy does not open its host.");
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_not_fetched", json!({ "index": 0 }))).unwrap();
+    assert_eq!(out, vec![Action::OpenLink("https://private-user-images.githubusercontent.com/7/8.png".into())], "its link, no token");
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_not_fetched", json!({ "index": 7 }))).is_err());
+    for name in ["kanban_picture", "kanban_picture_close", "kanban_not_fetched"] {
+        assert!(spec(name).is_some_and(|s| matches!(s.risk, Risk::Direct)), "{name} only opens a view");
+    }
+    // A press on the first preview: read again, its preview shown meanwhile.
+    let fid = files[0]["id"].as_str().unwrap();
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_picture", json!({ "file": "a-99999999" }))).is_err(), "not a picture of this ticket");
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_picture", json!({ "file": fid }))).unwrap();
+    let zoom = out.iter().find_map(|a| if let Action::Call(c) = a { Some(c.clone()) } else { None }).unwrap();
+    assert_eq!((zoom.path.as_str(), zoom.raw.is_some()), (format!("/api/tickets/web/5/files/{fid}").as_str(), true));
+    assert!(out.iter().any(|a| matches!(a, Action::OpenModal { screen, .. } if screen == PICTURE)));
+    let view = last_set(&out, PICTURE_UI);
+    assert_eq!((view["state"].as_str(), view["small"]["key"].as_str(), view["name"].as_str()), (Some("loading"), t["files"][0]["img"].as_str(), Some("settings.png")));
+    d["app"]["modal"] = json!({ "screen": PICTURE });
+    let mut stale = zoom.clone();
+    stale.tag = "kb-zoom:0".into();
+    assert!(!st.on_bytes(&Ctx { data: &d }, &stale, Ok((200, big.clone(), String::new()))).iter().any(|a| matches!(a, Action::Image { .. })), "an older read shows nothing");
+    let out = st.on_bytes(&Ctx { data: &d }, &zoom, Ok((200, big.clone(), String::new())));
+    let view = last_set(&out, PICTURE_UI);
+    assert_eq!((view["state"].as_str(), view["w"].as_u64(), view["h"].as_u64()), (Some("ready"), Some(1600), Some(1000)));
+    let zk = view["key"].as_str().unwrap().to_string();
+    assert!(out.iter().any(|a| matches!(a, Action::Image { key, .. } if *key == zk)));
+    // The shared screen as the Kanban's: its own view only, and its Close
+    // names its own intent; told it is no one's, it draws no control.
+    let pic = |src: &str, data: &J| {
+        let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+        h.load(PICTURE, src).unwrap();
+        let n = h.render(data).unwrap();
+        let mut els = vec![];
+        crate::test_support::walk(&n, &mut els);
+        let images: Vec<String> = els.iter().filter(|x| matches!(x.kind, crate::luau::Kind::Image)).filter_map(|x| x.key.clone()).collect();
+        let ons: Vec<String> = els.iter().filter_map(|x| x.on.clone()).collect();
+        (images, ons, h)
+    };
+    let mut pd = json!({ "kanban_picture": view, "app": { "window": { "w": 1284, "h": 816 } } });
+    let (images, ons, h) = pic(PICTURE_SRC, &pd);
+    assert_eq!((images, ons.clone()), (vec![zk.clone()], vec!["close_kanban".to_string()]));
+    assert_eq!(h.act("close_kanban", &J::Null, &J::Null).unwrap()["name"], "kanban_picture_close");
+    pd["monitor_picture"] = pd["kanban_picture"].take();
+    assert!(pic(PICTURE_SRC, &pd).0.is_empty(), "the Monitor's view is not the Kanban's");
+    assert_eq!(pic(&format!("local FEAT = \"other\"\n{}", include_str!("../../../screens/picture.luau")), &pd).1, Vec::<String>::new(), "no one's: no control");
+    // Close: the large copy forgotten, the dialog closed.
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_picture_close", json!({}))).unwrap();
+    assert!(out.iter().any(|a| matches!(a, Action::Image { key, bytes } if *key == zk && bytes.is_empty())));
+    assert!(out.contains(&Action::CloseModal) && last_set(&out, PICTURE_UI).is_null());
+    // Closed by Escape (the core's): forgotten at the next call.
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_picture", json!({ "file": fid }))).unwrap();
+    let zoom = out.iter().find_map(|a| if let Action::Call(c) = a { Some(c.clone()) } else { None }).unwrap();
+    let out = st.on_bytes(&Ctx { data: &d }, &zoom, Ok((200, big.clone(), String::new())));
+    let zk = last_set(&out, PICTURE_UI)["key"].as_str().unwrap().to_string();
+    assert!(st.lapse(&Ctx { data: &d }).is_empty(), "kept while its dialog shows");
+    d["app"]["modal"] = J::Null;
+    // (`act` runs this before every intent of the Kanban.)
+    let out = st.lapse(&Ctx { data: &d });
+    assert!(out.iter().any(|a| matches!(a, Action::Image { key, bytes } if *key == zk && bytes.is_empty())), "{out:?}");
+    // Refused while something covers the Kanban.
+    d["app"]["covered_top"] = true.into();
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_picture", json!({ "file": fid }))).is_err());
+}
+
+fn png_of(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 120, 255]));
+    let mut out = vec![];
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out
 }
 
 #[test]
@@ -1120,9 +1215,10 @@ fn six_columns_fit_the_overlay_and_the_source_dialog_keeps_save_in_view() {
         }
     }
     // Questions on the issue (the daemon's own answer): the rounds and the
-    // summary offer in the panel, whole inside the overlay.
+    // summary offer in the panel, and an issue's files not fetched, whole
+    // inside the overlay.
     for (w, h) in [(1900.0, 950.0), (1284.0, 816.0), (720.0, 600.0)] {
-        for (num, want) in [("T-1", "kanban-rounds"), ("T-2", "kanban-summary-offer")] {
+        for (num, want) in [("T-1", "kanban-rounds"), ("T-2", "kanban-summary-offer"), ("T-5", "kanban-not-fetched")] {
             let mut rt = window(CLARIFY, w, h);
             if w < 1000.0 {
                 rt.update(|s, _| s.toggle_sidebar());
@@ -1133,6 +1229,9 @@ fn six_columns_fit_the_overlay_and_the_source_dialog_keeps_save_in_view() {
             intent(&mut rt, "kanban_open", json!({ "id": id }));
             if rt.presented(want).is_none() {
                 bad.push(format!("{num} at {w}: {want} not drawn"));
+            }
+            if num == "T-5" && rt.presented("kanban-nf-0-open").is_none() {
+                bad.push(format!("{num} at {w}: no Open link on a file not fetched"));
             }
             if num == "T-2" && rt.presented("kanban-summary-post").is_none() {
                 bad.push(format!("{num} at {w}: no Post on the issue"));
