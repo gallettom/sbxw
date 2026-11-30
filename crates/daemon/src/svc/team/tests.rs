@@ -2,6 +2,7 @@
 //! plans from before the log, commits attributed after the merge, no
 //! emails, and the live event only while a UI listens.
 
+use crate::testing::git;
 use crate::bus::Event;
 use crate::testing::{app, app_in, signed_in};
 use axum::body::Body;
@@ -29,17 +30,6 @@ fn t(name: &str) -> PlanThread {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.email=someone@example.invalid", "-c", "user.name=Ada", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 fn commit(dir: &Path, file: &str, msg: &str) {
     std::fs::write(dir.join(file), format!("{msg}\nline two\n")).unwrap();
@@ -55,8 +45,13 @@ async fn get(app: std::sync::Arc<crate::app::App>, uri: &str) -> (StatusCode, Va
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-/// Steps a millisecond apart, as a real life's are: events of one
-/// millisecond from the log and the board have no order between them.
+/// The next step in a later millisecond. The timeline sorts by millisecond,
+/// then, within one, puts the plan log's events (in their order) before the
+/// board's: a board note followed by a log event in the same millisecond
+/// would read in the wrong order (a product question, noted for the person).
+/// So a tick sits only where a board note is followed by a log event, and
+/// between two board notes whose newest-first order a test reads; steps of
+/// the log keep their order without one.
 fn tick() {
     std::thread::sleep(std::time::Duration::from_millis(3));
 }
@@ -88,39 +83,27 @@ async fn a_plan_life_reads_as_one_ordered_timeline_with_its_commits() {
     app.store.update(&sb, |r| r.workspace = Some(w.to_path_buf())).unwrap();
 
     let p = app.plan_propose(&sb, "Two parts", vec![t("a"), t("b")], Variant::Split, "independent", Some("Lead session")).await.unwrap();
-    tick();
     app.plans.lock().unwrap().approve(&p.id, vec![t("a"), t("b")], None, None, crate::app::now_ms()).unwrap();
-    tick();
     let (a, b) = (ThreadName::parse("a").unwrap(), ThreadName::parse("b").unwrap());
     app.plan_report(&sb, &a, ThreadState::Working, "on it").unwrap();
-    tick();
     app.board_note("myapp", Some(&p.id), "a", Kind::Warning, "the schema moves", None, &[]).unwrap();
+    // The standing notes read newest first, by millisecond: the decision is later.
     tick();
     app.board_note("myapp", Some(&p.id), "lead", Kind::Decision, "keep the old route", None, &[]).unwrap();
     tick();
     // A round of questions to the person, answered.
     let q = app.relay_open(&sb, Some(&a), RelayKind::Ask, "❓ **Q1 - Port** : which port?\n\n➡️ 8080").unwrap();
-    tick();
     app.relay_approve(&q.id, Some("Q1 : 9090"), &[]).unwrap();
-    tick();
     // A question to another sandbox, routed, answered and released.
     let other = SandboxRef::parse("docs").unwrap();
     let r = app.relay_open(&sb, Some(&b), RelayKind::Question, "where is the style guide?").unwrap();
-    tick();
     app.relay_route(&r.id, &other).unwrap();
-    tick();
     app.relay_reply(&r.id, &other, "in docs/style.md").unwrap();
-    tick();
     app.relay_approve(&r.id, None, &[]).unwrap();
-    tick();
     app.thread_start_failed(&sb, &b, "no worktree");
-    tick();
     app.plan_report(&sb, &a, ThreadState::Done, "both steps").unwrap();
-    tick();
     app.plan_mark_done(&p.id, &sb, "b", "reviewed sbxw/b").unwrap();
-    tick();
     app.plan_propose_merge(&p.id, &sb, vec!["a".into()], "a first", vec![]).unwrap();
-    tick();
     // The merge, as the daemon records it: a's branch merged, then deleted.
     git(w, &["merge", "-q", "--no-ff", "-m", "Merge branch 'sbxw/a'", "sbxw/a"]);
     let merge = git(w, &["rev-parse", "HEAD"]);
@@ -128,10 +111,8 @@ async fn a_plan_life_reads_as_one_ordered_timeline_with_its_commits() {
     {
         let mut book = app.plans.lock().unwrap();
         book.start_merge(&p.id, Some("main".into()), None, crate::app::now_ms()).unwrap();
-        tick();
-        book.merge_result(&p.id, MergeResult { thread: "a".into(), ok: true, commit: Some(merge.clone()), error: None, note: None }, crate::app::now_ms()).unwrap();
-        tick();
-        book.finish_merge(&p.id, crate::app::now_ms()).unwrap();
+            book.merge_result(&p.id, MergeResult { thread: "a".into(), ok: true, commit: Some(merge.clone()), error: None, note: None }, crate::app::now_ms()).unwrap();
+            book.finish_merge(&p.id, crate::app::now_ms()).unwrap();
     }
     app.persist_plans("myapp");
 
@@ -218,7 +199,8 @@ async fn a_plan_life_reads_as_one_ordered_timeline_with_its_commits() {
     let rq = after["events"].as_array().unwrap().iter().find(|e| e["kind"] == "relay_question").unwrap().clone();
     assert_eq!(rq["text"], "where is the style guide?");
     let file = std::fs::read_to_string(again.store.paths.plans().join("team").join("myapp.json")).unwrap();
-    assert!(file.contains("docs/style.md") && !file.contains("b64"), "the text is kept, no image");
+    // An image would be a `"b64"` field; the bare letters can occur in a commit hash.
+    assert!(file.contains("docs/style.md") && !file.contains("\"b64\""), "the text is kept, no image");
 }
 
 #[tokio::test]
@@ -231,7 +213,6 @@ async fn a_team_note_is_on_the_timeline_and_read_once_by_its_addressees() {
     // The lead to a; a to the whole team.
     let (_, told, _) = app.team_note(&sb, None, "a", "info", "The fixtures moved to tests/data.").unwrap();
     assert_eq!(told, ["a"], "no session open: in its inbox for its next start, nothing typed");
-    tick();
     app.team_note(&sb, Some(&a), "team", "warning", "Do not touch the money helper today.").unwrap();
     // Refused: an unknown kind, an addressee outside the plan, oneself, no team.
     assert!(app.team_note(&sb, None, "a", "order", "x").is_err());
@@ -344,9 +325,7 @@ async fn the_team_s_direct_messages_are_on_its_timeline_and_nothing_else_of_the_
     app.plans.lock().unwrap().approve(&p.id, vec![t("a"), t("b")], None, None, crate::app::now_ms()).unwrap();
     // The lead to a; a back to the lead by name, then to its `from` address.
     hook(&app, &sb, None, sent("a", "Start with the routes, the page waits on them.", true));
-    tick();
     hook(&app, &sb, Some("a"), sent("Lead session", "Routes done, tests green.", true));
-    tick();
     let mut reply = sent("uds:/run/user/1000/cc-socks/1.sock", "One more question on the totals.", true);
     reply["tool_response"]["message"] = "\"q\" → Lead session (another Claude session on this machine)".into();
     hook(&app, &sb, Some("a"), reply);
@@ -412,16 +391,6 @@ async fn echo_session(app: &std::sync::Arc<crate::app::App>, sb: &SandboxRef, th
 
 fn shown(s: &crate::pty::PtySession) -> String {
     String::from_utf8_lossy(&s.replay()).into_owned()
-}
-
-async fn until(what: impl Fn() -> bool) -> bool {
-    for _ in 0..100 {
-        if what() {
-            return true;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    false
 }
 
 #[tokio::test]

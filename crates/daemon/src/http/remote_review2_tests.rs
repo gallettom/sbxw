@@ -4,62 +4,15 @@
 //! Wired by `#[cfg(test)] mod remote_review2_tests;` in `http/mod.rs`.
 
 use super::remote::remote_router;
-use super::remote_tests::{hook, leader, on, send, Reply, TN};
+use super::remote_review_tests::{call, pair, PHONE};
+use super::remote_tests::{hook, leader, on, typed};
 use crate::app::App;
-use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
-use axum::Router;
-use sbxw_core::remote_access::COOKIE;
+use axum::http::StatusCode;
 use sbxw_core::session::SessionKey;
 use sbxw_core::SandboxRef;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
-
-/// A request as the sidecar forwards it, from tailnet peer `src`.
-fn req(method: &str, path: &str, src: &str, cookie: Option<&str>) -> axum::http::request::Builder {
-    let m: Method = method.parse().unwrap();
-    let mut b = Request::builder().method(m.clone()).uri(path).header(header::HOST, TN).header("x-forwarded-for", src);
-    if m != Method::GET && m != Method::HEAD {
-        b = b.header(header::ORIGIN, format!("https://{TN}")).header(header::CONTENT_TYPE, "application/json");
-    }
-    if let Some(t) = cookie {
-        b = b.header(header::COOKIE, format!("{COOKIE}={t}"));
-    }
-    b
-}
-
-async fn call(router: &Router, method: &str, path: &str, src: &str, cookie: Option<&str>, body: Value) -> Reply {
-    let b = req(method, path, src, cookie);
-    let body = if method == "GET" || method == "HEAD" { Body::empty() } else { Body::from(body.to_string()) };
-    send(router, b.body(body).unwrap()).await
-}
-
-const PHONE: &str = "100.64.0.10";
-
-async fn pair(app: &Arc<App>, router: &Router, name: &str) -> String {
-    let code = app.remote_pairing_code().unwrap().code;
-    let r = call(router, "POST", "/r/pair/start", PHONE, None, json!({ "code": code, "device_name": name })).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    let id = r.json()["request_id"].as_str().unwrap().to_string();
-    let check = r.json()["check"].as_str().unwrap().to_string();
-    app.remote_pairing_approve(&id, &check).unwrap();
-    let r = call(router, "GET", &format!("/r/pair/status?request_id={id}"), PHONE, None, json!({})).await;
-    assert_eq!(r.json()["state"], "paired", "{}", r.text());
-    let cookie = r.headers[header::SET_COOKIE].to_str().unwrap().to_string();
-    cookie[COOKIE.len() + 1..].split(';').next().unwrap().to_string()
-}
-
-async fn typed(file: &std::path::Path, want: &[u8]) -> Vec<u8> {
-    for _ in 0..80 {
-        let got = std::fs::read(file).unwrap_or_default();
-        if got.windows(want.len()).any(|w| w == want) {
-            return got;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    std::fs::read(file).unwrap_or_default()
-}
 
 fn hook_v(app: &App, sb: &SandboxRef, sid: &str, version: u64, mut ev: Value) {
     ev["session_id"] = sid.into();
@@ -159,7 +112,8 @@ async fn checked_paste_off_means_nothing_typed() {
         .get_or_open(&SessionKey::agent(&sb), 0, || async move { Ok(crate::pty::Spawn { program: "sh".into(), args: vec!["-c".into(), script], env: vec![] }) })
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Its paste mode on, then off again, before the message.
+    assert!(crate::testing::until(|| s.replay().windows(8).any(|w| w == b"\x1b[?2004l")).await, "the fake turned paste off");
     app.leads.lock().unwrap().insert(sb.clone(), Arc::as_ptr(&s) as usize);
     hook(&app, &sb, "s1", json!({"hook_event_name": "SessionStart"}));
     let r = call(&router, "POST", "/r/leaders/lead2/message", PHONE, Some(&token), json!({"text": "hi"})).await;

@@ -2,6 +2,7 @@
 //! the probe and run scripts with `bash` on this machine, as the sandbox
 //! would, with `HOME` in a temp dir.
 
+use crate::testing::git;
 use super::TestAsk;
 use crate::app::App;
 use crate::testing::{app_in_with, ls, sbx_answer};
@@ -17,17 +18,6 @@ fn has_tools() -> bool {
     ["git", "timeout"].iter().all(|t| std::process::Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.email=someone@example.invalid", "-c", "user.name=Ada", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 fn commit_file(ws: &Path, file: &str, text: &str) -> String {
     let p = ws.join(file);

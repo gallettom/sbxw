@@ -563,7 +563,8 @@ pub(super) async fn leader(app: &Arc<App>, dir: &std::path::Path, name: &str) ->
         .get_or_open(&SessionKey::agent(&sb), 0, || async move { Ok(crate::pty::Spawn { program: "sh".into(), args: vec!["-c".into(), script], env: vec![] }) })
         .await
         .unwrap();
-    for _ in 0..100 {
+    // Bounded at 20 s, only to stop a hang.
+    for _ in 0..1000 {
         if sbxw_core::terminal::bracketed_paste_enabled(&s.replay()) {
             break;
         }
@@ -591,8 +592,10 @@ pub(super) fn takes_answer(app: &Arc<App>, sb: &SandboxRef, file: &std::path::Pa
     });
 }
 
+/// What the fake leader has received once it holds `want`, waiting at most
+/// 20 s (only to stop a hang); what it holds then otherwise.
 pub(super) async fn typed(file: &std::path::Path, want: &[u8]) -> Vec<u8> {
-    for _ in 0..50 {
+    for _ in 0..200 {
         let got = std::fs::read(file).unwrap_or_default();
         if got.windows(want.len()).any(|w| w == want) {
             return got;
@@ -935,8 +938,15 @@ async fn off_means_no_listener_and_nothing_answers() {
     app.remote_disable().await;
     app.remote_disable().await;
     assert!(app.remote_listen_addr().is_none());
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(raw_get(addr).await.is_none(), "no listener once off");
+    let mut open = true;
+    for _ in 0..200 {
+        open = raw_get(addr).await.is_some();
+        if !open {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!open, "no listener once off");
     let st = app.remote_status();
     assert!(!st.enabled && !st.listening);
     assert_eq!(st.keep_awake, "off");
@@ -1138,10 +1148,11 @@ async fn a_prompt_that_appears_while_typing_stops_the_return() {
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;
     let (sb, file) = leader(&app, d.path(), "lead1").await;
-    let late = app.clone();
-    let sb2 = sb.clone();
+    // The prompt appears once the paste is in, before the Return (which
+    // waits at least for the echo's timeout and HOOK_GRACE).
+    let (late, sb2, file2) = (app.clone(), sb.clone(), file.clone());
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        typed(&file2, sbxw_core::terminal::PASTE_END).await;
         hook(&late, &sb2, "s1", json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}));
     });
     let r = message(&router, &token, "keep going").await;
@@ -1281,10 +1292,11 @@ async fn a_working_leader_that_asks_before_the_return_gets_no_return() {
     let (sb, file) = leader(&app, d.path(), "lead1").await;
     hook(&app, &sb, "s1", json!({"hook_event_name": "UserPromptSubmit", "prompt": "build it"}));
     // Working, then Attention between the paste and the Return.
-    let late = app.clone();
-    let sb2 = sb.clone();
+    // The prompt appears once the paste is in, before the Return (which
+    // waits at least for the echo's timeout and HOOK_GRACE).
+    let (late, sb2, file2) = (app.clone(), sb.clone(), file.clone());
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        typed(&file2, sbxw_core::terminal::PASTE_END).await;
         hook(&late, &sb2, "s1", json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}));
     });
     let r = message(&router, &token, "keep going").await;
@@ -1318,17 +1330,17 @@ async fn sbxw_lines_wait_for_a_phone_message_to_finish() {
     let router = remote_router(app.clone());
     let token = pair(&app, &router, "phone").await;
     let (sb, file) = leader(&app, d.path(), "lead1").await;
-    let other = app.clone();
-    let sb2 = sb.clone();
+    // sbxw's line comes while the phone's paste is being typed, its Return not yet sent.
+    let (other, sb2, file2) = (app.clone(), sb.clone(), file.clone());
     let note = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        typed(&file2, sbxw_core::terminal::PASTE_START).await;
         other.push_text(&sb2, sbxw_core::session::SessionKind::Agent, "[sbxw] main moved").await
     });
     let r = message(&router, &token, "PHONE TEXT").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     note.await.unwrap().unwrap();
     let got = String::from_utf8_lossy(&typed(&file, b"main moved").await).into_owned();
-    let got = { let mut g = got; for _ in 0..40 { if g.matches('\r').count() >= 2 { break; } tokio::time::sleep(Duration::from_millis(100)).await; g = String::from_utf8_lossy(&std::fs::read(&file).unwrap_or_default()).into_owned(); } g };
+    let got = { let mut g = got; for _ in 0..200 { if g.matches('\r').count() >= 2 { break; } tokio::time::sleep(Duration::from_millis(100)).await; g = String::from_utf8_lossy(&std::fs::read(&file).unwrap_or_default()).into_owned(); } g };
     assert!(got.starts_with("\u{1b}[200~PHONE TEXT\u{1b}[201~\r"), "the phone's paste and its Return first, whole: {got:?}");
     assert!(got.ends_with('\r') && got.contains("main moved"), "{got:?}");
 }

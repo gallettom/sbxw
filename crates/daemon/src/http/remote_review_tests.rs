@@ -11,7 +11,7 @@
 //! `cargo test -j1 -p sbxw-daemon remote_review`.
 
 use super::remote::{remote_router, ROUTES, REMOTE_PAGE};
-use super::remote_tests::{hook, leader, on, send, Reply, TN};
+use super::remote_tests::{hook, leader, on, send, typed, Reply, TN};
 use crate::app::App;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -23,7 +23,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 /// A request as the sidecar forwards it, from tailnet peer `src`.
-fn req(method: &str, path: &str, src: &str, cookie: Option<&str>) -> axum::http::request::Builder {
+pub(super) fn req(method: &str, path: &str, src: &str, cookie: Option<&str>) -> axum::http::request::Builder {
     let m: Method = method.parse().unwrap();
     let mut b = Request::builder().method(m.clone()).uri(path).header(header::HOST, TN).header("x-forwarded-for", src);
     if m != Method::GET && m != Method::HEAD {
@@ -35,15 +35,16 @@ fn req(method: &str, path: &str, src: &str, cookie: Option<&str>) -> axum::http:
     b
 }
 
-async fn call(router: &Router, method: &str, path: &str, src: &str, cookie: Option<&str>, body: Value) -> Reply {
+pub(super) async fn call(router: &Router, method: &str, path: &str, src: &str, cookie: Option<&str>, body: Value) -> Reply {
     let b = req(method, path, src, cookie);
     let body = if method == "GET" || method == "HEAD" { Body::empty() } else { Body::from(body.to_string()) };
     send(router, b.body(body).unwrap()).await
 }
 
-const PHONE: &str = "100.64.0.10";
+/// The phone's tailnet address in the review tests (shared by the three files).
+pub(super) const PHONE: &str = "100.64.0.10";
 
-async fn pair(app: &Arc<App>, router: &Router, name: &str) -> String {
+pub(super) async fn pair(app: &Arc<App>, router: &Router, name: &str) -> String {
     let code = app.remote_pairing_code().unwrap().code;
     let r = call(router, "POST", "/r/pair/start", PHONE, None, json!({ "code": code, "device_name": name })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
@@ -56,16 +57,6 @@ async fn pair(app: &Arc<App>, router: &Router, name: &str) -> String {
     cookie[COOKIE.len() + 1..].split(';').next().unwrap().to_string()
 }
 
-async fn typed(file: &std::path::Path, want: &[u8]) -> Vec<u8> {
-    for _ in 0..80 {
-        let got = std::fs::read(file).unwrap_or_default();
-        if got.windows(want.len()).any(|w| w == want) {
-            return got;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    std::fs::read(file).unwrap_or_default()
-}
 
 // ── F1 ───────────────────────────────────────────────────────────────────
 

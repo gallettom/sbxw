@@ -27,7 +27,7 @@ async fn main_pty(app: &Arc<App>, sb: &SandboxRef, typed: &Path) -> Arc<PtySessi
         .get_or_open(&SessionKey::agent(sb), 0, || async move { Ok(crate::pty::Spawn { program: "sh".into(), args: vec!["-c".into(), script], env: vec![] }) })
         .await
         .unwrap();
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if sbxw_core::terminal::bracketed_paste_enabled(&s.replay()) {
             break;
         }
@@ -62,7 +62,7 @@ fn typed(dir: &Path, name: &str) -> String {
 }
 
 async fn typed_soon(dir: &Path, name: &str, what: &str) -> bool {
-    for _ in 0..250 {
+    for _ in 0..1000 {
         if typed(dir, name).contains(what) {
             return true;
         }
@@ -291,7 +291,7 @@ async fn a_dead_terminal_sends_lead_end() {
     app.lead_ack(&sb, None).unwrap();
     let mut rx = app.bus.subscribe();
     app.sessions.live(&SessionKey::agent(&sb)).unwrap().kill();
-    for _ in 0..250 {
+    for _ in 0..1000 {
         if app.sessions.live(&SessionKey::agent(&sb)).is_none() {
             break;
         }
@@ -311,7 +311,7 @@ async fn an_activating_lead_whose_terminal_dies_is_off() {
     app.lead_request(&sb).await.unwrap();
     let mut rx = app.bus.subscribe();
     app.sessions.live(&SessionKey::agent(&sb)).unwrap().kill();
-    for _ in 0..250 {
+    for _ in 0..1000 {
         if app.sessions.live(&SessionKey::agent(&sb)).is_none() {
             break;
         }

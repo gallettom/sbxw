@@ -5,7 +5,7 @@
 
 use super::{hook_answer, NUDGE_LINE};
 use crate::app::App;
-use crate::testing::{app, app_in};
+use crate::testing::{app, app_in, until};
 use sbxw_core::inbox::{Kind, To};
 use sbxw_core::plans::{PlanThread, Variant};
 use sbxw_core::session::{SessionKey, SessionKind};
@@ -71,15 +71,28 @@ fn shown(s: &crate::pty::PtySession) -> String {
     String::from_utf8_lossy(&s.replay()).into_owned()
 }
 
-async fn until(what: impl Fn() -> bool) -> bool {
-    for _ in 0..200 {
-        if what() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    false
+/// The recipient's last hook event made `SETTLE_MS` and more ago, as waiting
+/// that long did: the clock the pass reads (`now_ms`) is the real one, so the
+/// test moves the event back instead of sleeping past it.
+fn settled(app: &App, sb: &SandboxRef, to: &To) {
+    let mut seen = app.inbox_seen.lock().unwrap();
+    let s = seen.get_mut(&(sb.to_string(), to.clone())).expect("a hook event was seen");
+    s.event_ms = s.event_ms.saturating_sub(super::SETTLE_MS + 1_000);
 }
+
+/// When the recipient was last typed the fixed line (0: never). A pass
+/// records it before it spawns the typing, so after `inbox_pass` returns this
+/// says whether it typed, with no wait for what a spawned task would type.
+fn nudged_ms(app: &App, sb: &SandboxRef, to: &To) -> u64 {
+    app.inbox_seen.lock().unwrap().get(&(sb.to_string(), to.clone())).map(|s| s.nudged_ms).unwrap_or(0)
+}
+
+/// The hook refresh this sandbox's inbox started, as `inbox_old_hook` records
+/// it before it spawns the refresh (None: none started).
+fn refresh_of(app: &App, sb: &SandboxRef) -> Option<super::Refresh> {
+    super::refreshes().lock().unwrap().get(&(app.inbox_file(), sb.to_string())).copied()
+}
+
 
 #[tokio::test]
 async fn a_busy_session_gets_its_message_at_its_next_tool_call_and_nothing_is_typed() {
@@ -89,9 +102,11 @@ async fn a_busy_session_gets_its_message_at_its_next_tool_call_and_nothing_is_ty
     hook(&app, &sb, &ev(Some("a"), "SessionStart"));
     hook(&app, &sb, &ev(Some("a"), "UserPromptSubmit"));
     hook(&app, &sb, &ev(Some("a"), "PreToolUse"));
-    app.inbox_start();
     let id = app.deliver(&sb, &thread("a"), Kind::Answer, "relay request r-1", "The answer is 42.", None).unwrap();
-    tokio::time::sleep(Duration::from_millis(2_600)).await;
+    // A pass after the event settled: the session is busy, so not typed.
+    settled(&app, &sb, &To::Thread("a".into()));
+    app.inbox_pass();
+    assert_eq!(nudged_ms(&app, &sb, &To::Thread("a".into())), 0, "nothing typed into a working session");
     assert!(!shown(&pty).contains("sbxw"), "nothing typed into a working session: {:?}", shown(&pty));
     let v = answer(&app, &sb, &ev(Some("a"), "PostToolUse"));
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PostToolUse");
@@ -128,15 +143,21 @@ async fn an_idle_session_is_typed_the_fixed_line_and_gets_the_content_by_its_hoo
     let pty = echo_session(&app, &sb, "a").await;
     hook(&app, &sb, &ev(Some("a"), "SessionStart"));
     hook(&app, &sb, &ev(Some("a"), "Stop"));
-    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    settled(&app, &sb, &To::Thread("a".into()));
+    // The real loop: the delivery wakes it, it lets the event settle, then types.
     app.inbox_start();
     app.deliver(&sb, &thread("a"), Kind::Request, "relay request r-2", "SECRET-WORDS from another agent", None).unwrap();
     assert!(until(|| shown(&pty).contains(NUDGE_LINE)).await, "typed: {:?}", shown(&pty));
     assert!(!shown(&pty).contains("SECRET-WORDS"), "the message's words are never typed");
     let v = answer(&app, &sb, &ev(Some("a"), "UserPromptSubmit"));
     assert!(context(&v).contains("SECRET-WORDS"), "{v}");
-    // Not typed again before the next nudge window, even unacked.
-    tokio::time::sleep(Duration::from_millis(2_600)).await;
+    // Not typed again before the next nudge window, even unacked: a later
+    // pass, the event settled again, leaves the first nudge's time.
+    let first = nudged_ms(&app, &sb, &To::Thread("a".into()));
+    assert!(first > 0);
+    settled(&app, &sb, &To::Thread("a".into()));
+    app.inbox_pass();
+    assert_eq!(nudged_ms(&app, &sb, &To::Thread("a".into())), first, "not typed again");
     assert_eq!(shown(&pty).matches(NUDGE_LINE).count(), 1);
     pty.kill();
 }
@@ -153,11 +174,13 @@ async fn a_session_waiting_for_the_person_or_with_an_old_hook_is_not_typed_into(
     let mut e = ev(Some("old"), "Stop");
     e["hook_version"] = 4.into();
     hook(&app, &sb, &e);
-    tokio::time::sleep(Duration::from_millis(2_100)).await;
-    app.inbox_start();
     app.deliver(&sb, &thread("asked"), Kind::Notice, "sbxw", "x", None).unwrap();
     app.deliver(&sb, &thread("old"), Kind::Notice, "sbxw", "y", None).unwrap();
-    tokio::time::sleep(Duration::from_millis(2_600)).await;
+    settled(&app, &sb, &To::Thread("asked".into()));
+    settled(&app, &sb, &To::Thread("old".into()));
+    app.inbox_pass();
+    assert_eq!(nudged_ms(&app, &sb, &To::Thread("asked".into())), 0, "a question is open");
+    assert_eq!(nudged_ms(&app, &sb, &To::Thread("old".into())), 0, "an old hook would not carry it");
     assert!(!shown(&asked).contains("sbxw"), "a question is open");
     assert!(!shown(&old).contains("sbxw"), "an old hook would not carry it");
     let mut e = ev(Some("old"), "PostToolUse");
@@ -300,7 +323,7 @@ async fn a_plan_decided_with_no_lead_waiting_goes_to_the_lead_s_inbox() {
     let q = app.plan_propose(&sb, "Two", vec![t("b")], Variant::Split, "x", Some("Lead")).await.unwrap();
     let (app2, id) = (app.clone(), q.id.clone());
     let waiting = tokio::spawn(async move { app2.plan_wait(&id, &SandboxRef::parse("inboxplan").unwrap(), Duration::from_secs(5)).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(until(|| crate::svc::plans::plan_waiters_of(&q.id) == 1).await, "the lead is parked on its plan");
     app.plan_refuse(&q.id, None).unwrap();
     waiting.await.unwrap().unwrap();
     assert_eq!(app.inbox.lock().unwrap().pending(&sb.to_string(), &To::Main).len(), 1, "only the first");
@@ -365,9 +388,10 @@ fn hook_refreshes(fake: &sbxw_sbx::runner::Fake) -> usize {
 async fn an_old_hook_with_messages_waiting_is_refreshed_then_its_next_event_gets_them() {
     let (_d, app, fake) = crate::testing::app_with(crate::testing::sbx_answer);
     let sb = SandboxRef::parse("inboxold").unwrap();
-    // Nothing waits: an old hook alone refreshes nothing.
+    // Nothing waits: an old hook alone refreshes nothing (none started, so
+    // none can reach the fake sbx later).
     hook(&app, &sb, &old("a", "PostToolUse"));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(refresh_of(&app, &sb), None, "nothing waits: no refresh");
     assert_eq!(hook_refreshes(&fake), 0);
     app.deliver(&sb, &thread("a"), Kind::TeamNote, "team note 1 from lead", "Hello a.", None).unwrap();
     let e = old("a", "PostToolUse");
@@ -375,9 +399,10 @@ async fn an_old_hook_with_messages_waiting_is_refreshed_then_its_next_event_gets
     assert!(app.inbox_offer(&sb, &e, BUDGET).is_none(), "the old hook would print the ack part");
     assert!(until(|| hook_refreshes(&fake) == 1).await, "its status hooks are reinstalled");
     assert!(until(|| app.inbox_refreshed(&sb)).await);
-    // An event of the old script still in flight: no second refresh, no warning.
+    // An event of the old script still in flight: no second refresh, no
+    // warning. A second one would be recorded as started before it runs.
     hook(&app, &sb, &old("a", "PostToolUse"));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(matches!(refresh_of(&app, &sb), Some(super::Refresh::Done(_))), "no second refresh started");
     assert_eq!(hook_refreshes(&fake), 1);
     assert!(warnings(&app, &sb).is_empty());
     // The next event runs the new script: delivered.
@@ -414,7 +439,8 @@ async fn a_refresh_that_fails_tells_the_person_once_and_keeps_the_messages() {
     assert!(w[0].contains("sbxw up inboxfail") && w[0].contains("EACCES"), "{}", w[0]);
     hook(&app, &sb, &e);
     hook(&app, &sb, &e);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Not retried: a retry would be recorded as started before it runs.
+    assert_eq!(refresh_of(&app, &sb), Some(super::Refresh::Warned), "not retried at every event");
     assert_eq!(warnings(&app, &sb).len(), 1, "once");
     assert_eq!(hook_refreshes(&fake), 1, "not retried at every event");
     assert_eq!(app.inbox.lock().unwrap().pending("inboxfail", &To::Main).len(), 1);

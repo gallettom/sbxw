@@ -107,3 +107,59 @@ pub fn signed_in(app: Arc<App>) -> axum::Router {
         req
     }))
 }
+
+/// Polls `what` every 25 ms until it holds, for at most 20 s of real time,
+/// and says whether it held (desktop/docs/testing.md, "Waiting on real
+/// time"). The bound only stops a hang: a loaded machine does not reach it.
+pub async fn until(what: impl Fn() -> bool) -> bool {
+    for _ in 0..800 {
+        if what() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    what()
+}
+
+/// `git -C dir args`, as Ada with a throwaway address, no signing, `main` as
+/// the first branch; panics with git's stderr on failure; stdout, trimmed.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.email=someone@example.invalid", "-c", "user.name=Ada", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// The cases of a merged test, each run on its own: a failing case does not
+/// hide the next, and the test fails once, naming every case that failed with
+/// its message. Each case builds its own state (its `app()`, its directory),
+/// as the test it came from did.
+pub async fn cases(cases: Vec<(&str, std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>)>) {
+    use futures_util::FutureExt;
+    let n = cases.len();
+    let mut bad = vec![];
+    for (name, case) in cases {
+        if let Err(e) = std::panic::AssertUnwindSafe(case).catch_unwind().await {
+            let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            bad.push(format!("{name}: {msg}"));
+        }
+    }
+    assert!(bad.is_empty(), "{} of {n} cases failed:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// [`cases`] for tests with no `.await`.
+pub fn cases_sync(cases: &[(&str, &dyn Fn())]) {
+    let mut bad = vec![];
+    for (name, case) in cases {
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)) {
+            let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            bad.push(format!("{name}: {msg}"));
+        }
+    }
+    assert!(bad.is_empty(), "{} of {} cases failed:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}

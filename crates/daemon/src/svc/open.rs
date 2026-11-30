@@ -777,19 +777,28 @@ mod tests {
         )
         .unwrap();
         let mut events = app.bus.subscribe();
+        // The hook comes once Claude Code has drawn its prompt, after the
+        // container's silence (the fake's `sleep 2`, longer than
+        // SETTLE_COLD: the silence is what must not read as ready).
+        let hooked: std::sync::Arc<std::sync::Mutex<Option<Instant>>> = Default::default();
         let hook = {
-            let app = app.clone();
-            let name = name.clone();
+            let (app, name, s, hooked) = (app.clone(), name.clone(), s.clone(), hooked.clone());
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(2100)).await;
+                for _ in 0..400 {
+                    if s.replay().ends_with(b"claude> ") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                *hooked.lock().unwrap() = Some(Instant::now());
                 app.ingest_hook(&name, serde_json::json!({"hook_event_name": "SessionStart", "session_id": "s1"}));
             })
         };
-        let t = Instant::now();
         app.await_cold_agent(&name, &s, &mut events).await;
+        let hook_at = hooked.lock().unwrap().expect("typing waited for the SessionStart hook, not for the silence");
         hook.await.unwrap();
-        // Past the container's silence, and the frame's settle after it.
-        assert!(t.elapsed() >= Duration::from_millis(2900), "{:?}", t.elapsed());
+        // Then the frame's settle after it: a lower bound, which load only lengthens.
+        assert!(hook_at.elapsed() >= crate::typing::SETTLE_COLD, "{:?}", hook_at.elapsed());
         assert!(s.replay().ends_with(b"claude> "));
     }
 }

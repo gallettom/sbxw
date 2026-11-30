@@ -789,7 +789,10 @@ async fn stats_come_from_the_sandboxes_reports_and_the_daemons_cpu_time() {
         let t = std::time::Instant::now();
         let (_, v) = call(signed_in(app.clone()), get()).await;
         assert!(v["daemon_cpu_pct"].is_null(), "{name}: {v}");
-        assert!(t.elapsed() < crate::svc::stats::PROBE_TIMEOUT + std::time::Duration::from_secs(1), "{name} is bounded");
+        // The probe's timeout is the thing under test: a `ps` that would take
+        // 5 s is given up at PROBE_TIMEOUT (2 s). The margin is wide for a
+        // loaded machine and still short of the 5 s an unbounded probe takes.
+        assert!(t.elapsed() < crate::svc::stats::PROBE_TIMEOUT + std::time::Duration::from_millis(2_500), "{name} is bounded: {:?}", t.elapsed());
     }
 }
 
@@ -807,7 +810,8 @@ async fn no_stats_are_read_while_nobody_listens() {
     assert!(bus.try_recv().is_err());
 
     app.bus.clients.send_modify(|n| *n += 1);
-    let ev = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    // Bounded at 20 s, only to stop a hang (the first tick is at once).
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             if let Ok(crate::bus::Event::Stats(s)) = bus.recv().await {
                 return s;

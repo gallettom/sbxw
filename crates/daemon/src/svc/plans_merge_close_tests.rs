@@ -4,6 +4,7 @@
 //! gone after a close by hand) settled as merged with nothing instead of
 //! failing for ever; a thread with commits its base lacks never settled so.
 
+use crate::testing::git;
 use crate::app::App;
 use crate::testing::{app_with, ls, sbx_answer};
 use sbxw_core::plans::{MergeState, PlanThread, ThreadState, Variant};
@@ -33,17 +34,6 @@ fn has_git() -> bool {
     std::process::Command::new("git").arg("--version").output().is_ok()
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.email=someone@example.invalid", "-c", "user.name=Ada", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 /// A repo on `main` with one commit, and for each `(thread, commits)` a
 /// branch `sbxw/<thread>` holding that many commits of its own (0: the

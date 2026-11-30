@@ -5,6 +5,7 @@
 //! the route walk. A software authenticator (`webauthn::soft`) plays the
 //! phone. Every test runs in a temporary sbxw home with a scripted sbx.
 
+use crate::testing::git;
 use super::remote::{remote_router, ROUTES};
 use crate::app::App;
 use axum::body::Body;
@@ -551,11 +552,6 @@ async fn the_phone_shows_the_test_command_and_approves_it_as_shown() {
 
 // ── Merges, on a real repository ─────────────────────────────────────────
 
-fn git(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 /// A workspace repo with `main` and a thread branch `sbxw/alpha` one commit
 /// ahead; an approved plan whose thread is done; its merge proposed.

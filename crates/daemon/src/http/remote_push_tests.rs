@@ -63,11 +63,19 @@ impl Fake {
         }
     }
 
-    async fn answer(&mut self, id: &str, status: &str) {
+    /// The sidecar's answer to a job, then the wait for the daemon to have
+    /// read it: every answer to a pending job writes one journal line.
+    async fn answer(&mut self, app: &App, id: &str, status: &str) {
+        let before = journal(app).len();
+        self.send(id, status).await;
+        assert!(crate::testing::until(|| journal(app).len() > before).await, "the answer to {id} ({status}) was read");
+    }
+
+    /// An answer written and not waited for (one for no job writes nothing).
+    async fn send(&mut self, id: &str, status: &str) {
         let a = self.answers.as_mut().unwrap();
         a.write_all(format!("{{\"id\":\"{id}\",\"status\":\"{status}\"}}\n").as_bytes()).await.unwrap();
         a.flush().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -400,7 +408,7 @@ async fn a_session_starting_to_ask_pushes_one_n_job_with_the_badge_and_nothing_e
     app.remote_push_step();
     assert!(fake.line(200).await.is_none(), "no push on a repeat");
     // The answer.
-    fake.answer(j["id"].as_str().unwrap(), "201").await;
+    fake.answer(&app, j["id"].as_str().unwrap(), "201").await;
     let sent: Vec<_> = journal(&app).into_iter().filter(|e| e.kind == Kind::PushSent).collect();
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].device_id.as_str(), sent[0].target.as_deref()), (id.as_str(), Some("n")));
@@ -539,7 +547,7 @@ async fn each_answer_is_handled_and_a_closed_pipe_stops_pushing_with_one_journal
     ask(&app, &sb);
     app.remote_push_step();
     let j = job(&fake.line(1000).await.unwrap());
-    fake.answer(j["id"].as_str().unwrap(), "500").await;
+    fake.answer(&app, j["id"].as_str().unwrap(), "500").await;
     let last = journal(&app).pop().unwrap();
     assert_eq!((last.kind, last.target.as_deref()), (Kind::PushFailed, Some("5xx")));
 
@@ -548,7 +556,7 @@ async fn each_answer_is_handled_and_a_closed_pipe_stops_pushing_with_one_journal
     app.remote_push_step();
     let j = job(&fake.line(1000).await.unwrap());
     assert_eq!(j["kind"], "p");
-    fake.answer(j["id"].as_str().unwrap(), "429").await;
+    fake.answer(&app, j["id"].as_str().unwrap(), "429").await;
     answered(&app, &sb);
     app.remote_push_step();
     ask(&app, &sb);
@@ -556,9 +564,11 @@ async fn each_answer_is_handled_and_a_closed_pipe_stops_pushing_with_one_journal
     assert!(fake.line(300).await.is_none(), "paused after 429");
 
     // An answer for no job, or garbage: ignored.
-    fake.answer("j999", "201").await;
+    fake.send("j999", "201").await;
     fake.answers.as_mut().unwrap().write_all(b"not json\n").await.unwrap();
     assert!(!journal(&app).iter().any(|e| e.kind == Kind::PushSent));
+    // (Checked again below once the next answer is read: the pipe is read in
+    // order, so by then these two were too.)
 
     // 410: gone, deleted.
     let (_r2, _t2, id2) = subscribed(&app, "second").await;
@@ -567,14 +577,16 @@ async fn each_answer_is_handled_and_a_closed_pipe_stops_pushing_with_one_journal
     ask(&app, &sb);
     app.remote_push_step();
     let j = job(&fake.line(1000).await.unwrap());
-    fake.answer(j["id"].as_str().unwrap(), "410").await;
+    fake.answer(&app, j["id"].as_str().unwrap(), "410").await;
     assert!(!push_file(&app).contains(&id2), "410 deletes");
     assert!(journal(&app).iter().any(|e| e.kind == Kind::PushGone && e.device_id == id2));
     assert!(push_file(&app).contains(&id), "the other device keeps its own");
+    assert!(!journal(&app).iter().any(|e| e.kind == Kind::PushSent), "an answer for no job, or garbage: ignored");
 
     // The sidecar dies: the answers pipe closes. One journal line, then no push.
     drop(fake.answers.take());
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let sidecar_failed = || journal(&app).into_iter().any(|e| e.kind == Kind::PushFailed && e.target.as_deref() == Some("sidecar"));
+    assert!(crate::testing::until(sidecar_failed).await, "the closed pipe is journaled");
     let closed: Vec<_> = journal(&app).into_iter().filter(|e| e.kind == Kind::PushFailed && e.target.as_deref() == Some("sidecar")).collect();
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].device_id, "");
@@ -592,7 +604,7 @@ async fn refused_by_the_sidecar_deletes_the_subscription() {
     ask(&app, &sb);
     app.remote_push_step();
     let j = job(&fake.line(1000).await.unwrap());
-    fake.answer(j["id"].as_str().unwrap(), "refused").await;
+    fake.answer(&app, j["id"].as_str().unwrap(), "refused").await;
     assert!(!push_file(&app).contains(&id));
 }
 
@@ -604,7 +616,7 @@ async fn the_task_watches_the_bus_with_no_stream_open() {
     let (sb, _) = leader(&app, d.path(), "lead1").await;
     app.remote_push_task();
     app.remote_push_task(); // once per daemon
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // No wait: the task subscribes to the bus before remote_push_task returns.
     ask(&app, &sb);
     let j = job(&fake.line(2000).await.expect("pushed from the bus event"));
     assert_eq!(j["kind"], "n");
@@ -644,7 +656,7 @@ async fn a_fake_sidecar_gets_push_on_the_first_subscription_restarted_once() {
     let wait_for = |f: &'static str, want: usize| {
         let p = dir.join(f);
         async move {
-            for _ in 0..80 {
+            for _ in 0..200 {
                 let t = std::fs::read_to_string(&p).unwrap_or_default();
                 if t.lines().count() >= want {
                     return t;
@@ -664,8 +676,8 @@ async fn a_fake_sidecar_gets_push_on_the_first_subscription_restarted_once() {
     assert_eq!(call(&router, "POST", "/r/push/subscribe", Some(&a), sub_body(EP)).await.status, StatusCode::OK);
     assert_eq!(call(&router, "POST", "/r/push/subscribe", Some(&b), sub_body("https://web.push.apple.com/other")).await.status, StatusCode::OK);
     let starts = wait_for("starts", 2).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let starts = std::fs::read_to_string(dir.join("starts")).unwrap_or(starts);
+    // A late third start is caught by "no further restart" below, after the
+    // jobs' round trip; the counter says it now.
     assert_eq!(starts.lines().count(), 2, "restarted once, not per subscription: {starts}");
     assert!(starts.lines().nth(1).unwrap().ends_with(" --push"), "{starts}");
     assert_eq!(app.remote_access.lock().unwrap().push.restarts, 1);
@@ -687,12 +699,7 @@ async fn a_fake_sidecar_gets_push_on_the_first_subscription_restarted_once() {
         let j = job(l);
         assert_eq!((j["kind"].as_str(), j["name"].as_str(), j["lead"].as_bool()), (Some("n"), Some("lead1"), Some(true)));
     }
-    for _ in 0..30 {
-        if journal(&app).iter().filter(|e| e.kind == Kind::PushSent).count() == 3 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    crate::testing::until(|| journal(&app).iter().filter(|e| e.kind == Kind::PushSent).count() == 3).await;
     assert_eq!(journal(&app).iter().filter(|e| e.kind == Kind::PushSent).count(), 3);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(std::fs::read_to_string(dir.join("starts")).unwrap().lines().count(), 2, "no further restart");
@@ -756,7 +763,7 @@ async fn the_task_wakes_on_new_shots() {
     let mut fake = attach(&app).await;
     let (sb, _) = leader(&app, d.path(), "lead1").await;
     app.remote_push_task();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // No wait: the task subscribes to the bus before remote_push_task returns.
     canvas_shot(&app, &sb, "b1");
     let line = fake.line(2000).await.expect("the bus woke the task");
     assert_eq!(job(&line)["kind"], "c");
@@ -827,7 +834,7 @@ async fn the_task_wakes_on_a_relay_request() {
     let (_router, _token, _id) = subscribed(&app, "phone").await;
     let mut fake = attach(&app).await;
     app.remote_push_task();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // No wait: the task subscribes to the bus before remote_push_task returns.
     relay_open(&app, "web-app", crate::app::now_ms());
     let line = fake.line(2000).await.expect("the bus woke the task");
     assert_eq!(job(&line)["kind"], "n");

@@ -2122,9 +2122,10 @@ mod tests {
         }
     }
 
-    /// Until `done`, or two seconds: what a background build is given.
+    /// Until `done`, or 20 s (only to stop a hang: a loaded machine does not
+    /// reach it).
     async fn eventually(done: impl Fn() -> bool) -> bool {
-        for _ in 0..200 {
+        for _ in 0..2000 {
             if done() {
                 return true;
             }
