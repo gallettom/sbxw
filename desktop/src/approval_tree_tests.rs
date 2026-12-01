@@ -139,9 +139,58 @@ fn the_approval_dialogs_keep_their_elements() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &got).unwrap();
     }
+    a_typed_secret_is_never_selected_nor_copied();
     let want = std::fs::read_to_string(&path).expect("the snapshot (SBXW_WRITE_APPROVAL_TREE=1 writes it)");
     if got != want {
         let first = got.lines().zip(want.lines()).position(|(a, b)| a != b).unwrap_or(got.lines().count().min(want.lines().count()));
         panic!("the approval dialogs' elements changed at line {}:\n got: {:?}\nwant: {:?}", first + 1, got.lines().nth(first), want.lines().nth(first));
     }
+}
+
+/// A secret typed in a Confirm's secret field: a drag over the whole dialog,
+/// a click in the field then Cmd+A and Cmd+C, and a double click on it never
+/// select it nor put it on the clipboard.
+fn a_typed_secret_is_never_selected_nor_copied() {
+    use rune::{Key, KeyEvent};
+    let s = S { which: 2, confirm: Some(confirm()), secrets: vec![TextEdit::new("sk-TOPSECRET".to_string())], ..S::default() };
+    let mut rt = rune::Runtime::new(s, view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+    let clip = rune::clipboard::memory();
+    rt.use_clipboard(&clip);
+    rt.frame(0.0);
+    rt.frame(0.5);
+    let leaked = |rt: &rune::Runtime<S>| {
+        let sel = rt.selected_text().unwrap_or_default();
+        let copied = clip.text().map(|t| t.to_string()).unwrap_or_default();
+        (sel.contains("TOPSECRET") || copied.contains("TOPSECRET")).then(|| format!("selected {sel:?}, copied {copied:?}"))
+    };
+    let cmd = |rt: &mut rune::Runtime<S>, c: char| {
+        rt.key(KeyEvent { key: Key::Command(c), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.frame(1.0 / 60.0);
+    };
+    let els = rt.elements();
+    let field = els.iter().find(|e| e.text.is_none() && e.caret.is_some() || e.role == "textbox").map(|e| e.rect).expect("the secret field");
+    let whole = els.iter().filter(|e| !e.exiting && e.rect[2] > 0.0).fold([f32::MAX, f32::MAX, 0.0f32, 0.0f32], |m, e| [m[0].min(e.rect[0]), m[1].min(e.rect[1]), m[2].max(e.rect[0] + e.rect[2]), m[3].max(e.rect[1] + e.rect[3])]);
+    // A drag over the whole dialog, then Cmd+C.
+    rt.pointer_move(whole[0] + 1.0, whole[1] + 1.0);
+    rt.pointer_down(whole[0] + 1.0, whole[1] + 1.0);
+    for k in 1..=8 {
+        let f = k as f32 / 8.0;
+        rt.pointer_move(whole[0] + (whole[2] - whole[0]) * f, whole[1] + (whole[3] - whole[1]) * f);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(whole[2] - 1.0, whole[3] - 1.0);
+    rt.frame(1.0 / 60.0);
+    cmd(&mut rt, 'c');
+    assert_eq!(leaked(&rt), None, "a drag over the dialog");
+    // In the field: a double click, Cmd+A, Cmd+C.
+    let (x, y) = (field[0] + 8.0, field[1] + field[3] * 0.5);
+    for _ in 0..2 {
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    rt.frame(1.0 / 60.0);
+    cmd(&mut rt, 'a');
+    cmd(&mut rt, 'c');
+    assert_eq!(leaked(&rt), None, "the field's own selection");
 }
