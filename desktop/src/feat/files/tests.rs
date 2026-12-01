@@ -1315,6 +1315,11 @@ fn a_thread_pane_resolves_a_relative_path_in_its_worktree() {
     let listing = d["__daemon"]["files_dir"].clone();
     let b = st.on_data(&Ctx { data: &d }, DIR, &J::Null, &listing);
     assert!(b.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("/fs?path=%2FUsers%2Fme%2Fweb%2F.sbxw-worktrees%2Fcheckout"))), "{b:?}");
+    // Its listing: the worktree's folder in the tree and the breadcrumb, the file's row selected.
+    pump(&mut st, &mut d, b);
+    assert_eq!(d[DIR]["path"], "/Users/me/web/.sbxw-worktrees/checkout");
+    assert_eq!(d[UI]["crumbs"].as_array().unwrap().last().unwrap()["label"], "checkout");
+    assert!(d[UI]["rows"].as_array().unwrap().iter().any(|r| r["name"] == "README.md" && r["selected"] == true), "{}", d[UI]["rows"]);
     // Places already read: at once; an unknown thread falls back to the workspace.
     let mut st = opened_pumped(&mut d);
     let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "./README.md", "thread": "checkout" })).unwrap();
