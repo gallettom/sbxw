@@ -498,6 +498,10 @@ pub struct PageWin {
     held: bool,
     /// This window has the keyboard (its terminal's cursor is solid).
     focused_window: bool,
+    /// The pane whose terminal the typed keys reach, as this window's last
+    /// poll found it ([`PageWin::keyboard_pane`]): its bottom line. Judged
+    /// in this window alone; never set elsewhere.
+    keys_line: Option<Uid>,
     /// What was last told to the primary: each bar's width.
     bar_w: HashMap<Uid, f32>,
     /// Polls that found something to draw (tests: an idle window has none).
@@ -506,7 +510,7 @@ pub struct PageWin {
 
 impl PageWin {
     pub fn new(id: u32) -> PageWin {
-        PageWin { id, page: None, chrome: None, dialog: None, gate: None, held: false, focused_window: false, bar_w: HashMap::new(), drawn: 0 }
+        PageWin { id, page: None, chrome: None, dialog: None, gate: None, held: false, focused_window: false, keys_line: None, bar_w: HashMap::new(), drawn: 0 }
     }
 
     /// Rune's `init`: the next window opened.
@@ -545,6 +549,24 @@ impl PageWin {
     /// The window's keyboard gate (the main window's `terminal_may_take_keys`).
     pub fn terminal_may_take_keys(&self, focus: Option<&str>) -> bool {
         !self.covered() && focus.is_some_and(|k| k.starts_with("grid"))
+    }
+
+    /// The pane of this window whose terminal receives what the person
+    /// types (the main window's [`App::keyboard_pane`]): this window is the
+    /// active one, its gate lets keys through, Rune's focus is on the focused
+    /// pane's grid, and that terminal is live.
+    pub fn keyboard_pane(&self, focus: Option<&str>) -> Option<usize> {
+        let p = self.page.as_ref()?;
+        let pane = p.panes.get(p.focused)?;
+        let t = pane.term.as_ref()?;
+        let live = matches!(pane.status().as_str(), "connected" | "connecting");
+        (self.focused_window && self.terminal_may_take_keys(focus) && focus == Some(t.key("grid").as_str()) && live).then_some(p.focused)
+    }
+
+    /// Pane `i` draws the keyboard's line (the last poll's finding, while
+    /// the way is still open).
+    pub fn keys_line_on(&self, i: usize) -> bool {
+        self.focused_window && !self.covered() && self.page.as_ref().is_some_and(|p| p.focused == i && p.panes.get(i).is_some_and(|x| self.keys_line == Some(x.uid)))
     }
 
     fn term(&mut self, i: usize) -> Option<&mut TerminalState> {
@@ -732,6 +754,8 @@ impl PageWin {
         if news {
             self.post(ToPrimary::Changed);
         }
+        let line = self.keyboard_pane(tx.focused()).and_then(|i| self.page.as_ref().map(|p| p.panes[i].uid));
+        changed |= std::mem::replace(&mut self.keys_line, line) != line;
         if changed {
             self.drawn += 1;
         }
@@ -917,6 +941,7 @@ fn pane_view(s: &PageWin, p: &WinPage, i: usize) -> El {
         .child(bar)
         .child(el().h(1.0).w_full().fill(c("elevated")))
         .child(body)
+        .children(s.keys_line_on(i).then(|| super::keys_line(n, group.map(theme::hex).unwrap_or_else(|| c("accent")), bw)))
 }
 
 /// The page window's view: a header (the page's names, full screen, back),
