@@ -993,7 +993,15 @@ async fn custom_secret_set(State(app): S, Json(b): Json<CustomSecretBody>) -> Ap
         return Err(ApiError::bad("paste the secret's value"));
     }
     tracing::info!("web UI: storing a custom secret for {} as ${env}", hosts.join(", "));
-    app.sbx.secret_set_custom(&hosts, env, &b.value).await?;
+    // sbx 0.54 refuses a second secret for a variable (no update, no
+    // duplicate): say what to do, with sbx's own words after it.
+    if let Err(e) = app.sbx.secret_set_custom(&hosts, env, &b.value).await {
+        let words = format!("{e:#}");
+        if words.contains("already exists") {
+            return Err(ApiError::bad(format!("${env} already exists: remove it first to change its value or hosts. sbx: {words}")));
+        }
+        return Err(e.into());
+    }
     Ok(ok())
 }
 
@@ -2302,6 +2310,55 @@ mod tests {
         let spec = json!({ "name": "acme", "kind": "remote", "url": "https://x", "headers": ["Authorization: Bearer ${token}"] });
         let _ = mcp_save(State(app), mcp_body(json!({ "spec": spec, "secrets": { "token": "t0k" } }))).await.unwrap();
         assert!(fake.called("mcp add acme") && fake.called("secret set mcp:acme:token"), "{:?}", fake.log());
+    }
+
+    /// The probe sbx 0.54 listed on the person's machine (T-15), with
+    /// another placeholder, and a second custom secret scoped to a sandbox.
+    const SECRETS_JSON: &str = r#"{ "custom_secrets": [
+        { "scope": "global", "targets": ["probe.example.invalid"], "env": "SBXW_PROBE", "placeholder": "sbx-cs-Fx0Fx0Fx0Fx0Fx0F", "secret": "*****" },
+        { "scope": "web-app", "targets": ["gitlab.example.com"], "env": "GITLAB_TOKEN", "placeholder": "sbx-cs-Gy1Gy1Gy1Gy1Gy1G", "secret": "*****" },
+        { "scope": "global", "env": "BROKEN" } ] }"#;
+
+    fn secrets_fake(a: &[String]) -> sbxw_sbx::runner::Output {
+        use sbxw_sbx::runner::Output;
+        match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["secret", "ls", "--format", "json"] => Output::ok(SECRETS_JSON),
+            ["secret", "set-custom", ..] if a.contains(&"SBXW_PROBE".to_string()) => Output::fail(
+                1,
+                r#"error: custom secret env "SBXW_PROBE" already exists in scope "_" with placeholder "sbx-cs-Fx0Fx0Fx0Fx0Fx0F""#,
+            ),
+            _ => crate::testing::sbx_answer(a),
+        }
+    }
+
+    /// T-15: one row per custom secret with its hosts, variable and
+    /// placeholder, an unreadable entry counted; a second Add of a variable
+    /// says what to do; Remove goes by the placeholder of a listed global one.
+    #[tokio::test]
+    async fn custom_secrets_are_listed_whole_refused_twice_and_removed_by_placeholder() {
+        let (_dir, app, fake) = crate::testing::app_with(secrets_fake);
+        let Json(list) = secrets_list(State(app.clone())).await.unwrap();
+        assert_eq!(list["unreadable"], 1, "{list}");
+        assert_eq!(
+            list["secrets"][0],
+            json!({ "scope": "global", "kind": "custom", "name": "SBXW_PROBE", "hosts": ["probe.example.invalid"], "env": "SBXW_PROBE", "placeholder": "sbx-cs-Fx0Fx0Fx0Fx0Fx0F" })
+        );
+        assert!(!list.to_string().contains("***"), "no part of a value: {list}");
+
+        let body = |hosts: &[&str], env: &str| Json(serde_json::from_value::<CustomSecretBody>(json!({ "hosts": hosts, "env": env, "value": "dummy" })).unwrap());
+        let e = custom_secret_set(State(app.clone()), body(&["probe.example.invalid"], "SBXW_PROBE")).await.unwrap_err();
+        assert!(e.message.starts_with("$SBXW_PROBE already exists: remove it first") && e.message.contains("already exists in scope"), "{}", e.message);
+        assert!(!e.message.contains("dummy"));
+        let _ = custom_secret_set(State(app.clone()), body(&["api.example.com"], "OTHER_KEY")).await.unwrap();
+
+        let rm = |p: &str| Json(serde_json::from_value::<SecretRmBody>(json!({ "placeholder": p })).unwrap());
+        let _ = secret_rm(State(app.clone()), rm("sbx-cs-Fx0Fx0Fx0Fx0Fx0F")).await.unwrap();
+        assert!(fake.called("secret rm --placeholder sbx-cs-Fx0Fx0Fx0Fx0Fx0F --force"), "{:?}", fake.log());
+        let e = secret_rm(State(app.clone()), rm("sbx-cs-Gy1Gy1Gy1Gy1Gy1G")).await.unwrap_err();
+        assert!(e.message.contains("belongs to the sandbox web-app"), "{}", e.message);
+        let e = secret_rm(State(app), rm("sbx-cs-unknown")).await.unwrap_err();
+        assert!(e.message.contains("no longer lists"), "{}", e.message);
+        assert_eq!(fake.log().iter().filter(|l| l.starts_with("secret rm")).count(), 1, "only the listed global one: {:?}", fake.log());
     }
 
     #[tokio::test]

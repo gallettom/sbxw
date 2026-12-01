@@ -500,7 +500,8 @@ pub struct SecretList {
     pub read: bool,
 }
 
-/// `sbx secret ls` as a table (0.51: `SCOPE TYPE NAME SECRET`), the fallback
+/// `sbx secret ls` as a table (0.51: `SCOPE TYPE NAME SECRET`; 0.54 adds a
+/// custom table, `SCOPE TARGETS ENV PLACEHOLDER SECRET`), the fallback
 /// for an sbx without `--format json`. Each header line starts a new table,
 /// so a second section is cut at its own columns, not the first one's. A line
 /// is a row only under a header with `SCOPE` and `NAME` (or `SERVICE`), with
@@ -512,6 +513,10 @@ pub fn parse_secret_ls(raw: &str) -> SecretList {
     let mut out = SecretList::default();
     // The current header's columns: scope, name, type, and every column start.
     let mut cols: Option<(Option<usize>, Option<usize>, Option<usize>, Vec<usize>)> = None;
+    // The current header when it is the custom table's: scope, targets, env,
+    // placeholder, every column start, and where `SECRET` starts.
+    #[allow(clippy::type_complexity)]
+    let mut custom: Option<(usize, usize, usize, usize, Vec<usize>, Option<usize>)> = None;
     for line in raw.lines() {
         if line.trim().is_empty() {
             continue;
@@ -519,14 +524,47 @@ pub fn parse_secret_ls(raw: &str) -> SecretList {
         let spans = table::header_spans(line);
         if spans.len() >= 2 {
             let at = |names: &[&str]| spans.iter().position(|(h, _)| names.iter().any(|n| h.eq_ignore_ascii_case(n)));
-            cols = Some((at(&["SCOPE"]), at(&["NAME", "SERVICE"]), at(&["TYPE"]), spans.iter().map(|(_, s)| *s).collect()));
-            if at(&["SCOPE"]).is_some() && at(&["NAME", "SERVICE"]).is_some() {
+            let starts: Vec<usize> = spans.iter().map(|(_, s)| *s).collect();
+            custom = match (at(&["SCOPE"]), at(&["TARGETS"]), at(&["ENV"]), at(&["PLACEHOLDER"])) {
+                // 0.54's custom table: `SCOPE TARGETS ENV PLACEHOLDER SECRET`,
+                // cut before `SECRET` so no part of it is ever read.
+                (Some(sc), Some(t), Some(e), Some(p)) => {
+                    let cut = at(&["SECRET"]).map(|i| starts[i]);
+                    Some((sc, t, e, p, starts.clone(), cut))
+                }
+                _ => None,
+            };
+            cols = Some((at(&["SCOPE"]), at(&["NAME", "SERVICE"]), at(&["TYPE"]), starts));
+            if at(&["SCOPE"]).is_some() && (at(&["NAME", "SERVICE"]).is_some() || custom.is_some()) {
                 out.read = true;
             }
             continue;
         }
         // One cell only: a section's title or a note, never an entry.
         if spans.len() == 1 || !line.trim().contains("  ") {
+            continue;
+        }
+        if let Some((sc, t, e, p, starts, cut)) = &custom {
+            let line: String = match cut {
+                Some(c) => line.chars().take(*c).collect(),
+                None => line.to_string(),
+            };
+            let cells = table::slice_at(&line, starts);
+            let chars: Vec<char> = line.chars().collect();
+            let spilled = starts.iter().skip(1).any(|&s| s < chars.len() && s > 0 && chars[s] != ' ' && chars[s - 1] != ' ');
+            let ok = !spilled && [*sc, *t, *e, *p].iter().all(|&i| !cells[i].is_empty());
+            if ok {
+                out.rows.push(SecretRow {
+                    scope: cells[*sc].trim_matches(|c| c == '(' || c == ')').to_string(),
+                    kind: "custom".into(),
+                    name: cells[*e].clone(),
+                    hosts: cells[*t].split([',', ' ']).filter(|h| !h.is_empty()).map(String::from).collect(),
+                    env: Some(cells[*e].clone()),
+                    placeholder: Some(cells[*p].clone()),
+                });
+            } else {
+                out.unreadable += 1;
+            }
             continue;
         }
         let row = match &cols {
@@ -554,11 +592,41 @@ pub fn parse_secret_ls(raw: &str) -> SecretList {
     out
 }
 
-/// `sbx secret ls --format json` (0.54). `None` when `raw` is not JSON.
-/// FIELD NAMES PENDING: the person's real output decides them.
+/// `sbx secret ls --format json` (0.54). `None` when `raw` is not a JSON
+/// object. Custom secrets are under `custom_secrets`, each
+/// `{scope, targets, env, placeholder, secret}`; `secret` is never read. An
+/// entry without a scope, an env or a placeholder is counted, not shown.
+/// SERVICE ENTRIES PENDING: their key and fields come from the person's output.
 pub fn parse_secret_json(raw: &str) -> Option<SecretList> {
-    let _v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
-    None
+    let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let obj = v.as_object()?;
+    let mut out = SecretList { read: true, ..SecretList::default() };
+    let str_of = |x: &serde_json::Value, k: &str| x.get(k).and_then(|s| s.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    match obj.get("custom_secrets") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(items)) => {
+            for x in items {
+                let row = (|| {
+                    let targets: Vec<String> = x.get("targets")?.as_array()?.iter().filter_map(|t| t.as_str()).map(String::from).collect();
+                    let env = str_of(x, "env")?;
+                    Some(SecretRow {
+                        scope: str_of(x, "scope")?.trim_matches(|c| c == '(' || c == ')').to_string(),
+                        kind: "custom".into(),
+                        name: env.clone(),
+                        hosts: targets,
+                        env: Some(env),
+                        placeholder: Some(str_of(x, "placeholder")?),
+                    })
+                })();
+                match row {
+                    Some(r) => out.rows.push(r),
+                    None => out.unreadable += 1,
+                }
+            }
+        }
+        Some(_) => out.unreadable += 1,
+    }
+    Some(out)
 }
 
 /// What `sbx rm` did with one target.
@@ -1716,7 +1784,11 @@ impl Sbx {
     /// (0.54), or the table from an sbx that does not take the flag.
     pub async fn secrets(&self) -> Result<SecretList> {
         match self.capture(s(&["secret", "ls", "--format", "json"])).await {
-            Ok(raw) => parse_secret_json(&raw).ok_or_else(|| anyhow!("`sbx secret ls --format json` printed something other than JSON")),
+            Ok(raw) => match parse_secret_json(&raw) {
+                Some(list) => Ok(list),
+                // Not the object 0.54 prints: read the table instead.
+                None => Ok(parse_secret_ls(&self.capture(s(&["secret", "ls"])).await?)),
+            },
             Err(e) if is_usage_error(&format!("{e:#}")) => Ok(parse_secret_ls(&self.capture(s(&["secret", "ls"])).await?)),
             Err(e) => Err(e),
         }
@@ -2249,27 +2321,42 @@ mod tests {
                 assert_eq!(list.unreadable, 0);
             })),
             ("a_line_the_table_cannot_read_is_counted_never_a_row", Box::pin(async {
-                // T-15: a custom secret's line laid out on other columns than
-                // the services' header gave fragments of the host as names
-                // (`xamplecomp`), and a section's title and second header as
-                // rows (`only CUSTOM SECR`, `only SCOPE`). Each header now
-                // starts its own table, a title is skipped, and a line that
-                // spills across a column edge or lacks a name is counted.
-                let ls = "SCOPE      TYPE      NAME        SECRET\n\
-                          (global)   service   github      gho_ab****\n\
+                // T-15: 0.54 prints custom secrets as a second table with its
+                // own header; cut at the services' columns, its header became
+                // a row (`only SCOPE`) and its host a fragment of a name
+                // (`xamplecomp`). Each header now starts its own table, read
+                // up to `SECRET`, and a line that spills across a column edge
+                // or lacks a cell is counted, never a row. The custom table
+                // below is the person's probe, as sbx 0.54 printed it, with
+                // another placeholder.
+                let ls = "  SCOPE      TYPE      NAME        SECRET\n\
+                          \x20 (global)   service   github      gho_ab****\n\
                           \n\
-                          CUSTOM SECRETS\n\
-                          SCOPE      HOSTS                ENV            SECRET\n\
-                          (global)   gitlab.example.com   GITLAB_TOKEN   glp****\n\
-                          (global)   gitlab.example.com-and-more-hosts  GITLAB_TOKEN  glp****\n";
+                          \x20 SCOPE      TARGETS                 ENV          PLACEHOLDER               SECRET\n\
+                          \x20 (global)   probe.example.invalid   SBXW_PROBE   sbx-cs-Fx0Fx0Fx0Fx0Fx0F   *****\n\
+                          \x20 (global)   gitlab.example.com-and-more.example.com   GITLAB_TOKEN   sbx-cs-x   *****\n";
                 let list = parse_secret_ls(ls);
-                assert_eq!(list.rows, [SecretRow { scope: "global".into(), kind: "service".into(), name: "github".into(), ..SecretRow::default() }]);
-                assert_eq!(list.unreadable, 2, "the two custom lines: no NAME column to read them by");
-                assert!(has_global_secret(ls, "github"));
+                let probe = SecretRow {
+                    scope: "global".into(),
+                    kind: "custom".into(),
+                    name: "SBXW_PROBE".into(),
+                    hosts: vec!["probe.example.invalid".into()],
+                    env: Some("SBXW_PROBE".into()),
+                    placeholder: Some("sbx-cs-Fx0Fx0Fx0Fx0Fx0F".into()),
+                };
+                assert_eq!(list.rows, [SecretRow { scope: "global".into(), kind: "service".into(), name: "github".into(), ..SecretRow::default() }, probe.clone()]);
+                assert_eq!(list.unreadable, 1, "the line that spills across the columns");
+                assert!(has_global_secret(ls, "github") && !has_global_secret(ls, "SBXW_PROBE"));
                 let spilled = "SCOPE      TYPE      NAME        SECRET\n(global)   gitlab.example.com   GITLAB_TOKEN   glp****\n";
                 let list = parse_secret_ls(spilled);
                 assert!(list.rows.is_empty() && list.unreadable == 1, "{list:?}");
-                assert!(!format!("{:?}", parse_secret_ls(ls)).contains("glp"), "the SECRET column is never read");
+                assert!(!format!("{:?}", parse_secret_ls(ls)).contains("**"), "the SECRET column is never read");
+                // The same probe from `secret ls --format json`.
+                let json = r#"{ "custom_secrets": [ { "scope": "global", "targets": ["probe.example.invalid"], "env": "SBXW_PROBE",
+                    "placeholder": "sbx-cs-Fx0Fx0Fx0Fx0Fx0F", "secret": "*****" }, { "scope": "global", "env": "NO_TARGETS" } ] }"#;
+                let list = parse_secret_json(json).unwrap();
+                assert_eq!((list.rows, list.unreadable), (vec![probe], 1));
+                assert!(parse_secret_json("{}").unwrap().rows.is_empty() && parse_secret_json("SCOPE  TYPE").is_none());
             })),
             ("a_custom_secret_is_removed_by_its_placeholder", Box::pin(async {
                 let fake = Fake::new(|_| Output::ok(""));
