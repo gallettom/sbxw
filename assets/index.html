@@ -1440,8 +1440,8 @@
   </dialog>
 
   <!-- ── Setup → GitHub ──
-       The token sbx's proxy injects into git and gh traffic from every
-       sandbox (`sbx secret set github`). Write-only: the value is never
+       The token sbx's proxy adds to every sandbox's requests to GitHub's
+       hosts, whatever the program (`sbx secret set github`). Write-only: the value is never
        read back. (/js/github.js) -->
   <dialog class="modal setup-modal" id="github-modal-overlay" data-setup-tab="github" aria-labelledby="github-modal-title" closedby="any">
       <div class="modal-head">
@@ -1454,8 +1454,9 @@
             <span class="mac-card-title">GitHub</span>
             <span class="mac-pills" id="github-status"></span>
           </div>
-          <p class="mac-card-note">The token sbx's proxy presents to github.com and api.github.com for every sandbox's
-            <code>git</code> and <code>gh</code>. It never enters a sandbox.</p>
+          <p class="mac-card-note">sbx's proxy adds this token to every sandbox's requests to GitHub's hosts
+            (github.com, api.github.com and raw.githubusercontent.com were observed), whatever the program.
+            It never enters a sandbox, but anything running in one can read what it can read on GitHub.</p>
           <div class="sec-row">
             <input id="github-token" class="field-input" type="password" spellcheck="false" autocomplete="off"
                    aria-label="GitHub token" placeholder="Paste a token: ghp_… or github_pat_…">
