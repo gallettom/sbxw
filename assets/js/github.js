@@ -98,12 +98,16 @@ async function loadCustomSecrets() {
   catch (e) { r = { ok: false, error: e.message }; }
   if (!r.ok) { secretList.innerHTML = `<p class="repo-note">${escHtml(r.error || 'Could not list the secrets')}</p>`; return; }
   const custom = (r.secrets || []).filter(x => x.kind !== 'service');
+  const unread = r.unreadable || 0;
   document.getElementById('secrets-count').innerHTML = custom.length ? secPill('ok', `${custom.length} stored`) : secPill('off', 'none');
   secretList.innerHTML = custom.map(x => `<div class="sec-item">
-      <code class="sec-name">${escHtml(x.name)}</code>
+      <code class="sec-name">${escHtml(x.env ? '$' + x.env : (x.name || ''))}</code>
+      <span class="sec-hosts">${escHtml((x.hosts || []).join(', '))}</span>
+      ${x.placeholder ? `<code class="sec-scope" title="The placeholder: what the variable holds inside a sandbox">${escHtml(x.placeholder)}</code>` : ''}
       <span class="sec-scope">${x.scope === 'global' ? 'every sandbox' : `only ${escHtml(x.scope)}`}</span>
-      ${x.scope === 'global' ? `<button class="mac-btn mac-btn-danger sec-rm" data-secret="${escHtml(x.name)}">Remove</button>` : ''}
-    </div>`).join('');
+      ${x.scope === 'global' && x.placeholder ? `<button class="mac-btn mac-btn-danger sec-rm" data-placeholder="${escHtml(x.placeholder)}" data-label="${escHtml(x.env ? '$' + x.env : (x.name || ''))}">Remove</button>` : ''}
+    </div>`).join('')
+    + (unread ? `<p class="repo-note">${unread} ${unread === 1 ? 'entry' : 'entries'} of sbx's list could not be read; run <code>sbx secret ls</code> to see them.</p>` : '');
 }
 
 document.getElementById('secret-save').addEventListener('click', async () => {
@@ -121,10 +125,10 @@ document.getElementById('secret-save').addEventListener('click', async () => {
 });
 
 secretList.addEventListener('click', async e => {
-  const btn = e.target.closest('[data-secret]');
+  const btn = e.target.closest('[data-placeholder]');
   if (!btn) return;
-  if (!confirm(`Remove the secret “${btn.dataset.secret}”? Sandboxes then send its placeholder unchanged.`)) return;
-  const r = await postJsonOrError('/api/secrets/rm', { name: btn.dataset.secret });
+  if (!confirm(`Remove the secret ${btn.dataset.label}? Sandboxes then send its placeholder unchanged.`)) return;
+  const r = await postJsonOrError('/api/secrets/rm', { placeholder: btn.dataset.placeholder });
   if (!r.ok) { showNote(githubError, r.error || 'Could not remove it.'); return; }
   loadCustomSecrets();
 });

@@ -81,7 +81,12 @@ pub const INTENTS: &[Spec] = &[
         &[("hosts", Arg::Str, true), ("env", Arg::Str, true)],
         "Asks for a custom secret's value in the core's dialog: the sandbox sees a placeholder in `env`, the proxy puts the value in requests to `hosts` (comma or space separated).",
     ),
-    a("secret_rm", "Remove a secret", &[("name", Arg::Str, true)], "Removes a global secret sbx lists under that name."),
+    a(
+        "secret_rm",
+        "Remove a secret",
+        &[("name", Arg::Str, false), ("placeholder", Arg::Str, false)],
+        "Removes a global secret sbx lists: a service by `name`, a custom secret by its `placeholder` (what sandboxes see, never the value).",
+    ),
     a(
         "host_save",
         "Add or change a remote host",
@@ -128,6 +133,17 @@ pub fn shell_word(w: &str) -> String {
         w.to_string()
     } else {
         format!("'{}'", w.replace('\'', "'\\''"))
+    }
+}
+
+/// How a custom secret is named to a person: `$VARIABLE` and its hosts
+/// (sbx's name when it gives no variable).
+pub fn custom_label(row: &J) -> String {
+    let hosts = strings(&row["hosts"]).unwrap_or_default();
+    match (row["env"].as_str(), hosts.is_empty()) {
+        (Some(env), false) => format!("${env} ({})", hosts.join(", ")),
+        (Some(env), true) => format!("${env}"),
+        (None, _) => row["name"].as_str().unwrap_or("?").to_string(),
     }
 }
 
@@ -214,13 +230,27 @@ pub fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             )
         }
         "secret_rm" => {
-            let name = q.req("name");
-            let row = list(ctx.get("secrets"), "secrets").iter().find(|x| x["name"] == name).ok_or_else(|| format!("sbx lists no secret named {name}"))?;
+            let rows = list(ctx.get("secrets"), "secrets");
+            let (row, body, label) = match (q.s("placeholder").filter(|p| !p.is_empty()), q.s("name").filter(|n| !n.is_empty())) {
+                (Some(ph), _) => {
+                    let row = rows.iter().find(|x| x["placeholder"] == ph).ok_or("sbx no longer lists this secret: it was removed, or the list is out of date")?;
+                    (row, json!({ "placeholder": ph }), custom_label(row))
+                }
+                (None, Some(name)) => {
+                    let row = rows.iter().find(|x| x["name"] == name).ok_or_else(|| format!("sbx lists no secret named {name}"))?;
+                    // sbx removes a custom secret only by its placeholder.
+                    match row["placeholder"].as_str() {
+                        Some(ph) => (row, json!({ "placeholder": ph }), custom_label(row)),
+                        None => (row, json!({ "name": name }), name.to_string()),
+                    }
+                }
+                (None, None) => return Err("name the secret to remove".into()),
+            };
             if row["scope"] != "global" {
-                return Err(format!("{name} belongs to one sandbox; remove it there with sbx"));
+                return Err(format!("{label} belongs to one sandbox; remove it there with sbx"));
             }
             confirm(
-                Confirm::new(format!("Remove the secret {name}"), Call::post("/api/secrets/rm", json!({ "name": name }), format!("remove the secret {name}")).then(&["secrets", "github_token"]))
+                Confirm::new(format!("Remove the secret {label}"), Call::post("/api/secrets/rm", body, format!("remove the secret {label}")).then(&["secrets", "github_token"]))
                     .line("Sandboxes then send its placeholder unchanged.")
                     .labels("Remove", "Cancel")
                     .danger(),

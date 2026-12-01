@@ -561,6 +561,7 @@
   .sec-item + .sec-item { border-top: 1px solid var(--c-elevated); }
   .sec-name { color: var(--c-text-bright); font-size: var(--fs-sm); }
   .sec-scope { font-size: var(--fs-sm); color: var(--c-text-muted); }
+  .sec-hosts { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
   .sec-rm { margin-left: auto; padding: var(--sp-half) var(--sp-2); font-size: var(--fs-sm); }
   .sec-grid { display: grid; grid-template-columns: 2fr 1.4fr 1.4fr auto; gap: var(--sp-2); align-items: end; }
   .sec-field { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }

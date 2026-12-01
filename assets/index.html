@@ -1477,6 +1477,8 @@
           <p class="mac-card-note">A key for a service sbx does not know: the sandbox sees a placeholder in the variable,
             the proxy swaps in the value on requests to these hosts only.</p>
           <div class="sec-list" id="secrets-custom-list"></div>
+          <p class="mac-card-note">sbx applies it to running sandboxes at once; inside a sandbox that already exists, you may need to set the variable to its placeholder yourself.</p>
+          <p class="mac-card-note">One entry per variable: to change its value or hosts, remove it and add it again.</p>
           <div class="sec-grid">
             <label class="sec-field"><span>Hosts</span>
               <input id="secret-hosts" class="field-input" spellcheck="false" autocomplete="off" placeholder="api.example.com, *.example.io"></label>
