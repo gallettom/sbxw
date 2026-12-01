@@ -522,6 +522,21 @@ fn dividers_keep_the_least_size_and_double_press_equalises() {
     r.settle();
     let a = r.rect("pane-1");
     assert!((a[2] - tiling::MIN_W).abs() < 2.0, "pane 1 stops at its least width: {a:?}");
+    // At its least width the keyboard's line (pane 1 has the keyboard) is
+    // still half the pane, centred, inside it, clear of the divider.
+    // (This rig runs no poll: two, as main.rs would: the focus hand-off, then the line.)
+    r.rt.update(|s, _| s.focus_pane(0));
+    for _ in 0..2 {
+        r.rt.update(|s, tx| {
+            s.poll(0.0, tx);
+        });
+        r.rt.frame(0.016);
+    }
+    let (l, h) = (r.rect("pane-1-keys"), r.rect("panes-handle"));
+    assert!((l[2] - (a[2] - 3.0) / 2.0).abs() < 0.5 && ((l[0] + l[2] / 2.0) - (a[0] + a[2] / 2.0)).abs() < 0.5, "half, centred: {l:?} in {a:?}");
+    assert!(l[0] >= a[0] && l[0] + l[2] <= a[0] + a[2] && l[1] >= a[1] && l[1] + l[3] <= a[1] + a[3], "inside the pane: {l:?} in {a:?}");
+    assert!(l[0] + l[2] <= h[0] || l[0] >= h[0] + h[2], "clear of the divider: {l:?} {h:?}");
+    assert!(r.rt.presented("pane-2-keys").is_none(), "pane 2 has no line");
     for (_, sizes) in r.take() {
         assert!(sizes.len() <= 2, "the divider's live fit is debounced: {sizes:?}");
     }
