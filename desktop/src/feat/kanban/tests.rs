@@ -971,7 +971,7 @@ fn an_imported_ticket_is_read_only_and_opens_its_issue_and_shows_its_questions_a
     let nf = t["not_fetched"].as_array().unwrap();
     assert_eq!(nf.len(), 2);
     assert_eq!(nf[0]["name"], "private.png");
-    assert!(nf[0]["line"].as_str().unwrap().starts_with("Not fetched: GitHub refused it without signing in"), "{}", nf[0]);
+    assert!(nf[0]["line"].as_str().unwrap().starts_with("Not fetched: GitHub's API gave no download link for it"), "{}", nf[0]);
     assert_eq!(nf[1]["line"], "Not fetched: the sync sandbox's network policy does not open its host.");
     let out = st.act(&Ctx { data: &d }, &asked("kanban_not_fetched", json!({ "index": 0 }))).unwrap();
     assert_eq!(out, vec![Action::OpenLink("https://private-user-images.githubusercontent.com/7/8.png".into())], "its link, no token");

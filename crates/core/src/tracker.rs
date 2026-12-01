@@ -363,7 +363,17 @@ impl Failure {
 #[serde(rename_all = "snake_case")]
 pub enum FetchWhy {
     /// Refused without signing in: a private repository, most likely.
+    /// Written only before the second way (the API's signed links) existed:
+    /// one kept from then is tried again once.
     Private,
+    /// A private repository's file that is not a picture: the tracker gives
+    /// no signed link for it.
+    PrivateFile,
+    /// The tracker's API refused to show the issue to the sync sandbox.
+    NoAccess,
+    /// The tracker's API showed the issue with no usable signed link for
+    /// it (none, off the tracker's hosts, refused in turn, or a redirect).
+    NoLink,
     /// The sync sandbox's network policy does not open the host.
     Blocked,
     /// Over [`MAX_ATTACHMENT`], or over what a ticket holds per file.
@@ -393,6 +403,9 @@ impl FetchWhy {
     pub fn parse(s: &str) -> Option<FetchWhy> {
         Some(match s {
             "private" => FetchWhy::Private,
+            "private_file" => FetchWhy::PrivateFile,
+            "no_access" => FetchWhy::NoAccess,
+            "no_link" => FetchWhy::NoLink,
             "blocked" => FetchWhy::Blocked,
             "too_large" => FetchWhy::TooLarge,
             "off_hosts" => FetchWhy::OffHosts,
@@ -413,11 +426,21 @@ impl FetchWhy {
     /// Whether a later sync tries it again (after [`FETCH_RETRY_MS`]); the
     /// others wait for their link to change.
     pub fn retried(self) -> bool {
-        matches!(self, FetchWhy::Blocked | FetchWhy::RateLimited | FetchWhy::Failed | FetchWhy::Full)
+        matches!(self, FetchWhy::Blocked | FetchWhy::RateLimited | FetchWhy::Failed | FetchWhy::Full | FetchWhy::NoAccess)
+    }
+    /// A reason as a fetch of today answers it: `private` is never sent
+    /// with an issue's key (the second way answers instead), so one is read
+    /// as [`FetchWhy::NoLink`] and not tried again at every sync like a kept
+    /// old one.
+    pub fn fresh(self) -> FetchWhy {
+        if self == FetchWhy::Private { FetchWhy::NoLink } else { self }
     }
     pub fn id(self) -> &'static str {
         match self {
             FetchWhy::Private => "private",
+            FetchWhy::PrivateFile => "private_file",
+            FetchWhy::NoAccess => "no_access",
+            FetchWhy::NoLink => "no_link",
             FetchWhy::Blocked => "blocked",
             FetchWhy::TooLarge => "too_large",
             FetchWhy::OffHosts => "off_hosts",
@@ -432,7 +455,10 @@ impl FetchWhy {
     pub fn line(self, t: Tracker) -> String {
         let name = t.title();
         match self {
-            FetchWhy::Private => format!("{name} refused it without signing in: the repository is likely private, and sbxw downloads without your credentials"),
+            FetchWhy::Private => format!("{name} refused it without signing in: the repository is likely private"),
+            FetchWhy::PrivateFile => format!("{name} gives no download link for a private repository's file that is not a picture: open it on the issue"),
+            FetchWhy::NoAccess => format!("{name}'s API did not show the issue to sbxw's sync sandbox, so its signed link could not be asked: sbxw tries again later"),
+            FetchWhy::NoLink => format!("{name}'s API gave no download link for it"),
             FetchWhy::Blocked => "the sync sandbox's network policy does not open its host".into(),
             FetchWhy::TooLarge => format!("it is over {} MB", MAX_ATTACHMENT >> 20),
             FetchWhy::OffHosts => format!("its download leads off {name}'s own hosts"),
@@ -503,8 +529,38 @@ pub fn label(t: Tracker, key: &str, add: &str) -> Value {
 pub fn close(t: Tracker, key: &str) -> Value {
     json!({ "op": "close", "tracker": t, "key": key })
 }
-pub fn fetch(t: Tracker, url: &str) -> Value {
-    json!({ "op": "fetch", "tracker": t, "url": url, "max_bytes": MAX_ATTACHMENT })
+/// One issue's links to download, in one request (at most [`MAX_FETCHES`]):
+/// the key lets the script ask the tracker's API once for a private
+/// repository's signed links.
+pub fn fetch(t: Tracker, key: &str, urls: &[&str]) -> Value {
+    json!({ "op": "fetch", "tracker": t, "key": key, "urls": urls, "max_bytes": MAX_ATTACHMENT })
+}
+
+/// A file the script fetched: where it wrote it in the sync sandbox, and the
+/// name it made from the download's path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fetched {
+    pub path: String,
+    pub name: Option<String>,
+}
+
+/// A fetch answer's entries, one per link asked, in order; a missing or
+/// malformed entry is [`FetchWhy::Failed`]; a reason is [`FetchWhy::fresh`].
+pub fn fetch_results(v: &Value, asked: usize) -> Vec<Result<Fetched, FetchWhy>> {
+    let files = v.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    (0..asked)
+        .map(|i| {
+            let Some(e) = files.get(i) else { return Err(FetchWhy::Failed) };
+            if let Some(err) = e.get("error") {
+                let kind = ErrorKind::parse(err.get("kind").and_then(Value::as_str).unwrap_or(""));
+                let mut f = Failure::new(kind, "");
+                f.reason = err.get("reason").and_then(Value::as_str).and_then(FetchWhy::parse);
+                return Err(FetchWhy::of(&f).fresh());
+            }
+            let path = e.get("path").and_then(Value::as_str).ok_or(FetchWhy::Failed)?;
+            Ok(Fetched { path: path.to_string(), name: e.get("name").and_then(Value::as_str).map(str::to_string) })
+        })
+        .collect()
 }
 
 /// Unix milliseconds as `2026-11-27T10:00:00Z` (Hinnant's `civil_from_days`).

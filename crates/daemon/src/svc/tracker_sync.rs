@@ -34,7 +34,8 @@ pub const TICK: Duration = Duration::from_secs(30);
 const PROBE_BOUND: Duration = Duration::from_secs(60);
 const LIST_BOUND: Duration = Duration::from_secs(120);
 const WRITE_BOUND: Duration = Duration::from_secs(60);
-const FETCH_BOUND: Duration = Duration::from_secs(180);
+/// One ticket's downloads in one request: past the script's own limit (300 s).
+const FETCH_BOUND: Duration = Duration::from_secs(320);
 /// A probe is asked again after this.
 const PROBE_EVERY_MS: u64 = 24 * 3600 * 1000;
 
@@ -434,8 +435,11 @@ impl App {
             }
         };
         if let Ok(r) = SandboxRef::parse(sb) {
-            for (tn, a) in &due {
-                self.tracker_fetch(&r, src, n, *tn, a).await;
+            // One request per ticket: its issue's due links together, so the
+            // script asks the tracker's API at most once per issue.
+            for group in due.chunk_by(|x, y| x.0 == y.0) {
+                let atts: Vec<&tracker::Attachment> = group.iter().map(|(_, a)| a).collect();
+                self.tracker_fetch(&r, src, n, group[0].0, &atts).await;
             }
         }
         let now = now_ms();
@@ -590,42 +594,60 @@ impl App {
         r
     }
 
-    /// One attachment of an imported ticket's issue: fetched by the script,
-    /// read out of the sync sandbox, attached through the person's checks.
-    /// One that fails is kept on the ticket with its link and why (a closed
-    /// list, never the script's words); the sync goes on.
-    async fn tracker_fetch(&self, sb: &SandboxRef, src: &Source, n: &sbxw_core::SandboxName, tn: u32, a: &tracker::Attachment) {
+    /// The due attachments of one imported ticket's issue: fetched by the
+    /// script in one request (a private repository's pictures through the
+    /// signed links its API gives, asked once), each read out of the sync
+    /// sandbox and attached through the person's checks. One that fails is
+    /// kept on the ticket with its link and why (a closed list, never the
+    /// script's words); the sync goes on.
+    async fn tracker_fetch(&self, sb: &SandboxRef, src: &Source, n: &sbxw_core::SandboxName, tn: u32, atts: &[&tracker::Attachment]) {
         use tracker::FetchWhy;
         let s = sb.to_string();
-        let got: Result<(), FetchWhy> = async {
-            if self.tickets_with(&s, |b| b.room(tn, 0)).is_err() {
-                return Err(FetchWhy::Full);
+        let key = self.tickets_with(&s, |b| b.tickets.iter().find(|t| t.n == tn).and_then(|t| t.origin.as_ref()).map(|o| o.key.clone()));
+        let results: Vec<Result<tracker::Fetched, FetchWhy>> = match key {
+            _ if self.tickets_with(&s, |b| b.room(tn, 0)).is_err() => atts.iter().map(|_| Err(FetchWhy::Full)).collect(),
+            None => atts.iter().map(|_| Err(FetchWhy::Failed)).collect(),
+            Some(key) => {
+                let urls: Vec<&str> = atts.iter().map(|a| a.url.as_str()).collect();
+                match self.sync_script(n, &tracker::fetch(src.tracker, &key, &urls), FETCH_BOUND).await {
+                    Ok(v) => tracker::fetch_results(&v, atts.len()),
+                    Err(f) => atts.iter().map(|_| Err(FetchWhy::of(&f).fresh())).collect(),
+                }
             }
-            let v = self.sync_script(n, &tracker::fetch(src.tracker, &a.url), FETCH_BOUND).await.map_err(|f| FetchWhy::of(&f))?;
-            let path = v.get("path").and_then(Value::as_str).ok_or(FetchWhy::Failed)?;
-            // The issue's own name for it when it has an extension ("settings.png"), else the download's.
-            let named = a.name.rsplit_once('.').is_some_and(|(b, e)| !b.is_empty() && (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
-            let name = if named { a.name.clone() } else { v.get("name").and_then(Value::as_str).map(tickets::shown_name).unwrap_or_else(|| a.name.clone()) };
-            let bytes = self.sync_read_out(n, path, tracker::MAX_ATTACHMENT).await.map_err(|e| if e.starts_with("over ") { FetchWhy::TooLarge } else { FetchWhy::Failed })?;
-            tickets::sniff(&bytes).map_err(|_| FetchWhy::Refused)?;
-            self.tickets_with(&s, |b| b.room(tn, bytes.len() as u64)).map_err(|_| if bytes.len() as u64 > tickets::MAX_FILE_BYTES { FetchWhy::TooLarge } else { FetchWhy::Full })?;
-            self.ticket_attach_checked(sb, tn, &name, &bytes).map(|_| ()).map_err(|_| FetchWhy::Failed)
-        }
-        .await;
-        let why = got.err();
-        let _ = self.tickets_with(&s, |b| {
-            let mut next = b.clone();
-            if !next.fetch_outcome(tn, a, why, now_ms()) {
-                return Ok(());
+        };
+        for (a, got) in atts.iter().zip(results) {
+            let why = match got {
+                Ok(f) => self.tracker_attach_fetched(sb, n, tn, a, &f).await.err(),
+                Err(w) => Some(w),
+            };
+            let _ = self.tickets_with(&s, |b| {
+                let mut next = b.clone();
+                if !next.fetch_outcome(tn, a, why, now_ms()) {
+                    return Ok(());
+                }
+                self.tickets_save(&next)?;
+                *b = next;
+                Ok::<_, String>(())
+            });
+            if let Some(w) = why {
+                // The reason's id only: never a name or a link.
+                tracing::info!("tracker sync of {s}: an attachment of {} not fetched ({})", tickets::num(tn), w.id());
             }
-            self.tickets_save(&next)?;
-            *b = next;
-            Ok::<_, String>(())
-        });
-        if let Some(w) = why {
-            // The reason's id only: never a name or a link.
-            tracing::info!("tracker sync of {s}: an attachment of {} not fetched ({})", tickets::num(tn), w.id());
         }
+    }
+
+    /// A file the script fetched for attachment `a`: read out of the sync
+    /// sandbox (removed there), checked, attached.
+    async fn tracker_attach_fetched(&self, sb: &SandboxRef, n: &sbxw_core::SandboxName, tn: u32, a: &tracker::Attachment, f: &tracker::Fetched) -> Result<(), tracker::FetchWhy> {
+        use tracker::FetchWhy;
+        let s = sb.to_string();
+        // The issue's own name for it when it has an extension ("settings.png"), else the download's.
+        let named = a.name.rsplit_once('.').is_some_and(|(b, e)| !b.is_empty() && (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
+        let name = if named { a.name.clone() } else { f.name.as_deref().map(tickets::shown_name).unwrap_or_else(|| a.name.clone()) };
+        let bytes = self.sync_read_out(n, &f.path, tracker::MAX_ATTACHMENT).await.map_err(|e| if e.starts_with("over ") { FetchWhy::TooLarge } else { FetchWhy::Failed })?;
+        tickets::sniff(&bytes).map_err(|_| FetchWhy::Refused)?;
+        self.tickets_with(&s, |b| b.room(tn, bytes.len() as u64)).map_err(|_| if bytes.len() as u64 > tickets::MAX_FILE_BYTES { FetchWhy::TooLarge } else { FetchWhy::Full })?;
+        self.ticket_attach_checked(sb, tn, &name, &bytes).map(|_| ()).map_err(|_| FetchWhy::Failed)
     }
 
     /// Sends the due write-backs, in order; the first failure stops the

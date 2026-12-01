@@ -1,5 +1,5 @@
 {
-  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (private, host not opened). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
   "app": {
     "selected": "web"
   },
@@ -891,7 +891,7 @@
           },
           {
             "at": 1795000000000,
-            "text": "A file of its issue was not fetched: GitHub refused it without signing in: the repository is likely private, and sbxw downloads without your credentials. Its link is kept",
+            "text": "A file of its issue was not fetched: GitHub's API gave no download link for it. Its link is kept",
             "tone": "neutral",
             "when": "now"
           },
@@ -919,10 +919,10 @@
           ],
           "not_fetched": [
             {
-              "line": "GitHub refused it without signing in: the repository is likely private, and sbxw downloads without your credentials",
+              "line": "GitHub's API gave no download link for it",
               "name": "private.png",
               "url": "https://private-user-images.githubusercontent.com/7/8.png",
-              "why": "private"
+              "why": "no_link"
             },
             {
               "line": "the sync sandbox's network policy does not open its host",
