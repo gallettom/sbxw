@@ -119,3 +119,35 @@ fn text_and_very_long_files_scroll_and_stay_inside_the_budgets() {
         eprintln!("{name}: ten frames in {:?}", t0.elapsed());
     }
 }
+
+/// T-23: a file opened from a terminal link, far down a long folder of the
+/// workspace, has its row drawn selected inside the tree's own panel and the
+/// window, the breadcrumb on its folder.
+#[test]
+fn a_file_opened_from_a_link_has_its_row_in_view() {
+    const DIR_: &str = "/Users/me/web/.out";
+    let mut v: J = serde_json::from_str(include_str!("../../../fixtures/files/standin.json")).unwrap();
+    // The daemon's listing shape (as `files_tree` holds it), 80 files long.
+    let mut l = v["daemon"]["files_tree"]["/Users/me/web/src"].clone();
+    l["path"] = DIR_.into();
+    l["parent"] = "/Users/me/web".into();
+    l["entries"] = (0..80).map(|i| json!({ "name": format!("part-{i:02}.md"), "kind": "file", "link": false, "size": 100, "modified": 1794199000 })).collect::<Vec<_>>().into();
+    v["daemon"]["files_tree"][DIR_] = l;
+    v["daemon"]["files_content"][format!("{DIR_}/part-79.md")] = "# Last\n".into();
+    let p = std::env::temp_dir().join(format!("sbxw-files-link-{}.json", std::process::id()));
+    std::fs::write(&p, serde_json::to_string(&v).unwrap()).unwrap();
+    let a = App::new(Args { fixture: Some(p.to_string_lossy().to_string()), ..Args::default() });
+    let (w, h) = (1284.0, 816.0);
+    let mut rt = Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
+    settle(&mut rt);
+    intent(&mut rt, "files_open_path", json!({ "sandbox": "web-app", "path": format!("{DIR_}/part-79.md") }));
+    settle(&mut rt);
+    let ui = rt.state.feats.data.get(UI).unwrap().clone();
+    assert_eq!(ui["path"], DIR_, "the folder listed");
+    assert_eq!(ui["selected"]["name"], "part-79.md");
+    let row = rect(&rt, &format!("files-row-{DIR_}/part-79.md"));
+    let tree = rect(&rt, "files-rows-scroll");
+    assert!(row[1] >= tree[1] - 0.5 && row[1] + row[3] <= tree[1] + tree[3] + 0.5, "the row {row:?} is in the tree's panel {tree:?}");
+    assert!(row[1] + row[3] <= h + 0.5, "and in the window");
+    let _ = std::fs::remove_file(p);
+}

@@ -412,7 +412,8 @@ local function rows(ui, flat)
   end
   -- Narrow, the whole tree scrolls as one (the caller's scroll).
   if flat then return column(list) end
-  return scroll{ column(list) }
+  -- Keyed: a row opened from a link is brought into view in it.
+  return scroll{ key = "files-rows-scroll", column(list) }
 end
 
 -- `w`: the reader's width as the screen estimates it. Under 380 the action

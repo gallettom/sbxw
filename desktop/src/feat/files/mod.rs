@@ -290,6 +290,10 @@ pub struct State {
     want_open: Option<(String, String)>,
     /// The row to select was named by a path (`files_open_path`): no README in its place.
     exact: bool,
+    /// The folder asked again because a listing of another folder came back
+    /// after it was asked (answers race): once per folder, so a daemon that
+    /// names a folder otherwise never loops.
+    asked_again: Option<String>,
     /// The Markdown heading last pressed in the Outline (`files_outline`), by index: the one marked.
     section: Option<usize>,
     /// Folders of the list opened in place (absolute paths), and what the
@@ -479,7 +483,13 @@ impl State {
                         self.want_open = Some((found.path.clone(), t.to_string()));
                         self.first = false;
                     }
-                    (None, Some(abs)) => out.extend(self.open_target(&abs, found.folder)?),
+                    (None, Some(abs)) => {
+                        // The workspace's listing `files_open` asked for a sandbox
+                        // just opened is not wanted any more: left in, it could come
+                        // back after the target's and be drawn in its place (T-23).
+                        out.retain(|x| !matches!(x, Action::Fetch { key, .. } if key == DIR));
+                        out.extend(self.open_target(&abs, found.folder)?);
+                    }
                     (None, None) => return Err("this sandbox has no workspace to resolve the path in".into()),
                 }
             }
@@ -1025,9 +1035,12 @@ impl State {
     fn dir_level(&self, top: &J, listing: &J, depth: usize, out: &mut Vec<J>) {
         let base = listing["path"].as_str().unwrap_or("/");
         let now = view::now_secs();
+        // A dotfile stays out unless Hidden is on, or it is the file
+        // selected (opened from a link): that one row is drawn, the box
+        // left as the person set it.
         let visible = |e: &&J| {
             let n = e["name"].as_str().unwrap_or("");
-            self.hidden || !n.starts_with('.')
+            self.hidden || !n.starts_with('.') || self.sel.as_ref().is_some_and(|s| s.src == Src::Fs && s.path == view::join(base, n))
         };
         let mut v: Vec<&J> = listing["entries"].as_array().into_iter().flatten().filter(visible).collect();
         if self.sort == "date" {
@@ -1959,6 +1972,21 @@ impl State {
                     return out;
                 }
             }
+            // A listing of another folder than the one asked last came back
+            // after it (two listings in flight, the older one answered last):
+            // the folder asked is read again, rather than the older one drawn.
+            if let Some(p) = new["path"].as_str().filter(|_| !self.path.is_empty()) {
+                if p != self.path && self.asked_again.as_deref() != Some(self.path.as_str()) {
+                    self.asked_again = Some(self.path.clone());
+                    let sb = self.sandbox.clone().unwrap();
+                    out.push(self.fetch_dir(&sb));
+                    out.extend(self.ui_action(cx));
+                    return out;
+                }
+                if p == self.path {
+                    self.asked_again = None;
+                }
+            }
             // A row asked for (Kit logs, Show in folder), else a README.
             // Opened on a path: only the listing of that folder answers (the
             // sandbox's first listing may still be on its way).
@@ -1988,8 +2016,13 @@ impl State {
                 let names: Vec<&str> = new["entries"].as_array().into_iter().flatten().filter(|e| e["kind"] == "file").filter_map(|e| e["name"].as_str()).collect();
                 let pick = want.as_deref().filter(|w| names.contains(w)).or_else(|| names.iter().copied().filter(|_| !exact).find(|n| n.eq_ignore_ascii_case("readme.md")));
                 if let (Some(p), Some(base)) = (pick, new["path"].as_str()) {
-                    if let Ok(a) = self.select(cx, &view::join(base, p)) {
+                    let id = view::join(base, p);
+                    if let Ok(a) = self.select(cx, &id) {
                         out.extend(a);
+                        // Opened on a path: its row brought into view (a long folder).
+                        if exact {
+                            out.push(Action::ScrollIntoView(format!("files-row-{id}")));
+                        }
                     }
                 }
             }
