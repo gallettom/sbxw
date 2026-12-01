@@ -614,12 +614,19 @@ pub fn timeline(p: &Plan, log: &TeamLog, board: &[BoardEntry], relay_live: &[Rel
     }
     let end = if team_state(p) == "merged" || p.state == PlanState::Refused { p.updated_ms } else { now.max(p.updated_ms) };
     out.extend(board_entries(p, board, end).into_iter().filter_map(|(e, g)| board_event(e, g)));
-    out.extend(commits.iter().map(commit_event));
+    // Commits come newest first (git's order); reversed, a second's commits
+    // keep their parent-first order through the stable sort.
+    out.extend(commits.iter().rev().map(commit_event));
     out.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| order(a).cmp(&order(b))));
     out
 }
 
-/// Ties in time: the log's own order, then the board's, then commits.
+/// Ties in time. The daemon's clock never gives two records one millisecond
+/// (`now_ms` in the daemon), so a tie is a fallback: one call that wrote
+/// several entries with one time, records from before that clock, another
+/// daemon's, or a commit (whole seconds). Then: events made from a plan's
+/// state, the log in its order, the board in its order, the commits in
+/// theirs (the stable sort keeps them as given).
 fn order(e: &Event) -> (u8, u64) {
     let n = |s: &str| s.parse::<u64>().unwrap_or(0);
     match e.id.split_at(1) {
@@ -684,18 +691,20 @@ pub fn page(all: &[Event], filter: &Filter, before: Option<&str>, limit: usize) 
 /// and from team notes, newest first, for the pinned notes.
 pub fn standing_notes(p: &Plan, board: &[BoardEntry], log: &TeamLog, now: u64) -> Vec<Value> {
     let end = if team_state(p) == "merged" { p.updated_ms } else { now.max(p.updated_ms) };
-    let mut out: Vec<(u64, Value)> = board_entries(p, board, end)
+    // Keyed as the timeline sorts (time, then the log before the board,
+    // then each source's own order), so a tie reads newest first too.
+    let mut out: Vec<((u64, u8, u64), Value)> = board_entries(p, board, end)
         .into_iter()
         .filter(|(e, _)| matches!(e.kind, BoardKind::Decision | BoardKind::Warning) && e.by != crate::board::SBXW)
-        .map(|(e, g)| (e.at, json!({ "id": format!("b{}", e.id), "at": e.at, "kind": e.kind, "by": e.by, "to": e.to, "text": e.text, "files": e.files, "guess": g })))
+        .map(|(e, g)| ((e.at, 2, e.id), json!({ "id": format!("b{}", e.id), "at": e.at, "kind": e.kind, "by": e.by, "to": e.to, "text": e.text, "files": e.files, "guess": g })))
         .collect();
     out.extend(
         log.entries
             .iter()
             .filter(|e| e.kind == EventKind::TeamNote && matches!(e.data["kind"].as_str(), Some("warning" | "decision")))
-            .map(|e| (e.at, json!({ "id": format!("l{}", e.seq), "at": e.at, "kind": e.data["kind"], "by": e.from, "to": e.to, "text": e.text, "files": [], "guess": false, "team_note": true }))),
+            .map(|e| ((e.at, 1, e.seq), json!({ "id": format!("l{}", e.seq), "at": e.at, "kind": e.data["kind"], "by": e.from, "to": e.to, "text": e.text, "files": [], "guess": false, "team_note": true }))),
     );
-    out.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    out.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
     out.truncate(50);
     out.into_iter().map(|(_, v)| v).collect()
 }

@@ -45,17 +45,6 @@ async fn get(app: std::sync::Arc<crate::app::App>, uri: &str) -> (StatusCode, Va
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-/// The next step in a later millisecond. The timeline sorts by millisecond,
-/// then, within one, puts the plan log's events (in their order) before the
-/// board's: a board note followed by a log event in the same millisecond
-/// would read in the wrong order (a product question, noted for the person).
-/// So a tick sits only where a board note is followed by a log event, and
-/// between two board notes whose newest-first order a test reads; steps of
-/// the log keep their order without one.
-fn tick() {
-    std::thread::sleep(std::time::Duration::from_millis(3));
-}
-
 fn kinds(v: &Value) -> Vec<String> {
     // Newest first on the wire; oldest first is how a conversation reads.
     let mut k: Vec<String> = v["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect();
@@ -82,15 +71,17 @@ async fn a_plan_life_reads_as_one_ordered_timeline_with_its_commits() {
     git(w, &["checkout", "-q", "main"]);
     app.store.update(&sb, |r| r.workspace = Some(w.to_path_buf())).unwrap();
 
+    // The whole life in one millisecond of the wall clock: the order comes
+    // from the daemon's clock alone (it never gives two records one time),
+    // not from the time a step happens to take.
+    const AT: u64 = 1_764_000_000_000;
+    let pin = crate::app::test_clock::pin(AT);
     let p = app.plan_propose(&sb, "Two parts", vec![t("a"), t("b")], Variant::Split, "independent", Some("Lead session")).await.unwrap();
     app.plans.lock().unwrap().approve(&p.id, vec![t("a"), t("b")], None, None, crate::app::now_ms()).unwrap();
     let (a, b) = (ThreadName::parse("a").unwrap(), ThreadName::parse("b").unwrap());
     app.plan_report(&sb, &a, ThreadState::Working, "on it").unwrap();
     app.board_note("myapp", Some(&p.id), "a", Kind::Warning, "the schema moves", None, &[]).unwrap();
-    // The standing notes read newest first, by millisecond: the decision is later.
-    tick();
     app.board_note("myapp", Some(&p.id), "lead", Kind::Decision, "keep the old route", None, &[]).unwrap();
-    tick();
     // A round of questions to the person, answered.
     let q = app.relay_open(&sb, Some(&a), RelayKind::Ask, "❓ **Q1 - Port** : which port?\n\n➡️ 8080").unwrap();
     app.relay_approve(&q.id, Some("Q1 : 9090"), &[]).unwrap();
@@ -115,6 +106,7 @@ async fn a_plan_life_reads_as_one_ordered_timeline_with_its_commits() {
             book.finish_merge(&p.id, crate::app::now_ms()).unwrap();
     }
     app.persist_plans("myapp");
+    drop(pin);
 
     let (s, teams) = get(app.clone(), "/api/teams").await;
     assert_eq!(s, StatusCode::OK);
@@ -134,6 +126,9 @@ async fn a_plan_life_reads_as_one_ordered_timeline_with_its_commits() {
         ],
         "{k:?}"
     );
+    // Recorded with the wall clock frozen: the clock's rule alone tells the times apart.
+    let times: Vec<u64> = v["events"].as_array().unwrap().iter().filter(|e| e["kind"] != "commit").map(|e| e["at"].as_u64().unwrap()).collect();
+    assert!(times.iter().all(|t| (AT..AT + 1000).contains(t)), "{times:?}");
     let ev = |kind: &str| v["events"].as_array().unwrap().iter().find(|e| e["kind"] == kind).unwrap().clone();
     assert_eq!((ev("plan_approved")["from"].as_str(), ev("plan_approved")["to"].as_str()), (Some("user"), Some("lead")));
     assert_eq!(ev("board_warning")["from"], "a");
@@ -164,7 +159,7 @@ async fn a_plan_life_reads_as_one_ordered_timeline_with_its_commits() {
     assert!(totals.iter().any(|t| t["thread"] == "a" && t["commits"] == 2));
     // Standing notes: the decision and the agent's warning, newest first.
     assert_eq!(v["standing"].as_array().unwrap().len(), 2);
-    assert_eq!(v["standing"][0]["kind"], "decision");
+    assert_eq!((v["standing"][0]["kind"].as_str(), v["standing"][1]["kind"].as_str()), (Some("decision"), Some("warning")));
     // No email anywhere.
     let raw = v.to_string();
     assert!(!raw.contains("example.invalid") && !raw.contains('@'), "an email leaked");
