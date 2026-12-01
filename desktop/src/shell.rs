@@ -2858,7 +2858,9 @@ fn notice_view(s: &App) -> Option<El> {
     // Its kind, by meaning, from what it is: an error, an offer to act
     // (needs you), or news.
     let (kind, ground, icon) = notice_kind(*err, what.is_some());
-    let mut body = col().gap(1.0).grow(1.0).min_w(0.0).child(text(t.clone()).font(small(theme::font_size::BODY, 400.0)).color(c("text-bright")).truncate().min_w(0.0));
+    // Its message can be selected (a drag; a click still runs the notice):
+    // Cmd+C copies it whole, even drawn cut.
+    let mut body = col().gap(1.0).grow(1.0).min_w(0.0).child(text(t.clone()).font(small(theme::font_size::BODY, 400.0)).color(c("text-bright")).truncate().min_w(0.0).key("notice-text").selectable(true));
     if let Some(w) = what {
         body = body.child(row().gap(2.0).items_center().child(text(w).font(small(theme::font_size::CAPTION, 600.0)).color(c("text-bright")).truncate().min_w(0.0)).child(rune::icon(crate::icons::get("chevron-right").unwrap(), theme::icon::SMALL).color(c("text-bright"))));
     }

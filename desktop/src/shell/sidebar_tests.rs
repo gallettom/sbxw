@@ -566,6 +566,49 @@ fn a_press_asks_for_the_confirmation_and_removes_nothing() {
     assert_eq!(d.title, "Remove atlas-ops?");
     assert!(d.running.is_none(), "nothing runs on the first press");
     assert!(rt.state.screen_data()["sandboxes"].as_array().unwrap().iter().any(|s| s["name"] == "atlas-ops"), "atlas-ops is still listed");
+    // A drag selecting its first line runs nothing; Escape still cancels with the selection present.
+    rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| s.on_key(ev, tx));
+    let (l, _) = rt.presented("cf-line-0").expect("its first line");
+    rt.pointer_move(l[0] + 1.0, l[1] + l[3] * 0.5);
+    rt.pointer_down(l[0] + 1.0, l[1] + l[3] * 0.5);
+    for k in 1..=6 {
+        rt.pointer_move(l[0] + 1.0 + 15.0 * k as f32, l[1] + l[3] * 0.5);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(l[0] + 91.0, l[1] + l[3] * 0.5);
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 4);
+    assert!(rt.selected_text().is_some(), "the line selects");
+    assert!(rt.state.feats.dialog.as_ref().is_some_and(|d| d.running.is_none()), "a drag answers nothing");
+    rt.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 6);
+    assert!(rt.state.feats.dialog.is_none(), "Escape cancels it");
+    assert!(rt.state.screen_data()["sandboxes"].as_array().unwrap().iter().any(|s| s["name"] == "atlas-ops"), "and nothing ran");
+    // Again, a line selected: Tab reaches Confirm as before, and Enter there confirms.
+    tap(&mut rt, "remove-atlas-ops");
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 6);
+    let (l, _) = rt.presented("cf-line-0").expect("its first line");
+    rt.pointer_move(l[0] + 1.0, l[1] + l[3] * 0.5);
+    rt.pointer_down(l[0] + 1.0, l[1] + l[3] * 0.5);
+    rt.pointer_move(l[0] + 80.0, l[1] + l[3] * 0.5);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(l[0] + 80.0, l[1] + l[3] * 0.5);
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 4);
+    assert!(rt.selected_text().is_some());
+    let mut walked = vec![];
+    for _ in 0..8 {
+        rt.key(KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+        let f = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        walked.push(f.clone().unwrap_or_default());
+        if f.as_deref() == Some("cf-confirm") {
+            break;
+        }
+    }
+    assert_eq!(walked.last().map(String::as_str), Some("cf-confirm"), "Tab walked {walked:?}");
+    assert!(walked.iter().all(|k| k.starts_with("cf-") && !k.starts_with("cf-line") && k != "cf-title"), "only the dialog's controls: {walked:?}");
+    rt.key(KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.feats.dialog.as_ref().is_some_and(|d| d.running.is_some()), "Enter on Confirm confirmed: the removal runs: {:?}", rt.state.feats.dialog.as_ref().map(|d| (d.running, d.error.clone())));
 }
 
 /// A 60-character name ends in an ellipsis; the buttons stay inside the
