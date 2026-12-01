@@ -171,7 +171,7 @@ local function secrets_tab(state, d)
 
   local gh_children = {
     title("GitHub", gh and pill(gh.set, "token set", "no token") or badge{ "unknown", tone = "amber" }),
-    note("The token sbx's proxy presents to github.com and api.github.com for every sandbox's git and gh. It never enters a sandbox."),
+    note("sbx's proxy adds this token to every sandbox's requests to GitHub's hosts, whatever the program. It never enters a sandbox, but anything running in one can read what it can read on GitHub."),
   }
   if gh then
     gh_children[#gh_children + 1] = row{ w = "full", gap = 8,

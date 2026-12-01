@@ -177,7 +177,8 @@ pub fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             let set = ctx.get("github_token")["set"] == true;
             confirm(
                 Confirm::new(if set { "Replace the GitHub token" } else { "Store a GitHub token" }, Call::post("/api/github-token", json!({}), "store the GitHub token").then(&["github_token", "secrets"]))
-                    .line("sbx's proxy presents it to github.com and api.github.com for every sandbox's git and gh. It never enters a sandbox.")
+                    .line("sbx's proxy adds it to every sandbox's requests to GitHub's hosts, whatever the program.")
+                    .line("It never enters a sandbox, but anything running in one can read what it can read.")
                     .line("Stored by sbx (`sbx secret set github`); sbxw never reads it back.")
                     .secret("GitHub token (ghp_… or github_pat_…)", "token")
                     .labels("Save", "Cancel"),
@@ -188,7 +189,7 @@ pub fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             confirm(
                 Confirm::new("Use your gh login for GitHub", Call::post("/api/github-token/gh", json!({}), "use the gh login for GitHub").then(&["github_token", "secrets"]))
                     .line(format!("sbx runs `{gh} auth token` whenever it needs the token, and keeps it fresh."))
-                    .line("Every sandbox's git and gh then act as your gh account (the token itself never enters a sandbox).")
+                    .line("Every sandbox's requests to GitHub then act as your gh account (the token itself never enters a sandbox).")
                     .labels("Use gh", "Cancel"),
             )
         }
