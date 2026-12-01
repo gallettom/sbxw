@@ -329,11 +329,16 @@ test('fetch: on the tracker\'s hosts only, redirects checked, a name made here, 
   const port = await files({ away: `http://127.0.0.1:${away}/user-attachments/files/1/shot.png` });
   const tmp = mkdtempSync(join(tmpdir(), 'sbxw-tracker-files-'));
   const o = { fetchHosts: [`127.0.0.1:${port}`], tmp };
+  // One link per request; its entry read as a single answer.
+  const one = r => {
+    const e = r.answer.files?.[0];
+    return e ? (e.error ? { ok: false, error: e.error } : { ok: true, ...e }) : r.answer;
+  };
   const f = async (url, max = 1000) => {
-    const r = await run({ op: 'fetch', tracker: 'github', url, max_bytes: max }, o);
+    const r = await run({ op: 'fetch', tracker: 'github', urls: [url], max_bytes: max }, o);
     outputs.push(r.stdout, r.stderr);
     assert.equal(r.code, 0);
-    return r.answer;
+    return one(r);
   };
   const base = `http://127.0.0.1:${port}`;
   let a = await f(`${base}/user-attachments/files/1/shot.png`);
@@ -380,9 +385,77 @@ test('fetch: on the tracker\'s hosts only, redirects checked, a name made here, 
   a = await f(`http://user:pw@127.0.0.1:${port}/user-attachments/files/1/shot.png`);
   assert.equal(a.error.kind, 'unsupported');
   // As shipped: https and GitHub's hosts only.
-  const real = await run({ op: 'fetch', tracker: 'github', url: `${base}/user-attachments/files/1/shot.png`, max_bytes: 100 }, { tmp });
-  assert.equal(real.answer.error.kind, 'unsupported');
+  const real = await run({ op: 'fetch', tracker: 'github', urls: [`${base}/user-attachments/files/1/shot.png`], max_bytes: 100 }, { tmp });
+  assert.equal(one(real).error.kind, 'unsupported');
   assert.ok(!existsSync('/tmp/sbxw-tracker/never'));
+  for (const urls of [[], Array(11).fill(`${base}/hop`), 'x']) {
+    const r = await run({ op: 'fetch', tracker: 'github', urls, max_bytes: 100 }, o);
+    assert.equal(r.answer.error?.kind, 'unsupported', `urls ${JSON.stringify(urls).slice(0, 30)}: 1 to 10 links`);
+  }
+
+  // A private repository's pictures, the second way: after a `private`
+  // refusal only, the issue is asked of the API (a loopback server standing
+  // in for api.github.com) once per request, with no Authorization header
+  // from the script; the signed link of the same asset id, on a second fake
+  // host, is fetched with no credential; its token is never printed.
+  const A = '0a1b2c3d-1111-4222-8333-444455556666';
+  const B = '0a1b2c3d-7777-4888-9999-aaaabbbbcccc';
+  const signedSeen = [];
+  const signed = http.createServer((req, res) => {
+    signedSeen.push({ url: req.url, auth: req.headers.authorization });
+    if (!req.url.includes('jwt=APIJWT-7f3e')) { res.writeHead(404); res.end(); return; }
+    if (req.url.startsWith(`/9/1-${B}.png`)) { res.writeHead(403); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'image/png' }); res.end('SIGNEDPNG');
+  });
+  servers.push(signed);
+  const sport = await new Promise(r => signed.listen(0, '127.0.0.1', () => r(signed.address().port)));
+  const img = (p, port = sport) => `<p><a href="x"><img src="http://127.0.0.1:${port}${p}?jwt=APIJWT-7f3e&amp;v=1" alt="image"></a></p>`;
+  const apiSeen = [];
+  const api = http.createServer((req, res) => {
+    apiSeen.push({ url: req.url, auth: req.headers.authorization, accept: req.headers.accept });
+    const json = d => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(d)); };
+    if (req.url === '/repos/acme/shop/issues/7') return json({ body: 'md', body_html: img(`/7/1-${A}.png`) + img(`/9/1-${B}.png`) });
+    if (req.url === '/repos/acme/shop/issues/8') { res.writeHead(404); res.end(); return; }
+    if (req.url === '/repos/acme/shop/issues/9') { res.writeHead(301, { Location: `http://127.0.0.1:${sport}/x` }); res.end(); return; }
+    if (req.url === '/repos/acme/shop/issues/10') return json({ body_html: img(`/7/1-${A}.png`, away) });
+    if (req.url === '/repos/acme/shop/issues/11') { res.writeHead(403, { 'x-ratelimit-remaining': '0' }); res.end(); return; }
+    res.writeHead(500); res.end();
+  });
+  servers.push(api);
+  const aport = await new Promise(r => api.listen(0, '127.0.0.1', () => r(api.address().port)));
+  const o2 = { fetchHosts: [`127.0.0.1:${port}`, `127.0.0.1:${sport}`], api: `http://127.0.0.1:${aport}`, tmp };
+  const batch = async (key, urls) => {
+    const r = await run({ op: 'fetch', tracker: 'github', key, urls, max_bytes: 1000 }, o2);
+    outputs.push(r.stdout, r.stderr);
+    assert.equal(r.answer?.ok, true, r.stdout);
+    return r.answer.files;
+  };
+  // Links that a plain fetch gets: the API is not asked.
+  let got = await batch('acme/shop#7', [`${base}/user-attachments/files/1/shot.png`, `${base}/hop`]);
+  assert.deepEqual(got.map(x => x.name), ['shot.png', 'shot.png']);
+  assert.equal(apiSeen.length, 0, 'no API call without a private refusal');
+  // Two private pictures and a file that is not one: one API call for all.
+  got = await batch('acme/shop#7', [`${base}/user-attachments/files/1/shot.png`, `${base}/user-attachments/assets/${A}`, `${base}/user-attachments/files/9/doc.pdf`, `${base}/acme/shop/assets/12/${B}`]);
+  assert.equal(apiSeen.length, 1, 'the API asked once per request, not once per picture');
+  assert.deepEqual([apiSeen[0].url, apiSeen[0].auth, apiSeen[0].accept], ['/repos/acme/shop/issues/7', undefined, 'application/vnd.github.full+json'], 'the path from the key, no Authorization header from the script');
+  assert.equal(got[0].name, 'shot.png');
+  assert.deepEqual([got[1].name, readFileSync(got[1].path, 'utf8')], [`1-${A}.png`, 'SIGNEDPNG'], 'the signed link of the same asset id');
+  assert.deepEqual([got[2].error?.kind, got[2].error?.reason], ['unsupported', 'private_file'], 'a file that is not a picture has no signed link');
+  assert.equal(got[3].error?.reason, 'no_link', 'a signed link refused in turn');
+  assert.ok(signedSeen.length >= 2 && signedSeen.every(s => s.auth === undefined), 'the signed link fetched with no credential');
+  // The API's refusals, each with its reason; no key, the old `private`.
+  for (const [key, reason] of [['acme/shop#8', 'no_access'], ['acme/shop#9', 'no_link'], ['acme/shop#10', 'no_link'], ['acme/shop#11', 'rate_limited']]) {
+    got = await batch(key, [`${base}/user-attachments/assets/${A}`, `${base}/user-attachments/assets/${B}`]);
+    assert.deepEqual(got.map(x => x.error?.reason), [reason, reason], key);
+  }
+  assert.equal(apiSeen.length, 5, 'asked once per request, even when it refuses');
+  assert.ok(!signedSeen.some(s => s.url.startsWith('/x')), 'a redirect of the API call is not followed');
+  got = await batch(undefined, [`${base}/user-attachments/assets/${A}`]);
+  assert.equal(got[0].error?.reason, 'private', 'without the issue key, no second way');
+  assert.equal(apiSeen.length, 5);
+  const r = await run({ op: 'fetch', tracker: 'github', key: 'acme/../x#1', urls: [`${base}/hop`], max_bytes: 9 }, o2);
+  assert.equal(r.answer.error?.kind, 'unsupported', 'a key off the strict pattern is refused');
+  assert.ok(!outputs.join('\n').includes('APIJWT-7f3e'), 'a signed link\'s token is never printed');
 });
 
 test('no secret in any output: the gateway token, and a token a tracker error echoes', async () => {

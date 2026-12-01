@@ -1235,10 +1235,28 @@ is off unless you set it for a sandbox. When it is on:
   That sandbox has nothing of a project, runs no agent, and its egress is
   limited to GitHub's hosts for attachments (best effort: an organization
   policy may decide). Project sandboxes never get the GitHub server.
+- **One call outside the gateway, with your sign-in:** for a private
+  repository's pictures, the script asks
+  `GET https://api.github.com/repos/{owner}/{repo}/issues/{n}` (path made
+  from the issue's checked key only, the host a constant, a redirect
+  refused), at most once per issue per sync and only after a plain download
+  was refused. The script itself sends no token and reads none: sbx's proxy
+  adds the global `github` secret (your full `gh` token, not a read-only
+  one) on GitHub's hosts for every sandbox, the sync sandbox included. The
+  rendered body is read up to 2 MB for its `img` links only, never stored,
+  logged or returned; the signed link it gives is downloaded without a
+  credential from the script, only on GitHub's attachment hosts.
+- **What sbx's proxy adds is sbx's doing:** observed on 2026-12-01 from the
+  sync sandbox, the credential reaches api.github.com (HTTP 200 on `/user`)
+  and raw.githubusercontent.com (HTTP 200 on a private repository's file);
+  private-user-images and user-images.githubusercontent.com were not
+  tested. So a "plain" download of a file on GitHub's hosts may carry your
+  sign-in, added by the proxy, not by sbxw; sbxw does not try to stop it.
 - **What comes in is data:** issue titles, bodies, labels and attachment
   names are cleaned and clipped like any ticket text; links must be
   GitHub's; attachments pass the same checks as a file you attach (no
-  archives, no programs, 8 MB each), downloaded without your credentials;
+  archives, no programs, 8 MB each), downloaded with no credential sent by
+  sbxw (see above for what sbx's proxy adds);
   one that fails keeps its link (with no query, so no signed token is
   stored) and a reason from a fixed list, never the tracker's words. Of a
   proxy's refusal at most 2 KB are read, matched against fixed words, and

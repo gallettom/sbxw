@@ -2,7 +2,8 @@
 // in the loop. The daemon runs this file with `node - <request>` (the script
 // on stdin) inside a small sandbox of its own, where sbx's MCP gateway is
 // reachable and the tracker's MCP server is loaded: the gateway and the
-// connector hold the authentication, this script holds none and reads none.
+// connector hold the authentication, this script holds none and reads none
+// (nor sends one: see fetch).
 //
 // The request is the one argument, JSON, maybe prefixed with one `=` (sbx
 // refuses empty arguments, so values go as `=value`). The answer is the LAST
@@ -19,8 +20,12 @@
 //   {op: "comments", tracker, key, since}          -> {comments: [{id, author, created_at, body}]}
 //   {op: "label", tracker, key, add, remove_prefix} -> {labels}
 //   {op: "close", tracker, key}                    -> {}
-//   {op: "fetch", tracker, url, max_bytes}         -> {path, name, bytes}
-//     a failed fetch's error also carries `reason`, one of FETCH_REASONS
+//   {op: "fetch", tracker, key, urls, max_bytes}   -> {files: [{path, name, bytes} | {error}]}
+//     one entry per url; each error also carries `reason`, one of
+//     FETCH_REASONS. A private repository's picture is fetched through the
+//     signed link of the issue's rendered body, asked of the REST API once
+//     per request: the one call outside the gateway that carries the
+//     person's sign-in, added by sbx's proxy, never by this script.
 //
 // Layers: a small MCP client (JSON-RPC over HTTP, JSON or event-stream
 // answers), then one adapter per tracker: a table of candidate tools per
@@ -77,7 +82,7 @@ class TrackerError extends Error {
 }
 const KINDS = ['auth', 'missing_server', 'rate_limit', 'not_found', 'network', 'unsupported'];
 // Why a fetch failed: the closed list the daemon reads (FetchWhy).
-const FETCH_REASONS = ['private', 'blocked', 'too_large', 'off_hosts', 'gone', 'rate_limited', 'network'];
+const FETCH_REASONS = ['private', 'private_file', 'no_access', 'no_link', 'blocked', 'too_large', 'off_hosts', 'gone', 'rate_limited', 'network'];
 
 // Anything shaped like a credential, hidden from every message and log line.
 function scrub(text) {
@@ -421,6 +426,9 @@ class Session {
 // machine and fix this table from what it prints.
 const GITHUB_ATTACH_HOSTS = ['github.com', 'user-images.githubusercontent.com', 'private-user-images.githubusercontent.com'];
 const GITHUB_FETCH_HOSTS = ['github.com', 'user-images.githubusercontent.com', 'private-user-images.githubusercontent.com', 'objects.githubusercontent.com', 'raw.githubusercontent.com'];
+// The REST API, asked only for a private repository's pictures (fetch's
+// second way). A constant: never taken from a request or an issue.
+const GITHUB_API = 'https://api.github.com';
 
 const ghKey = p => ({ owner: p.owner, repo: p.repo, issue_number: p.number });
 
@@ -433,6 +441,7 @@ const GITHUB = {
   name: 'github',
   attachHosts: GITHUB_ATTACH_HOSTS,
   fetchHosts: GITHUB_FETCH_HOSTS,
+  api: GITHUB_API,
   ops: {
     identity: [
       { tool: 'get_me', args: () => ({}), read: ghLogin },
@@ -761,10 +770,16 @@ async function opClose(sess, req) {
   return {};
 }
 
-// ══ fetch: one attachment to a new file ═══════════════════════════════════
-// Every failure carries a `reason` from a closed list the daemon reads:
-// private, blocked, too_large, off_hosts, gone, rate_limited, network.
+// ══ fetch: an issue's attachments to new files ════════════════════════════
+// Every failure carries a `reason` from a closed list the daemon reads
+// (FETCH_REASONS). One request names one issue (`key`) and up to
+// MAX_FETCH_URLS of its links, so the second way below asks the tracker's
+// API at most once per issue per request.
 const fetchErr = (kind, reason, message, extra = {}) => new TrackerError(kind, message, { ...extra, reason });
+const MAX_FETCH_URLS = 10;
+// The request's downloads start within this; the rest answer `network`
+// (tried again later) so the answer comes before TOTAL_TIMEOUT_MS.
+const FETCH_BATCH_MS = 240000;
 
 // The sbx proxy refuses a host its policy does not open with an HTTP 403
 // whose body says so: only these fixed words are looked for, in at most
@@ -797,19 +812,13 @@ function tmpDir() {
   return TMP_DIR;
 }
 
-async function opFetch(sess, req) {
-  const a = sess.adapter;
-  const max = req.max_bytes;
-  if (!Number.isInteger(max) || max <= 0 || max > 1024 * 1024 * 1024) throw new TrackerError('unsupported', 'max_bytes must be a positive whole number');
-  let u;
-  try { u = new URL(String(req.url ?? '')); } catch { throw new TrackerError('unsupported', 'url does not parse'); }
-  if (!onHosts(u, a.fetchHosts)) throw fetchErr('unsupported', 'off_hosts', `refused: ${u.protocol}//${u.host} is not one of ${a.name}'s hosts`);
-  if (a.ops.download.length) {
-    // A connector that downloads would be called here; GitHub's has none.
-    return sess.run('download', { url: u.href, max_bytes: max });
-  }
+// One plain HTTPS GET of `u` to a new file, with no credential of this
+// script's, following redirects only to the adapter's fetch hosts. Throws a
+// fetchErr. The link's query (a signed token) is never printed: messages
+// name a scheme and a host at most, and the name comes from the path.
+async function download(a, u, max, timeoutMs) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
   let file = null;
   let fd = null;
   try {
@@ -838,7 +847,7 @@ async function opFetch(sess, req) {
     if (res.status === 403 && await saysBlocked(res)) throw fetchErr('network', 'blocked', 'the network policy does not open the host');
     if (res.status === 401 || res.status === 403 || res.status === 404) {
       res.body && res.body.cancel().catch(() => {});
-      throw fetchErr('unsupported', 'private', `the file was refused without signing in (HTTP ${res.status}): it is likely in a private repository, and the ${a.name} connector offers no download`);
+      throw fetchErr('unsupported', 'private', `the file was refused without signing in (HTTP ${res.status}): it is likely in a private repository`);
     }
     if (res.status === 429) {
       const ra = Number(res.headers.get('retry-after'));
@@ -884,6 +893,154 @@ async function opFetch(sess, req) {
     if (fd !== null) { try { fs.closeSync(fd); } catch { /* closed */ } }
     if (file) { try { fs.unlinkSync(file); } catch { /* never made */ } }
   }
+}
+
+// ── The second way, for a private repository's pictures ──
+// A picture's link on the issue (github.com/user-attachments/assets/<uuid>,
+// github.com/<o>/<r>/assets/<n>/<uuid>, or a private-user-images link)
+// carries an asset id, a UUID; a file that is not a picture
+// (.../files/...) has no signed form at all.
+const ASSET_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+function assetId(u) {
+  if (/^\/(user-attachments\/files\/|[^/]+\/[^/]+\/files\/)/.test(u.pathname)) return { file: true };
+  const m = u.pathname.match(ASSET_ID);
+  return m ? { id: m[0].toLowerCase() } : {};
+}
+
+// What of the API's answer is read: at most this, the rest dropped.
+const API_ANSWER_BYTES = 2 * 1024 * 1024;
+const API_TIMEOUT_MS = 30000;
+
+// The issue as GitHub renders it, asked once: GET {api}/repos/{o}/{r}/issues/{n}
+// with the `full` media type, whose `body_html` holds each picture as a
+// short-lived signed link. This script sends no credential: on the person's
+// machine sbx's proxy adds their GitHub sign-in towards api.github.com. The
+// path is made of the parsed key only; a redirect is refused. Returns the
+// img src links of body_html, never printed, never returned to the daemon.
+async function signedLinks(a, k) {
+  const url = `${a.api}/repos/${encodeURIComponent(k.owner)}/${encodeURIComponent(k.repo)}/issues/${k.number}`;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), API_TIMEOUT_MS);
+  try {
+    let res;
+    try {
+      res = await fetch(url, { redirect: 'manual', headers: { 'User-Agent': 'sbxw-tracker', Accept: 'application/vnd.github.full+json', 'X-GitHub-Api-Version': '2022-11-28' }, signal: ctl.signal });
+    } catch (e) {
+      if (ctl.signal.aborted) throw fetchErr('network', 'network', `${a.name}'s API took too long`);
+      if (/Proxy response \(403\)/.test(String(e.cause?.message || ''))) throw fetchErr('network', 'blocked', 'the network policy does not open the API host');
+      throw fetchErr('network', 'network', `${a.name}'s API could not be reached: ${scrub(e.cause?.code || e.message)}`);
+    }
+    if (res.status >= 300 && res.status < 400) {
+      res.body && res.body.cancel().catch(() => {});
+      throw fetchErr('unsupported', 'no_link', `${a.name}'s API redirected (HTTP ${res.status}): refused`);
+    }
+    if (res.status === 403 && await saysBlocked(res)) throw fetchErr('network', 'blocked', 'the network policy does not open the API host');
+    if (res.status === 429 || ((res.status === 403) && res.headers.get('x-ratelimit-remaining') === '0')) {
+      res.body && res.body.cancel().catch(() => {});
+      const ra = Number(res.headers.get('retry-after'));
+      throw fetchErr('rate_limit', 'rate_limited', `${a.name}'s API is rate limited`, Number.isFinite(ra) && ra >= 0 ? { retry_after_s: Math.ceil(ra) } : {});
+    }
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      res.body && res.body.cancel().catch(() => {});
+      throw fetchErr('unsupported', 'no_access', `${a.name}'s API refused the issue (HTTP ${res.status}): the sync sandbox reaches it without a sign-in that may read it`);
+    }
+    if (!res.ok) {
+      res.body && res.body.cancel().catch(() => {});
+      throw fetchErr('network', 'network', `${a.name}'s API answered HTTP ${res.status}`);
+    }
+    let text = '';
+    try { text = await readCapped(res, API_ANSWER_BYTES); } catch {
+      throw fetchErr('network', 'network', `${a.name}'s API answer dropped`);
+    }
+    let html = '';
+    try { const d = JSON.parse(text); html = typeof d?.body_html === 'string' ? d.body_html : ''; } catch { /* cut or not JSON: no links */ }
+    const out = [];
+    for (const m of html.slice(0, API_ANSWER_BYTES).matchAll(/<img\b[^>]{0,4000}>/gi)) {
+      const src = m[0].match(/\bsrc\s*=\s*"([^"]{1,4000})"/i);
+      if (!src) continue;
+      try { out.push(new URL(src[1].replace(/&amp;/g, '&'))); } catch { /* not a link */ }
+      if (out.length >= 200) break;
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readCapped(res, cap) {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const parts = [];
+  let n = 0;
+  try {
+    while (n < cap) {
+      const r = await reader.read();
+      if (r.done) break;
+      parts.push(Buffer.from(r.value));
+      n += r.value.length;
+    }
+  } finally { reader.cancel().catch(() => {}); }
+  return Buffer.concat(parts).subarray(0, cap).toString('utf8');
+}
+
+// {op: fetch, tracker, key, urls, max_bytes} -> {files: [...]}, one entry per
+// url in order: {path, name, bytes} or {error: {kind, message, reason}}.
+// Each link is first fetched plainly (written for: 200 with the file, or a
+// 3xx to the adapter's hosts, then 200). On a `private` refusal (401, 403 or
+// 404) of a picture, the issue is asked of the API once (written for: 200
+// with body_html), the signed link of the same asset id is taken (https, on
+// the fetch hosts, else `no_link`) and fetched the same plain way.
+async function opFetch(sess, req) {
+  const a = sess.adapter;
+  const max = req.max_bytes;
+  if (!Number.isInteger(max) || max <= 0 || max > 1024 * 1024 * 1024) throw new TrackerError('unsupported', 'max_bytes must be a positive whole number');
+  if (!Array.isArray(req.urls) || req.urls.length === 0 || req.urls.length > MAX_FETCH_URLS) throw new TrackerError('unsupported', `urls must list 1 to ${MAX_FETCH_URLS} links`);
+  const k = req.key === undefined ? null : a.parseKey(req.key);
+  if (a.ops.download.length) {
+    // A connector that downloads would be called here; GitHub's has none.
+    throw new TrackerError('unsupported', 'downloads through the connector are not made');
+  }
+  const deadline = Date.now() + FETCH_BATCH_MS;
+  let links = null; // the API's answer, asked at most once
+  let linksErr = null;
+  const files = [];
+  for (const raw of req.urls) {
+    try {
+      const left = deadline - Date.now();
+      if (left < 1000) throw fetchErr('network', 'network', 'not reached in time: tried again later');
+      let u;
+      try { u = new URL(String(raw ?? '')); } catch { throw fetchErr('unsupported', 'off_hosts', 'the link does not parse'); }
+      if (!onHosts(u, a.fetchHosts)) throw fetchErr('unsupported', 'off_hosts', `refused: ${u.protocol}//${u.host} is not one of ${a.name}'s hosts`);
+      try {
+        files.push(await download(a, u, max, Math.min(FETCH_TIMEOUT_MS, left)));
+        continue;
+      } catch (e) {
+        if (!(e instanceof TrackerError) || e.reason !== 'private' || !k) throw e;
+      }
+      const id = assetId(u);
+      if (id.file) throw fetchErr('unsupported', 'private_file', `${a.name} gives no download link for a private repository's file that is not a picture`);
+      if (!id.id) throw fetchErr('unsupported', 'no_link', 'the link has no asset id to find its signed link by');
+      if (!links && !linksErr) {
+        try { links = await signedLinks(a, k); } catch (e) { linksErr = e; }
+      }
+      if (linksErr) throw linksErr;
+      const signed = links.find(s => s.pathname.toLowerCase().includes(id.id));
+      if (!signed || !onHosts(signed, a.fetchHosts)) throw fetchErr('unsupported', 'no_link', `${a.name}'s API gave no download link for it`);
+      const left2 = deadline - Date.now();
+      if (left2 < 1000) throw fetchErr('network', 'network', 'not reached in time: tried again later');
+      const got = await download(a, signed, max, Math.min(FETCH_TIMEOUT_MS, left2));
+      // A refusal of the signed link itself is not the first one's.
+      files.push(got);
+    } catch (e) {
+      if (e instanceof TrackerError && e.reason === 'private' && k) {
+        // Refused again through the signed link: it expired or is not ours.
+        files.push({ error: errorOf(fetchErr('unsupported', 'no_link', `${a.name}'s signed link was refused`)) });
+      } else {
+        files.push({ error: errorOf(e) });
+      }
+    }
+  }
+  return { files };
 }
 
 // ══ The request and the answer ════════════════════════════════════════════

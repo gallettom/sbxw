@@ -727,7 +727,7 @@ pub struct NotFetched {
 impl Origin {
     /// Whether the attachment `a` of the issue is to be downloaded now: not
     /// a file already, and not refused for good (a reason that may change
-    /// waits [`crate::tracker::FETCH_RETRY_MS`]).
+    /// waits [`crate::tracker::FETCH_RETRY_MS`]; an old `private`, none).
     pub fn fetch_due(&self, a: &crate::tracker::Attachment, now: u64) -> bool {
         let k = crate::tracker::link_key(&a.url);
         if self.fetched.iter().any(|f| crate::tracker::link_key(f) == k) {
@@ -735,6 +735,9 @@ impl Origin {
         }
         match self.not_fetched.iter().find(|x| crate::tracker::link_key(&x.url) == k) {
             None => true,
+            // `private` was written only before the API's signed links were
+            // asked: tried once more, whose outcome replaces it.
+            Some(x) if x.why == crate::tracker::FetchWhy::Private => true,
             Some(x) => x.why.retried() && now >= x.at_ms.saturating_add(crate::tracker::FETCH_RETRY_MS),
         }
     }

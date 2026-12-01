@@ -65,6 +65,18 @@ fn the_answer_is_the_last_marked_line_and_failures_carry_their_kind() {
         assert_eq!(FetchWhy::of(&e), want, "{r}");
     }
     assert_eq!(FetchWhy::of(&Failure::new(ErrorKind::NotFound, "")), FetchWhy::Gone);
+    // The second way's reasons; a private repository's file waits for good,
+    // an API that refused is asked again later.
+    for (r, want, again) in [("private_file", FetchWhy::PrivateFile, false), ("no_access", FetchWhy::NoAccess, true), ("no_link", FetchWhy::NoLink, false)] {
+        assert_eq!((FetchWhy::parse(r), want.id(), want.retried()), (Some(want), r, again), "{r}");
+        assert!(!want.line(Tracker::Github).is_empty());
+    }
+    // A fetch answer: one entry per link asked, in order; `private` (never
+    // sent with a key) reads as no link; one missing is a failure.
+    let v = json!({ "ok": true, "files": [{ "path": "/tmp/sbxw-tracker/a.png", "name": "a.png" }, { "error": { "kind": "unsupported", "reason": "private_file" } },
+        { "error": { "kind": "unsupported", "reason": "private" } }, { "error": { "kind": "rate_limit" } }, { "nope": 1 }] });
+    assert_eq!(fetch_results(&v, 6), vec![Ok(Fetched { path: "/tmp/sbxw-tracker/a.png".into(), name: Some("a.png".into()) }), Err(FetchWhy::PrivateFile), Err(FetchWhy::NoLink), Err(FetchWhy::RateLimited), Err(FetchWhy::Failed), Err(FetchWhy::Failed)]);
+    assert_eq!(fetch(Tracker::Github, "acme/web#7", &["https://github.com/user-attachments/assets/1"])["urls"], json!(["https://github.com/user-attachments/assets/1"]));
     assert_eq!(link_key("https://private-user-images.githubusercontent.com/1/2.png?jwt=SIGNED#x"), "https://private-user-images.githubusercontent.com/1/2.png");
 }
 
