@@ -226,6 +226,12 @@ never the whole window; an app shortcut on Cmd+A or Cmd+C wins over it. A
 press on a text takes the keyboard from a terminal as a press on any text
 does (it always did); typing goes back with a click on the terminal. The
 core's screen-error banner can be selected in every screen.
+The core's own dialogs follow the same rule: the Confirm's title, lines,
+grants, preview and error, Jarvis's proposal (its summary, changes, diff,
+results) and the notice's message can be selected, each dialog one
+selection; their buttons, boxes and secret fields cannot, and a click
+answers or runs nothing more than before (a click on the notice still runs
+it; a drag selects it, and Cmd+C copies its whole message).
 
 A field on a row (an `input` or `select` without its own `w`, `grow` or
 `min_w`) takes the room its neighbours leave, down to 160 pt, so a button
