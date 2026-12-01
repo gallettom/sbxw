@@ -983,16 +983,30 @@ pictures as previews. They are downloaded at every sync, not only at the
 import, while the ticket is in Backlog or Planned with no thread (the same
 rule as its text): a picture added to the issue later arrives at the next
 sync. A sync makes at most 10 downloads over the whole source, oldest ticket
-first; the rest wait for the next. The download is a plain HTTPS GET from
-the sync sandbox, without your GitHub credentials, following redirects only
-to GitHub's hosts. One that fails stays on the ticket with its link and why,
-in plain words, from a fixed list: refused without signing in (a private
-repository), the sync sandbox's network policy does not open the host, too
-large, leads off GitHub's hosts, gone, not a kind of file a ticket takes,
-the ticket is full, rate limited, or not reached. The last three (and a
-blocked host) are tried again an hour later; the others only when the link
-changes. A link is stored without its query, so a signed link's token is
-never kept. Pictures in an issue's comments are not looked at.
+first; the rest wait for the next. A ticket's due files go in one request
+to the sync sandbox's script, which first tries each with a plain HTTPS GET
+that carries no credential of its own, following redirects only to GitHub's
+hosts. One refused there (HTTP 401, 403 or 404: a private repository) is
+then fetched the second way, at most once per issue per sync: the script
+asks `GET https://api.github.com/repos/{owner}/{repo}/issues/{n}` for the
+issue as GitHub renders it, where each picture is a short-lived signed link
+(`private-user-images.githubusercontent.com/...?jwt=...`), takes the one of
+the same asset id, and downloads it the same plain way. The script sends no
+credential to the API either: sbx's proxy adds your GitHub sign-in (the
+global `github` secret) on GitHub's hosts. A file that is not a picture
+(`.../files/...`) has no signed form and cannot be fetched from a private
+repository. One that fails stays on the ticket with its link and why, in
+plain words, from a fixed list: a private repository's file that is not a
+picture, GitHub's API did not show the issue to the sync sandbox, the API
+gave no download link for it, the sync sandbox's network policy does not
+open the host, too large, leads off GitHub's hosts, gone, not a kind of
+file a ticket takes, the ticket is full, rate limited, or not reached. The
+API's refusal, the last three and a blocked host are tried again an hour
+later; the others only when the link changes. A file refused "without
+signing in" before the second way existed is tried once more at the next
+sync. A link is stored without its query, so a signed link's token is never
+kept; the signed link is never logged nor returned to the daemon.
+Pictures in an issue's comments are not looked at.
 
 **Backlog is yours.** Only you move a ticket from Backlog to Planned (the
 card's Plan button, `POST /api/tickets/:sandbox/:n/plan` on the UI listener).
