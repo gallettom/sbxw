@@ -120,6 +120,25 @@ impl Rig {
         self.opened.load(SeqCst)
     }
 
+    /// The panes (1-based) that draw the keyboard's line.
+    fn lines(&self) -> Vec<usize> {
+        (1..=self.rt.state.panes.len()).filter(|n| self.rt.presented(&format!("pane-{n}-keys")).is_some()).collect()
+    }
+
+    /// Pane `n`'s line: 2 pt high, half the pane's inner width, centred,
+    /// just inside its bottom edge, below the terminal's last row.
+    fn line_fits(&self, n: usize) {
+        let (l, _) = self.rt.presented(&format!("pane-{n}-keys")).unwrap_or_else(|| panic!("pane {n}'s line drawn"));
+        let (p, _) = self.rt.presented(&format!("pane-{n}")).unwrap();
+        let (g, _) = self.rt.presented(&format!("grid-{n}")).unwrap();
+        let bw = 1.5;
+        assert!((l[3] - theme::focus::W).abs() < 0.01, "2 pt high: {l:?}");
+        assert!((l[2] - (p[2] - 2.0 * bw) / 2.0).abs() < 0.5, "half the pane's inner width: {l:?} in {p:?}");
+        assert!(((l[0] + l[2] / 2.0) - (p[0] + p[2] / 2.0)).abs() < 0.5, "centred: {l:?} in {p:?}");
+        assert!((l[1] + l[3] - (p[1] + p[3] - bw)).abs() < 0.5, "on the bottom edge, inside the frame: {l:?} in {p:?}");
+        assert!(l[1] >= g[1] + g[3], "below the grid's last row: {l:?} under {g:?}");
+    }
+
     fn shows(&self, i: usize) -> (Option<String>, Option<String>) {
         let p = &self.rt.state.panes[i];
         (p.sandbox.clone(), p.thread.clone())
@@ -200,6 +219,80 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         let mut lit = vec![];
         keys(&list, "lit-", &mut lit);
         assert_eq!(lit, [format!("lit-row-{hostile}")], "cobalt's row is not marked");
+    }));
+    bad.extend(crate::test_support::row("the_pane_whose_terminal_takes_the_keys_alone_shows_the_line_and_it_follows_the_keyboard", || {
+        let mut r = rig(&[("cobalt", None, A), ("ember", None, A), ("fjord", None, A)], 4, None);
+        let sizes = |r: &Rig| r.rt.state.panes.iter().map(|p| p.term.as_ref().unwrap().size).collect::<Vec<_>>();
+        let grids = sizes(&r);
+        assert_eq!(r.lines(), [1], "pane 1 has the keyboard at the start");
+        r.line_fits(1);
+        // Each way of moving the focus moves the line, at once.
+        r.focus(1);
+        assert_eq!(r.lines(), [2], "the core focused pane 2");
+        r.press("name-fjord");
+        assert_eq!(r.lines(), [3], "fjord's row: its pane");
+        r.line_fits(3);
+        r.press("pane-1");
+        assert_eq!(r.lines(), [1], "a press in pane 1");
+        // The pane-switch shortcut (the window's chord with a terminal focused).
+        let mods = if cfg!(target_os = "macos") { rune::Mods { logo: true, ..Default::default() } } else { rune::Mods { ctrl: true, shift: true, ..Default::default() } };
+        // As main.rs hands the window's keys over (its `on_key`).
+        r.rt.update(|s, tx| assert!(s.on_key(&KeyEvent { key: Key::Command('2'), mods }, tx), "the chord taken"));
+        r.settle();
+        assert_eq!(r.lines(), [2], "the chord for pane 2");
+        // The grid's rows and columns never change with the line.
+        assert_eq!(sizes(&r), grids, "no terminal resized when the focus moved");
+        // The keyboard elsewhere: no pane shows the line; it comes back after.
+        r.press("filter");
+        r.rt.update(|_, tx| assert_eq!(tx.focused(), Some("filter")));
+        assert!(r.lines().is_empty(), "the list's filter field has the keyboard");
+        assert_eq!(r.rt.state.focused, 1, "the last focused pane stays pane 2 (its border, its row's mark)");
+        r.press("pane-2");
+        assert_eq!(r.lines(), [2]);
+        r.rt.update(|s, _| s.palette_open());
+        r.settle();
+        assert!(r.lines().is_empty(), "the palette is open");
+        r.rt.update(|s, _| s.palette = None);
+        r.settle();
+        r.press("pane-2");
+        assert_eq!(r.lines(), [2], "the palette closed, the pane pressed");
+        r.rt.update(|s, _| {
+            let f = App::feature_of("network").unwrap();
+            let c = crate::feat::Confirm::new("Save a secret", crate::feat::Call::post("/api/x", serde_json::json!({}), "x")).secret("Token", "value");
+            s.feature_actions(f, "network", vec![c.into_action()]);
+        });
+        r.settle();
+        assert!(r.rt.state.feats.dialog.is_some());
+        assert!(r.lines().is_empty(), "a Confirm is open");
+        r.rt.update(|s, _| s.feats.dialog = None);
+        r.settle();
+        r.rt.update(|_, tx| tx.focus("grid-2", false));
+        r.settle();
+        assert_eq!(r.lines(), [2], "the dialog closed and the grid has the keyboard again");
+        r.rt.window_focus(false);
+        r.settle();
+        assert!(r.lines().is_empty(), "another window is the active one");
+        r.rt.window_focus(true);
+        r.settle();
+        assert_eq!(r.lines(), [2], "the window is active again");
+        // A closed terminal takes no keys: no line on it.
+        r.rt.update(|s, _| s.panes[1].term.as_mut().unwrap().status = "closed: exit".into());
+        r.settle();
+        assert!(r.lines().is_empty(), "pane 2's terminal is closed");
+        r.rt.update(|s, _| s.panes[1].term.as_mut().unwrap().status = "connected".into());
+        r.settle();
+        // A pane closed: the line goes to the pane that takes the focus.
+        r.press("pane-2-close");
+        let f = r.rt.state.focused;
+        assert_eq!(r.lines(), [f + 1], "the pane focused after the close");
+        assert!(r.rt.state.panes[f].term.is_some());
+    }));
+    bad.extend(crate::test_support::row("the_line_is_half_the_pane_and_centred_at_another_pane_size", || {
+        let mut r = rig(&[("cobalt", None, A), ("ember", None, A)], 2, None);
+        r.line_fits(1);
+        r.focus(1);
+        assert_eq!(r.lines(), [2]);
+        r.line_fits(2);
     }));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

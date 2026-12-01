@@ -310,6 +310,11 @@ pub struct App {
     pub window_focused: bool,
     /// The core moved the focused pane: move Rune's keyboard focus there next poll.
     refocus: bool,
+    /// The pane whose terminal the typed keys reach, as the last poll found
+    /// it ([`App::keyboard_pane`] on Rune's focus, which only a poll can
+    /// read): its bottom line. Never set elsewhere; the view checks it
+    /// against the live gate again ([`App::keys_line_on`]).
+    pub keys_line: Option<Uid>,
     /// Jarvis: the conversation, its proposals, the panel (jarvis.rs).
     pub jarvis: crate::jarvis::Jarvis,
     /// Native audio (`audio::Audio` in a window; `NullAudio` headless and in fixtures).
@@ -476,6 +481,7 @@ impl App {
             current: Arc::new(std::sync::Mutex::new(None)),
             window_focused: true,
             refocus: true,
+            keys_line: None,
             jarvis: crate::jarvis::Jarvis::default(),
             audio: Box::new(crate::voice::NullAudio::default()),
             dictation: Default::default(),
@@ -1473,7 +1479,11 @@ impl App {
             }
             self.push_data();
         }
-        changed
+        // The keyboard's line follows Rune's focus as it is now (a redraw,
+        // no push: the screens do not show it).
+        let line = self.keyboard_pane(tx.focused()).map(|i| self.panes[i].uid);
+        let moved = std::mem::replace(&mut self.keys_line, line) != line;
+        changed || moved
     }
 
     /// The window's keys (nothing focused, or what the focused control passed on).
@@ -1695,6 +1705,33 @@ impl App {
     pub fn terminal_may_take_keys(&self, rune_focus: Option<&str>) -> bool {
         // A focused picture surface keeps the keyboard for itself.
         !self.panes_covered() && crate::surface::focused().is_none() && rune_focus.is_some_and(|k| k.starts_with("grid"))
+    }
+
+    /// The keyboard can reach a terminal of this window at all: the window
+    /// is the active one, nothing covers the panes, no picture surface holds
+    /// the keys. The part of the gate the view can read without Rune's focus.
+    pub fn keyboard_open(&self) -> bool {
+        self.window_focused && !self.panes_covered() && crate::surface::focused().is_none()
+    }
+
+    /// The pane whose terminal receives what the person types, if one does:
+    /// the gate lets keys through ([`App::terminal_may_take_keys`]), the
+    /// window is the active one, Rune's focus is on the focused pane's grid,
+    /// that pane is on the page shown, and its terminal is live (not closed,
+    /// not disconnected). The one fact the pane's bottom line shows.
+    pub fn keyboard_pane(&self, rune_focus: Option<&str>) -> Option<usize> {
+        let i = self.focused;
+        let p = self.panes.get(i)?;
+        let t = p.term.as_ref()?;
+        let live = matches!(p.status().as_str(), "connected" | "connecting");
+        (self.window_focused && self.terminal_may_take_keys(rune_focus) && rune_focus == Some(t.key("grid").as_str()) && self.shown().contains(&i) && live).then_some(i)
+    }
+
+    /// Pane `i` draws the keyboard's line: the last poll found the keys go
+    /// to it, and nothing has closed the way since (a dialog opened by this
+    /// frame's intent hides it at once, before the next poll).
+    pub fn keys_line_on(&self, i: usize) -> bool {
+        self.panes.get(i).is_some_and(|p| self.keys_line == Some(p.uid)) && i == self.focused && self.keyboard_open()
     }
 
     /// Jarvis's proposal dialog is on screen (a shown proposal that exists).
@@ -4163,6 +4200,7 @@ fn pane_view(s: &App, i: usize) -> El {
         .child(bar)
         .child(el().h(1.0).w_full().fill(c("elevated")))
         .child(body)
+        .children(s.keys_line_on(i).then(|| keys_line(i + 1, theme::hex(s.pane_focus_color(i)), bw)))
         .children((s.rects.pane_drop == Some(i)).then(|| {
             let label = match s.pane_drop_refusal(i) {
                 Some(why) => why,
@@ -4170,6 +4208,22 @@ fn pane_view(s: &App, i: usize) -> El {
             };
             drop_mark(&format!("pane-{}-drop", i + 1), &label, s.pane_drop_refusal(i).is_some(), md)
         }))
+}
+
+/// The keyboard's line: on the pane whose terminal receives what the
+/// person types ([`App::keyboard_pane`]), centred on its bottom edge, half
+/// its inner width, `focus::W` (2 pt) thick, in `color` (the pane's focus
+/// colour). Pinned just inside the frame (`inset`: the border's width), out
+/// of the flow: the terminal's grid keeps its rows and columns, and its last
+/// row stays clear (the terminal's own `PAD` lies under the line). A mark,
+/// no control: presses go through to the pane.
+pub(crate) fn keys_line(n: usize, color: rune::Color, inset: f32) -> El {
+    row()
+        .key(format!("pane-{n}-keys-band"))
+        .pin(Some(inset), None, Some(inset), Some(inset))
+        .h(theme::focus::W)
+        .justify_center()
+        .child(el().key(format!("pane-{n}-keys")).w_frac(0.5).h_full().radius(theme::focus::W / 2.0).fill(color))
 }
 
 /// Where dragged files would go: a 2 pt border inside the target (the

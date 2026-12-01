@@ -1027,6 +1027,31 @@ whose session (same sandbox, mode and thread) already has a terminal in a
 pane of this window focuses that pane, showing its page, and opens nothing
 (`run_intent`, `open_terminal` with the focused pane as target); anything
 else opens in the focused pane as before. No flash: the border is the mark.
+These two marks mean the last focused pane: they stay while the keyboard is
+elsewhere (a field, a dialog, another window), so the pane typing would go
+back to is still marked.
+
+**Where typing goes: the keyboard's line.** The pane whose terminal receives
+what the person types now draws a line centred on its bottom edge: half the
+pane's inner width, `theme::focus::W` (2 pt) thick with round ends, in the
+same colour as its border (`App::pane_focus_color`; a page window: the
+group colour, else `accent`), pinned just inside the frame (`pane-N-keys`).
+It is out of the flow, so the terminal's rows and columns never change with
+it, and it lies over the terminal's bottom `PAD` (8 pt), below its last row.
+It is derived from one fact, the keyboard gate's: `App::keyboard_pane`
+(`PageWin::keyboard_pane` in a page window) is the focused pane when the
+window is the active one, `terminal_may_take_keys` lets keys through (nothing
+covers the panes: no dialog, Confirm, modal, overlay, Jarvis's proposal or
+palette; no picture surface holds the keys), Rune's focus is on that pane's
+grid, the pane is on the page shown and its terminal is live (connecting or
+connected, not closed, not disconnected). Rune's focus can only be read in a
+poll, so the poll keeps its finding (`keys_line`, never set elsewhere) and the
+view checks it against the gate again, so a dialog hides it in its first
+frame. So no pane has the line while a list's filter, the Sessions composer,
+a panel's input, a menu or any dialog has the keyboard, or while another
+window is active; each window is judged on its own. Tests:
+`focus_mark_tests` (moves, gaps, size), `pagewin_tests` (windows),
+`dividers_keep_the_least_size_and_double_press_equalises` (least width).
 
 **Pane bars and page tabs** (drawn by the core). A pane's bar takes its
 sandbox's group colour, the sidebar's own (`App::group_colors`, one function

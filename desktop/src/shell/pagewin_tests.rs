@@ -392,6 +392,22 @@ fn two_page_windows_each_hold_their_own_page() {
     r.type_win(1, "b");
     r.type_win(0, "a");
     assert_eq!((bytes(&r.inputs["web-app"]), bytes(&r.inputs["api"]), bytes(&r.inputs["docs"])), (b"a".to_vec(), b"b".to_vec(), vec![]));
+    // The keyboard's line, each window judged on its own: only the active
+    // window's terminal takes the keys, so only its pane shows the line.
+    let lines = |r: &mut Rig| (r.drawn_main("pane-1-keys"), r.drawn_win(0, "pane-1-keys"), r.drawn_win(1, "pane-1-keys"));
+    r.main(|rt| rt.window_focus(false));
+    r.win(1, |pt| pt.window_focus(false));
+    r.win(0, |pt| pt.window_focus(true));
+    r.settle();
+    assert_eq!(lines(&mut r), (false, true, false), "window a is the active one");
+    r.win(0, |pt| pt.window_focus(false));
+    r.win(1, |pt| pt.window_focus(true));
+    r.settle();
+    assert_eq!(lines(&mut r), (false, false, true), "window b is the active one");
+    r.win(1, |pt| pt.window_focus(false));
+    r.main(|rt| rt.window_focus(true));
+    r.settle();
+    assert_eq!(lines(&mut r), (true, false, false), "the main window is the active one");
     r.win(1, |pt| pt.state.back());
     r.settle();
     assert_eq!(r.main_names(), [vec!["docs"], vec!["api"]]);
@@ -592,6 +608,9 @@ fn the_main_windows_gates_hold_every_page_window() {
         r.main(|rt| rt.update(|s, _| s.palette_open()));
         r.settle();
         assert!(r.drawn_win(0, "cwin-scrim") && r.drawn_win(0, "cwin-gate-show"));
+        r.win(0, |pt| pt.window_focus(true));
+        r.win_frames(0, 3);
+        assert!(!r.drawn_win(0, "pane-1-keys"), "no keyboard's line under the main window's gate");
         assert!(r.win(0, |pt| pt.state.shown_gate().is_some_and(|g| g.owner == Win::Main)));
         bytes(&r.inputs["web-app"]);
         r.type_win(0, "z");
@@ -610,6 +629,8 @@ fn the_main_windows_gates_hold_every_page_window() {
         r.settle();
         r.type_win(0, "z");
         assert_eq!(bytes(&r.inputs["web-app"]), b"z");
+        r.win_frames(0, 3);
+        assert!(r.drawn_win(0, "pane-1-keys"), "the gate gone, the line is back");
     }));
     // While the main window holds the keyboard for Jarvis's proposal
     // (`held_focus`), every page window refuses terminal keys through its
