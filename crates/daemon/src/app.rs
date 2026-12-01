@@ -20,11 +20,74 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// The daemon's clock, Unix milliseconds, strictly increasing within the
+/// process: two calls never return the same value (the wall clock, or the
+/// last value plus one when the wall clock has not moved on). So nothing the
+/// daemon records (a plan log entry, a board entry, a relay step) shares a
+/// millisecond with anything else it records, and the team's timeline,
+/// sorted by time, reads in recording order across its sources. It runs
+/// ahead of the wall clock only during a burst of more than one call per
+/// millisecond, by at most the burst's excess calls, and meets the wall clock
+/// again that many milliseconds after it. After a restart it starts from the
+/// wall clock again; only a wall clock that went backwards could then stamp
+/// a record before one written just before the restart.
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    #[cfg(test)]
+    if let Some(t) = test_clock::pinned() {
+        return t;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let wall = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis() as u64
+        .as_millis() as u64;
+    let prev = LAST
+        .try_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |last| Some(next_ms(wall, last)))
+        .unwrap_or_default();
+    next_ms(wall, prev)
+}
+
+/// The clock's one rule: the wall clock, unless it has not passed the last value.
+fn next_ms(wall: u64, last: u64) -> u64 {
+    wall.max(last + 1)
+}
+
+/// Tests only: freezes the wall clock [`now_ms`] reads on the calling
+/// thread, so a test records events in one millisecond. The clock's rule
+/// still applies (it returns `at`, `at + 1`, ...), counted on this thread
+/// alone; other threads, so other tests, keep the real clock.
+#[cfg(test)]
+pub mod test_clock {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The frozen wall clock and the last value returned.
+        static PIN: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn pinned() -> Option<u64> {
+        PIN.with(|p| {
+            let (wall, last) = p.get()?;
+            let t = super::next_ms(wall, last);
+            p.set(Some((wall, t)));
+            Some(t)
+        })
+    }
+
+    /// Freezes this thread's wall clock at `at` until the guard drops.
+    #[must_use]
+    pub fn pin(at: u64) -> Pin {
+        PIN.with(|p| p.set(Some((at, 0))));
+        Pin(())
+    }
+
+    pub struct Pin(());
+
+    impl Drop for Pin {
+        fn drop(&mut self) {
+            PIN.with(|p| p.set(None));
+        }
+    }
 }
 
 pub struct Versions {

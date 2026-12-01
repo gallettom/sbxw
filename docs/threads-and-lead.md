@@ -799,6 +799,22 @@ addressee and the words (2000 characters at most), pruned with the plan.
 Nothing else of any tool call is kept, no transcript is read, and messages
 sent before the daemon had this version are not recovered.
 
+**Order.** The timeline is sorted by time, and its order is the order in
+which sbxw recorded the events, across its sources (the plan's log, which
+holds its transitions, reports, relay steps, team notes, direct messages and
+test jobs; the board; the commits). The daemon's clock never gives two
+records the same millisecond: when the wall clock has not moved on, it gives
+the last time plus one, so a burst runs a few milliseconds ahead and then
+meets the wall clock again. A consequence is recorded after its cause, so it
+always reads after it. Two events with one time still happen (one call that
+wrote several entries with one time, records from before this rule or from
+another daemon, commits, which git dates to the second); they read in a fixed
+order: events made from an old plan's state, then the log in its order, then
+the board in its order, then the commits, parent first. After a restart the
+clock starts from the wall clock again; only a wall clock set backwards could
+then date a record before one written just before the restart. The standing
+decisions and warnings follow the same order, newest first.
+
 - `GET /api/teams`: every team, the latest active first, with its state
   (`proposed`, `running`, `done`, `merged`, `refused`, `closed`).
 - `GET /api/teams/<plan>/timeline?limit=&before=&group=&thread=&q=` (groups
