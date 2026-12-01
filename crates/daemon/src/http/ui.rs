@@ -961,9 +961,12 @@ async fn approval_respond(State(app): S, Json(b): Json<ApprovalBody>) -> ApiResu
     }
 }
 
-/// sbx's stored secrets, names and scopes only.
+/// sbx's stored secrets, never a value: names and scopes, a custom one's
+/// hosts, variable and placeholder, and how many of sbx's entries could not
+/// be read (shown as a count, never as invented rows).
 async fn secrets_list(State(app): S) -> ApiResult {
-    Ok(ok_with(json!({ "secrets": app.sbx.secrets().await? })))
+    let list = app.sbx.secrets().await?;
+    Ok(ok_with(json!({ "secrets": list.rows, "unreadable": list.unreadable })))
 }
 
 #[derive(Deserialize)]
@@ -996,11 +999,31 @@ async fn custom_secret_set(State(app): S, Json(b): Json<CustomSecretBody>) -> Ap
 
 #[derive(Deserialize)]
 struct SecretRmBody {
+    #[serde(default)]
     name: String,
+    /// A custom secret's: sbx removes one only by its placeholder.
+    #[serde(default)]
+    placeholder: String,
 }
 
-/// Forget a global secret by the name `sbx secret ls` gives it.
+/// Forget a global secret: a service by the name `sbx secret ls` gives it, a
+/// custom one by its placeholder, and only one sbx lists right now.
 async fn secret_rm(State(app): S, Json(b): Json<SecretRmBody>) -> ApiResult {
+    let placeholder = b.placeholder.trim();
+    if !placeholder.is_empty() {
+        let list = app.sbx.secrets().await?;
+        let row = list
+            .rows
+            .iter()
+            .find(|r| r.placeholder.as_deref() == Some(placeholder))
+            .ok_or_else(|| ApiError::bad("sbx no longer lists this secret: it was removed, or the list is out of date"))?;
+        if row.scope != "global" {
+            return Err(ApiError::bad(format!("this secret belongs to the sandbox {}; remove it there with sbx", row.scope)));
+        }
+        tracing::info!("web UI: removing the custom secret ${} for {}", row.env.as_deref().unwrap_or("?"), row.hosts.join(", "));
+        app.sbx.secret_rm_custom(placeholder).await?;
+        return Ok(ok());
+    }
     let name = b.name.trim();
     if name.is_empty() || name.starts_with('-') || name.chars().any(|c| c.is_whitespace()) {
         return Err(ApiError::bad("not a secret name"));
