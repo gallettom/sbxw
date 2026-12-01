@@ -1170,8 +1170,10 @@ fn the_tree_opens_folders_in_place_and_takes_the_keys() {
 /// folder listed, the file selected (relative to the workspace, absolute,
 /// under ~, a dotfile with no extension). A folder: listed, no row selected,
 /// not even its README. Neither there: the explorer says so and selects
-/// nothing in its place. One row per path, each from a fresh fixture and
-/// state; every failing row reported.
+/// nothing in its place. The tree is the file's folder: the breadcrumb ends
+/// on it, the file's row is drawn selected (in a dot folder too, or a dotfile
+/// itself, with Hidden left off) and brought into view. One row per path,
+/// each from a fresh fixture and state; every failing row reported.
 #[test]
 fn a_path_from_a_terminal_opens_the_explorer_on_it_and_nothing_else() {
     let quiet = |acts: &[Action]| acts.iter().all(|x| !matches!(x, Action::Download(_) | Action::Reveal(_) | Action::Confirm(_) | Action::Prepare(_) | Action::OpenLink(_) | Action::PickFiles { .. } | Action::Intent { .. }));
@@ -1180,6 +1182,12 @@ fn a_path_from_a_terminal_opens_the_explorer_on_it_and_nothing_else() {
     let rows: &[(&str, Option<&str>, Option<&str>, Option<&str>)] = &[
         ("src/main.ts", Some("/Users/me/web/src"), Some("main.ts"), None),
         ("/Users/me/web/src/app.ts", Some("/Users/me/web/src"), Some("app.ts"), None),
+        // T-23: a file in a dot folder of the workspace, absolute and relative; one folder deeper.
+        ("/Users/me/web/.sbxw-artifacts/report.md", Some("/Users/me/web/.sbxw-artifacts"), Some("report.md"), None),
+        (".sbxw-artifacts/report.md", Some("/Users/me/web/.sbxw-artifacts"), Some("report.md"), None),
+        ("./.sbxw-artifacts/notes/meeting.md", Some("/Users/me/web/.sbxw-artifacts/notes"), Some("meeting.md"), None),
+        // A file at the workspace's top, its row already listed there.
+        ("/Users/me/web/README.md", Some("/Users/me/web"), Some("README.md"), None),
         ("./nope.md", None, None, Some(nowhere)),
         ("/Users/me/web/", Some("/Users/me/web"), None, None),
         ("src/", Some("/Users/me/web/src"), None, None),
@@ -1209,9 +1217,42 @@ fn a_path_from_a_terminal_opens_the_explorer_on_it_and_nothing_else() {
                 assert_eq!((d[UI]["tab"].as_str(), d[DIR]["path"].as_str()), (Some("files"), Some(*dir)), "the folder listed");
             }
             assert_eq!(d[UI]["selected"]["name"].as_str(), *selected, "the row selected (a folder's README is never put in its place)");
+            if let Some(dir) = dir {
+                let crumbs = d[UI]["crumbs"].as_array().unwrap();
+                assert_eq!(crumbs.last().and_then(|c| c["path"].as_str()), Some(*dir), "the breadcrumb names the folder: {crumbs:?}");
+            }
+            if let (Some(dir), Some(name)) = (dir, selected) {
+                let id = format!("{dir}/{name}");
+                let rows = d[UI]["rows"].as_array().unwrap();
+                assert!(rows.iter().any(|r| r["id"] == id.as_str() && r["selected"] == true), "its row is drawn, selected: {rows:?}");
+                assert_eq!(d[UI]["hidden"], false, "the Hidden box is left as it was");
+                let key = format!("files-row-{id}");
+                assert!(all.iter().any(|x| matches!(x, Action::ScrollIntoView(k) if *k == key)), "its row is brought into view");
+            }
         }));
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // T-23, the person's screenshot: the explorer opened by the link (on a
+    // sandbox not shown yet) asks for the file's folder only, not the
+    // workspace too, whose answer could land last and be drawn instead.
+    let mut d = fixture("standin");
+    let mut st = State::default();
+    let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "/Users/me/web/.sbxw-artifacts/report.md" })).unwrap();
+    let dirs: Vec<&str> = a.iter().filter_map(|x| match x { Action::Fetch { key, path } if key == DIR => Some(path.as_str()), _ => None }).collect();
+    assert_eq!(dirs, ["/api/sandboxes/web-app/fs?path=%2FUsers%2Fme%2Fweb%2F.sbxw-artifacts"], "one listing asked");
+    pump(&mut st, &mut d, a);
+    // Any older listing that still comes back late (another folder asked
+    // before): the folder asked is read again, the file kept selected.
+    let ws = d["__daemon"]["files_dir"].clone();
+    d[DIR] = ws.clone();
+    let b = st.on_data(&Ctx { data: &d }, DIR, &J::Null, &ws);
+    assert!(b.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("/fs?path=%2FUsers%2Fme%2Fweb%2F.sbxw-artifacts"))), "asked again: {b:?}");
+    // Asked again once per folder: a daemon naming the folder otherwise is not asked in a loop.
+    let c = st.on_data(&Ctx { data: &d }, DIR, &J::Null, &ws);
+    assert!(!c.iter().any(|x| matches!(x, Action::Fetch { .. })), "{c:?}");
+    pump(&mut st, &mut d, b);
+    assert_eq!(d[DIR]["path"], "/Users/me/web/.sbxw-artifacts");
+    assert_eq!(d[UI]["selected"]["name"], "report.md");
     let d = fixture("standin");
     // Under ~, a file: its folder read from home.
     let a = run(&mut State::default(), &d, "files_open_path", json!({ "sandbox": "web-app", "path": "~/scratch/notes.md" })).unwrap();
@@ -1274,6 +1315,11 @@ fn a_thread_pane_resolves_a_relative_path_in_its_worktree() {
     let listing = d["__daemon"]["files_dir"].clone();
     let b = st.on_data(&Ctx { data: &d }, DIR, &J::Null, &listing);
     assert!(b.iter().any(|x| matches!(x, Action::Fetch { path, .. } if path.ends_with("/fs?path=%2FUsers%2Fme%2Fweb%2F.sbxw-worktrees%2Fcheckout"))), "{b:?}");
+    // Its listing: the worktree's folder in the tree and the breadcrumb, the file's row selected.
+    pump(&mut st, &mut d, b);
+    assert_eq!(d[DIR]["path"], "/Users/me/web/.sbxw-worktrees/checkout");
+    assert_eq!(d[UI]["crumbs"].as_array().unwrap().last().unwrap()["label"], "checkout");
+    assert!(d[UI]["rows"].as_array().unwrap().iter().any(|r| r["name"] == "README.md" && r["selected"] == true), "{}", d[UI]["rows"]);
     // Places already read: at once; an unknown thread falls back to the workspace.
     let mut st = opened_pumped(&mut d);
     let a = run(&mut st, &d, "files_open_path", json!({ "sandbox": "web-app", "path": "./README.md", "thread": "checkout" })).unwrap();
