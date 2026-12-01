@@ -155,6 +155,9 @@ async fn a_plan_life_reads_as_one_ordered_timeline_with_its_commits() {
     let first = v["commits"]["list"].as_array().unwrap().iter().find(|c| c["subject"] == "a: first step").unwrap().clone();
     assert_eq!((first["files"].as_u64(), first["added"].as_u64(), first["author"].as_str()), (Some(1), Some(2), Some("Ada")));
     assert_eq!(k.iter().filter(|k| *k == "commit").count(), 3);
+    // A thread's commits read parent first, also within one second.
+    let pos = |subject: &str| v["events"].as_array().unwrap().iter().position(|e| e["text"] == subject).unwrap();
+    assert!(pos("a: first step") > pos("a: second step"), "newest first on the wire");
     let totals = v["commits"]["totals"].as_array().unwrap();
     assert!(totals.iter().any(|t| t["thread"] == "a" && t["commits"] == 2));
     // Standing notes: the decision and the agent's warning, newest first.
