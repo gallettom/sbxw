@@ -85,8 +85,8 @@ export function home(port, entry) {
 const SRC = readFileSync(new URL('../../assets/tracker-sync.js', import.meta.url), 'utf8');
 
 /// The script as the daemon runs it (`node - =<json>`, the source on stdin),
-/// with test constants put in: `fetchHosts` (host:port list), `tmp`,
-/// `timeoutMs`. Resolves {answer, stdout, stderr, code}.
+/// with test constants put in: `fetchHosts` (host:port list), `api` (the
+/// REST API's base, standing in for api.github.com), `tmp`, `timeoutMs`. Resolves {answer, stdout, stderr, code}.
 export function run(req, o = {}) {
   let src = SRC;
   const swap = (from, to) => {
@@ -97,6 +97,7 @@ export function run(req, o = {}) {
     swap(/^const GITHUB_FETCH_HOSTS = .*$/m.exec(src)[0], `const GITHUB_FETCH_HOSTS = ${JSON.stringify(o.fetchHosts)};`);
     swap("const SCHEMES = ['https:'];", "const SCHEMES = ['http:', 'https:'];");
   }
+  if (o.api) swap("const GITHUB_API = 'https://api.github.com';", `const GITHUB_API = ${JSON.stringify(o.api)};`);
   if (o.tmp) swap("const TMP_DIR = '/tmp/sbxw-tracker';", `const TMP_DIR = ${JSON.stringify(o.tmp)};`);
   if (o.timeoutMs) swap('const CALL_TIMEOUT_MS = 30000;', `const CALL_TIMEOUT_MS = ${o.timeoutMs};`);
   const env = { ...process.env, HOME: o.home || mkdtempSync(join(tmpdir(), 'sbxw-tracker-empty-')), NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
