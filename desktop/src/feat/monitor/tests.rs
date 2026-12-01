@@ -3501,13 +3501,14 @@ fn words_alone_go_only_from_the_person_s_press_through_the_app() {
 // ---- Selecting and copying the conversation's text ----
 
 #[test]
-fn the_selection_props_parse_off_by_default_and_never_on_an_input() {
+fn the_selection_props_parse_and_the_core_selects_text_but_never_a_press_or_a_secret() {
     let mut h = LuauHost::new(Limits::default()).unwrap();
-    h.load("t", "return { render = function(s, d) return column{ key = 'g', selection_group = true, text{ 'a', key = 'a', selectable = true }, markdown{ 'b', key = 'b', selectable = true }, text{ 'c', key = 'c' }, row{ key = 'r' } } end }").unwrap();
+    h.load("t", "return { render = function(s, d) return column{ key = 'g', selection_group = true, text{ 'a', key = 'a', selectable = true }, markdown{ 'b', key = 'b', selectable = true }, text{ 'c', key = 'c' }, text{ 'd', key = 'd', selectable = false }, row{ key = 'r' } } end }").unwrap();
     let n = h.render(&json!({})).unwrap();
     assert!(find(&n, "g").unwrap().style.selection_group);
-    assert!(find(&n, "a").unwrap().style.selectable && find(&n, "b").unwrap().style.selectable);
-    assert!(!find(&n, "c").unwrap().style.selectable, "off by default");
+    assert!(find(&n, "a").unwrap().style.selectable == Some(true) && find(&n, "b").unwrap().style.selectable == Some(true));
+    assert!(find(&n, "c").unwrap().style.selectable.is_none(), "unset: the core's default");
+    assert_eq!(find(&n, "d").unwrap().style.selectable, Some(false), "the opt-out");
     assert!(!find(&n, "r").unwrap().style.selection_group, "off by default");
     // An input (secure or not) takes no `selectable`: the screen's error, nothing drawn.
     let mut h = LuauHost::new(Limits::default()).unwrap();
@@ -3520,19 +3521,153 @@ fn the_selection_props_parse_off_by_default_and_never_on_an_input() {
     walk(&n, &mut all);
     assert!(all.iter().any(|x| x.style.selection_group && x.children.iter().any(|c| c.key.as_deref().is_some_and(|k| k.starts_with("monitor-you-")))), "one selection across the rows");
     for x in &all {
-        if x.style.selectable {
+        if x.style.selectable == Some(true) {
             assert!(matches!(x.kind, crate::luau::Kind::Text | crate::luau::Kind::Markdown), "{:?}", x.kind);
         }
     }
     let sel_in = |key: &str| {
         let mut v = vec![];
         walk(find(&n, key).unwrap_or_else(|| panic!("{key}")), &mut v);
-        v.iter().any(|x| x.style.selectable)
+        v.iter().any(|x| x.style.selectable == Some(true))
     };
     assert!(!sel_in("monitor-list-col"), "the session list is not");
     assert!(!sel_in("monitor-send") && !sel_in("monitor-compose"), "nor the composer");
     let you = first_you(&d["monitor"]);
     assert!(sel_in(&format!("monitor-you-{}", you["id"].as_str().unwrap())));
+    core_selects_text_but_never_a_press_or_a_secret();
+}
+
+/// The core's default, drawn: a screen's texts are selectable, one
+/// selection across the screen; a pressable row's text and a button are not
+/// (the press works as before); `selectable = false` opts out and `true`
+/// opts in inside a row; a secure field's value is never selected nor
+/// copied, by a drag over the whole screen, Cmd+A or the field's own
+/// selection; a masked value copies as drawn; the chrome selects nothing.
+fn core_selects_text_but_never_a_press_or_a_secret() {
+    use crate::screen::{Host, ScreenState};
+    use rune::{Key, KeyEvent};
+    const SRC: &str = r#"return { render = function(s, d) return column{ key = 'g', gap = 8, w = 400,
+  text{ 'Plain words to copy', key = 'p1' },
+  markdown{ 'First paragraph here\n\nSecond paragraph here', key = 'md' },
+  row{ key = 'r', on = 'go', text{ 'A row label', key = 'rl' } },
+  row{ key = 'r2', on = 'go', text{ 'Opted in inside', key = 'rin', selectable = true } },
+  button{ 'Press me', key = 'b', on = 'go' },
+  text{ 'Not this one', key = 'off', selectable = false },
+  input{ id = 'pw', secure = true, value = 'sk-TOPSECRET' },
+  text{ 'Token: ' .. string.rep('•', 8), key = 'mask' },
+  row{ w = 120, text{ '/a/very/long/path/that/does/not/fit/in/the/row.txt', key = 'cut', truncate = true, grow = 1 } },
+} end, actions = { go = function() return intent('close_modal') end } }"#;
+    struct W {
+        sc: ScreenState,
+        pressed: usize,
+    }
+    impl Host for W {
+        fn screen(&mut self, _: &str) -> &mut ScreenState {
+            &mut self.sc
+        }
+        fn intents(&mut self, _: &str, l: Vec<crate::intent::Intent>) {
+            self.pressed += l.len();
+        }
+    }
+    fn view(w: &W, _: &mut rune::Cx<W>) -> rune::El {
+        crate::screen::view::<W>(&w.sc)
+    }
+    let dir = std::env::temp_dir().join(format!("sbxw-select-core-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let window = |name: &str| {
+        std::fs::write(dir.join(format!("{name}.luau")), SRC).unwrap();
+        let sc = ScreenState::new(name, &dir, json!({}));
+        assert!(sc.error.is_none(), "{:?}", sc.error);
+        let mut rt = rune::Runtime::new(W { sc, pressed: 0 }, view, (600.0, 600.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    };
+    let rect = |rt: &rune::Runtime<W>, k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k) && !e.exiting).map(|e| e.rect).unwrap_or_else(|| panic!("{k}"));
+    let ibeam = |rt: &mut rune::Runtime<W>, k: &str| {
+        let r = rect(rt, k);
+        rt.pointer_move(r[0] + 3.0, r[1] + r[3] * 0.5);
+        rt.frame(0.0);
+        rt.cursor() == rune::Cursor::Text
+    };
+    let tap = |rt: &mut rune::Runtime<W>, (x, y): (f32, f32), n: usize| {
+        for _ in 0..n {
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        }
+        rt.frame(1.0 / 60.0);
+    };
+    let drag = |rt: &mut rune::Runtime<W>, (x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
+        rt.pointer_move(x0, y0);
+        rt.pointer_down(x0, y0);
+        rt.frame(1.0 / 60.0);
+        for k in 1..=8 {
+            let f = k as f32 / 8.0;
+            rt.pointer_move(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(x1, y1);
+        rt.frame(1.0 / 60.0);
+    };
+    let cmd = |rt: &mut rune::Runtime<W>, c: char| {
+        rt.key(KeyEvent { key: Key::Command(c), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.frame(1.0 / 60.0);
+    };
+    let mut rt = window("x");
+    let clip = rune::clipboard::memory();
+    rt.use_clipboard(&clip);
+    for k in ["p1", "md-b0", "md-b1", "mask", "cut", "rin"] {
+        assert!(ibeam(&mut rt, k), "{k}: selectable by default");
+    }
+    for k in ["rl", "b", "off"] {
+        assert!(!ibeam(&mut rt, k), "{k}: not selectable");
+    }
+    // A press on a row's text presses the row, as before.
+    let r = rect(&rt, "rl");
+    tap(&mut rt, (r[0] + 3.0, r[1] + r[3] * 0.5), 1);
+    assert_eq!(rt.state.pressed, 1, "the row's press");
+    // One selection across the screen: from the first text into the markdown's second paragraph.
+    let (a, b) = (rect(&rt, "p1"), rect(&rt, "md-b1"));
+    drag(&mut rt, (a[0] + 1.0, a[1] + a[3] * 0.5), (b[0] + b[2] - 1.0, b[1] + b[3] * 0.5));
+    let got = rt.selected_text().unwrap_or_default();
+    assert!(got.starts_with("Plain words to copy") && got.contains("First paragraph here") && got.contains("Second paragraph"), "{got:?}");
+    assert_eq!(rt.state.pressed, 1, "a drag presses nothing");
+    cmd(&mut rt, 'c');
+    assert_eq!(clip.text().map(|t| t.to_string()).as_deref(), Some(got.as_str()), "Cmd+C copies it");
+    // The whole screen, by a drag and by Cmd+A after a click: never the secret, the mask as drawn.
+    let g = rect(&rt, "g");
+    drag(&mut rt, (g[0] + 1.0, g[1] + 1.0), (g[0] + g[2] - 1.0, g[1] + g[3] - 1.0));
+    let all = rt.selected_text().unwrap_or_default();
+    assert!(!all.contains("TOPSECRET"), "{all:?}");
+    tap(&mut rt, (a[0] + 3.0, a[1] + a[3] * 0.5), 1);
+    cmd(&mut rt, 'a');
+    let all = rt.selected_text().unwrap_or_default();
+    assert!(all.contains("Plain words") && all.contains("Token: ••••••••") && !all.contains("TOPSECRET"), "{all:?}");
+    assert!(!all.contains("A row label") && !all.contains("Not this one") && !all.contains("Press me"), "{all:?}");
+    cmd(&mut rt, 'c');
+    let copied = clip.text().map(|t| t.to_string()).unwrap_or_default();
+    assert!(copied.contains("Token: ••••••••") && !copied.contains("TOPSECRET"), "{copied:?}");
+    // A truncated text: a triple click selects it; Cmd+C copies the whole string, not the part drawn.
+    let cut = rect(&rt, "cut");
+    tap(&mut rt, (cut[0] + 3.0, cut[1] + cut[3] * 0.5), 3);
+    cmd(&mut rt, 'c');
+    let copied = clip.text().map(|t| t.to_string()).unwrap_or_default();
+    assert_eq!(copied, "/a/very/long/path/that/does/not/fit/in/the/row.txt", "a cut text copies whole");
+    // The secure field: its own Cmd+A and Cmd+C copy nothing of it.
+    let pw = rt.elements().into_iter().find(|e| e.caret.is_some() || (e.role == "textbox" || e.role == "text_input")).map(|e| e.rect);
+    let pw = pw.unwrap_or_else(|| panic!("the secure field: {:?}", rt.elements().iter().map(|e| (e.key.clone(), e.role)).collect::<Vec<_>>()));
+    tap(&mut rt, (pw[0] + 5.0, pw[1] + pw[3] * 0.5), 1);
+    cmd(&mut rt, 'a');
+    cmd(&mut rt, 'c');
+    assert!(!clip.text().map(|t| t.to_string()).unwrap_or_default().contains("TOPSECRET"), "a secure field copies nothing");
+    assert!(!rt.selected_text().unwrap_or_default().contains("TOPSECRET"));
+    // The chrome: nothing selectable by default.
+    let mut rt = window("topbar");
+    for k in ["p1", "md-b0", "mask"] {
+        assert!(!ibeam(&mut rt, k), "{k}: not selectable in the chrome");
+    }
+    assert!(ibeam(&mut rt, "rin"), "an opt-in still is");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Through the App: a drag from the person's prompt into Claude's reply

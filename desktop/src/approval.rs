@@ -134,7 +134,9 @@ pub fn proposal_view<S: ProposalAnswers>(d: &DialogState) -> El {
     let pending = crate::jarvis::pending(p);
     let high = crate::jarvis::screen_only(p);
     let needs_ack = crate::jarvis::needs_ack(p);
-    let small = |t: String, size: f32, weight: f32, color: &str| text(t).font(crate::screen::body(size, weight)).color(c(color)).wrap_anywhere().w_full().min_w(0.0);
+    // The body's read-only texts can be selected and copied (one selection,
+    // `jv-body`); the badges, the buttons, the box and the reason field cannot.
+    let small = |t: String, size: f32, weight: f32, color: &str| text(t).font(crate::screen::body(size, weight)).color(c(color)).wrap_anywhere().w_full().min_w(0.0).selectable(true);
     let badge = |t: &str, tone: &str| {
         let (fg, tint) = crate::screen::tone(tone);
         rune::el().px(crate::theme::spacing::CHIP_X).py(crate::theme::spacing::CHIP_Y).radius(radius("xs").unwrap()).fill(crate::theme::hex(tint)).child(text(t.to_string()).font(crate::screen::body(crate::theme::font_size::CAPTION, 500.0)).color(crate::theme::hex(fg)))
@@ -183,7 +185,7 @@ pub fn proposal_view<S: ProposalAnswers>(d: &DialogState) -> El {
     let changes = p["changes"].as_array().cloned().unwrap_or_default();
     for (i, ch) in changes.iter().enumerate() {
         let mut item = col().key(format!("jv-change-{i}")).w_full().min_w(0.0).gap(crate::theme::spacing::INLINE);
-        let mut h = row().w_full().gap(crate::theme::spacing::INLINE).items_center().child(badge(kind_label(ch["kind"].as_str().unwrap_or("change")), "neutral")).child(text(ch["title"].as_str().unwrap_or("").to_string()).font(crate::screen::body(crate::theme::font_size::CAPTION, 500.0)).color(c("text-bright")).wrap_anywhere().grow(1.0).min_w(0.0));
+        let mut h = row().w_full().gap(crate::theme::spacing::INLINE).items_center().child(badge(kind_label(ch["kind"].as_str().unwrap_or("change")), "neutral")).child(text(ch["title"].as_str().unwrap_or("").to_string()).font(crate::screen::body(crate::theme::font_size::CAPTION, 500.0)).color(c("text-bright")).wrap_anywhere().grow(1.0).min_w(0.0).selectable(true));
         if ch["risk"] == "high" && pending {
             h = h.child(badge("high risk", "red"));
         }
@@ -213,7 +215,7 @@ pub fn proposal_view<S: ProposalAnswers>(d: &DialogState) -> El {
                     .fill(c("red-tint"))
                     .border(1.0, c("red"))
                     .child(small("This command will run on this machine, outside any sandbox:".into(), crate::theme::font_size::CAPTION, 600.0, "text-bright"))
-                    .child(text(cmd.to_string()).font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0).mono()).color(c("text-bright")).wrap_anywhere().w_full().min_w(0.0)),
+                    .child(text(cmd.to_string()).font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0).mono()).color(c("text-bright")).wrap_anywhere().w_full().min_w(0.0).selectable(true)),
             );
         }
         if let Some(list) = screen_intents(ch) {
@@ -267,7 +269,7 @@ pub fn proposal_view<S: ProposalAnswers>(d: &DialogState) -> El {
                     .radius(radius("sm").unwrap())
                     .fill(c("bg"))
                     .border(1.0, c("elevated"))
-                    .child(rune::rich(diff.to_string(), spans).font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0).mono()).color(c("text-muted")).wrap_anywhere().w_full().min_w(0.0))
+                    .child(rune::rich(diff.to_string(), spans).font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0).mono()).color(c("text-muted")).wrap_anywhere().w_full().min_w(0.0).selectable(true))
                     .on_at_bottom(move |_: &mut S, at: bool| set_more(&format!("jv-diff-{i}"), !at)),
             );
             if let Some(e) = more_below(&format!("jv-diff-{i}")) {
@@ -349,7 +351,7 @@ pub fn proposal_view<S: ProposalAnswers>(d: &DialogState) -> El {
         .border(1.0, c(if high { "red-border" } else { "border" }))
         .shadow(crate::theme::elevation::OVERLAY.0, crate::theme::elevation::OVERLAY.1, crate::theme::shadow())
         .child(head)
-        .child(watch::<S>(col().key("jv-body").scroll(ScrollSpec { stick_bottom: false }).w_full().min_h(0.0).max_h((d.max_h - 130.0).max(80.0)).child(body), "jv-body"))
+        .child(watch::<S>(col().key("jv-body").scroll(ScrollSpec { stick_bottom: false }).w_full().min_h(0.0).max_h((d.max_h - 130.0).max(80.0)).selection_group(true).child(body), "jv-body"))
         .children(more_below("jv-body"))
         .children(ack_row)
         .child(foot)
@@ -495,7 +497,7 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
         .w_full()
         .gap(crate::theme::spacing::SM)
         .items_center()
-        .child(text(title.to_string()).font(crate::screen::body(crate::theme::font_size::HEADING, 600.0)).color(c("text-bright")).wrap_anywhere().grow(1.0).min_w(0.0).key("cf-title"))
+        .child(text(title.to_string()).font(crate::screen::body(crate::theme::font_size::HEADING, 600.0)).color(c("text-bright")).wrap_anywhere().grow(1.0).min_w(0.0).key("cf-title").selectable(true))
         .child(
             rune::el()
                 .key("cf-close")
@@ -519,14 +521,14 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
     }
     if let Some(x) = d.confirm {
         for (i, l) in x.lines.iter().enumerate() {
-            body = body.child(text(l.clone()).font(crate::theme::prose(crate::theme::font_size::BODY, 400.0)).color(c("text-bright")).wrap_anywhere().w_full().min_w(0.0).key(format!("cf-line-{i}")));
+            body = body.child(text(l.clone()).font(crate::theme::prose(crate::theme::font_size::BODY, 400.0)).color(c("text-bright")).wrap_anywhere().w_full().min_w(0.0).key(format!("cf-line-{i}")).selectable(true));
         }
         let granted = granted_lines(x);
         if !granted.is_empty() {
             let mut list = col().key("cf-grants").w_full().gap(crate::theme::spacing::XXS).padding(crate::theme::spacing::SM).radius(radius("sm").unwrap()).fill(c("surface-alt")).border(1.0, c("elevated"));
-            list = list.child(small("You grant:".into(), crate::theme::font_size::CAPTION, 600.0, "text-bright"));
+            list = list.child(small("You grant:".into(), crate::theme::font_size::CAPTION, 600.0, "text-bright").selectable(true));
             for (i, g) in granted.iter().enumerate() {
-                list = list.child(small(format!("• {g}"), 12.0, 400.0, "text").key(format!("cf-grant-{i}")));
+                list = list.child(small(format!("• {g}"), 12.0, 400.0, "text").key(format!("cf-grant-{i}")).selectable(true));
             }
             body = body.child(list);
         }
@@ -564,7 +566,7 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
                     .radius(radius("sm").unwrap())
                     .fill(c("bg"))
                     .border(1.0, c("elevated"))
-                    .child(rune::rich(p.text.clone(), spans).font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0).mono()).color(c("text")).wrap_anywhere().w_full().min_w(0.0))
+                    .child(rune::rich(p.text.clone(), spans).font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0).mono()).color(c("text")).wrap_anywhere().w_full().min_w(0.0).selectable(true))
                     .on_at_bottom(|_: &mut S, at: bool| set_more("cf-preview", !at)),
             );
             if let Some(e) = more_below("cf-preview") {
@@ -588,7 +590,7 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
         }
     }
     if let Some(e) = d.error {
-        body = body.child(small(e.to_string(), 12.0, 500.0, "red").key("cf-error"));
+        body = body.child(small(e.to_string(), 12.0, 500.0, "red").key("cf-error").selectable(true));
     }
     // The acknowledgement box on its own line, above the buttons: it wraps,
     // and it never pushes Confirm past the dialog's edge.
@@ -636,7 +638,9 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
         .fill(c("surface"))
         .border(1.0, c(if danger { "red-border" } else { "border" }))
         .shadow(crate::theme::elevation::OVERLAY.0, crate::theme::elevation::OVERLAY.1, crate::theme::shadow())
-        .child(watch::<S>(col().key("cf-body").scroll(ScrollSpec { stick_bottom: false }).w_full().min_h(0.0).max_h((d.max_h - 110.0).max(80.0)).child(body), "cf-body"))
+        // Its title, lines, grants, preview and error can be selected and copied,
+        // one selection; never a secret field (Rune's secure text), a button or a box.
+        .child(watch::<S>(col().key("cf-body").scroll(ScrollSpec { stick_bottom: false }).w_full().min_h(0.0).max_h((d.max_h - 110.0).max(80.0)).selection_group(true).child(body), "cf-body"))
         .children(more_below("cf-body"))
         .children(ack_row)
         .children(dont_ask_row)

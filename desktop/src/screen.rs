@@ -875,13 +875,17 @@ pub fn view_slot<S: Host>(s: &ScreenState) -> (El, Vec<El>, Option<El>) {
 fn build_view<S: Host>(s: &ScreenState, slot: bool) -> (El, Vec<El>, Option<El>) {
     crate::perf::add(crate::perf::C::PanelBuilds, 1);
     let name: Rc<str> = s.name.as_str().into();
-    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new() };
+    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0 };
     // The top bar is one line: what the core adds goes beside it, not under it.
     let mut panel = if s.name == "topbar" { row().items_center() } else { col() }.key(format!("screen-{}", s.name)).w_full().h_full().min_h(0.0).gap(8.0);
+    // One selection per screen, as a web page: a drag crosses from one of its
+    // selectable texts into the next, Cmd+A after a click selects this screen
+    // only (a group inside, such as a conversation, stays its own).
+    panel = panel.selection_group(true);
     if let Some(e) = &s.error {
         panel = panel.child(
             el().key(format!("screen-error-{}", s.name)).w_full().padding(12.0).radius(theme::radius("sm").unwrap()).fill(c("red-tint")).border(1.0, c("red")).child(
-                text(format!("Screen error, showing the last good view:\n{e}")).font(body(crate::theme::font_size::CAPTION, 400.0)).color(c("text-bright")).wrap().w_full(),
+                text(format!("Screen error, showing the last good view:\n{e}")).font(body(crate::theme::font_size::CAPTION, 400.0)).color(c("text-bright")).wrap().w_full().selectable(true),
             ),
         );
     }
@@ -1066,6 +1070,9 @@ struct Build<'a> {
     /// rows inside it, at any depth, not inside another item): the keys of
     /// the items before and after each (Up and Down move there).
     nav: HashMap<String, (Option<String>, Option<String>)>,
+    /// Pressable boxes (`on`) around the node being built: their texts are
+    /// not selectable unless the screen says so (a click presses the box).
+    press: u32,
 }
 
 /// The items of a list group, in reading order: rows and columns with `on`,
@@ -1272,11 +1279,11 @@ fn free_input(n: &Node) -> bool {
 /// A row holding a control (a button, a checkbox, a field, a menu) whose
 /// parts may wrap onto a second line rather than run out of their box when
 /// they do not fit side by side: a text that truncates must also grow (it then
-/// takes what is left and never forces the wrap itself). Not in the top bar
-/// and the sidebar, whose rows have their own fit (`bar.rs`, compact rows).
+/// takes what is left and never forces the wrap itself). Not in the
+/// [`chrome`], whose rows have their own fit.
 fn wrapping_row(screen: &str, n: &Node) -> bool {
     n.kind == Kind::Row
-        && !matches!(screen, "topbar" | "sandboxes")
+        && !chrome(screen)
         && n.children.len() > 1
         && n.children.iter().any(|c| matches!(c.kind, Kind::Button | Kind::Checkbox | Kind::Menu | Kind::Select | Kind::Input))
         && n.children.iter().all(|c| !(c.kind == Kind::Text && c.style.truncate && c.style.grow.is_none()))
@@ -1293,6 +1300,15 @@ pub fn sized_by_content(n: &Node) -> bool {
             && n.children.iter().all(|c| fits(c, n.kind == Kind::Row))
     }
     fits(n, false)
+}
+
+/// The window's chrome: the top bar and the sidebar, drawn by the screens
+/// `topbar` and `sandboxes`. Their rows have their own fit (`bar.rs`,
+/// compact rows: no [`wrapping_row`]) and their text is not selectable by
+/// default (labels beside controls, nothing to copy); `selectable = true`
+/// still opts a text in.
+pub fn chrome(screen: &str) -> bool {
+    matches!(screen, "topbar" | "sandboxes")
 }
 
 fn boxed(e: El, st: &Style) -> El {
@@ -1321,6 +1337,13 @@ fn boxed(e: El, st: &Style) -> El {
 }
 
 impl Build<'_> {
+    /// Whether a `text` or `markdown` with no `selectable` of its own can be
+    /// selected: yes, but not inside a pressable box (a click presses it, as
+    /// today) and not in the [`chrome`].
+    fn selectable_default(&self) -> bool {
+        self.press == 0 && !chrome(&self.name)
+    }
+
     fn node<S: Host>(&mut self, n: &Node) -> El {
         let st = &n.style;
         let key = key_of(n);
@@ -1348,8 +1371,8 @@ impl Build<'_> {
                 if st.truncate {
                     t = t.truncate().shrink();
                 }
-                // Read-only text the person may select and copy (off by default).
-                if st.selectable {
+                // Read-only text the person may select and copy.
+                if st.selectable.unwrap_or_else(|| self.selectable_default()) {
                     t = t.selectable(true);
                 }
                 t
@@ -1375,6 +1398,8 @@ impl Build<'_> {
                 if field_row || wrapping_row(&self.name, n) || (n.kind == Kind::Row && st.wrap) {
                     b = b.flex_wrap();
                 }
+                let pressable = n.on.is_some();
+                self.press += pressable as u32;
                 for k in n.children.iter() {
                     if self.take_slot && k.key.as_deref() == Some(TITLE_SLOT) && self.slot.is_none() {
                         self.slot = Some(self.node::<S>(k));
@@ -1386,6 +1411,7 @@ impl Build<'_> {
                     let child = if folds { child.fold_glide(FOLD) } else { child };
                     b = b.child(child);
                 }
+                self.press -= pressable as u32;
                 if folds {
                     b = b.growth(rune::GrowthSpec { spring: FOLD, ..Default::default() });
                 }
@@ -1605,7 +1631,7 @@ impl Build<'_> {
                     Rc::new(move |s: &mut S, url: &str, _tx: &mut rune::Tx| fire(s, &name, &on, &arg, &J::String(url.to_string()))) as Rc<dyn Fn(&mut S, &str, &mut rune::Tx)>
                 });
                 let k = key.clone().unwrap_or_else(|| "md".into());
-                if st.selectable {
+                if st.selectable.unwrap_or_else(|| self.selectable_default()) {
                     crate::markdown::view_selectable::<S>(&n.text, &look, &k, on_link)
                 } else {
                     crate::markdown::view::<S>(&n.text, &look, &k, on_link)

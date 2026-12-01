@@ -59,6 +59,70 @@ fn the_notice_sits_in_the_bar_clear_of_its_controls() {
         }
         assert!(n[2] <= 380.0 + 0.5, "{w}: at most 380 pt wide");
     }
+    a_drag_selects_the_notice_and_a_click_still_runs_it();
+}
+
+/// The notice's message, drawn cut: a drag selects it without running the
+/// offer and Cmd+C copies it whole; the notice going on its timer leaves no
+/// selection behind; a plain click still runs the offer, the close button
+/// still dismisses.
+fn a_drag_selects_the_notice_and_a_click_still_runs_it() {
+    let msg = "billing-api · retry-queue asks: Claude needs a decision about the retry queue before it goes on";
+    let mut rt = window(1284.0, 816.0);
+    let clip = rune::clipboard::memory();
+    rt.use_clipboard(&clip);
+    let show = |rt: &mut rune::Runtime<App>| {
+        rt.update(move |s, _| {
+            s.notify(msg, false);
+            s.feats.notice_then = Some(("relay_open".into(), J::Null));
+        });
+        for _ in 0..4 {
+            rt.frame(0.05);
+        }
+        rt.presented("notice-text").expect("the message drawn").0
+    };
+    let t = show(&mut rt);
+    rt.pointer_move(t[0] + 2.0, t[1] + t[3] * 0.5);
+    rt.pointer_down(t[0] + 2.0, t[1] + t[3] * 0.5);
+    for k in 1..=6 {
+        rt.pointer_move(t[0] + 2.0 + (t[2] - 4.0) * k as f32 / 6.0, t[1] + t[3] * 0.5);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(t[0] + t[2] - 2.0, t[1] + t[3] * 0.5);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.selected_text().is_some(), "the drag selects");
+    assert!(rt.state.notice.is_some() && rt.state.feats.notice_then.is_some(), "a drag runs nothing");
+    // Cmd+C copies the whole message (a cut text is selected whole).
+    rt.key(KeyEvent { key: rune::Key::Command('c'), mods: rune::Mods { cmd: true, ..Default::default() } });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(clip.text().map(|t| t.to_string()).as_deref(), Some(msg), "copied whole, though drawn cut");
+    // Its time passes with the text selected: gone, and so is the selection.
+    rt.update(|s, _| {
+        s.feats.notice_then = None;
+        s.notice.as_mut().unwrap().2 = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    });
+    rt.update(|s, tx| {
+        s.poll(0.0, tx);
+    });
+    for _ in 0..12 {
+        rt.frame(0.05);
+    }
+    assert!(rt.state.notice.is_none() && rt.presented("notice").is_none());
+    assert_eq!(rt.selected_text(), None, "no selection left behind");
+    // A plain click runs the offer, as before.
+    let t = show(&mut rt);
+    rt.pointer_move(t[0] + 4.0, t[1] + t[3] * 0.5);
+    rt.pointer_down(t[0] + 4.0, t[1] + t[3] * 0.5);
+    rt.pointer_up(t[0] + 4.0, t[1] + t[3] * 0.5);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.notice.is_none() && rt.state.feats.notice_then.is_none(), "the click ran the offer");
+    // The close button still dismisses.
+    show(&mut rt);
+    let (x, y) = rt.find("notice-close").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.notice.is_none());
 }
 
 /// A relay request's notice stays while the request waits (no 4 seconds),

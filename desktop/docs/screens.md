@@ -165,7 +165,7 @@ Text. Positional: the string (a number is shown as its digits).
 | `wrap` | bool | false: one line. A wrapped text is a sentence or more: it is set in the prose face (Inter, bundled by Rune), as Markdown and the core dialogs' sentences are; `SBXW_DESKTOP_PROSE=mono` keeps everything monospace |
 | `truncate` | bool | false. One line cut with an ellipsis when it does not fit (give it `grow = 1` in a row) |
 | `pills` | `true` or a sandbox name | none. Keyword pills: each `[[Word]]` or `[[Word: detail]]` in the string is drawn as a calm capsule (the brackets dropped, regular weight, the word in the body text tinted toward its tone, the detail in the body text, on a faint tint of the tone), wrapping with the text, when the daemon's `[emphasis]` switch is on (`true`: the global switch; a sandbox's name: that sandbox's, and the app's own preference for it). Use it for words an agent wrote. See [Keyword pills](#keyword-pills) |
-| `selectable` | bool | false. The person can select the text and copy it (drag, double or triple click, Cmd+C; Ctrl+C off macOS), as read-only text: an I-beam, no Tab stop, a press elsewhere clears it. Inside a pressable row a click still presses the row; a drag selects without pressing. Never on an input (a secure field cannot be selected). Also on `markdown` |
+| `selectable` | bool | Unset: the core's default, below. The person can select the text and copy it (drag, double or triple click, Cmd+C; Ctrl+C off macOS), as read-only text: an I-beam, no Tab stop, a press elsewhere clears it. `false` opts out; `true` opts in where the default is off (inside a pressable row a click still presses the row, a drag selects without pressing: Sessions' step lines). Never on an input (a secure field cannot be selected). Also on `markdown` |
 
 Sizes under 12 are drawn at 12 (nothing a person reads is smaller); a
 `weight` of `bold` is drawn semibold (600).
@@ -193,7 +193,7 @@ Children side by side. Children are centred vertically.
 | `group` | `list` | Its pressable children (with `on`) are one list: Up and Down move the keyboard between them |
 | `selected` | bool | With `on`: the selected item (screen readers say so) |
 | `keep_focus` | bool | With `on`: a press leaves the keyboard focus where it is (the rows of a completion list, under a field that keeps the keyboard) |
-| `selection_group` | bool | false. The `selectable` texts inside are one selection, in order: a drag crosses from one into the next, Cmd+C copies them joined by new lines (Sessions' conversation) |
+| `selection_group` | bool | false. The `selectable` texts inside are one selection of their own, in order: a drag crosses from one into the next, Cmd+C copies them joined by new lines (Sessions' conversation). Every screen is already one (below); a group inside it keeps its own selection |
 | `clip` | bool | What overflows it is cut at its edges (a line of badges that may not fit) |
 | `shortcuts` | list of `{ what, key, ... }` | Lines under its `help` in the tooltip, each what a key does with its keycaps: `shortcuts = { { "Open its terminal", "Enter" }, { "Start or stop", "Space" } }` |
 | `paint` | `{ strokes = { { points = { x1, y1, x2, y2, ... }, width = 2, color = "blue" } }, dots = { { x =, y =, r =, color =, hollow = } } }` | Vector drawing in the element's own points from its top-left, under its children (Rune's `Shape`: round-capped polylines, dots as filled discs or rings). At most 400 strokes, 600 dots, 8000 points. Give the element its `w` and `h`; put pressable parts over it as `pin`ned children. The Worktrees graph draws with it |
@@ -202,6 +202,36 @@ Children side by side. Children are centred vertically.
 ```lua
 row{ gap = 8, w = "full", dot{ tone = "green" }, text{ "running" }, spacer{}, text{ "2" } }
 ```
+
+**Selecting text, by default.** A `text` or `markdown` with no
+`selectable` of its own can be selected and copied (`screen.rs`,
+`selectable_default`), except:
+
+- inside a pressable `row` or `column` (one with `on`), at any depth: a
+  click there presses it, as before (a list row, a card, a tab);
+- in the window's chrome, the `topbar` and `sandboxes` screens
+  (`screen::chrome`, the one place that names them): labels beside controls.
+
+Never selectable, whatever a screen says: the text of an `input` or
+`textarea` (they have their own selection), a secure field, a terminal's
+grid (its own selection), a canvas, and the labels of a `button`, `menu`,
+`select`, `checkbox` or `badge`. What is copied is the text as drawn: a
+value the screen masks copies as its mask (the core never has the value
+behind it), a pill as its word. A truncated text is selected whole and
+copies its whole string, not the part drawn: right for a path or a title,
+which is what a cut text holds. Each screen is one selection: a drag crosses
+from one text into the next (joined by a new line, by a tab side by side);
+Cmd+A, once a text of the screen was clicked, selects that screen's texts,
+never the whole window; an app shortcut on Cmd+A or Cmd+C wins over it. A
+press on a text takes the keyboard from a terminal as a press on any text
+does (it always did); typing goes back with a click on the terminal. The
+core's screen-error banner can be selected in every screen.
+The core's own dialogs follow the same rule: the Confirm's title, lines,
+grants, preview and error, Jarvis's proposal (its summary, changes, diff,
+results) and the notice's message can be selected, each dialog one
+selection; their buttons, boxes and secret fields cannot, and a click
+answers or runs nothing more than before (a click on the notice still runs
+it; a drag selects it, and Cmd+C copies its whole message).
 
 A field on a row (an `input` or `select` without its own `w`, `grow` or
 `min_w`) takes the room its neighbours leave, down to 160 pt, so a button
@@ -740,7 +770,7 @@ links (any other link shows its label as text). Positional: the string.
 | `on` | action name | Called when a link is pressed; `value` = its URL. Without `on`, links are drawn but do nothing |
 | `arg` | any value | Passed too |
 | `pills` | `true` or a sandbox name | Keyword pills in its prose (not in code, links, bold or italics), as `text`'s `pills` |
-| `selectable` | bool | false. Its paragraphs, headings, list items, table cells and code blocks can be selected and copied, as `text`'s `selectable` (the list markers cannot); no selection group of its own, so a `selection_group` around it selects across it |
+| `selectable` | bool | As `text`'s, the same default. Its paragraphs, headings, list items, table cells and code blocks can be selected and copied (the list markers cannot); no selection group of its own, so the screen's selection, or a `selection_group` around it, crosses it. A link still opens on a click |
 
 ```lua
 markdown{ "Run **`sbxw up`** first, then see [the docs](https://example.org/sbxw).", on = "link" }

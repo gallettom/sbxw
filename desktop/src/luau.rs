@@ -117,8 +117,10 @@ pub struct Style {
     pub wrap: bool,
     pub truncate: bool,
     /// `selectable` (`text`, `markdown`): the person can select it and copy it
-    /// (Rune's `El::selectable`; never an input, never secure text). Off by default.
-    pub selectable: bool,
+    /// (Rune's `El::selectable`; never an input, never secure text). None: the
+    /// core's default (`screen::Build::selectable_default`: on, but not inside
+    /// a pressable box nor in the chrome); `false` opts out, `true` opts in.
+    pub selectable: Option<bool>,
     /// `selection_group` (`row`, `column`): the selectable texts inside are one
     /// selection, a drag crossing from one into the next (`El::selection_group`).
     pub selection_group: bool,
@@ -1128,7 +1130,7 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "mono" => st.mono = bool_of(v)?,
         "wrap" => st.wrap = bool_of(v)?,
         "truncate" => st.truncate = bool_of(v)?,
-        "selectable" => st.selectable = bool_of(v)?,
+        "selectable" => st.selectable = Some(bool_of(v)?),
         "selection_group" => st.selection_group = bool_of(v)?,
         // true: the global switch; a sandbox's name: its switch.
         "pills" => {
