@@ -592,16 +592,33 @@ pub fn parse_secret_ls(raw: &str) -> SecretList {
     out
 }
 
-/// `sbx secret ls --format json` (0.54). `None` when `raw` is not a JSON
-/// object. Custom secrets are under `custom_secrets`, each
-/// `{scope, targets, env, placeholder, secret}`; `secret` is never read. An
-/// entry without a scope, an env or a placeholder is counted, not shown.
-/// SERVICE ENTRIES PENDING: their key and fields come from the person's output.
+/// `sbx secret ls --format json` (0.54), as the person's sbx printed it:
+/// `{secrets: [{scope, type, name, secret}], custom_secrets: [{scope,
+/// targets, env, placeholder, secret}], shadowed_services, env_only_count}`.
+/// `None` when `raw` is not a JSON object. `secret` is never read. An entry
+/// missing a field sbxw needs is counted in `unreadable`, never shown; keys
+/// sbxw does not know (`shadowed_services`, whose entries were never seen) and
+/// unknown fields are ignored. A scope is `global` or, unverified, a
+/// sandbox's name.
 pub fn parse_secret_json(raw: &str) -> Option<SecretList> {
     let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
     let obj = v.as_object()?;
     let mut out = SecretList { read: true, ..SecretList::default() };
     let str_of = |x: &serde_json::Value, k: &str| x.get(k).and_then(|s| s.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let scope_of = |x: &serde_json::Value| str_of(x, "scope").map(|s| s.trim_matches(|c| c == '(' || c == ')').to_string());
+    match obj.get("secrets") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(items)) => {
+            for x in items {
+                let row = (|| Some(SecretRow { scope: scope_of(x)?, kind: str_of(x, "type").unwrap_or_else(|| "service".into()), name: str_of(x, "name")?, ..SecretRow::default() }))();
+                match row {
+                    Some(r) => out.rows.push(r),
+                    None => out.unreadable += 1,
+                }
+            }
+        }
+        Some(_) => out.unreadable += 1,
+    }
     match obj.get("custom_secrets") {
         None | Some(serde_json::Value::Null) => {}
         Some(serde_json::Value::Array(items)) => {
@@ -610,7 +627,7 @@ pub fn parse_secret_json(raw: &str) -> Option<SecretList> {
                     let targets: Vec<String> = x.get("targets")?.as_array()?.iter().filter_map(|t| t.as_str()).map(String::from).collect();
                     let env = str_of(x, "env")?;
                     Some(SecretRow {
-                        scope: str_of(x, "scope")?.trim_matches(|c| c == '(' || c == ')').to_string(),
+                        scope: scope_of(x)?,
                         kind: "custom".into(),
                         name: env.clone(),
                         hosts: targets,
@@ -1756,14 +1773,8 @@ impl Sbx {
     /// Whether a *global* secret for `service` is stored (`sbx secret ls`,
     /// which never prints values). See [`has_global_secret`].
     pub async fn secret_has(&self, service: &str) -> Result<bool> {
-        match self.capture(s(&["secret", "ls", "--format", "json"])).await {
-            Ok(raw) => {
-                let list = parse_secret_json(&raw).ok_or_else(|| anyhow!("`sbx secret ls --format json` printed something other than JSON"))?;
-                Ok(list.rows.iter().any(|r| r.name == service && r.scope == "global" && r.kind == "service"))
-            }
-            Err(e) if is_usage_error(&format!("{e:#}")) => Ok(has_global_secret(&self.capture(s(&["secret", "ls"])).await?, service)),
-            Err(e) => Err(e),
-        }
+        let list = self.secrets().await?;
+        Ok(list.rows.iter().any(|r| r.name == service && r.scope == "global" && r.kind == "service"))
     }
 
     /// What sbx waits for a person to decide, every sandbox's.
@@ -2352,10 +2363,26 @@ mod tests {
                 assert!(list.rows.is_empty() && list.unreadable == 1, "{list:?}");
                 assert!(!format!("{:?}", parse_secret_ls(ls)).contains("**"), "the SECRET column is never read");
                 // The same probe from `secret ls --format json`.
-                let json = r#"{ "custom_secrets": [ { "scope": "global", "targets": ["probe.example.invalid"], "env": "SBXW_PROBE",
-                    "placeholder": "sbx-cs-Fx0Fx0Fx0Fx0Fx0F", "secret": "*****" }, { "scope": "global", "env": "NO_TARGETS" } ] }"#;
+                // The same from `secret ls --format json`, as the person's
+                // sbx 0.54 printed it (masked values in place of theirs), with
+                // an entry missing its targets and one missing its name.
+                let json = r#"{
+                  "secrets": [
+                    { "scope": "global", "type": "service", "name": "github", "secret": "*****" },
+                    { "scope": "global", "type": "service", "secret": "*****" }
+                  ],
+                  "custom_secrets": [
+                    { "scope": "global", "targets": ["probe.example.invalid"], "env": "SBXW_PROBE", "placeholder": "sbx-cs-Fx0Fx0Fx0Fx0Fx0F", "secret": "*****" },
+                    { "scope": "global", "env": "NO_TARGETS", "placeholder": "sbx-cs-x", "secret": "*****" }
+                  ],
+                  "shadowed_services": [ { "unknown": true } ],
+                  "env_only_count": 0
+                }"#;
                 let list = parse_secret_json(json).unwrap();
-                assert_eq!((list.rows, list.unreadable), (vec![probe], 1));
+                assert_eq!(list.rows[0], SecretRow { scope: "global".into(), kind: "service".into(), name: "github".into(), ..SecretRow::default() });
+                assert_eq!((&list.rows[1..], list.unreadable), (&[probe][..], 2));
+                assert!(!format!("{list:?}").contains("**"));
+                assert!(parse_secret_json(r#"{ "custom_secrets": [] }"#).unwrap().rows.is_empty(), "a custom-mode filter prints only this key");
                 assert!(parse_secret_json("{}").unwrap().rows.is_empty() && parse_secret_json("SCOPE  TYPE").is_none());
             })),
             ("a_custom_secret_is_removed_by_its_placeholder", Box::pin(async {

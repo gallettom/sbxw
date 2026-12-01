@@ -194,6 +194,8 @@ local function secrets_tab(state, d)
     custom[#custom + 1] = row{ w = "full", gap = 8, key = "secret-" .. (x.placeholder or x.name or ""),
       text{ x.env and ("$" .. x.env) or x.name or "", mono = true },
       text{ hosts, size = "sm", truncate = true, grow = 1 },
+      x.placeholder and text{ x.placeholder, mono = true, size = "sm", color = "text-muted",
+        help = "The placeholder: what the variable holds inside a sandbox" } or false,
       text{ x.scope == "global" and "every sandbox" or ("only " .. x.scope), size = "sm", color = "text-muted" },
       (x.scope == "global" and x.placeholder) and button{ "Remove", variant = "danger", on = "secret_rm", arg = { placeholder = x.placeholder } } or false,
     }
@@ -203,6 +205,8 @@ local function secrets_tab(state, d)
     title("Other services", pill(#custom > 0, #custom .. " stored", "none")),
     note("A key for a service sbx does not know: the sandbox sees a placeholder in the variable, the proxy swaps in the value on requests to these hosts only."),
     #custom > 0 and list(custom) or false,
+    note("sbx applies it to running sandboxes at once; inside a sandbox that already exists, you may need to set the variable to its placeholder yourself."),
+    note("One entry per variable: to change its value or hosts, remove it and add it again."),
     unread > 0 and note(unread .. (unread == 1 and " entry" or " entries") .. " of sbx's list could not be read; run sbx secret ls to see them.") or false,
     field("Hosts", input{ id = "secret-hosts", value = state.secret_hosts or "", on = "secret_hosts",
       placeholder = "api.example.com, *.example.io" }),

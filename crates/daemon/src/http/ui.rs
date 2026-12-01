@@ -2314,7 +2314,8 @@ mod tests {
 
     /// The probe sbx 0.54 listed on the person's machine (T-15), with
     /// another placeholder, and a second custom secret scoped to a sandbox.
-    const SECRETS_JSON: &str = r#"{ "custom_secrets": [
+    const SECRETS_JSON: &str = r#"{ "secrets": [ { "scope": "global", "type": "service", "name": "github", "secret": "*****" } ],
+      "shadowed_services": [], "env_only_count": 0, "custom_secrets": [
         { "scope": "global", "targets": ["probe.example.invalid"], "env": "SBXW_PROBE", "placeholder": "sbx-cs-Fx0Fx0Fx0Fx0Fx0F", "secret": "*****" },
         { "scope": "web-app", "targets": ["gitlab.example.com"], "env": "GITLAB_TOKEN", "placeholder": "sbx-cs-Gy1Gy1Gy1Gy1Gy1G", "secret": "*****" },
         { "scope": "global", "env": "BROKEN" } ] }"#;
@@ -2339,8 +2340,10 @@ mod tests {
         let (_dir, app, fake) = crate::testing::app_with(secrets_fake);
         let Json(list) = secrets_list(State(app.clone())).await.unwrap();
         assert_eq!(list["unreadable"], 1, "{list}");
+        assert_eq!(list["secrets"][0], json!({ "scope": "global", "kind": "service", "name": "github" }));
+        assert!(app.sbx.secret_has("github").await.unwrap());
         assert_eq!(
-            list["secrets"][0],
+            list["secrets"][1],
             json!({ "scope": "global", "kind": "custom", "name": "SBXW_PROBE", "hosts": ["probe.example.invalid"], "env": "SBXW_PROBE", "placeholder": "sbx-cs-Fx0Fx0Fx0Fx0Fx0F" })
         );
         assert!(!list.to_string().contains("***"), "no part of a value: {list}");

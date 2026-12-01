@@ -54,14 +54,25 @@
         {
           "scope": "global",
           "kind": "custom",
-          "name": "OPENAI_KEY"
+          "name": "OPENAI_KEY",
+          "hosts": [
+            "api.openai.com"
+          ],
+          "env": "OPENAI_KEY",
+          "placeholder": "sbx-cs-Op3nOp3nOp3nOp3n"
         },
         {
           "scope": "web-app",
           "kind": "custom",
-          "name": "SCOPED_KEY"
+          "name": "SCOPED_KEY",
+          "hosts": [
+            "api.example.com"
+          ],
+          "env": "SCOPED_KEY",
+          "placeholder": "sbx-cs-Sc0pSc0pSc0pSc0p"
         }
-      ]
+      ],
+      "unreadable": 0
     },
     "github_token": {
       "ok": true,

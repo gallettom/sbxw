@@ -238,7 +238,11 @@ pub fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
                 }
                 (None, Some(name)) => {
                     let row = rows.iter().find(|x| x["name"] == name).ok_or_else(|| format!("sbx lists no secret named {name}"))?;
-                    (row, json!({ "name": name }), name.to_string())
+                    // sbx removes a custom secret only by its placeholder.
+                    match row["placeholder"].as_str() {
+                        Some(ph) => (row, json!({ "placeholder": ph }), custom_label(row)),
+                        None => (row, json!({ "name": name }), name.to_string()),
+                    }
                 }
                 (None, None) => return Err("name the secret to remove".into()),
             };

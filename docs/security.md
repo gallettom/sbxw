@@ -450,6 +450,14 @@ write; read it.
   or `key` beside `api`, `access`, `secret`...) is refused without one, by the daemon for every caller
   (web UI, desktop app, Jarvis), so a secret typed in clear never reaches sbx's
   command line, its stored definition or `sbx mcp ls`.
+- A custom secret (Setup, Other services) is stored by `sbx secret set-custom`
+  with its value on stdin. sbxw reads `sbx secret ls --format json` and never
+  its `secret` fields (masked, but part of a value); on the table it reads
+  each line only up to the `SECRET` column. A custom secret's placeholder is
+  shown: it is what the sandbox sees, not the value, and the only way sbx
+  removes one (`sbx secret rm --placeholder`). The output of that removal
+  repeats sbx's table with its `SECRET` column, so sbxw never logs or shows it:
+  only sbx's error, on a failure.
 
 ## Host changes
 

@@ -16,7 +16,8 @@
     ],
     "secrets": {
       "ok": true,
-      "secrets": []
+      "secrets": [],
+      "unreadable": 0
     },
     "github_token": {
       "ok": true,

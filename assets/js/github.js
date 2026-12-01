@@ -103,6 +103,7 @@ async function loadCustomSecrets() {
   secretList.innerHTML = custom.map(x => `<div class="sec-item">
       <code class="sec-name">${escHtml(x.env ? '$' + x.env : (x.name || ''))}</code>
       <span class="sec-hosts">${escHtml((x.hosts || []).join(', '))}</span>
+      ${x.placeholder ? `<code class="sec-scope" title="The placeholder: what the variable holds inside a sandbox">${escHtml(x.placeholder)}</code>` : ''}
       <span class="sec-scope">${x.scope === 'global' ? 'every sandbox' : `only ${escHtml(x.scope)}`}</span>
       ${x.scope === 'global' && x.placeholder ? `<button class="mac-btn mac-btn-danger sec-rm" data-placeholder="${escHtml(x.placeholder)}" data-label="${escHtml(x.env ? '$' + x.env : (x.name || ''))}">Remove</button>` : ''}
     </div>`).join('')

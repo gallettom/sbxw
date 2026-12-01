@@ -39,7 +39,7 @@ fn every_approval_intent_answers_one_confirm_or_prepare() {
         ("github_token_gh", json!({})),
         ("github_token_rm", json!({})),
         ("secret_custom_set", json!({ "hosts": "api.example.com, *.example.io", "env": "EXAMPLE_KEY" })),
-        ("secret_rm", json!({ "name": "OPENAI_KEY" })),
+        ("secret_rm", json!({ "placeholder": "sbx-cs-Op3nOp3nOp3nOp3n" })),
         ("host_rm", json!({ "name": "build-box" })),
         ("host_save", json!({ "name": "gpu", "host": "10.0.0.9" })),
         ("voice_install", json!({})),
@@ -90,6 +90,16 @@ fn custom_secret_rules_are_the_daemons() {
     assert!(run(&data, "secret_custom_set", json!({ "hosts": "api.x.com", "env": "1BAD" })).unwrap_err().contains("variable name"));
     assert!(run(&data, "secret_rm", json!({ "name": "NOPE" })).unwrap_err().contains("no secret named"));
     assert!(run(&data, "secret_rm", json!({ "name": "SCOPED_KEY" })).unwrap_err().contains("one sandbox"));
+    // T-15: sbx 0.54 removes a custom secret only by its placeholder, also when the screen names it.
+    for args in [json!({ "placeholder": "sbx-cs-Op3nOp3nOp3nOp3n" }), json!({ "name": "OPENAI_KEY" })] {
+        let c = one_confirm(run(&data, "secret_rm", args));
+        assert_eq!(c.call.body, json!({ "placeholder": "sbx-cs-Op3nOp3nOp3nOp3n" }));
+        assert_eq!(c.title, "Remove the secret $OPENAI_KEY (api.openai.com)");
+        assert!(c.danger);
+    }
+    assert!(run(&data, "secret_rm", json!({ "placeholder": "sbx-cs-Sc0pSc0pSc0pSc0p" })).unwrap_err().contains("one sandbox"));
+    assert!(run(&data, "secret_rm", json!({ "placeholder": "sbx-cs-gone" })).unwrap_err().contains("no longer lists"));
+    assert_eq!(one_confirm(run(&data, "secret_rm", json!({ "name": "github" }))).call.body, json!({ "name": "github" }));
 }
 
 #[test]
@@ -200,6 +210,11 @@ fn the_standin_never_keeps_a_secret_value() {
     }
     assert_eq!(data["github_token"]["set"], true);
     assert!(data["secrets"]["secrets"].as_array().unwrap().iter().any(|x| x["name"] == "X_KEY"));
+    // As sbx 0.54: the same variable again is refused, not piled up.
+    let (code, body, _) = standin(&mut data, "POST", "/api/secrets/custom", json!({ "hosts": ["api.x.com"], "env": "X_KEY", "value": "sk-OTHERSECRET" }));
+    assert_eq!(code, 400);
+    assert!(body["error"].as_str().unwrap().contains("already exists: remove it first"), "{body}");
+    assert!(!data.to_string().contains("sk-OTHERSECRET"));
 }
 
 #[test]

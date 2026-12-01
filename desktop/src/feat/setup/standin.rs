@@ -152,15 +152,20 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             if body["value"].as_str().unwrap_or("").is_empty() {
                 return bad("paste the secret's value");
             }
-            eprintln!("standin: custom secret ${env} stored for {hosts} host(s) (value not kept)");
+            // As sbx 0.54: a second secret for a variable is refused.
             let list = arr(d, "secrets", "secrets");
-            list.retain(|x| x["name"] != env.as_str());
-            list.push(json!({ "scope": "global", "kind": "custom", "name": env }));
+            if list.iter().any(|x| x["kind"] != "service" && x["env"] == env.as_str()) {
+                return bad(&format!("${env} already exists: remove it first to change its value or hosts. sbx: error: custom secret env \"{env}\" already exists"));
+            }
+            eprintln!("standin: custom secret ${env} stored for {hosts} host(s) (value not kept)");
+            let placeholder = format!("sbx-cs-standin{:04}", list.len());
+            list.push(json!({ "scope": "global", "kind": "custom", "name": env, "hosts": body["hosts"].clone(), "env": env, "placeholder": placeholder }));
             ok()
         }
         (false, ["api", "secrets", "rm"]) => {
             let name = body["name"].as_str().unwrap_or("").to_string();
-            arr(d, "secrets", "secrets").retain(|x| x["name"] != name.as_str());
+            let placeholder = body["placeholder"].as_str().unwrap_or("").to_string();
+            arr(d, "secrets", "secrets").retain(|x| if placeholder.is_empty() { x["name"] != name.as_str() } else { x["placeholder"] != placeholder.as_str() });
             if name == "github" {
                 d["github_token"]["set"] = json!(false);
             }
