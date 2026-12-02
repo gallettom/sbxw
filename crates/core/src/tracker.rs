@@ -11,8 +11,10 @@
 //!
 //! What goes to the tracker is decided here and nowhere else:
 //!
-//! * fixed text: one comment starting with `[sbxw]` and one `sbxw:` label
-//!   per column (and the two clarification states of a Backlog ticket),
+//! * fixed text: one comment starting with `[sbxw]` (kept up to date; where
+//!   the server cannot edit it, a second one when the ticket is merged) and
+//!   one `sbxw:` label per column (and the two clarification states of a
+//!   Backlog ticket),
 //!   written from the column, a branch name and a commit hash only;
 //! * and, only with the source's "Agents may ask questions on the issue"
 //!   ticked, two texts the person reads, edits and sends themselves each
@@ -92,10 +94,11 @@ pub const MAX_QUEUE: usize = 2000;
 /// or until the person presses Refresh or saves the source.
 pub const WAIT_FOR_PERSON_MS: u64 = 24 * 3600 * 1000;
 /// When sbxw's one comment on an issue cannot be edited (the MCP server
-/// has no tool for it), the label alone carries the state and the comment
-/// stays as first written. With this on, a second comment is posted once,
-/// when the ticket reaches Merged. Off until the person decides.
-pub const NEW_COMMENT_AT_MERGE: bool = false;
+/// has no tool for it), the comment stays as first written and the label
+/// carries the state; with this on (the person's choice), a second comment
+/// is posted once, when the ticket reaches Merged, with the commit. A
+/// server that can edit keeps the one comment, edited.
+pub const NEW_COMMENT_AT_MERGE: bool = true;
 
 /// The trackers sbxw knows. The only tracker-specific value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -916,8 +919,14 @@ pub fn write_line(t: Tracker, step: &str, kind: ErrorKind) -> String {
 }
 
 /// The line of a ticket whose comment on its issue cannot be edited.
-pub fn comment_kept_line(t: Tracker) -> String {
-    format!("The {} MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state.", t.title())
+/// `posted`: the second comment, at the merge, is on the issue.
+pub fn comment_kept_line(t: Tracker, posted: bool) -> String {
+    let merged = match (NEW_COMMENT_AT_MERGE, posted) {
+        (_, true) => " A second comment was posted when the ticket was merged.",
+        (true, false) => " A second comment is posted when the ticket is merged.",
+        (false, false) => "",
+    };
+    format!("The {} MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state.{merged}", t.title())
 }
 
 /// The write that failed first in a queue, as the source's status shows it.

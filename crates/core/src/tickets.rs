@@ -1807,7 +1807,7 @@ fn write_view(o: &Origin) -> Value {
         return json!({ "failed": true, "step": e.step, "kind": kind, "line": crate::tracker::write_line(o.tracker, &e.step, kind), "at_ms": e.at_ms });
     }
     if o.comment_kept {
-        return json!({ "failed": false, "line": crate::tracker::comment_kept_line(o.tracker) });
+        return json!({ "failed": false, "line": crate::tracker::comment_kept_line(o.tracker, o.merged_comment_id.is_some()) });
     }
     Value::Null
 }

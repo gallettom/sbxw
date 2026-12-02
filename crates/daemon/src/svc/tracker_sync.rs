@@ -820,6 +820,27 @@ impl App {
         })
     }
 
+    /// sbxw's comment on the issue cannot be edited (the server has no tool
+    /// for it, or did not say its id): it stays as first written, the label
+    /// carries the state, and with [`tracker::NEW_COMMENT_AT_MERGE`] a
+    /// second comment is posted once, when the ticket reaches Merged (its
+    /// id kept, so never a third).
+    async fn tracker_cannot_edit(&self, sb: &str, src: &Source, n: &sbxw_core::SandboxName, w: &WriteBack) -> Result<(), (&'static str, Failure)> {
+        let posted = self.tickets_with(sb, |b| b.by_key(&w.key).and_then(|t| t.origin.as_ref()).map(|o| o.merged_comment_id.is_some())).unwrap_or(false);
+        if !(tracker::NEW_COMMENT_AT_MERGE && w.column == Column::Merged && !posted) {
+            self.tracker_comment_kept(sb, &w.key, None);
+            return Ok(());
+        }
+        // A try whose answer was lost: found, never posted twice.
+        let found = if w.attempts > 0 { self.tracker_find_comment(src, n, &w.key, w.queued_ms, &w.comment).await } else { None };
+        let id = match found {
+            Some(id) => id,
+            None => self.sync_script(n, &tracker::post(src.tracker, &w.key, &w.comment), WRITE_BOUND).await.map_err(|f| ("post", f))?.get("comment_id").and_then(tracker::comment_id),
+        };
+        self.tracker_comment_kept(sb, &w.key, Some(id.unwrap_or_default()));
+        Ok(())
+    }
+
     /// One write-back's steps, each recorded once done. `Err`: the step
     /// that failed, and why.
     async fn tracker_send(&self, sb: &str, src: &Source, n: &sbxw_core::SandboxName, w: &WriteBack) -> Result<(), (&'static str, Failure)> {
@@ -865,20 +886,11 @@ impl App {
                 .tickets_with(sb, |b| b.by_key(&w.key).and_then(|t| t.origin.as_ref()).and_then(|o| o.comment_id.clone()))
                 .or_else(|| self.tracker_with(sb, |x| x.comments.get(&w.key).cloned()));
             match id.as_deref() {
-                Some("") => self.tracker_comment_kept(sb, &w.key, None),
+                // Made, but the server did not say its id: it cannot be edited.
+                Some("") => self.tracker_cannot_edit(sb, src, n, w).await?,
                 Some(id) => match self.sync_script(n, &tracker::comment(t, &w.key, Some(id), &w.comment), WRITE_BOUND).await {
                     Ok(_) => {}
-                    // The server cannot edit a comment: the one comment stays
-                    // as first written, the label carries the state.
-                    Err(f) if f.kind == ErrorKind::NoWriteTool => {
-                        let merged = self.tickets_with(sb, |b| b.by_key(&w.key).and_then(|t| t.origin.as_ref()).map(|o| o.merged_comment_id.is_some())).unwrap_or(false);
-                        if tracker::NEW_COMMENT_AT_MERGE && w.column == Column::Merged && !merged {
-                            let v = self.sync_script(n, &tracker::post(t, &w.key, &w.comment), WRITE_BOUND).await.map_err(|f| ("post", f))?;
-                            self.tracker_comment_kept(sb, &w.key, Some(v.get("comment_id").and_then(tracker::comment_id).unwrap_or_default()));
-                        } else {
-                            self.tracker_comment_kept(sb, &w.key, None);
-                        }
-                    }
+                    Err(f) if f.kind == ErrorKind::NoWriteTool => self.tracker_cannot_edit(sb, src, n, w).await?,
                     Err(f) => return Err(("comment", f)),
                 },
                 None => {

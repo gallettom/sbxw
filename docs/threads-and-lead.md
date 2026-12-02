@@ -1036,7 +1036,8 @@ no way to plan a ticket; Backlog never counts as Planned.
 (the board's live column, so "merged outside sbxw" and "branch gone" count
 too), sbxw keeps **one** comment on the issue, in English, starting with
 `[sbxw]` (for example `[sbxw] in progress on branch sbxw/<thread>`,
-`[sbxw] merged in <short commit>`), and **one** state label: `sbxw:planned`,
+`[sbxw] merged in <short commit>`; two at most where the server cannot edit
+a comment, see below), and **one** state label: `sbxw:planned`,
 `sbxw:in-progress`, `sbxw:in-test`, `sbxw:ready`, `sbxw:merged` (the others
 of that prefix removed). The texts are fixed in `sbxw_core::tracker` and made
 from the column, a branch name and a commit hash only: never a ticket's
@@ -1058,11 +1059,15 @@ the daemon starts, then sent.
 The comment is made **once**. A try whose answer was lost looks for it on
 the issue before making it, and a comment whose id the server did not say
 is kept as it is rather than made again. GitHub's official MCP server has
-no tool to edit a comment: then sbxw's comment stays as first written, the
-`sbxw:` label alone carries the current state, and the ticket's panel says
-so. sbxw never posts a new comment per column change. (A second comment
-when the ticket reaches Merged is possible behind
-`tracker::NEW_COMMENT_AT_MERGE`, off.)
+no tool to edit a comment: then the issue gets **at most two** comments of
+sbxw's, the first one when sbxw first writes to it (usually `[sbxw] planned
+in sbxw`) and a second one, posted once, when the ticket reaches Merged
+(`[sbxw] merged in <short commit>`); in between, the `sbxw:` label alone
+carries the current state, and the ticket's panel says so. A ticket already
+merged when writing starts gets one comment, the merged one. sbxw never
+posts a new comment per column change. A server that can edit a comment
+keeps the one comment, edited. (`tracker::NEW_COMMENT_AT_MERGE` is that
+rule; off, the first comment alone stays.)
 
 **How sbxw reaches the tracker.** The daemon holds no token and has no
 HTTPS client. Every call is one script (`assets/tracker-sync.js`, embedded

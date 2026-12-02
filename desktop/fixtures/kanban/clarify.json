@@ -1,5 +1,5 @@
 {
-  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with the write to its issue refused; the server cannot edit a comment (T-2's stays as first written). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with the write to its issue refused; the server cannot edit a comment (T-2's stays as first written, a second one posted at its merge). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
   "app": {
     "selected": "web"
   },
@@ -538,7 +538,7 @@
           "url": "https://github.com/acme/web/issues/1",
           "write": {
             "failed": false,
-            "line": "The GitHub MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state."
+            "line": "The GitHub MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state. A second comment is posted when the ticket is merged."
           }
         },
         "priority": "none",
@@ -706,7 +706,7 @@
           "url": "https://github.com/acme/web/issues/2",
           "write": {
             "failed": false,
-            "line": "The GitHub MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state."
+            "line": "The GitHub MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state. A second comment was posted when the ticket was merged."
           }
         },
         "priority": "none",

@@ -547,34 +547,43 @@ async fn through_with(auto_close: bool, way: Way, no_update: bool) -> (Vec<(Stri
     assert!(ids[1..].iter().all(|i| i == "c-77"), "{ids:?}");
     assert_eq!(by_key(&app, "acme/web#9").unwrap().origin.unwrap().comment_id.as_deref(), Some("c-77"));
     assert!(app.tracker_with(SANDBOX, |x| x.queue.is_empty()));
-    // A server that cannot edit a comment: still one comment, made once;
-    // every label written; the panel says the label carries the state.
+    // A server that cannot edit a comment: the first comment made once,
+    // a second posted once at Merged with the commit (the person's choice,
+    // `NEW_COMMENT_AT_MERGE`), every label written; the panel says the
+    // label carries the state in between.
     let kept = &app.ticket_view(&sb(), n).unwrap()["origin"]["write"];
+    let merged_posts = || w.ops("post").into_iter().filter(|p| p["body"].as_str().unwrap().starts_with("[sbxw] ")).collect::<Vec<_>>();
     if no_update {
         assert_eq!(ids.iter().filter(|i| i.is_null()).count(), 1, "made once, never a second one");
+        assert_eq!(merged_posts().iter().map(|p| p["body"].as_str().unwrap()).collect::<Vec<_>>(), ["[sbxw] merged in 0123456"]);
+        assert_eq!(by_key(&app, "acme/web#9").unwrap().origin.unwrap().merged_comment_id.as_deref(), Some("500"));
         assert_eq!(kept["failed"], false);
         assert!(kept["line"].as_str().unwrap().contains("stays as first written"), "{kept}");
         assert!(app.tracker_source_view(&sb()).await["status"]["write"].is_null(), "not a failure");
     } else {
         assert!(kept.is_null(), "{kept}");
+        assert!(merged_posts().is_empty(), "a comment the server edits: one, edited");
     }
+    let sbxw_posts = merged_posts().len();
+    let agent_posts = || w.ops("post").into_iter().filter(|p| p["body"].as_str().unwrap().starts_with("[sbxw agent]")).collect::<Vec<_>>();
     // Merged to main: the summary is offered once, whatever auto-close says,
     // with the thread's report; nothing is sent before the person's click.
     let v = app.ticket_view(&sb(), n).unwrap();
     assert_eq!((v["summary"]["offered"].as_bool(), v["summary"]["text"].as_str()), (Some(true), Some("Pages of 50, with a cursor.")), "{}", v["summary"]);
-    assert!(w.ops("post").is_empty());
+    assert!(agent_posts().is_empty());
     if way == Way::Outside {
         app.ticket_summary(&sb(), n, None).unwrap();
         assert_eq!(app.ticket_view(&sb(), n).unwrap()["summary"]["state"], "declined");
     } else {
         app.ticket_summary(&sb(), n, Some("Pages of 50.")).unwrap();
         app.tracker_tick().await;
-        assert_eq!(w.ops("post").len(), 1);
-        assert_eq!(w.ops("post")[0]["body"], "[sbxw agent] Summary of the work:\n\nPages of 50.");
+        assert_eq!(agent_posts().len(), 1);
+        assert_eq!(agent_posts()[0]["body"], "[sbxw agent] Summary of the work:\n\nPages of 50.");
     }
     assert!(app.ticket_summary(&sb(), n, Some("again")).is_err(), "once");
     refresh(&app).await;
-    assert_eq!(w.ops("post").len(), usize::from(way != Way::Outside), "never offered nor sent again");
+    assert_eq!(agent_posts().len(), usize::from(way != Way::Outside), "never offered nor sent again");
+    assert_eq!(merged_posts().len(), sbxw_posts, "the merged comment never posted again");
     (comments.into_iter().zip(labels).collect(), w.ops("close").len())
 }
 
@@ -1070,7 +1079,7 @@ async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
     assert!(views[&format!("{SANDBOX}/{n2}")]["origin"]["write"]["line"].as_str().unwrap().contains("stays as first written"));
     assert_eq!(views[&format!("{SANDBOX}/{n6}")]["origin"]["write"]["kind"], "refused");
     let mut fixture = json!({
-        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with the write to its issue refused; the server cannot edit a comment (T-2's stays as first written). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with the write to its issue refused; the server cannot edit a comment (T-2's stays as first written, a second one posted at its merge). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
         "app": { "selected": SANDBOX },
         "daemon": {
             "sandboxes": [{ "name": SANDBOX, "agent": "claude", "status": "running", "workspace": "/Users/me/web" }],

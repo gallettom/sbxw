@@ -1129,7 +1129,8 @@ fn save_and_disconnect_ask_first_and_post_their_route() {
     assert_eq!((f["repo"].as_str(), f["label"].as_str(), f["auto_close"].as_bool(), f["tracker"].as_str()), (Some("acme/web-app"), Some("sbxw"), Some(false), Some("github")));
     assert!(f["repo_note"].as_str().unwrap().contains("web-app's own repository"));
     assert_eq!(f["configured"], false, "no Disconnect while off");
-    assert!(f["writes"].as_str().unwrap().contains("one comment and one state label per issue"));
+    assert!(f["writes"].as_str().unwrap().contains("one state label per issue"));
+    assert!(f["writes"].as_str().unwrap().contains("a second one when the ticket is merged"));
     assert!(st.act(&Ctx { data: &d }, &asked("kanban_source_remove", json!({}))).is_err());
     // A repository not owner/name: said in the dialog as it is typed (Save
     // is off, with the reason), and refused if asked anyway.
@@ -1147,7 +1148,7 @@ fn save_and_disconnect_ask_first_and_post_their_route() {
     let c = confirm_of(&out);
     assert_eq!(c.call.path, "/api/tickets/web-app/source");
     assert_eq!(c.call.body, json!({ "tracker": "github", "repo": "acme/web-app", "label": "sbxw", "auto_close": true, "ask_on_issue": true }));
-    assert!(c.lines.iter().any(|l| l.contains("one comment and one state label per issue") && l.contains("your own account") && l.contains("only when you press Send")), "{:?}", c.lines);
+    assert!(c.lines.iter().any(|l| l.contains("one state label per issue") && l.contains("your own account") && l.contains("only when you press Send")), "{:?}", c.lines);
     assert!(c.lines.iter().any(|l| l.contains("closes its issue")));
     // Confirmed: the dialog closes, the source and the board are read again.
     let (v, after) = drive(&mut st, &mut d, vec![Action::Call(c.call)]);
