@@ -1012,7 +1012,7 @@ pub struct SpaceBounds {
 ///   minutes cleans nothing). When it is over `space.cap_kb` or its
 ///   filesystem has under `space.low_kb` free: every `incremental` directory
 ///   in it goes (cargo's, rebuilt as needed), then, still over, everything in
-///   it. `find -P -xdev` and `rm -rf` follow no symlink, so nothing outside
+///   it. `find -P` and `rm -rf` follow no symlink, so nothing outside
 ///   it is touched; a build directory that is itself a symlink is not
 ///   cleaned. Then under `space.need_kb` free: the run does not start, and
 ///   says so (`sbxw-error=not run: ...`). The command gets
@@ -1054,7 +1054,9 @@ pub fn tests_run_args(
         tgt="$home/target"
         cap="${space%%:*}" need="${space##*:}" low="${space#*:}" low="${low%%:*}"
         # Unreadable sizes count as fine: a run is never refused on a guess.
-        size_kb() { du -skx "$tgt" 2>/dev/null | awk '{s = $1} END {print s + 0}'; }
+        # No du -x: on a sandbox's overlayfs it counted 24 KB of a 92 KB
+        # tree (2026-12-02), and the cache was never found over its bound.
+        size_kb() { du -sk "$tgt" 2>/dev/null | awk '{s = $1} END {print s + 0}'; }
         free_kb() { df -Pk "$tgt" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ {print $4}'; }
         gb() { awk -v k="$1" 'BEGIN {printf "%.1f", k / 1048576}'; }
         over() { f=$(free_kb); [ "$(size_kb)" -gt "$cap" ] || { [ -n "$f" ] && [ "$f" -lt "$low" ]; }; }
@@ -1065,10 +1067,10 @@ pub fn tests_run_args(
             elif [ -L "$tgt" ]; then
                 cleaned="nothing: the build cache is a symlink"
             else
-                find -P "$tgt" -xdev -mindepth 1 -type d -name incremental -prune -exec rm -rf -- {} + 2>/dev/null
+                find -P "$tgt" -mindepth 1 -type d -name incremental -prune -exec rm -rf -- {} + 2>/dev/null
                 cleaned="its incremental data"
                 if over; then
-                    find -P "$tgt" -xdev -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null
+                    find -P "$tgt" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null
                     cleaned="all of it"
                 fi
             fi
