@@ -695,6 +695,24 @@ pub struct Origin {
     /// The clarification mark last queued with it (Backlog only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported_mark: Option<Mark>,
+    /// The column last written to the issue for good (its label set), and
+    /// its mark: a column queued and discarded (the source turned off, or
+    /// set to another repository) is written again from this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written: Option<Column>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub written_mark: Option<Mark>,
+    /// The write to its issue that fails now, until one succeeds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_error: Option<WriteError>,
+    /// sbxw's comment on the issue cannot be edited (the MCP server has no
+    /// tool for it): it stays as first written, the label carries the state.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub comment_kept: bool,
+    /// The comment posted at Merged when the first cannot be edited (only
+    /// with [`crate::tracker::NEW_COMMENT_AT_MERGE`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged_comment_id: Option<String>,
     /// The lead's questions published on the issue, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rounds: Vec<Round>,
@@ -709,6 +727,16 @@ pub struct Origin {
     /// them twice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fetched: Vec<String>,
+}
+
+/// A write to an issue that failed: the step and the kind only (the
+/// tracker's own words are never kept).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WriteError {
+    pub step: String,
+    pub kind: Option<crate::tracker::ErrorKind>,
+    pub at_ms: u64,
 }
 
 /// An attachment of an issue that is not a file of its ticket, and why.
@@ -1759,7 +1787,8 @@ pub fn ticket_view(sb: &str, t: &Ticket, plans: &[Plan], log: Option<&TeamLog>, 
         "validated_ms": t.validated_ms,
         "link": t.link,
         "origin": t.origin.as_ref().map(|o| json!({ "tracker": o.tracker, "key": o.key, "url": o.url, "upstream": o.upstream, "labels": o.labels, "synced_ms": o.synced_ms, "closed_upstream": o.closed_upstream_ms.is_some(),
-            "not_fetched": o.not_fetched.iter().map(|x| json!({ "name": x.name, "url": x.url, "why": x.why, "line": x.why.line(o.tracker) })).collect::<Vec<_>>() })),
+            "not_fetched": o.not_fetched.iter().map(|x| json!({ "name": x.name, "url": x.url, "why": x.why, "line": x.why.line(o.tracker) })).collect::<Vec<_>>(),
+            "write": write_view(o) })),
         "rounds": rounds_view(t, now),
         "summary": summary_view(t, card.column),
         "files": files,
@@ -1767,6 +1796,20 @@ pub fn ticket_view(sb: &str, t: &Ticket, plans: &[Plan], log: Option<&TeamLog>, 
         "bytes": t.bytes(),
         "history": history(t, log, now),
     })
+}
+
+/// What the ticket's panel says of the writes to its issue: a failing one
+/// (fixed words and the kind, with what to do), else a comment that cannot
+/// be edited; nothing when all is well.
+fn write_view(o: &Origin) -> Value {
+    if let Some(e) = &o.write_error {
+        let kind = e.kind.unwrap_or(crate::tracker::ErrorKind::BadAnswer);
+        return json!({ "failed": true, "step": e.step, "kind": kind, "line": crate::tracker::write_line(o.tracker, &e.step, kind), "at_ms": e.at_ms });
+    }
+    if o.comment_kept {
+        return json!({ "failed": false, "line": crate::tracker::comment_kept_line(o.tracker) });
+    }
+    Value::Null
 }
 
 /// The rounds of questions as the ticket's panel shows them, newest first:

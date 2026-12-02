@@ -1,5 +1,5 @@
 {
-  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with the write to its issue refused; the server cannot edit a comment (T-2's stays as first written). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
   "app": {
     "selected": "web"
   },
@@ -266,9 +266,48 @@
                 "title_short": "Dark mode",
                 "updated_ms": 1795000000000,
                 "validated": false
+              },
+              {
+                "age": "now",
+                "bytes": 0,
+                "can": {
+                  "delete": true,
+                  "delete_why": "",
+                  "edit": false,
+                  "reorder": true,
+                  "reorder_why": "",
+                  "send": true,
+                  "send_why": "",
+                  "validate": false
+                },
+                "column": "planned",
+                "created_ms": 1795000000000,
+                "files": 0,
+                "key": "t:web:6",
+                "marks": [],
+                "n": 6,
+                "num": "T-6",
+                "origin": {
+                  "key": "acme/web#6",
+                  "tracker": "github",
+                  "upstream": "open",
+                  "url": "https://github.com/acme/web/issues/6"
+                },
+                "plan": null,
+                "priority": "none",
+                "sandbox": "web",
+                "source": "person",
+                "thread": null,
+                "thread_state": null,
+                "thread_tone": "neutral",
+                "title": "Remember the sort order",
+                "title_long": "Remember the sort order",
+                "title_short": "Remember the sort order",
+                "updated_ms": 1795000000000,
+                "validated": false
               }
             ],
-            "count": 2,
+            "count": 3,
             "empty": "No ticket planned: add one.",
             "help": "Tickets no thread works on yet, and threads of a plan that waits for your approval",
             "id": "planned",
@@ -357,7 +396,7 @@
             "tone": "green"
           }
         ],
-        "counts_line": "2 backlog · 2 planned · 0 in progress · 0 in test · 0 ready to merge · 1 merged to main",
+        "counts_line": "2 backlog · 3 planned · 0 in progress · 0 in test · 0 ready to merge · 1 merged to main",
         "limits": {
           "description": 8000,
           "file_bytes": 20971520,
@@ -367,7 +406,7 @@
         },
         "now": 1795000000000,
         "scope": "web",
-        "tickets": 5
+        "tickets": 6
       }
     },
     "tickets_files": {},
@@ -386,10 +425,19 @@
           "ops": {
             "list": "list_issues"
           },
-          "pending": 0,
+          "pending": 1,
           "retry_at_ms": null,
           "state": "ok",
-          "via": "direct"
+          "via": "direct",
+          "write": {
+            "failing": 1,
+            "kind": "refused",
+            "line": "GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues. Give it write access to issues in Setup, MCP (server 'github'), then press Refresh.",
+            "n": 6,
+            "num": "T-6",
+            "retry_at_ms": 1795000000000,
+            "step": "comment"
+          }
         },
         "tracker": "github"
       }
@@ -487,7 +535,11 @@
           "synced_ms": 1795000000000,
           "tracker": "github",
           "upstream": "open",
-          "url": "https://github.com/acme/web/issues/1"
+          "url": "https://github.com/acme/web/issues/1",
+          "write": {
+            "failed": false,
+            "line": "The GitHub MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state."
+          }
         },
         "priority": "none",
         "rounds": [
@@ -651,7 +703,11 @@
           "synced_ms": 1795000000000,
           "tracker": "github",
           "upstream": "open",
-          "url": "https://github.com/acme/web/issues/2"
+          "url": "https://github.com/acme/web/issues/2",
+          "write": {
+            "failed": false,
+            "line": "The GitHub MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state."
+          }
         },
         "priority": "none",
         "rounds": [],
@@ -739,7 +795,8 @@
           "synced_ms": 1795000000000,
           "tracker": "github",
           "upstream": "open",
-          "url": "https://github.com/acme/web/issues/3"
+          "url": "https://github.com/acme/web/issues/3",
+          "write": null
         },
         "priority": "none",
         "rounds": [],
@@ -934,13 +991,103 @@
           "synced_ms": 1795000000000,
           "tracker": "github",
           "upstream": "open",
-          "url": "https://github.com/acme/web/issues/5"
+          "url": "https://github.com/acme/web/issues/5",
+          "write": null
         },
         "priority": "none",
         "rounds": [],
         "source": "person",
         "summary": null,
         "title": "Crash on the settings page",
+        "updated_ms": 1795000000000,
+        "validated_ms": null
+      },
+      "web/6": {
+        "bytes": 0,
+        "card": {
+          "age": "now",
+          "bytes": 0,
+          "can": {
+            "delete": true,
+            "delete_why": "",
+            "edit": false,
+            "reorder": true,
+            "reorder_why": "",
+            "send": true,
+            "send_why": "",
+            "validate": false
+          },
+          "column": "planned",
+          "created_ms": 1795000000000,
+          "files": 0,
+          "key": "t:web:6",
+          "marks": [],
+          "n": 6,
+          "num": "T-6",
+          "origin": {
+            "key": "acme/web#6",
+            "tracker": "github",
+            "upstream": "open",
+            "url": "https://github.com/acme/web/issues/6"
+          },
+          "plan": null,
+          "priority": "none",
+          "sandbox": "web",
+          "source": "person",
+          "thread": null,
+          "thread_state": null,
+          "thread_tone": "neutral",
+          "title": "Remember the sort order",
+          "title_long": "Remember the sort order",
+          "title_short": "Remember the sort order",
+          "updated_ms": 1795000000000,
+          "validated": false
+        },
+        "created_ms": 1795000000000,
+        "description": "Body of Remember the sort order",
+        "files": [],
+        "files_label": "",
+        "history": [
+          {
+            "at": 1795000000000,
+            "text": "Imported from GitHub issue acme/web#6",
+            "tone": "neutral",
+            "when": "now"
+          },
+          {
+            "at": 1795000000000,
+            "text": "Moved to Planned by you",
+            "tone": "neutral",
+            "when": "now"
+          }
+        ],
+        "link": null,
+        "n": 6,
+        "num": "T-6",
+        "origin": {
+          "closed_upstream": false,
+          "key": "acme/web#6",
+          "labels": [
+            "sbxw"
+          ],
+          "not_fetched": [],
+          "synced_ms": 1795000000000,
+          "tracker": "github",
+          "upstream": "open",
+          "url": "https://github.com/acme/web/issues/6",
+          "write": {
+            "at_ms": 1795000000000,
+            "failed": true,
+            "kind": "refused",
+            "line": "GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues. Give it write access to issues in Setup, MCP (server 'github'), then press Refresh.",
+            "step": "comment"
+          }
+        },
+        "priority": "none",
+        "rounds": [],
+        "source": "person",
+        "summary": null,
+        "title": "Remember the sort order",
         "updated_ms": 1795000000000,
         "validated_ms": null
       }

@@ -86,6 +86,16 @@ pub const MAX_URL: usize = 400;
 /// Write-backs one sandbox queues at most; past it the oldest of a ticket
 /// that has a newer one go first (a newer one says all the older did).
 pub const MAX_QUEUE: usize = 2000;
+/// A write the tracker refused, or one the MCP server has no tool for, is
+/// not retried with backoff: it waits this long after the failed try (the
+/// time is kept in the queue on disk, so a restart does not shorten it),
+/// or until the person presses Refresh or saves the source.
+pub const WAIT_FOR_PERSON_MS: u64 = 24 * 3600 * 1000;
+/// When sbxw's one comment on an issue cannot be edited (the MCP server
+/// has no tool for it), the label alone carries the state and the comment
+/// stays as first written. With this on, a second comment is posted once,
+/// when the ticket reaches Merged. Off until the person decides.
+pub const NEW_COMMENT_AT_MERGE: bool = false;
 
 /// The trackers sbxw knows. The only tracker-specific value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -254,6 +264,12 @@ pub enum ErrorKind {
     BadAnswer,
     /// The sync sandbox could not be created, started or reached.
     Sandbox,
+    /// A write the tracker refused while reads work (GitHub's 403): the
+    /// account or token cannot write issues. Waits for the person.
+    Refused,
+    /// The MCP server lists no tool for a write (an issues toolset that is
+    /// read-only). Waits for the person.
+    NoWriteTool,
 }
 
 impl ErrorKind {
@@ -265,6 +281,8 @@ impl ErrorKind {
             "not_found" => ErrorKind::NotFound,
             "network" => ErrorKind::Network,
             "unsupported" => ErrorKind::Unsupported,
+            "refused" => ErrorKind::Refused,
+            "no_write_tool" => ErrorKind::NoWriteTool,
             _ => ErrorKind::BadAnswer,
         }
     }
@@ -279,7 +297,19 @@ impl ErrorKind {
             ErrorKind::Timeout => "timeout",
             ErrorKind::BadAnswer => "bad_answer",
             ErrorKind::Sandbox => "sandbox",
+            ErrorKind::Refused => "refused",
+            ErrorKind::NoWriteTool => "no_write_tool",
         }
+    }
+    /// Not tried again with backoff: only after [`WAIT_FOR_PERSON_MS`], or
+    /// on the person's Refresh or Save.
+    pub fn waits_for_person(self) -> bool {
+        matches!(self, ErrorKind::Refused | ErrorKind::NoWriteTool)
+    }
+    /// Says nothing of one issue but of the tracker, the server or the
+    /// sandbox: the other write-backs wait as long (no call per issue).
+    pub fn of_every_write(self) -> bool {
+        !matches!(self, ErrorKind::NotFound | ErrorKind::Unsupported)
     }
     /// What the person can do, one sentence. `until`: the rate limit's end
     /// as people read it.
@@ -299,6 +329,8 @@ impl ErrorKind {
             ErrorKind::Timeout => "The sync took too long: sbxw tries again at the next sync.".into(),
             ErrorKind::BadAnswer => "The sync script gave no answer sbxw can read: update sbxw, or tell its maintainers.".into(),
             ErrorKind::Sandbox => "sbxw's sync sandbox (sbxw-sync) could not run: check sbx, then press Refresh.".into(),
+            ErrorKind::Refused => format!("{name} refused the write: the account or token the {name} MCP server uses cannot write issues. Give it write access to issues in Setup, MCP (server '{s}'), then press Refresh."),
+            ErrorKind::NoWriteTool => format!("The {name} MCP server offers no tool to write to an issue: its issues toolset may be read-only. Turn its issues write tools on in Setup, MCP (server '{s}'), then press Refresh."),
         }
     }
     /// The Board warning posted once per failure kind.
@@ -319,6 +351,11 @@ pub struct Status {
     pub retry_at_ms: Option<u64>,
     /// The failure kinds already posted on the Board since the last success.
     pub warned: Vec<ErrorKind>,
+    /// The kinds of failed writes already posted on the Board, until no
+    /// write-back fails. Kept apart from the reads': a sync that reads
+    /// does not say the writes work, nor the reverse.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub write_warned: Vec<ErrorKind>,
     /// What the last probe said: how the script reaches the tools
     /// (`direct`, `mcp-exec`), and each operation's tool. Data, shown only.
     pub via: Option<String>,
@@ -804,7 +841,7 @@ pub fn closes(c: Column, marks: &[Mark]) -> bool {
 }
 
 /// What a write-back does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WriteKind {
     /// A column change: sbxw's own comment edited (or made), its label set.
@@ -838,12 +875,62 @@ pub struct WriteBack {
     /// The steps already done (`comment`, `label`, `close`, `post`), so a
     /// retry does not do them twice.
     pub done: Vec<String>,
+    /// The step the last failure stopped at.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error_step: String,
+    /// The clarification mark written with a Backlog column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Mark>,
 }
 
 /// The wait before the next try after `attempts` failures: 30 s doubling to
 /// 30 min.
 pub fn backoff_ms(attempts: u32) -> u64 {
     (30_000u64 << attempts.min(6)).min(30 * 60 * 1000)
+}
+
+/// A write-back step as people read it: what sbxw could not do.
+fn step_words(step: &str) -> &'static str {
+    match step {
+        "comment" => "comment on an issue",
+        "label" => "set an issue's labels",
+        "close" => "close an issue",
+        "post" => "post a comment on an issue",
+        _ => "write to an issue",
+    }
+}
+
+/// A failed write in plain words, fixed text from the step and the kind
+/// only (never the tracker's own words), with what to do.
+pub fn write_line(t: Tracker, step: &str, kind: ErrorKind) -> String {
+    let name = t.title();
+    let s = t.mcp_server();
+    match kind {
+        ErrorKind::Refused => kind.hint(t, None),
+        ErrorKind::NoWriteTool => format!(
+            "The {name} MCP server offers no tool to {}: its issues toolset may be read-only. Turn its issues write tools on in Setup, MCP (server '{s}'), then press Refresh.",
+            step_words(step)
+        ),
+        _ => format!("sbxw could not {}: {}", step_words(step), kind.hint(t, None)),
+    }
+}
+
+/// The line of a ticket whose comment on its issue cannot be edited.
+pub fn comment_kept_line(t: Tracker) -> String {
+    format!("The {} MCP server cannot edit a comment: sbxw's comment on the issue stays as first written, and its sbxw: label shows the current state.", t.title())
+}
+
+/// The write that failed first in a queue, as the source's status shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WriteStatus {
+    pub n: u32,
+    pub step: String,
+    pub kind: ErrorKind,
+    pub line: String,
+    /// When it is tried again (by itself; Refresh tries at once).
+    pub retry_at_ms: u64,
+    /// Write-backs failing now.
+    pub failing: usize,
 }
 
 /// One sandbox's sync: `state/tickets/<sandbox>/tracker.json`.
@@ -860,15 +947,54 @@ pub struct Sync {
 }
 
 impl Sync {
-    /// Queues a write-back; a full queue drops the oldest column change of a
-    /// ticket that has a newer one queued, never a ticket's last, and never
-    /// a text the person published.
+    /// Queues a write-back. A column change replaces the column changes of
+    /// its issue still queued (the label and the comment say the current
+    /// column only); a text the person published is never replaced, and
+    /// keeps its place among its issue's write-backs. A full queue drops
+    /// the oldest column change of a ticket that has a newer one queued,
+    /// never a ticket's last, and never a text the person published.
     pub fn push(&mut self, w: WriteBack) {
+        if w.kind == WriteKind::State {
+            self.queue.retain(|x| !(x.kind == WriteKind::State && x.key == w.key));
+        }
         self.queue.push(w);
         while self.queue.len() > MAX_QUEUE {
             let Some(i) = (0..self.queue.len()).find(|&i| self.queue[i].kind == WriteKind::State && self.queue[i + 1..].iter().any(|x| x.n == self.queue[i].n && x.kind == WriteKind::State)) else { break };
             self.queue.remove(i);
         }
+    }
+
+    /// A queue read from disk, as an older daemon left it: each issue's
+    /// column changes collapsed into its latest, at that one's place; the
+    /// texts the person published kept, in order. Returns how many went.
+    pub fn collapse(&mut self) -> usize {
+        let before = self.queue.len();
+        let mut seen = std::collections::HashSet::new();
+        let mut keep = vec![true; before];
+        for (i, w) in self.queue.iter().enumerate().rev() {
+            if w.kind == WriteKind::State && !seen.insert(w.key.clone()) {
+                keep[i] = false;
+            }
+        }
+        let mut k = keep.into_iter();
+        self.queue.retain(|_| k.next().unwrap_or(true));
+        before - self.queue.len()
+    }
+
+    /// Whether write-back `i` may be sent now: due, and none of its issue's
+    /// earlier write-backs still queued (the order of one issue is kept; a
+    /// failing issue does not hold the others).
+    pub fn sendable(&self, i: usize, now: u64) -> bool {
+        let w = &self.queue[i];
+        w.next_ms <= now && !self.queue[..i].iter().any(|x| x.key == w.key)
+    }
+
+    /// The first failing write-back, as the source's status shows it.
+    pub fn write_status(&self, t: Tracker) -> Option<WriteStatus> {
+        let failing = self.queue.iter().filter(|w| w.error.is_some()).count();
+        let w = self.queue.iter().find(|w| w.error.is_some())?;
+        let kind = w.error?;
+        Some(WriteStatus { n: w.n, step: w.error_step.clone(), kind, line: write_line(t, &w.error_step, kind), retry_at_ms: w.next_ms, failing })
     }
 }
 

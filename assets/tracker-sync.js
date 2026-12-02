@@ -9,7 +9,9 @@
 // refuses empty arguments, so values go as `=value`). The answer is the LAST
 // line on stdout: `SBXW-TRACKER <json>`, `{ok: true, ...}` or
 // `{ok: false, error: {kind, message, retry_after_s?}}`, kind one of auth,
-// missing_server, rate_limit, not_found, network, unsupported. The exit code
+// missing_server, rate_limit, not_found, network, unsupported, and for a
+// write only: refused (the tracker refused the write, a 403, while reads
+// work) and no_write_tool (the server lists no tool for it). The exit code
 // is 0 whenever an answer was printed. Diagnostics go to stderr, and never
 // carry a token or a header value.
 //
@@ -80,7 +82,10 @@ class TrackerError extends Error {
     Object.assign(this, extra);
   }
 }
-const KINDS = ['auth', 'missing_server', 'rate_limit', 'not_found', 'network', 'unsupported'];
+const KINDS = ['auth', 'missing_server', 'rate_limit', 'not_found', 'network', 'unsupported', 'refused', 'no_write_tool'];
+// The operations that write to the tracker: a 403 on one of them is a
+// refusal of the write (`refused`), a tool missing for one `no_write_tool`.
+const WRITE_OPS = new Set(['comment_create', 'comment_update', 'set_labels', 'create_label', 'close']);
 // Why a fetch failed: the closed list the daemon reads (FetchWhy).
 const FETCH_REASONS = ['private', 'private_file', 'no_access', 'no_link', 'blocked', 'too_large', 'off_hosts', 'gone', 'rate_limited', 'network'];
 
@@ -110,7 +115,11 @@ function classify(text, status) {
     return new TrackerError('rate_limit', `the tracker limits requests: ${short}`, m ? { retry_after_s: Number(m[1]) } : {});
   }
   if (status === 401 || status === 403 || /\b40[13]\b|bad credentials|unauthori[sz]ed|requires authentication|forbidden|not accessible by|token[^.\n]{0,20}(expired|revoked|invalid)|re-?authenticat|sign in again|oauth/i.test(t)) {
-    return new TrackerError('auth', `the tracker refused the account: ${short}`);
+    // A 403 (not a 401, not a sign-in that is gone): the account is known
+    // and may not do this. On a write, that is a refusal of the write.
+    const signIn = status === 401 || /\b401\b|bad credentials|unauthori[sz]ed|requires authentication|token[^.\n]{0,20}(expired|revoked|invalid)|re-?authenticat|sign in again/i.test(t);
+    const forbidden = !signIn && (status === 403 || /\b403\b|forbidden|not accessible by|permission|must have (push|write|admin)/i.test(t));
+    return new TrackerError('auth', `the tracker refused the account: ${short}`, { forbidden });
   }
   if (/\b(400|422)\b|validation failed|invalid (argument|param|input|request)|missing required|required (parameter|property|argument|field)|unknown (argument|parameter|property|field)|unexpected (argument|parameter|property)|failed to parse|schema/i.test(t)) {
     return new TrackerError('unsupported', `the tool refused these arguments (edit the candidate table in tracker-sync.js): ${short}`, { badArgs: true });
@@ -357,11 +366,23 @@ class Session {
 
   // Runs `op` with the parameters `p`: its candidates in order, directly when
   // listed, else through mcp-exec. A candidate whose arguments are refused
-  // gives way to the next; any other failure is the answer.
+  // gives way to the next; any other failure is the answer. A write the
+  // tracker refuses (403) is `refused`, one with no tool `no_write_tool`.
   async run(op, p) {
+    try {
+      return await this.runCandidates(op, p);
+    } catch (e) {
+      if (!(e instanceof TrackerError) || !WRITE_OPS.has(op)) throw e;
+      if (e.kind === 'auth' && e.forbidden) throw new TrackerError('refused', `the tracker refused the write (${op}): ${e.message}`);
+      if (e.kind === 'unsupported' && e.noTool) throw new TrackerError('no_write_tool', e.message);
+      throw e;
+    }
+  }
+
+  async runCandidates(op, p) {
     await this.open();
     const cands = this.adapter.ops[op] || [];
-    if (!cands.length) throw new TrackerError('unsupported', `the ${this.adapter.name} server has no tool for ${op}`);
+    if (!cands.length) throw new TrackerError('unsupported', `the ${this.adapter.name} server has no tool for ${op}`, { noTool: true });
     let last = null;
     if (this.via === 'direct') {
       for (const c of cands) {
@@ -379,7 +400,7 @@ class Session {
         }
       }
       if (last && last.badArgs) throw last;
-      throw new TrackerError('unsupported', `the ${this.adapter.name} server lists none of ${cands.map(c => c.tool).join(', ')} (for ${op}) with arguments this script knows`);
+      throw new TrackerError('unsupported', `the ${this.adapter.name} server lists none of ${cands.map(c => c.tool).join(', ')} (for ${op}) with arguments this script knows`, { noTool: true });
     }
     if (this.via && this.via.startsWith('mcp-exec')) {
       for (const c of cands) {
@@ -396,7 +417,7 @@ class Session {
       }
       if (last && last.badArgs) throw last;
       if (this.via === 'mcp-exec' || await this.execWorks()) {
-        throw new TrackerError('unsupported', `the ${this.adapter.name} server offers none of ${cands.map(c => c.tool).join(', ')} (for ${op})`);
+        throw new TrackerError('unsupported', `the ${this.adapter.name} server offers none of ${cands.map(c => c.tool).join(', ')} (for ${op})`, { noTool: true });
       }
     }
     throw new TrackerError('missing_server', `the ${this.adapter.name} MCP server is not loaded in this sandbox's gateway (none of its tools is listed${this.tools.has('mcp-exec') ? ', and mcp-exec does not reach it' : ''})`);
@@ -672,9 +693,9 @@ async function opComment(sess, req) {
     return { comment_id: String(given) };
   }
   const d = await sess.run('comment_create', { ...k, body });
-  const id = commentId(d);
-  if (!id) throw new TrackerError('unsupported', 'the comment was made but the tool did not say its id');
-  return { comment_id: id };
+  // Made either way: an id the tool did not say is no reason to make a
+  // second one (the daemon then keeps it as it is).
+  return { comment_id: commentId(d) };
 }
 
 // A new comment, whatever comment sbxw keeps on the issue: the text the
@@ -756,7 +777,9 @@ async function opLabel(sess, req) {
   try {
     await sess.run('set_labels', { ...k, labels: want });
   } catch (e) {
-    if (!(e instanceof TrackerError) || !/label/i.test(e.message) || e.kind === 'auth' || e.kind === 'rate_limit' || e.kind === 'network') throw e;
+    // Only a label that does not exist yet is created: a missing tool, a
+    // refusal or anything else is the answer as it is.
+    if (!(e instanceof TrackerError) || !['not_found', 'unsupported'].includes(e.kind) || e.noTool || !/label/i.test(e.message) || !/does not exist|not found|no such|unknown/i.test(e.message)) throw e;
     say(`setting the labels failed (${e.message}); creating "${req.add}" first`);
     await sess.run('create_label', { owner: k.owner, repo: k.repo, name: req.add });
     await sess.run('set_labels', { ...k, labels: want });
