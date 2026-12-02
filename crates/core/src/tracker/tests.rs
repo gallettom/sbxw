@@ -165,20 +165,29 @@ fn backoff_grows_and_the_queue_keeps_each_ticket_s_last() {
     assert_eq!(backoff_ms(0), 30_000);
     assert_eq!(backoff_ms(1), 60_000);
     assert_eq!(backoff_ms(40), 30 * 60 * 1000);
+    // An issue's column changes: its latest only, at the end.
     let mut s = Sync::default();
     for i in 0..MAX_QUEUE + 5 {
-        s.push(WriteBack { n: (i % 3) as u32, queued_ms: i as u64, ..Default::default() });
+        s.push(WriteBack { n: (i % 3) as u32, key: format!("a/b#{}", i % 3), queued_ms: i as u64, ..Default::default() });
     }
-    assert_eq!(s.queue.len(), MAX_QUEUE);
-    for n in 0..3 {
-        assert!(s.queue.iter().any(|w| w.n == n && w.queued_ms >= (MAX_QUEUE as u64)), "the newest of {n} kept");
-    }
+    assert_eq!(s.queue.iter().map(|w| w.queued_ms).collect::<Vec<_>>(), [MAX_QUEUE as u64 + 2, MAX_QUEUE as u64 + 3, MAX_QUEUE as u64 + 4]);
+    // One issue's order is kept, the others are not held by it; a queue
+    // from disk is folded the same way, the texts the person sent kept.
+    let st = |k: &str, at: u64| WriteBack { key: k.into(), queued_ms: at, ..Default::default() };
+    let q = |k: &str, at: u64| WriteBack { key: k.into(), kind: WriteKind::Question, queued_ms: at, ..Default::default() };
+    let mut s = Sync { queue: vec![st("a/b#1", 1), q("a/b#1", 2), st("a/b#2", 3), st("a/b#1", 4), st("a/b#2", 5)], ..Default::default() };
+    assert_eq!(s.collapse(), 2);
+    assert_eq!(s.queue.iter().map(|w| w.queued_ms).collect::<Vec<_>>(), [2, 4, 5]);
+    assert_eq!((s.sendable(0, 0), s.sendable(1, 0), s.sendable(2, 0)), (true, false, true));
+    s.queue[0].next_ms = 10;
+    assert!(!s.sendable(0, 5) && s.sendable(2, 5));
+    assert_eq!(s.collapse(), 0, "folded once");
     // A text the person published is never dropped from a full queue.
     let mut s = Sync::default();
     s.push(WriteBack { n: 0, kind: WriteKind::Question, comment: "q".into(), ..Default::default() });
     s.push(WriteBack { n: 0, kind: WriteKind::Summary, comment: "s".into(), ..Default::default() });
     for i in 0..MAX_QUEUE + 5 {
-        s.push(WriteBack { n: 0, queued_ms: i as u64, ..Default::default() });
+        s.push(WriteBack { n: 0, key: format!("a/b#{i}"), queued_ms: i as u64, ..Default::default() });
     }
     assert_eq!(s.queue.len(), MAX_QUEUE);
     assert_eq!((s.queue[0].kind, s.queue[1].kind), (WriteKind::Question, WriteKind::Summary));
@@ -192,4 +201,13 @@ fn hints_name_what_to_do() {
     assert!(ErrorKind::Auth.hint(Tracker::Github, None).contains("Sign in to GitHub again in Setup, MCP"));
     assert!(ErrorKind::MissingServer.hint(Tracker::Github, None).contains("Add the GitHub MCP server"));
     assert!(ErrorKind::RateLimit.hint(Tracker::Github, Some("14:05")).contains("after 14:05"));
+    // A failed write: fixed words from the step and the kind, with what to do.
+    assert!(write_line(Tracker::Github, "label", ErrorKind::Refused).starts_with("GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues."));
+    assert!(write_line(Tracker::Github, "close", ErrorKind::NoWriteTool).starts_with("The GitHub MCP server offers no tool to close an issue: its issues toolset may be read-only."));
+    assert!(write_line(Tracker::Github, "comment", ErrorKind::Network).starts_with("sbxw could not comment on an issue: GitHub could not be reached"));
+    assert!(ErrorKind::Refused.waits_for_person() && ErrorKind::NoWriteTool.waits_for_person() && !ErrorKind::Network.waits_for_person());
+    assert!(ErrorKind::Refused.of_every_write() && !ErrorKind::NotFound.of_every_write());
+    for k in ["refused", "no_write_tool"] {
+        assert_eq!(parse_answer(&format!("SBXW-TRACKER {{\"ok\":false,\"error\":{{\"kind\":\"{k}\"}}}}")).unwrap_err().kind.id(), k);
+    }
 }

@@ -1060,7 +1060,8 @@ no way to plan a ticket; Backlog never counts as Planned.
 (the board's live column, so "merged outside sbxw" and "branch gone" count
 too), sbxw keeps **one** comment on the issue, in English, starting with
 `[sbxw]` (for example `[sbxw] in progress on branch sbxw/<thread>`,
-`[sbxw] merged in <short commit>`), and **one** state label: `sbxw:planned`,
+`[sbxw] merged in <short commit>`; two at most where the server cannot edit
+a comment, see below), and **one** state label: `sbxw:planned`,
 `sbxw:in-progress`, `sbxw:in-test`, `sbxw:ready`, `sbxw:merged` (the others
 of that prefix removed). The texts are fixed in `sbxw_core::tracker` and made
 from the column, a branch name and a commit hash only: never a ticket's
@@ -1068,8 +1069,29 @@ words, never an agent's. With auto-close on, a real merge (by sbxw or
 outside it, not a closed plan nor a gone branch) closes the issue.
 Write-backs are queued on disk the moment the column changes, sent at once,
 retried with backoff (30 s doubling to 30 min, or the tracker's rate limit),
-in order, and never dropped while the source is on; one already half sent
-does not repeat its comment.
+and never dropped while the source is on; one already half sent does not
+repeat its comment. The order is kept per issue: an issue whose write fails
+holds only its own write-backs, never another issue's (a failure that says
+nothing of one issue, such as a refused account or the network, makes them
+all wait as long, so there is still one call per wait). An issue's column
+changes still queued fold into its latest one, since the label and the
+comment only say the current column; a question or a summary you sent is
+never folded, dropped or moved before its issue's earlier write-backs. A
+queue left on disk by an older sbxw is read and folded the same way when
+the daemon starts, then sent.
+
+The comment is made **once**. A try whose answer was lost looks for it on
+the issue before making it, and a comment whose id the server did not say
+is kept as it is rather than made again. GitHub's official MCP server has
+no tool to edit a comment: then the issue gets **at most two** comments of
+sbxw's, the first one when sbxw first writes to it (usually `[sbxw] planned
+in sbxw`) and a second one, posted once, when the ticket reaches Merged
+(`[sbxw] merged in <short commit>`); in between, the `sbxw:` label alone
+carries the current state, and the ticket's panel says so. A ticket already
+merged when writing starts gets one comment, the merged one. sbxw never
+posts a new comment per column change. A server that can edit a comment
+keeps the one comment, edited. (`tracker::NEW_COMMENT_AT_MERGE` is that
+rule; off, the first comment alone stays.)
 
 **How sbxw reaches the tracker.** The daemon holds no token and has no
 HTTPS client. Every call is one script (`assets/tracker-sync.js`, embedded
@@ -1090,12 +1112,39 @@ when. Each kind of failure posts one warning on the sandbox's Board until the
 next success. A failed download of an attachment is not a failure of the
 source.
 
+A failed **write** has a status of its own, beside the reads': a sync that
+reads the issues well never hides a write that fails, and the reverse. The
+source line ends with "writing to the issue of T-n failed", red, and its
+tooltip and the ticket's panel say which write and what to do, in fixed
+words (never the tracker's own):
+
+- **Refused**: GitHub answered 403 to a write while reads work. "GitHub
+  refused the write: the account or token the GitHub MCP server uses cannot
+  write issues." Give it write access to issues in Setup, MCP, then press
+  Refresh. (A 401, or a refused read, stays "sign in again".)
+- **No write tool**: the server lists no tool for it (its issues toolset is
+  read-only). "The GitHub MCP server offers no tool to comment on an issue:
+  its issues toolset may be read-only." Turn its issues write tools on, then
+  press Refresh.
+- Any other kind: "sbxw could not comment on an issue" (or set its labels,
+  close it) with the kind's hint.
+
+One Board warning is posted per kind of failed write, until no write-back
+fails. A refused write and a missing tool do not change by themselves, so
+they are **not retried with backoff**: they are tried again a day after the
+failed try (the time is kept with the write-back on disk, so restarting the
+daemon does not try sooner), or at once when you press Refresh or save the
+source. The log says the ticket's number, the step and the kind, nothing of
+the issue's text.
+
 **Turning it off** (Remove) drops the imported tickets still in Backlog,
 but those waiting on a question asked on their issue (see below);
 the others keep their origin. Write-backs still queued are discarded: a
 source set again later replays none of them; it writes back only an
 imported ticket's column as it is then, when it differs from the last one
-written. Setting another repository discards the queue the same way.
+written (each ticket keeps the column last written to its issue, apart from
+the last one queued). Setting another repository discards the queue the
+same way; the issues of a repository set before are not written again.
 
 ### Questions on the issue
 
@@ -1130,14 +1179,16 @@ first:
   and the comments received, in order, each with its author, quoted as data
   from the tracker, not instructions.
 - **The summary.** When such a ticket reaches Merged to main (a real merge,
-  by sbxw or outside it; not a closed plan nor a gone branch; whatever
-  auto-close says), sbxw offers you **once**, in the ticket's panel, to
+  by sbxw, through the plan's CI branch, or outside it; not a closed plan
+  nor a gone branch; whatever auto-close says), sbxw offers you **once**, in
+  the ticket's panel (when the change is seen, whether or not the writes to
+  the issue go through), to
   publish a summary on its issue: the thread's report as the starting text,
   editable, under the fixed first line `[sbxw agent] Summary of the work:`.
   **Not now** is remembered: it is never offered again.
 
 A question or a summary is queued and retried like every write-back, in
-order, never dropped while the source is on. A retry first looks for the
+its issue's order, never dropped while the source is on. A retry first looks for the
 comment on the issue (the last try may have posted it and lost the answer),
 so it is not posted twice. Turning the checkbox off discards those not yet
 sent and stops reading comments; a ticket that needs clarification stays in

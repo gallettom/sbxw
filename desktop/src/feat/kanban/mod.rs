@@ -80,9 +80,9 @@ pub const DEFAULT_LABEL: &str = "sbxw";
 /// `ask`: "Agents may ask questions on the issue" is ticked.
 pub fn writes_line(tracker: &str, ask: bool) -> String {
     if ask {
-        format!("sbxw writes one comment and one state label per issue to {tracker}, under your own account. With questions on the issue on, it also posts the lead's questions about a ticket and a summary once it is merged: each only when you press Send, as you edited it, masked for personal data, as a new comment starting \"[sbxw agent]\".")
+        format!("sbxw writes one state label per issue to {tracker}, under your own account, and one comment it keeps up to date; where the server cannot edit a comment, a second one when the ticket is merged. With questions on the issue on, it also posts the lead's questions about a ticket and a summary once it is merged: each only when you press Send, as you edited it, masked for personal data, as a new comment starting \"[sbxw agent]\".")
     } else {
-        format!("sbxw writes one comment and one state label per issue to {tracker}, under your own account.")
+        format!("sbxw writes one state label per issue to {tracker}, under your own account, and one comment it keeps up to date; where the server cannot edit a comment, a second one when the ticket is merged.")
     }
 }
 

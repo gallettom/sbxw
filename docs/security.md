@@ -1224,8 +1224,9 @@ A tracker source (see [Tracker sources](threads-and-lead.md#tracker-sources))
 is off unless you set it for a sandbox. When it is on:
 
 - **What leaves the machine:** fixed texts, and two texts you approve each
-  time. The fixed ones: one comment per issue starting with `[sbxw]` and
-  one `sbxw:` state label, written by `sbxw_core::tracker` from the column
+  time. The fixed ones: one comment per issue starting with `[sbxw]`, kept
+  up to date (where the MCP server cannot edit a comment: a second one when
+  the ticket is merged, so two at most), and one `sbxw:` state label, written by `sbxw_core::tracker` from the column
   (and a Backlog ticket's two clarification states), a branch name
   (`sbxw/<thread>`, only when the thread's name is lower-case letters,
   digits and dashes) and a commit hash; with auto-close on, the close of the

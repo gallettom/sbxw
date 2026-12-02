@@ -173,20 +173,24 @@ test('list: the table falls through to the second candidate when the first is ab
   assert.ok(!g.calls().some(c => c.name === 'list_issues'));
 });
 
-test('comment: created with its id; an update is unsupported by this server; through mcp-exec too; post always makes a new one', async () => {
+test('comment: created with its id; an update this server has no tool for is no_write_tool; through mcp-exec too; post always makes a new one', async () => {
   let g = await gw({ tools: newer() });
   let a = await go(g, { op: 'comment', tracker: 'github', key: 'acme/shop#7', comment_id: null, body: 'sbxw: In progress' });
   assert.deepEqual(a, { ok: true, comment_id: '99887766' });
   assert.deepEqual(g.calls().find(c => c.name === 'add_issue_comment').arguments, { owner: 'acme', repo: 'shop', issue_number: 7, body: 'sbxw: In progress' });
   a = await go(g, { op: 'comment', tracker: 'github', key: 'acme/shop#7', comment_id: '99887766', body: 'sbxw: In test' });
   assert.equal(a.ok, false);
-  assert.equal(a.error.kind, 'unsupported');
+  assert.equal(a.error.kind, 'no_write_tool', 'the daemon then keeps the comment as it is');
   assert.ok(!g.calls().some(c => c.name === 'add_issue_comment' && c.arguments.body === 'sbxw: In test'), 'no second comment instead');
   g = await gw({ tools: newer({ comment: () => ({ text: 'Created comment https://github.com/acme/shop/issues/7#issuecomment-555' }) }), exec: true, sse: true });
   a = await go(g, { op: 'comment', tracker: 'github', key: 'acme/shop#7', body: 'x' });
   assert.deepEqual(a, { ok: true, comment_id: '555' });
   a = await go(g, { op: 'comment', tracker: 'github', key: 'acme/shop#7', comment_id: 5, body: 'y' });
-  assert.equal(a.error.kind, 'unsupported', 'via mcp-exec, a tool the server lacks is unsupported, not missing_server');
+  assert.equal(a.error.kind, 'no_write_tool', 'via mcp-exec, a write tool the server lacks is no_write_tool, not missing_server');
+  // Made, its id not said: no error (a retry would make a second one).
+  g = await gw({ tools: newer({ comment: () => ({ text: 'Done.' }) }) });
+  a = await go(g, { op: 'comment', tracker: 'github', key: 'acme/shop#7', body: 'x' });
+  assert.deepEqual(a, { ok: true, comment_id: null });
   // post: always a new comment, never an edit, even with sbxw's comment known.
   g = await gw({ tools: newer() });
   a = await go(g, { op: 'post', tracker: 'github', key: 'acme/shop#7', body: '[sbxw agent] Question from the lead of web:\n\nWhich browsers?' });
@@ -243,6 +247,19 @@ test('label: the other labels with the prefix go, the new one is added, created 
   assert.equal(a.ok, true, JSON.stringify(a));
   assert.deepEqual(g.calls().map(c => c.name), ['issue_read', 'issue_write', 'label_write', 'issue_write']);
   assert.equal(g.calls()[2].arguments.name, 'sbxw:merged');
+  // No tool to set labels: said as it is, no label created instead.
+  const ro = newer();
+  delete ro.issue_write;
+  g = await gw({ tools: ro });
+  a = await go(g, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:merged', remove_prefix: 'sbxw:' });
+  assert.equal(a.error.kind, 'no_write_tool');
+  assert.match(a.error.message, /set_labels/);
+  assert.ok(!g.calls().some(c => c.name === 'label_write'));
+  // A refused write: no label created either.
+  g = await gw({ tools: newer({ write: () => ({ error: 'PATCH https://api.github.com/repos/acme/shop/issues/7: 403 Resource not accessible by personal access token []' }) }) });
+  a = await go(g, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:merged', remove_prefix: 'sbxw:' });
+  assert.equal(a.error.kind, 'refused');
+  assert.ok(!g.calls().some(c => c.name === 'label_write'));
 });
 
 test('close: the issue is closed, the state in the schema\'s case', async () => {
@@ -280,6 +297,22 @@ test('each error kind', async () => {
   assert.equal((await kind({ tools: newer({ write: () => 'drop' }) })).kind, 'network');
   assert.equal((await kind({ tools: newer(), http: b => (b.method === 'tools/call' ? [502] : null) })).kind, 'network');
   assert.equal((await kind({ tools: {} })).kind, 'missing_server');
+  // A write refused while the account is known (403): refused. A 401, or a
+  // 403 on a read, stays auth.
+  const refusal = { error: 'failed to create comment: POST https://api.github.com/repos/acme/shop/issues/7/comments: 403 Resource not accessible by personal access token []' };
+  const comment = { op: 'comment', tracker: 'github', key: 'acme/shop#7', body: '[sbxw] planned in sbxw' };
+  assert.equal((await kind({ tools: newer({ comment: () => refusal }) }, comment)).kind, 'refused');
+  assert.equal((await kind({ tools: newer({ write: () => refusal }) })).kind, 'refused');
+  assert.equal((await kind({ tools: newer({ comment: () => ({ error: 'POST https://api.github.com/repos/acme/shop/issues/7/comments: 401 Bad credentials []' }) }) }, comment)).kind, 'auth');
+  assert.equal((await kind({ tools: newer({ get: () => refusal }) }, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:planned', remove_prefix: 'sbxw:' })).kind, 'auth');
+  assert.equal((await kind({ tools: newer(), http: b => (b.method === 'tools/call' ? [403] : null) }, comment)).kind, 'auth', 'the gateway refusing is no answer of the tracker\'s');
+  // The issues toolset read-only: the write tools are not listed.
+  const readOnly = newer();
+  for (const t of ['add_issue_comment', 'issue_write', 'label_write']) delete readOnly[t];
+  assert.equal((await kind({ tools: readOnly }, comment)).kind, 'no_write_tool');
+  assert.equal((await kind({ tools: readOnly })).kind, 'no_write_tool');
+  const probe = await go(await gw({ tools: readOnly }), { op: 'probe', tracker: 'github' });
+  assert.deepEqual([probe.ops.comment_create, probe.ops.set_labels, probe.ops.list], [null, null, 'list_issues']);
   assert.equal((await kind({ tools: newer() }, { op: 'fly', tracker: 'github' })).kind, 'unsupported');
   assert.equal((await kind({ tools: newer() }, { op: 'close', tracker: 'jira', key: 'X-1' })).kind, 'unsupported');
   assert.equal((await kind({ tools: newer() }, { op: 'close', tracker: 'github', key: '../../etc#1' })).kind, 'unsupported');

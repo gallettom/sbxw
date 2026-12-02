@@ -913,6 +913,8 @@ fn an_imported_ticket_is_read_only_and_opens_its_issue_and_shows_its_questions_a
     let (v, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-1") }));
     let t = &v["ticket"];
     assert_eq!(t["plan"], true, "the person plans it again");
+    assert!(t["write"]["line"].as_str().unwrap().contains("stays as first written"), "a comment the server cannot edit, said quietly");
+    assert_eq!(t["write"]["failed"], false);
     let r = &t["rounds"][0];
     assert_eq!(r["question"], "[sbxw agent] Question from the lead of web:\n\nWhich page should a signed-out person land on?");
     assert_eq!(r["comments"][0], json!({ "author": "alice", "at": "2026-11-27T11:00:00Z", "text": "The page they came from, or the dashboard." }));
@@ -927,6 +929,13 @@ fn an_imported_ticket_is_read_only_and_opens_its_issue_and_shows_its_questions_a
     let (v, _) = run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-2") }));
     let sm = &v["ticket"]["summary"];
     assert_eq!((sm["offered"].as_bool(), sm["head"].as_str()), (Some(true), Some("[sbxw agent] Summary of the work:")));
+    // T-6, whose issue refused the write: its panel says so, in red words.
+    let mut st6 = State::default();
+    let mut d6 = data_of(CLARIFY, 1260.0);
+    let v6 = show(&mut st6, &mut d6, "web");
+    let (v6, _) = run(&mut st6, &mut d6, "kanban_open", json!({ "id": card_id(&v6, "T-6") }));
+    assert_eq!(v6["ticket"]["write"]["failed"], true);
+    assert!(v6["ticket"]["write"]["line"].as_str().unwrap().contains("cannot write issues"), "{}", v6["ticket"]["write"]);
     assert_eq!(sm["text"], "Orders come 50 a page, with a cursor; the list keeps its place on Back.");
     let (v, _) = run(&mut st, &mut d, "kanban_summary_text", json!({ "text": "Orders come 50 a page. Thanks Jeanne Martin." }));
     assert_eq!(v["ticket"]["summary"]["text"], "Orders come 50 a page. Thanks Jeanne Martin.", "the person's edit is kept");
@@ -1085,6 +1094,14 @@ fn the_header_says_the_source_in_each_state() {
     assert_eq!(failed["text"], "GitHub acme/web-app, label sbxw · sync failed: Sign in to GitHub again in Setup, MCP.");
     assert_eq!(failed["failed"], true);
     assert!(failed["help"].as_str().unwrap().contains("401"), "the tracker's own error in the tooltip");
+    // Reads work, a write fails (the daemon's own answer): said on the
+    // line in red, what to do in its tooltip.
+    let mut d = data_of(CLARIFY, 1260.0);
+    let mut st = State::default();
+    let w = show(&mut st, &mut d, "web")["source"].clone();
+    assert!(w["text"].as_str().unwrap().ends_with("· writing to the issue of T-6 failed"), "{w}");
+    assert_eq!((w["failed"].as_bool(), w["tone"].as_str()), (Some(true), Some("red")));
+    assert!(w["help"].as_str().unwrap().starts_with("GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues."), "{w}");
     // Every sandbox shown: a source is one sandbox's, no line.
     let mut d = data_of(BACKLOG, 1260.0);
     let mut st = State::default();
@@ -1112,7 +1129,8 @@ fn save_and_disconnect_ask_first_and_post_their_route() {
     assert_eq!((f["repo"].as_str(), f["label"].as_str(), f["auto_close"].as_bool(), f["tracker"].as_str()), (Some("acme/web-app"), Some("sbxw"), Some(false), Some("github")));
     assert!(f["repo_note"].as_str().unwrap().contains("web-app's own repository"));
     assert_eq!(f["configured"], false, "no Disconnect while off");
-    assert!(f["writes"].as_str().unwrap().contains("one comment and one state label per issue"));
+    assert!(f["writes"].as_str().unwrap().contains("one state label per issue"));
+    assert!(f["writes"].as_str().unwrap().contains("a second one when the ticket is merged"));
     assert!(st.act(&Ctx { data: &d }, &asked("kanban_source_remove", json!({}))).is_err());
     // A repository not owner/name: said in the dialog as it is typed (Save
     // is off, with the reason), and refused if asked anyway.
@@ -1130,7 +1148,7 @@ fn save_and_disconnect_ask_first_and_post_their_route() {
     let c = confirm_of(&out);
     assert_eq!(c.call.path, "/api/tickets/web-app/source");
     assert_eq!(c.call.body, json!({ "tracker": "github", "repo": "acme/web-app", "label": "sbxw", "auto_close": true, "ask_on_issue": true }));
-    assert!(c.lines.iter().any(|l| l.contains("one comment and one state label per issue") && l.contains("your own account") && l.contains("only when you press Send")), "{:?}", c.lines);
+    assert!(c.lines.iter().any(|l| l.contains("one state label per issue") && l.contains("your own account") && l.contains("only when you press Send")), "{:?}", c.lines);
     assert!(c.lines.iter().any(|l| l.contains("closes its issue")));
     // Confirmed: the dialog closes, the source and the board are read again.
     let (v, after) = drive(&mut st, &mut d, vec![Action::Call(c.call)]);
