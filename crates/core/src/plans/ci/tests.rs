@@ -121,7 +121,18 @@ fn a_failed_ci_names_the_conflict_or_each_attempt_and_a_re_proposal_needs_the_th
     let line = crate::messages::ci_failed_line(&p).unwrap();
     for want in ["the tests failed on sbxw/ci-p1", "=== Attempt 1 of 2 ===", "=== Attempt 2 of 2 ===", "/l/Failed.log", "> tail Failed"] {
         assert!(line.contains(want), "{want}: {line}");
-    }
+    }    // Tests that could not run (here a full disk): the cause, and nothing
+    // to send back to a thread.
+    let p = b.propose_merge_with("p1", "sb", vec!["a".into(), "b".into()], "n", vec![], true, 13).unwrap();
+    let run = p.ci().unwrap().run;
+    b.ci_built("p1", run, built("base1", "tip1"), 14).unwrap();
+    let words = "not run: 1.2 GB free on the sandbox's disk, 5.0 GB needed; the build cache was cleaned (all of it) and it is still too little";
+    let error = CiTests { attempts: vec![Attempt { outcome: Outcome::Error, duration_ms: 0, log: String::new(), tail: words.into() }], ..tests(Outcome::Error) };
+    let p = b.ci_tested("p1", run, error, 15).unwrap();
+    assert_eq!(p.merge.as_ref().unwrap().state, MergeState::CiFailed);
+    let line = crate::messages::ci_failed_line(&p).unwrap();
+    assert!(line.contains(&format!("the tests could not run on sbxw/ci-p1 at tip1: {words}. Nothing reached")), "the cause, first: {line}");
+    assert!(line.contains("send nothing back to a thread") && !line.contains("Attribute each failure"), "{line}");
 }
 
 #[test]

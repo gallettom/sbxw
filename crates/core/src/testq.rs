@@ -50,14 +50,25 @@ pub const TARGET_CAP_GB: u64 = 8;
 pub const TARGET_LOW_FREE_GB: u64 = 6;
 /// Free space a run needs after cleaning, or it does not start: about what
 /// this repository's battery builds from nothing (2 GB for the crates and
-/// 2.5 for the desktop, measured 2026-12-02), and room for its temp files.
+/// 2.7 for the desktop, measured 2026-12-02), and room for its temp files.
 pub const RUN_NEEDS_GB: u64 = 5;
+
+/// The first words of a run the disk stopped: refused before it started
+/// (the queue's script says it), or failed with the no-space error.
+pub const NOT_RUN_WORDS: &str = "not run: ";
+pub const DISK_FILLED_WORDS: &str = "the sandbox's disk filled up during the run";
+
+/// Whether a result's tail says the disk stopped the run, in sbxw's own
+/// words (it is never a test failure).
+pub fn stopped_by_disk(tail: &str) -> bool {
+    (tail.starts_with(NOT_RUN_WORDS) && tail.contains(" GB free on the sandbox's disk")) || tail.starts_with(DISK_FILLED_WORDS)
+}
 
 /// What a run that failed with the OS's no-space error is said as: the
 /// cause first, the tail after.
 pub fn disk_full_words(free_kb: u64, tail: &str) -> String {
     format!(
-        "the sandbox's disk filled up during the run (No space left on device): not a test failure, and not run again; \
+        "{DISK_FILLED_WORDS} (No space left on device): not a test failure, and not run again; \
          {:.1} GB free after it. The next run cleans the build cache first.\n{tail}",
         free_kb as f64 / 1_048_576.0
     )
