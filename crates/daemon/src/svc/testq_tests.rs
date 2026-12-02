@@ -30,9 +30,8 @@ fn commit_file(ws: &Path, file: &str, text: &str) -> String {
 
 /// `sbx exec <name> -- bash -lc SCRIPT $0 args…`, run here with `bash -c`;
 /// a run script whose command holds `sleep 30` gets a 1 s limit, so a
-/// time-out takes a second. The space bounds are made ones no machine
-/// reaches: a run here is never refused for the test machine's own disk
-/// (crates/sbx/src/scripts.rs tests the bounds on a tiny cache).
+/// time-out takes a second. The space bounds are the test build's, which no
+/// disk reaches (`super::space_bounds`): checked on every run here.
 fn local_exec(home: PathBuf) -> impl Fn(&[String]) -> Output + Send + Sync + 'static {
     move |a: &[String]| match a.first().map(String::as_str) {
         Some("ls") => ls(&[("myapp", "running")]),
@@ -40,7 +39,7 @@ fn local_exec(home: PathBuf) -> impl Fn(&[String]) -> Output + Send + Sync + 'st
             let mut rest: Vec<String> = a[7..].to_vec();
             if a[6] == "sbxw-tests-run" {
                 assert_eq!(rest.len(), 8, "ws suite commit cmd run keep space limit: {rest:?}");
-                rest[6] = format!("={}:0:0", u64::MAX / 2);
+                assert_eq!(rest[6], format!("={}:0:0", u64::MAX / 2), "a test build never bounds the cache by the machine's disk");
                 if rest[3].contains("sleep 30") {
                     rest[7] = "=1".into();
                 }

@@ -380,9 +380,7 @@ impl App {
         let limit = Duration::from_secs(u64::from(minutes) * 60);
         let label = job.plan.as_deref().unwrap_or("tests");
         let run = format!("{}-{n}", job.id);
-        let gb = |n: u64| n << 20;
-        let space = SpaceBounds { cap_kb: gb(testq::TARGET_CAP_GB), low_kb: gb(testq::TARGET_LOW_FREE_GB), need_kb: gb(testq::RUN_NEEDS_GB) };
-        let args = tests_run_args(&sb.name, ws, label, commit, &job.command, &run, testq::KEEP_LOG_JOBS, space, limit.as_secs());
+        let args = tests_run_args(&sb.name, ws, label, commit, &job.command, &run, testq::KEEP_LOG_JOBS, space_bounds(), limit.as_secs());
         let started = Instant::now();
         let run = async { self.sbx_for(sb).await?.raw(Invocation::new(args)).await };
         let out = tokio::time::timeout(limit + BACKSTOP, run).await;
@@ -458,6 +456,19 @@ pub fn plan_tests_view(plan: Option<&Plan>) -> serde_json::Value {
         "tests": plan.and_then(|p| p.approved_tests.as_ref()),
         "not_approved": plan.and_then(|p| p.tests_not_approved.clone()),
     })
+}
+
+/// The bounds the queue's script gets for the build cache. The daemon's own
+/// unit tests run the script for real on this machine, with a temp `HOME`:
+/// built for them (`cfg!(test)`, never in a product build), the bounds are
+/// ones no disk reaches, so no test's result depends on the machine's free
+/// space. crates/sbx/src/scripts.rs tests the bounds, with faked probes.
+pub(crate) fn space_bounds() -> SpaceBounds {
+    if cfg!(test) {
+        return SpaceBounds { cap_kb: u64::MAX / 2, low_kb: 0, need_kb: 0 };
+    }
+    let gb = |n: u64| n << 20;
+    SpaceBounds { cap_kb: gb(testq::TARGET_CAP_GB), low_kb: gb(testq::TARGET_LOW_FREE_GB), need_kb: gb(testq::RUN_NEEDS_GB) }
 }
 
 fn short(commit: &str) -> &str {

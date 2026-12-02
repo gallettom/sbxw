@@ -710,7 +710,7 @@ Nothing in `sbxw.toml` declares it; it belongs to the plan.
   risky change, or the lead on a ref.
 - **The sandbox's disk.** Before each attempt, under the queue's lock (so never
   while another job uses it), the build directory is cleaned when it holds
-  over 8 GB or its disk has under 6 GB free (`TARGET_CAP_GB`,
+  over 8 GB or its disk has under 5 GB free (`TARGET_CAP_GB`,
   `TARGET_LOW_FREE_GB` in `sbxw_core::testq`): first every `incremental`
   directory in it, then, still over, all of it (a full rebuild of this
   repository's crates takes about 2 minutes at `-j4`; the desktop's build

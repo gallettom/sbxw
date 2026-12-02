@@ -1739,8 +1739,25 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         git(&["commit", "-q", "-m", "one"]);
         let head = git(&["rev-parse", "HEAD"]);
         let tree = git(&["rev-parse", "HEAD^{tree}"]);
+        // The script's probes, faked first on its PATH: no step depends on
+        // this machine's disk. `df` says what `free_kb` holds; `du` adds up
+        // the files' own sizes (no block or folder sizes, which differ from
+        // one filesystem to another).
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let free = d.join("free_kb");
+        let set_free = |kb: u64| std::fs::write(&free, kb.to_string()).unwrap();
+        set_free(1 << 30);
+        let fake = |name: &str, body: String| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(bin.join(name), body).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fake("df", format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho \"fake 1 1 $(cat '{}') 1% /\"\n", free.display()));
+        fake("du", "#!/bin/sh\nfor p do :; done\nfind \"$p\" -type f -printf '%s\\n' | awk -v p=\"$p\" '{s += $1} END {printf \"%d\\t%s\\n\", (s + 1023) / 1024, p}'\n".into());
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let run = |args: &[String]| {
-            let out = std::process::Command::new("bash").env("HOME", &d).args(["-c", &args[5]]).args(&args[6..]).output().unwrap();
+            let out = std::process::Command::new("bash").env("HOME", &d).env("PATH", &path).args(["-c", &args[5]]).args(&args[6..]).output().unwrap();
             (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
         };
         let ws = r.to_str().unwrap();
@@ -1802,19 +1819,29 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         assert!(log_of(&out).contains("cleaned before the run: all of it\n"), "{}", log_of(&out));
         assert!(tgt.is_dir() && std::fs::read_dir(&tgt).unwrap().next().is_none(), "the cache is empty, and still there");
         assert!(outside.join("keep").is_file() && outside.join("incremental").is_dir(), "nothing outside the cache is touched");
+        // Under the low mark of free space, a small cache is cleaned too:
+        // and as the disk stays as full, all of it.
+        fill("crates/debug/incremental/s-2/a", 8);
+        set_free(10);
+        let low = SpaceBounds { cap_kb: 1000, low_kb: 50, need_kb: 0 };
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "true", "t-8-1", 5, low, 60));
+        assert_eq!(code, Some(0), "{out}");
+        assert!(log_of(&out).contains("cleaned before the run: all of it\n"), "{}", log_of(&out));
         // Less free than a run needs, even after cleaning: it does not start.
-        let starved = SpaceBounds { cap_kb: 40, low_kb: 0, need_kb: u64::MAX / 2 };
-        fill("crates/debug/incremental/s-2/a", 64);
-        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "touch ran", "t-8-1", 5, starved, 60));
+        set_free(2 << 20);
+        let starved = SpaceBounds { cap_kb: 40, low_kb: 0, need_kb: 5 << 20 };
+        fill("crates/debug/incremental/s-3/a", 64);
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "touch ran", "t-9-1", 5, starved, 60));
         assert_eq!(code, Some(3), "{out}");
         let said = out.lines().find_map(|l| l.strip_prefix(TESTS_ERROR_MARK)).unwrap_or_default();
-        assert!(said.starts_with("not run: ") && said.contains(" GB free on the sandbox's disk, ") && said.ends_with("the build cache was cleaned (its incremental data) and it is still too little"), "{said}");
+        assert_eq!(said, "not run: 2.0 GB free on the sandbox's disk, 5.0 GB needed; the build cache was cleaned (its incremental data) and it is still too little");
         assert!(!r.join(".sbxw-worktrees/.tests/ran").exists(), "the command did not run");
+        set_free(1 << 30);
         // A run that fails with the OS's no-space error is marked, with the room left.
-        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "echo 'error: No space left on device (os error 28)'; exit 101", "t-9-1", 5, roomy, 60));
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "echo 'error: No space left on device (os error 28)'; exit 101", "t-10-1", 5, roomy, 60));
         assert_eq!(code, Some(101));
         assert!(out.lines().any(|l| l.strip_prefix(TESTS_NOSPACE_MARK).is_some_and(|kb| kb.parse::<u64>().is_ok())), "{out}");
-        let (_, out) = run(&tests_run_args(&sb(), ws, "a", &head, "echo 'No space left on device'", "t-10-1", 5, roomy, 60));
+        let (_, out) = run(&tests_run_args(&sb(), ws, "a", &head, "echo 'No space left on device'", "t-11-1", 5, roomy, 60));
         assert!(!out.contains(TESTS_NOSPACE_MARK), "a run that passed is not marked: {out}");
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -46,8 +46,9 @@ pub const KEEP_LOG_JOBS: usize = 5;
 /// The queue's build directory (`SBXW_TEST_TARGET`) is cleaned before a run
 /// when it holds more than this, in GB...
 pub const TARGET_CAP_GB: u64 = 8;
-/// ...or when its disk has less than this free.
-pub const TARGET_LOW_FREE_GB: u64 = 6;
+/// ...or when its disk has less than this free: room for one more full
+/// build, which is also what a run needs.
+pub const TARGET_LOW_FREE_GB: u64 = 5;
 /// Free space a run needs after cleaning, or it does not start: about what
 /// this repository's battery builds from nothing (2 GB for the crates and
 /// 2.7 for the desktop, measured 2026-12-02), and room for its temp files.
