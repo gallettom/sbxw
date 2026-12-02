@@ -927,11 +927,28 @@ impl Loaded {
 mod tests {
     use super::*;
 
-    fn scratch(tag: &str) -> PathBuf {
+    /// A temp folder of the test, removed when it goes out of scope (also
+    /// when the test fails): `std::env::temp_dir()` is never emptied.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("sbxw-envfile-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        Scratch(dir)
     }
 
     fn load_str(body: &str, tag: &str) -> Loaded {
@@ -960,7 +977,8 @@ mod tests {
         assert_eq!(loaded.spec().unwrap().ports[0].host, Some(3999));
 
         // `--env-arg` beats the file's default.
-        let f = scratch("numeric-cli").join(FILE_NAME);
+        let cli_dir = scratch("numeric-cli");
+        let f = cli_dir.join(FILE_NAME);
         std::fs::write(&f, body).unwrap();
         let cli = [("port".to_string(), "4100".to_string())];
         let spec = load(&[f], None, &cli).unwrap().spec().unwrap();
@@ -1270,7 +1288,7 @@ mod tests {
     fn a_directory_resolves_to_sbxenv_yaml_and_an_old_name_says_so() {
         let dir = scratch("resolve");
         std::fs::write(dir.join(".sbxenv.yaml"), "agent: claude\n").unwrap();
-        let err = resolve_paths(std::slice::from_ref(&dir), &dir)
+        let err = resolve_paths(std::slice::from_ref(&*dir), &dir)
             .unwrap_err()
             .to_string();
         assert!(err.contains("is not read"), "{err}");
