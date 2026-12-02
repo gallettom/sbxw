@@ -191,6 +191,17 @@ other docs, scripts or CI: call the script.
 | `desktop` | in `desktop/`: `CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --no-fail-fast` | the lib tests, then `desktop/tests/*` (real stand-in process, pump, memory). `--no-fail-fast`: without it one failing lib test makes cargo skip `desktop/tests/*` |
 | `all` | the three, one after the other | none is skipped because another failed |
 
+**Bounds of a run.** The js suite runs with `--test-force-exit` (a file
+whose failed test left a server open still ends; a full disk once hung the
+suite for 20 minutes that way) and `--test-timeout=60000`, and is stopped
+after `RUN_SUITE_JS_LIMIT` seconds (300; it takes under 10): a suite over it
+fails and the next one runs. Each suite gets its own `TMPDIR`, removed after
+it; a suite that left an `sbxw-*` entry there fails with the names. A test
+removes what it makes: `tempDir(prefix)` from `tests/js/temp.mjs` in JS,
+`tempfile` or `test_support::TempPath` (the desktop) in Rust, never a bare
+`std::env::temp_dir().join(..)` left behind. With `SBXW_TEST_TARGET` set (the
+test queue), cargo builds without incremental data.
+
 It exits non-zero on any failure and ends with one line per suite
 (`suite crates: PASS (n passed, n failed, n quarantined) 41s`), so the counts
 are always current: this page keeps none. Not run by it: Jarvis's MCP server
