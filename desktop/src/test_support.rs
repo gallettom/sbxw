@@ -187,3 +187,40 @@ pub fn row(case: &str, f: impl FnOnce()) -> Option<String> {
     let what = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "a panic with no message".into());
     Some(format!("{case}: {what}"))
 }
+
+/// A file or folder a test makes under the temp dir, removed when the guard
+/// goes: at the end of the test, and on a panic too. `std::env::temp_dir()`
+/// is never emptied, and the window tests once left 7000 fixture files there
+/// (scripts/run-suite.sh now fails a suite that leaves an `sbxw-*` entry).
+pub struct TempPath(std::path::PathBuf);
+
+impl TempPath {
+    /// `<temp dir>/<name>`, not created: the test writes it.
+    pub fn named(name: &str) -> TempPath {
+        TempPath(std::env::temp_dir().join(name))
+    }
+
+    /// The path as the app's `--fixture` takes it.
+    pub fn arg(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+}
+
+impl std::ops::Deref for TempPath {
+    type Target = std::path::PathBuf;
+    fn deref(&self) -> &std::path::PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TempPath {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        let _ = if self.0.is_dir() { std::fs::remove_dir_all(&self.0) } else { std::fs::remove_file(&self.0) };
+    }
+}

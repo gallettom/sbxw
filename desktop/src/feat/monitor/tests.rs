@@ -2333,7 +2333,7 @@ fn the_composer_keys_in_the_window() {
     use rune::{Key, KeyEvent};
     let mut fx: J = serde_json::from_str(&std::fs::read_to_string(format!("{}/fixtures/monitor/basic.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
     fx["daemon"]["commands"] = json!({ "billing-api": commands_answer() });
-    let dir = std::env::temp_dir().join(format!("sbxw-composer-{}", std::process::id()));
+    let dir = crate::test_support::TempPath::named(&format!("sbxw-composer-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("composer.json");
     std::fs::write(&path, fx.to_string()).unwrap();
@@ -2454,7 +2454,6 @@ fn the_composer_keys_in_the_window() {
     frames(&mut rt, 3);
     assert_eq!(typed(&rt), "/archify ");
     assert_eq!(focused(&mut rt), "monitor-compose", "a click keeps the keyboard in the box");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- Previews of the pictures the person sent (pics.rs) ----
@@ -3163,7 +3162,7 @@ fn the_dialog_opens_on_a_press_stays_inside_the_window_and_escape_closes_it() {
     let mut fx = fixture("pictures");
     let p = "/tmp/sbxw-pastes/paste-1763461690000.png";
     fx["daemon"]["files_content"][p] = json!({ "$raw_hex": hex(&png_of(2400, 1500)), "$type": "image/png" });
-    let path = std::env::temp_dir().join(format!("sbxw-sessions-zoom-{}.json", std::process::id()));
+    let path = crate::test_support::TempPath::named(&format!("sbxw-sessions-zoom-{}.json", std::process::id()));
     std::fs::write(&path, serde_json::to_string(&fx).unwrap()).unwrap();
     let quiet = |rt: &mut rune::Runtime<App>| {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -3270,7 +3269,6 @@ fn the_dialog_opens_on_a_press_stays_inside_the_window_and_escape_closes_it() {
         let sel: Vec<String> = rt.elements().into_iter().filter_map(|e| e.selected).filter(|s| !s.is_empty()).collect();
         assert!(sel.len() >= 2, "the prompt and the reply hold the selection: {sel:?}");
     }
-    let _ = std::fs::remove_file(&path);
 }
 
 // ---- Words alone, sent at once (`monitor_say`, risk Press) ----
@@ -3572,7 +3570,7 @@ fn core_selects_text_but_never_a_press_or_a_secret() {
     fn view(w: &W, _: &mut rune::Cx<W>) -> rune::El {
         crate::screen::view::<W>(&w.sc)
     }
-    let dir = std::env::temp_dir().join(format!("sbxw-select-core-{}", std::process::id()));
+    let dir = crate::test_support::TempPath::named(&format!("sbxw-select-core-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let window = |name: &str| {
         std::fs::write(dir.join(format!("{name}.luau")), SRC).unwrap();
@@ -3667,7 +3665,6 @@ fn core_selects_text_but_never_a_press_or_a_secret() {
         assert!(!ibeam(&mut rt, k), "{k}: not selectable in the chrome");
     }
     assert!(ibeam(&mut rt, "rin"), "an opt-in still is");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Through the App: a drag from the person's prompt into Claude's reply

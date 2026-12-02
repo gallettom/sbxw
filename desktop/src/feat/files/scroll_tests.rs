@@ -11,12 +11,12 @@ const SPEC: &str = include_str!("../../../fixtures/text/spec.md");
 const README: &str = "/Users/me/web/README.md";
 
 /// The stand-in's fixture with `text` as the workspace's README.
-fn fixture_with(text: &str) -> String {
+fn fixture_with(text: &str) -> crate::test_support::TempPath {
     let mut v: J = serde_json::from_str(include_str!("../../../fixtures/files/standin.json")).unwrap();
     v["daemon"]["files_content"][README] = J::String(text.into());
-    let p = std::env::temp_dir().join(format!("sbxw-files-scroll-{}-{}.json", std::process::id(), text.len()));
-    std::fs::write(&p, serde_json::to_string(&v).unwrap()).unwrap();
-    p.to_string_lossy().to_string()
+    let p = crate::test_support::TempPath::named(&format!("sbxw-files-scroll-{}-{}.json", std::process::id(), text.len()));
+    std::fs::write(&*p, serde_json::to_string(&v).unwrap()).unwrap();
+    p
 }
 
 
@@ -24,7 +24,9 @@ pub(super) use crate::test_support::intent;
 
 /// The window with the README open in the Files overlay.
 pub(super) fn window(text: &str, w: f32, h: f32) -> Runtime<App> {
-    let a = App::new(Args { fixture: Some(fixture_with(text)), ..Args::default() });
+    // The app reads its fixture here, once: the file can go after.
+    let fx = fixture_with(text);
+    let a = App::new(Args { fixture: Some(fx.arg()), ..Args::default() });
     let mut rt = Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
     settle(&mut rt);
     intent(&mut rt, "files_open", json!({ "sandbox": "web-app" }));
@@ -134,9 +136,9 @@ fn a_file_opened_from_a_link_has_its_row_in_view() {
     l["entries"] = (0..80).map(|i| json!({ "name": format!("part-{i:02}.md"), "kind": "file", "link": false, "size": 100, "modified": 1794199000 })).collect::<Vec<_>>().into();
     v["daemon"]["files_tree"][DIR_] = l;
     v["daemon"]["files_content"][format!("{DIR_}/part-79.md")] = "# Last\n".into();
-    let p = std::env::temp_dir().join(format!("sbxw-files-link-{}.json", std::process::id()));
-    std::fs::write(&p, serde_json::to_string(&v).unwrap()).unwrap();
-    let a = App::new(Args { fixture: Some(p.to_string_lossy().to_string()), ..Args::default() });
+    let p = crate::test_support::TempPath::named(&format!("sbxw-files-link-{}.json", std::process::id()));
+    std::fs::write(&*p, serde_json::to_string(&v).unwrap()).unwrap();
+    let a = App::new(Args { fixture: Some(p.arg()), ..Args::default() });
     let (w, h) = (1284.0, 816.0);
     let mut rt = Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
     settle(&mut rt);
@@ -149,5 +151,4 @@ fn a_file_opened_from_a_link_has_its_row_in_view() {
     let tree = rect(&rt, "files-rows-scroll");
     assert!(row[1] >= tree[1] - 0.5 && row[1] + row[3] <= tree[1] + tree[3] + 0.5, "the row {row:?} is in the tree's panel {tree:?}");
     assert!(row[1] + row[3] <= h + 0.5, "and in the window");
-    let _ = std::fs::remove_file(p);
 }

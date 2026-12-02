@@ -44,10 +44,12 @@ fn sizes(rx: &mpsc::Receiver<TermInput>) -> Vec<(u16, u16)> {
 /// A picture to paste (the drops dialog takes it).
 /// A file to drop on a pane: the drops dialog is the confirmation these tests
 /// raise from a page window (a pasted picture asks nothing any more).
-fn dropped(tag: &str) -> Vec<std::path::PathBuf> {
-    let f = std::env::temp_dir().join(format!("sbxw-pagewin-{tag}-{}.md", std::process::id()));
-    std::fs::write(&f, b"# Brief").unwrap();
-    vec![f]
+/// The guard removes the file when the caller's block ends.
+fn dropped(tag: &str) -> (crate::test_support::TempPath, Vec<std::path::PathBuf>) {
+    let f = crate::test_support::TempPath::named(&format!("sbxw-pagewin-{tag}-{}.md", std::process::id()));
+    std::fs::write(&*f, b"# Brief").unwrap();
+    let files = vec![f.to_path_buf()];
+    (f, files)
 }
 
 fn b64(data: &[u8]) -> String {
@@ -505,7 +507,7 @@ fn a_page_windows_confirmation_and_copy_offer_are_answered_there_alone() {
     bad.extend(crate::test_support::row("a_confirmation_raised_in_a_page_window_is_drawn_there_alone", || {
         let mut r = Rig::new(&["web-app", "docs"], 1);
         let id = r.move_out(0);
-        let files = dropped("drawn");
+        let (_file, files) = dropped("drawn");
         assert!(r.run_from(id, move |a| a.pane_drop(0, &files)), "taken: {:?}", w::with(|h| h.gate().cloned()));
         r.settle();
         assert_eq!(w::with(|h| h.dialog_owner()), Some(Win::Page(id)), "it belongs to the page window: {:?}", r.rt.state.notice);
@@ -524,7 +526,7 @@ fn a_page_windows_confirmation_and_copy_offer_are_answered_there_alone() {
     bad.extend(crate::test_support::row("only_the_page_window_answers_its_confirmation", || {
         let mut r = Rig::new(&["web-app", "docs"], 1);
         let id = r.move_out(0);
-        let files = dropped("answer");
+        let (_file, files) = dropped("answer");
         r.run_from(id, move |a| a.pane_drop(0, &files));
         r.settle();
         let ident = r.app(|a| a.feats.dialog.as_ref().map(Dialog::identity)).expect("up");
@@ -548,7 +550,7 @@ fn a_page_windows_confirmation_and_copy_offer_are_answered_there_alone() {
     bad.extend(crate::test_support::row("closing_a_page_window_cancels_its_confirmation", || {
         let mut r = Rig::new(&["web-app", "docs"], 1);
         let id = r.move_out(0);
-        let files = dropped("answer");
+        let (_file, files) = dropped("answer");
         r.run_from(id, move |a| a.pane_drop(0, &files));
         r.settle();
         assert!(r.app(|a| a.feats.dialog.is_some()));
@@ -695,7 +697,7 @@ fn the_main_windows_gates_hold_every_page_window() {
 fn quitting_with_a_page_window_open_is_clean() {
     let mut r = Rig::new(&["web-app", "api", "docs"], 2);
     r.move_out(0);
-    let files = dropped("quit");
+    let (_file, files) = dropped("quit");
     let id = w::with(|h| h.page_windows()[0]);
     r.run_from(id, move |a| a.pane_drop(0, &files));
     r.settle();

@@ -28,9 +28,8 @@
 #
 # Each suite runs with its own temp dir (TMPDIR), removed after it. A suite
 # that left an `sbxw-*` entry there fails, with the names: a test removes
-# the temp folders it makes (tests/js/temp.mjs, tempfile in Rust). The
-# desktop suite's leftovers are named but do not fail it yet: its tests
-# still write fixture files they never remove.
+# the temp folders it makes (tests/js/temp.mjs; in Rust tempfile, or
+# desktop/src/test_support.rs's TempPath).
 #
 # tests/quarantine.txt lists tests to skip in this blocking run (see there for
 # the format). They are printed as skipped; a bad line stops the run before
@@ -141,9 +140,7 @@ for suite in "${suites[@]}"; do
   left="$(cd "$suite_tmp" && ls -d sbxw-* 2>/dev/null)"
   if [ -n "$left" ]; then
     echo "run-suite: the $suite suite left $(printf '%s\n' "$left" | wc -l | tr -d ' ') temp entries (a test that does not remove its temp folder): $(printf '%s\n' "$left" | head -n 10 | tr '\n' ' ')" >&2
-    # The desktop's tests still leave fixture files (2026-12-02): said, not
-    # yet a failure.
-    [ "$suite" != desktop ] && [ "$status" -eq 0 ] && status=1
+    [ "$status" -eq 0 ] && status=1
   fi
   rm -rf "$suite_tmp"
   suite_tmp=""
