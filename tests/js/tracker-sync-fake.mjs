@@ -3,10 +3,10 @@
 // id, the gateway's own tools, and a tracker server whose tools are either
 // listed directly or reached only through `mcp-exec`. Invented content.
 import http from 'node:http';
-import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { tempDir } from './temp.mjs';
 
 export const TOKEN = 'Bearer sbx_gw_SECRET_7f3a9c1d2e';
 export const SESSION = 'sess-42';
@@ -76,7 +76,7 @@ export function fakeGateway(o = {}) {
 
 /// A HOME with the gateway's entry, as sbx writes it.
 export function home(port, entry) {
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-tracker-home-'));
+  const dir = tempDir('sbxw-tracker-home-');
   const e = entry === undefined ? { type: 'http', url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: TOKEN } } : entry;
   writeFileSync(join(dir, '.claude.json'), JSON.stringify(e ? { mcpServers: { 'mcp-gateway': e } } : { mcpServers: {} }));
   return dir;
@@ -100,7 +100,7 @@ export function run(req, o = {}) {
   if (o.api) swap("const GITHUB_API = 'https://api.github.com';", `const GITHUB_API = ${JSON.stringify(o.api)};`);
   if (o.tmp) swap("const TMP_DIR = '/tmp/sbxw-tracker';", `const TMP_DIR = ${JSON.stringify(o.tmp)};`);
   if (o.timeoutMs) swap('const CALL_TIMEOUT_MS = 30000;', `const CALL_TIMEOUT_MS = ${o.timeoutMs};`);
-  const env = { ...process.env, HOME: o.home || mkdtempSync(join(tmpdir(), 'sbxw-tracker-empty-')), NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
+  const env = { ...process.env, HOME: o.home || tempDir('sbxw-tracker-empty-'), NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
   for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) delete env[k];
   const arg = typeof req === 'string' ? req : `=${JSON.stringify(req)}`;
   return new Promise(resolve => {

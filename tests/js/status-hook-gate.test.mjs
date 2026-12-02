@@ -6,11 +6,11 @@
 // Run: node --test tests/js/status-hook-gate.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
+import { tempDir } from './temp.mjs';
 
 const src = readFileSync(new URL('../../assets/status-hook.js', import.meta.url), 'utf8');
 
@@ -32,7 +32,7 @@ function daemon(answer) {
 }
 
 function run(port, event, env = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-gate-'));
+  const dir = tempDir('sbxw-hook-gate-');
   mkdirSync(join(dir, '.sbxw'));
   writeFileSync(join(dir, '.sbxw', 'token'), 'sbxw_testtoken');
   const file = join(dir, 'status-hook.js');

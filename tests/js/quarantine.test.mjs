@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseQuarantine } from '../../scripts/quarantine.mjs';
+import { tempDir } from './temp.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -48,7 +49,7 @@ test('an unknown suite, a missing name and a bad date are errors with their line
 });
 
 test('the command prints the names of one suite, and refuses a bad list', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quarantine-'));
+  const dir = tempDir('quarantine-');
   try {
     const run = (text, suite) => {
       const file = path.join(dir, 'q.txt');

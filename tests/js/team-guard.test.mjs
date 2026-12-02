@@ -8,6 +8,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { tempDir } from './temp.mjs';
 
 const GUARD = path.resolve(import.meta.dirname, '../../assets/team-guard.js');
 
@@ -22,7 +23,7 @@ exports.request = async (route, body) => {
 `;
 
 function sandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'team-guard-'));
+  const dir = tempDir('team-guard-');
   const repo = path.join(dir, 'repo');
   fs.mkdirSync(repo);
   fs.copyFileSync(GUARD, path.join(dir, 'team-guard.js'));

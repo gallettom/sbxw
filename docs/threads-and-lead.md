@@ -427,7 +427,9 @@ merged_ci ── your click ─▶ merging ─┬─ fast-forward ─▶ merged 
    the files; no tests run), a failed, timed-out or unrunnable battery (each
    attempt's tail and log), or a build that could not run: nothing reaches
    main, and no click is offered. The lead attributes the failures to threads
-   by their scopes and sends them back. A thread sent back reports working,
+   by their scopes and sends them back; a battery that could not run (a full
+   disk, a stopped sandbox) is said with its cause, and nothing goes back to
+   a thread. A thread sent back reports working,
    then done once fixed and committed; `propose_merge` is refused while a
    thread of the order is not done. The lead's new proposal rebuilds the CI
    branch from scratch on the newest main and tests it again. The CI branch of
@@ -695,7 +697,10 @@ Nothing in `sbxw.toml` declares it; it belongs to the plan.
   there. A request for a tree already queued or running joins that job. The
   command gets `SBXW_TEST_TARGET` (one build directory in the sandbox's home,
   kept from job to job), `SBXW_TEST_CHECKOUT` (the checkout, also the working
-  directory), `SBXW_TEST_SUITE` (the plan's id) and `SBXW_TEST_COMMIT`. Jobs and
+  directory), `SBXW_TEST_SUITE` (the plan's id) and `SBXW_TEST_COMMIT`, and
+  `CARGO_INCREMENTAL=0` unless the sandbox sets it (every job builds a new
+  commit: incremental data saved 30 s of a 90 s crates build after a one-line
+  change and cost 2.7 GB, growing with each commit; measured 2026-12-02). Jobs and
   results are kept in `~/.sbxw/state/tests.json`; results older than 30 days
   are pruned. The plan counts how many of its jobs ran and how many were
   answered without running; a job counts once it is over (a retried one
@@ -703,6 +708,24 @@ Nothing in `sbxw.toml` declares it; it belongs to the plan.
   "N run". In a split plan the battery runs on the CI branch after
   `propose_merge`, not per thread; `run_tests` stays for a thread with a
   risky change, or the lead on a ref.
+- **The sandbox's disk.** Before each attempt, under the queue's lock (so never
+  while another job uses it), the build directory is cleaned when it holds
+  over 8 GB or its disk has under 5 GB free (`TARGET_CAP_GB`,
+  `TARGET_LOW_FREE_GB` in `sbxw_core::testq`): first every `incremental`
+  directory in it, then, still over, all of it (a full rebuild of this
+  repository's crates takes about 2 minutes at `-j4`; the desktop's build
+  took 6 at `-j4`, and `run-suite.sh` builds it at `-j1`, longer, not
+  measured). Nothing outside it is touched and no symlink is followed. Then,
+  under 5 GB free (`RUN_NEEDS_GB`), the job does not start: it is `error`
+  (could not run, never retried or reused) with the words "not run: <n> GB
+  free on the sandbox's disk, 5.0 GB needed; the build cache was cleaned
+  (...) and it is still too little". A run whose log holds the OS's no-space
+  error ("No space left on device", os error 28, ENOSPC) is `error` too, not
+  retried, its tail starting "the sandbox's disk filled up during the run":
+  the next job cleans first. Each log's first line gives the build cache's
+  size, the room left and what was cleaned; this repository's
+  `scripts/run-suite.sh` ends with `build dir <path>: <size>, <free> free on
+  its disk`.
 - **On the team's timeline.** Every answered request is a `test_job` event
   (group `status`) when it is answered: `from` is who asked (a thread or
   `lead`), `data` is `{job, asker, thread, outcome, reused, reuse, retried,
@@ -712,7 +735,8 @@ Nothing in `sbxw.toml` declares it; it belongs to the plan.
   commit asked for and `duration_ms` the run's own (for a reused answer, the
   original run's). For a retried run, `first_outcome` and `first_log` name
   the first attempt and its log (null otherwise), and the line's text ends
-  with "first attempt failed, its log: <path>". The output never is. So the
+  with "first attempt failed, its log: <path>"; a run the disk stopped ends
+  with ": the sandbox's disk is full, not a test failure". The output never is. So the
   Board shows how much work the queue saved, and where a flaky first attempt
   can be read.
 - **A thread does not run the whole command itself** (audit D10). When a

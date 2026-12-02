@@ -204,6 +204,8 @@ pub fn test_job_entry(job: &crate::testq::Job, asker: &str, reuse: Option<&str>)
         Some(REUSE_STORED) => " (a stored result, not run again)",
         Some(_) => " (joined a job already at work)",
         None if r.retried() => " (retried once)",
+        // sbxw's own words, never the output.
+        None if r.outcome == crate::testq::Outcome::Error && crate::testq::stopped_by_disk(&r.tail) => ": the sandbox's disk is full, not a test failure",
         None => "",
     };
     // A retried run names its first attempt's log: what failed first is there.
@@ -950,6 +952,13 @@ mod tests {
             assert_eq!(d["outcome"], word);
             assert!(text.starts_with(&format!("Tests {} at 0123456 in 12 s", o.word())), "{text}");
             assert!(!d.to_string().contains("SECRET") && !text.contains("SECRET"));
+        }
+        // A run the disk stopped says so, in sbxw's words only.
+        for tail in ["not run: 1.2 GB free on the sandbox's disk, 5.0 GB needed; SECRET", "the sandbox's disk filled up during the run (No space left on device): SECRET"] {
+            let mut j = job(Outcome::Error, 1);
+            j.result.as_mut().unwrap().tail = tail.into();
+            let (text, _) = test_job_entry(&j, "a", None).unwrap();
+            assert_eq!(text, "Tests could not run at 0123456 in 12 s: the sandbox's disk is full, not a test failure", "{tail}");
         }
         let (text, d) = test_job_entry(&job(Outcome::Failed, 2), "lead", None).unwrap();
         assert_eq!((d["retried"].as_bool(), d["reused"].as_bool(), d["thread"].is_null(), d["short"].as_str()), (Some(true), Some(false), true, Some("0123456")));

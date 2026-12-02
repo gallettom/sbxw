@@ -974,6 +974,20 @@ pub fn tests_probe_args(name: &SandboxName, workspace: &str, git_ref: &str) -> V
 /// Marks of the run script's own output (see [`tests_run_args`]).
 pub const TESTS_LOG_MARK: &str = "sbxw-log=";
 pub const TESTS_ERROR_MARK: &str = "sbxw-error=";
+/// The run failed and its log holds the OS's no-space error; the value is
+/// the free space after it, in KB.
+pub const TESTS_NOSPACE_MARK: &str = "sbxw-nospace=";
+
+/// The bounds of the queue's build directory, in KB (see [`tests_run_args`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpaceBounds {
+    /// Clean when the directory is bigger than this...
+    pub cap_kb: u64,
+    /// ...or when less than this is free on its filesystem.
+    pub low_kb: u64,
+    /// After cleaning, less than this free: the run does not start.
+    pub need_kb: u64,
+}
 
 /// One run of a plan's test command by the test queue, inside the sandbox.
 ///
@@ -993,9 +1007,24 @@ pub const TESTS_ERROR_MARK: &str = "sbxw-error=";
 /// * `timeout` bounds the command inside the sandbox (exit 124), so it does not
 ///   outlive the daemon's own bound; a lock in the home keeps two runs apart
 ///   should a restarted daemon start one while the last still runs.
-/// * The label, the commit, the command, the run, `keep` and the limit are
-///   positional arguments: the command is the one the person approved with
-///   the plan, run with `bash -c`, never text a request carried.
+/// * The build directory is bounded before the run, under the lock (so never
+///   while another run uses it; a run that could not take the lock in 15
+///   minutes cleans nothing). When it is over `space.cap_kb` or its
+///   filesystem has under `space.low_kb` free: every `incremental` directory
+///   in it goes (cargo's, rebuilt as needed), then, still over, everything in
+///   it. `find -P` and `rm -rf` follow no symlink, so nothing outside
+///   it is touched; a build directory that is itself a symlink is not
+///   cleaned. Then under `space.need_kb` free: the run does not start, and
+///   says so (`sbxw-error=not run: ...`). The command gets
+///   `CARGO_INCREMENTAL=0` unless the sandbox sets it: every run builds a
+///   new commit, for which incremental data saves little and costs GBs.
+///   The log's first line says the cache's size, the room left and what was
+///   cleaned.
+/// * A failed run whose log holds the OS's no-space error ("No space left on
+///   device", os error 28, ENOSPC) is marked `sbxw-nospace=<free KB>`.
+/// * The label, the commit, the command, the run, `keep`, the bounds and the
+///   limit are positional arguments: the command is the one the person
+///   approved with the plan, run with `bash -c`, never text a request carried.
 #[allow(clippy::too_many_arguments)]
 pub fn tests_run_args(
     name: &SandboxName,
@@ -1005,10 +1034,11 @@ pub fn tests_run_args(
     command: &str,
     run: &str,
     keep: usize,
+    space: SpaceBounds,
     limit_secs: u64,
 ) -> Vec<String> {
     const SCRIPT: &str = concat!(unwrap_args!(), r#"
-        ws="$1" suite="$2" commit="$3" cmd="$4" run="$5" keep="$6" limit="$7"
+        ws="$1" suite="$2" commit="$3" cmd="$4" run="$5" keep="$6" space="$7" limit="$8"
         fail() { echo "sbxw-error=$1"; exit 3; }
         cd "$ws" 2>/dev/null || fail "the workspace $ws is not in this sandbox"
         common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || fail "$ws is not a git repository"
@@ -1019,7 +1049,41 @@ pub fn tests_run_args(
         mkdir -p "$home/target" "$logs" || fail "cannot create $home"
         log="$logs/$run.log"
         exec 9>"$home/queue.lock"
-        command -v flock >/dev/null && flock -w 900 9
+        locked=1
+        if command -v flock >/dev/null; then flock -w 900 9 || locked=0; fi
+        tgt="$home/target"
+        cap="${space%%:*}" need="${space##*:}" low="${space#*:}" low="${low%%:*}"
+        # Unreadable sizes count as fine: a run is never refused on a guess.
+        # No du -x: on a sandbox's overlayfs it counted 24 KB of a 92 KB
+        # tree (2026-12-02), and the cache was never found over its bound.
+        size_kb() { du -sk "$tgt" 2>/dev/null | awk '{s = $1} END {print s + 0}'; }
+        free_kb() { df -Pk "$tgt" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ {print $4}'; }
+        gb() { awk -v k="$1" 'BEGIN {printf "%.1f", k / 1048576}'; }
+        over() { f=$(free_kb); [ "$(size_kb)" -gt "$cap" ] || { [ -n "$f" ] && [ "$f" -lt "$low" ]; }; }
+        cleaned="nothing"
+        if over; then
+            if [ "$locked" != 1 ]; then
+                cleaned="nothing: another run holds the build cache"
+            elif [ -L "$tgt" ]; then
+                cleaned="nothing: the build cache is a symlink"
+            else
+                find -P "$tgt" -mindepth 1 -type d -name incremental -prune -exec rm -rf -- {} + 2>/dev/null
+                cleaned="its incremental data"
+                if over; then
+                    find -P "$tgt" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null
+                    cleaned="all of it"
+                fi
+            fi
+        fi
+        free=$(free_kb)
+        if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
+            case "$cleaned" in
+                nothing) why="nothing in the build cache could be cleaned" ;;
+                nothing:*) why="${cleaned#nothing: }, so it was not cleaned" ;;
+                *) why="the build cache was cleaned ($cleaned) and it is still too little" ;;
+            esac
+            fail "not run: $(gb "$free") GB free on the sandbox's disk, $(gb "$need") GB needed; $why"
+        fi
         ex=$(git -C "$root" rev-parse --git-path info/exclude)
         case "$ex" in /*) ;; *) ex="$root/$ex" ;; esac
         mkdir -p "$(dirname "$ex")"
@@ -1035,9 +1099,14 @@ pub fn tests_run_args(
                 || fail "git worktree add $wt failed: $(printf '%s' "$out" | tail -n 1)"
         fi
         cd "$wt" || fail "cannot enter $wt"
-        export SBXW_TEST_TARGET="$home/target" SBXW_TEST_CHECKOUT="$wt" SBXW_TEST_SUITE="$suite" SBXW_TEST_COMMIT="$commit"
-        timeout --kill-after=30 "$limit" bash -c "$cmd" >"$log" 2>&1 </dev/null
+        export SBXW_TEST_TARGET="$tgt" SBXW_TEST_CHECKOUT="$wt" SBXW_TEST_SUITE="$suite" SBXW_TEST_COMMIT="$commit"
+        export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+        echo "sbxw: build cache $(gb "$(size_kb)") GB, $(gb "$free") GB free on its disk; cleaned before the run: $cleaned" >"$log"
+        timeout --kill-after=30 "$limit" bash -c "$cmd" >>"$log" 2>&1 </dev/null
         rc=$?
+        if [ "$rc" -ne 0 ] && grep -qE 'No space left on device|os error 28|ENOSPC' "$log"; then
+            echo "sbxw-nospace=$(free_kb)"
+        fi
         # The logs of the label's newest jobs stay (a job's attempts are
         # <job>-<n>.log), older ones go; so does the one-file log of before.
         rm -f "$home/logs/$suite.log"
@@ -1048,7 +1117,8 @@ pub fn tests_run_args(
         exit $rc"#);
     let mut args = owned(&["exec", name.as_str(), "--", "bash", "-lc", SCRIPT, "sbxw-tests-run"]);
     let (keep, limit) = (keep.to_string(), limit_secs.to_string());
-    args.extend([workspace, suite, commit, command, run, keep.as_str(), limit.as_str()].map(pos));
+    let space = format!("{}:{}:{}", space.cap_kb, space.low_kb, space.need_kb);
+    args.extend([workspace, suite, commit, command, run, keep.as_str(), space.as_str(), limit.as_str()].map(pos));
     args
 }
 
@@ -1669,8 +1739,25 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         git(&["commit", "-q", "-m", "one"]);
         let head = git(&["rev-parse", "HEAD"]);
         let tree = git(&["rev-parse", "HEAD^{tree}"]);
+        // The script's probes, faked first on its PATH: no step depends on
+        // this machine's disk. `df` says what `free_kb` holds; `du` adds up
+        // the files' own sizes (no block or folder sizes, which differ from
+        // one filesystem to another).
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let free = d.join("free_kb");
+        let set_free = |kb: u64| std::fs::write(&free, kb.to_string()).unwrap();
+        set_free(1 << 30);
+        let fake = |name: &str, body: String| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(bin.join(name), body).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fake("df", format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho \"fake 1 1 $(cat '{}') 1% /\"\n", free.display()));
+        fake("du", "#!/bin/sh\nfor p do :; done\nfind \"$p\" -type f -printf '%s\\n' | awk -v p=\"$p\" '{s += $1} END {printf \"%d\\t%s\\n\", (s + 1023) / 1024, p}'\n".into());
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let run = |args: &[String]| {
-            let out = std::process::Command::new("bash").env("HOME", &d).args(["-c", &args[5]]).args(&args[6..]).output().unwrap();
+            let out = std::process::Command::new("bash").env("HOME", &d).env("PATH", &path).args(["-c", &args[5]]).args(&args[6..]).output().unwrap();
             (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
         };
         let ws = r.to_str().unwrap();
@@ -1682,20 +1769,80 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         assert!(out.contains("error=no-such-branch is not a commit"), "{out}");
         // The command sees the checkout as its cwd, the build dir and the commit.
         let cmd = "test -f crates/a/x && echo \"target=$SBXW_TEST_TARGET\" && echo \"commit=$SBXW_TEST_COMMIT\" && echo \"$1\"";
-        let args = tests_run_args(&sb(), ws, "a", &head, cmd, "t-1-1", 5, 60);
+        // Bounds no test machine reaches: nothing is cleaned, nothing refused.
+        let roomy = SpaceBounds { cap_kb: u64::MAX / 2, low_kb: 0, need_kb: 0 };
+        let args = tests_run_args(&sb(), ws, "a", &head, cmd, "t-1-1", 5, roomy, 60);
         assert!(!args[5].contains("crates/a"), "the command is an argument");
         let (code, out) = run(&args);
         assert_eq!(code, Some(0), "{out}");
         assert!(out.contains(TESTS_LOG_MARK) && out.contains(&format!("commit={head}")) && out.contains("/.sbxw/tests/target"), "{out}");
         assert!(r.join(".sbxw-worktrees/.tests/crates/a/x").is_file());
         // Again on the same checkout, failing; then over its limit.
-        let (code, _) = run(&tests_run_args(&sb(), ws, "a", &head, "exit 7", "t-2-1", 5, 60));
+        let (code, _) = run(&tests_run_args(&sb(), ws, "a", &head, "exit 7", "t-2-1", 5, roomy, 60));
         assert_eq!(code, Some(7));
-        let (code, _) = run(&tests_run_args(&sb(), ws, "a", &head, "sleep 5", "t-3-1", 5, 1));
+        let (code, _) = run(&tests_run_args(&sb(), ws, "a", &head, "sleep 5", "t-3-1", 5, roomy, 1));
         assert_eq!(code, Some(124));
-        let (code, out) = run(&tests_run_args(&sb(), "/nonexistent/ws", "a", &head, "true", "t-4-1", 5, 60));
+        let (code, out) = run(&tests_run_args(&sb(), "/nonexistent/ws", "a", &head, "true", "t-4-1", 5, roomy, 60));
         assert_eq!(code, Some(3));
         assert!(out.contains(TESTS_ERROR_MARK), "{out}");
+
+        // The build cache, bounded. The command sees CARGO_INCREMENTAL=0, and
+        // the log's first line says the cache's size and what was cleaned.
+        let tgt = d.join(".sbxw/tests/target");
+        let log_of = |out: &str| std::fs::read_to_string(out.lines().find_map(|l| l.strip_prefix(TESTS_LOG_MARK)).unwrap()).unwrap();
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "echo \"inc=$CARGO_INCREMENTAL\"", "t-5-1", 5, roomy, 60));
+        assert_eq!(code, Some(0), "{out}");
+        assert!(out.contains("inc=0"), "the queue's runs build without incremental data: {out}");
+        assert!(log_of(&out).starts_with("sbxw: build cache 0.0 GB, ") && log_of(&out).contains("cleaned before the run: nothing\n"), "{}", log_of(&out));
+        // Over a cap of 40 KB (a folder takes a few KB): the incremental data
+        // goes first, then the rest.
+        // A symlink in it is removed, never followed: what it points to stays.
+        let outside = d.join("outside");
+        std::fs::create_dir_all(outside.join("incremental")).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        let fill = |rel: &str, kb: usize| {
+            let p = tgt.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![b'x'; kb * 1024]).unwrap();
+        };
+        fill("crates/debug/incremental/s-1/a", 64);
+        fill("crates/debug/deps/libx.rlib", 1);
+        std::os::unix::fs::symlink(&outside, tgt.join("crates/debug/link")).unwrap();
+        let bounded = |cap_kb| SpaceBounds { cap_kb, low_kb: 0, need_kb: 0 };
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "true", "t-6-1", 5, bounded(40), 60));
+        assert_eq!(code, Some(0), "{out}");
+        assert!(log_of(&out).contains("cleaned before the run: its incremental data\n"), "{}", log_of(&out));
+        assert!(!tgt.join("crates/debug/incremental").exists() && tgt.join("crates/debug/deps/libx.rlib").exists(), "incremental data only");
+        fill("crates/debug/deps/liby.rlib", 64);
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "true", "t-7-1", 5, bounded(40), 60));
+        assert_eq!(code, Some(0), "{out}");
+        assert!(log_of(&out).contains("cleaned before the run: all of it\n"), "{}", log_of(&out));
+        assert!(tgt.is_dir() && std::fs::read_dir(&tgt).unwrap().next().is_none(), "the cache is empty, and still there");
+        assert!(outside.join("keep").is_file() && outside.join("incremental").is_dir(), "nothing outside the cache is touched");
+        // Under the low mark of free space, a small cache is cleaned too:
+        // and as the disk stays as full, all of it.
+        fill("crates/debug/incremental/s-2/a", 8);
+        set_free(10);
+        let low = SpaceBounds { cap_kb: 1000, low_kb: 50, need_kb: 0 };
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "true", "t-8-1", 5, low, 60));
+        assert_eq!(code, Some(0), "{out}");
+        assert!(log_of(&out).contains("cleaned before the run: all of it\n"), "{}", log_of(&out));
+        // Less free than a run needs, even after cleaning: it does not start.
+        set_free(2 << 20);
+        let starved = SpaceBounds { cap_kb: 40, low_kb: 0, need_kb: 5 << 20 };
+        fill("crates/debug/incremental/s-3/a", 64);
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "touch ran", "t-9-1", 5, starved, 60));
+        assert_eq!(code, Some(3), "{out}");
+        let said = out.lines().find_map(|l| l.strip_prefix(TESTS_ERROR_MARK)).unwrap_or_default();
+        assert_eq!(said, "not run: 2.0 GB free on the sandbox's disk, 5.0 GB needed; the build cache was cleaned (its incremental data) and it is still too little");
+        assert!(!r.join(".sbxw-worktrees/.tests/ran").exists(), "the command did not run");
+        set_free(1 << 30);
+        // A run that fails with the OS's no-space error is marked, with the room left.
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "echo 'error: No space left on device (os error 28)'; exit 101", "t-10-1", 5, roomy, 60));
+        assert_eq!(code, Some(101));
+        assert!(out.lines().any(|l| l.strip_prefix(TESTS_NOSPACE_MARK).is_some_and(|kb| kb.parse::<u64>().is_ok())), "{out}");
+        let (_, out) = run(&tests_run_args(&sb(), ws, "a", &head, "echo 'No space left on device'", "t-11-1", 5, roomy, 60));
+        assert!(!out.contains(TESTS_NOSPACE_MARK), "a run that passed is not marked: {out}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

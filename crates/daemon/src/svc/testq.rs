@@ -23,7 +23,7 @@ use sbxw_core::team;
 use sbxw_core::testq::{self, Ask, Attempt, Book, Job, JobState, Outcome, TestResult, Took};
 use sbxw_core::{SandboxRef, ThreadName};
 use sbxw_sbx::runner::Invocation;
-use sbxw_sbx::scripts::{tests_probe_args, tests_run_args, TESTS_ERROR_MARK, TESTS_LOG_MARK};
+use sbxw_sbx::scripts::{tests_probe_args, tests_run_args, SpaceBounds, TESTS_ERROR_MARK, TESTS_LOG_MARK, TESTS_NOSPACE_MARK};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -380,7 +380,7 @@ impl App {
         let limit = Duration::from_secs(u64::from(minutes) * 60);
         let label = job.plan.as_deref().unwrap_or("tests");
         let run = format!("{}-{n}", job.id);
-        let args = tests_run_args(&sb.name, ws, label, commit, &job.command, &run, testq::KEEP_LOG_JOBS, limit.as_secs());
+        let args = tests_run_args(&sb.name, ws, label, commit, &job.command, &run, testq::KEEP_LOG_JOBS, space_bounds(), limit.as_secs());
         let started = Instant::now();
         let run = async { self.sbx_for(sb).await?.raw(Invocation::new(args)).await };
         let out = tokio::time::timeout(limit + BACKSTOP, run).await;
@@ -392,11 +392,14 @@ impl App {
                 let text = o.stdout_str();
                 let mut rest = String::new();
                 let mut error = None;
+                let mut nospace = None;
                 for line in text.lines() {
                     if let Some(p) = line.strip_prefix(TESTS_LOG_MARK) {
                         log = p.trim().to_string();
                     } else if let Some(e) = line.strip_prefix(TESTS_ERROR_MARK) {
                         error = Some(e.trim().to_string());
+                    } else if let Some(kb) = line.strip_prefix(TESTS_NOSPACE_MARK) {
+                        nospace = Some(kb.trim().parse::<u64>().unwrap_or(0));
                     } else {
                         rest.push_str(line);
                         rest.push('\n');
@@ -405,6 +408,10 @@ impl App {
                 match (error, o.code) {
                     (Some(e), _) => (Outcome::Error, e),
                     (None, Some(0)) => (Outcome::Passed, testq::tail(rest.as_bytes())),
+                    // The disk, not the code: never stored, never retried.
+                    (None, _) if nospace.is_some() => {
+                        (Outcome::Error, testq::disk_full_words(nospace.unwrap_or(0), &testq::tail(rest.as_bytes())))
+                    }
                     (None, Some(124)) => {
                         (Outcome::TimedOut, format!("over its limit of {} minutes, stopped.\n{}", minutes, testq::tail(rest.as_bytes())))
                     }
@@ -449,6 +456,19 @@ pub fn plan_tests_view(plan: Option<&Plan>) -> serde_json::Value {
         "tests": plan.and_then(|p| p.approved_tests.as_ref()),
         "not_approved": plan.and_then(|p| p.tests_not_approved.clone()),
     })
+}
+
+/// The bounds the queue's script gets for the build cache. The daemon's own
+/// unit tests run the script for real on this machine, with a temp `HOME`:
+/// built for them (`cfg!(test)`, never in a product build), the bounds are
+/// ones no disk reaches, so no test's result depends on the machine's free
+/// space. crates/sbx/src/scripts.rs tests the bounds, with faked probes.
+pub(crate) fn space_bounds() -> SpaceBounds {
+    if cfg!(test) {
+        return SpaceBounds { cap_kb: u64::MAX / 2, low_kb: 0, need_kb: 0 };
+    }
+    let gb = |n: u64| n << 20;
+    SpaceBounds { cap_kb: gb(testq::TARGET_CAP_GB), low_kb: gb(testq::TARGET_LOW_FREE_GB), need_kb: gb(testq::RUN_NEEDS_GB) }
 }
 
 fn short(commit: &str) -> &str {

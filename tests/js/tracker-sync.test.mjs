@@ -9,10 +9,10 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, readdirSync, readFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fakeGateway, home, run, TOKEN } from './tracker-sync-fake.mjs';
+import { tempDir } from './temp.mjs';
 
 const outputs = [];
 const servers = [];
@@ -360,7 +360,7 @@ function files(o = {}) {
 test('fetch: on the tracker\'s hosts only, redirects checked, a name made here, the size limit kept, each failure with its reason', async () => {
   const away = await files();
   const port = await files({ away: `http://127.0.0.1:${away}/user-attachments/files/1/shot.png` });
-  const tmp = mkdtempSync(join(tmpdir(), 'sbxw-tracker-files-'));
+  const tmp = tempDir('sbxw-tracker-files-');
   const o = { fetchHosts: [`127.0.0.1:${port}`], tmp };
   // One link per request; its entry read as a single answer.
   const one = r => {

@@ -6,12 +6,12 @@
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import vm from 'node:vm';
+import { tempDir } from './temp.mjs';
 
 const read = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
 
@@ -37,7 +37,7 @@ function fakeDaemon(answer) {
 }
 
 function sandbox(port) {
-  const home = mkdtempSync(join(tmpdir(), 'sbxw-lead-ack-test-'));
+  const home = tempDir('sbxw-lead-ack-test-');
   mkdirSync(join(home, '.sbxw'));
   writeFileSync(join(home, '.sbxw', 'token'), 'sbxw_testtoken');
   const tool = read('assets/relay-tool.js')

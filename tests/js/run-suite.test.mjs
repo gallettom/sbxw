@@ -7,11 +7,13 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { tempDir } from './temp.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
-function checkout({ quarantine = '', failing = false } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-suite-'));
+function checkout({ quarantine = '', failing = false, js = '' } = {}) {
+  const dir = tempDir('run-suite-');
+  fs.mkdirSync(path.join(dir, 'tmp'));
   fs.mkdirSync(path.join(dir, 'scripts'));
   fs.mkdirSync(path.join(dir, 'tests/js'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'desktop'));
@@ -26,12 +28,15 @@ function checkout({ quarantine = '', failing = false } = {}) {
      test('flaky (sometimes) one', () => { throw new Error('boom'); });
      ${failing ? "test('really broken', () => { throw new Error('no'); });" : ''}`,
   );
-  // the fake cargo: log "<cwd> <target dir> <args>", print a libtest summary, fail on CARGO_FAIL
+  if (js) fs.writeFileSync(path.join(dir, 'tests/js/b.test.mjs'), js);
+  // the fake cargo: log "<cwd>|<target dir>|<debug>|<incremental>|<args>", print a libtest
+  // summary, fail on CARGO_FAIL, leave a temp folder on CARGO_LEAK
   fs.writeFileSync(
     path.join(dir, 'bin/cargo'),
     `#!/bin/sh
-echo "$PWD|$CARGO_TARGET_DIR|$CARGO_PROFILE_DEV_DEBUG|$*" >> "$CARGO_LOG"
+echo "$PWD|$CARGO_TARGET_DIR|$CARGO_PROFILE_DEV_DEBUG|$CARGO_INCREMENTAL|$*" >> "$CARGO_LOG"
 echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+[ -z "$CARGO_LEAK" ] || mkdir "$TMPDIR/sbxw-left-behind-1"
 [ -z "$CARGO_FAIL" ] || { echo "test result: FAILED. 3 passed; 2 failed; 0 ignored"; exit 101; }
 `,
   );
@@ -40,7 +45,7 @@ echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
     const r = spawnSync(path.join(dir, 'scripts/run-suite.sh'), suite === undefined ? [] : [suite], {
       cwd: dir,
       encoding: 'utf8',
-      env: { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, HOME: dir, CARGO_LOG: path.join(dir, 'cargo.log'), ...env },
+      env: { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, HOME: dir, TMPDIR: path.join(dir, 'tmp'), CARGO_LOG: path.join(dir, 'cargo.log'), ...env },
     });
     const cargo = fs.existsSync(path.join(dir, 'cargo.log')) ? fs.readFileSync(path.join(dir, 'cargo.log'), 'utf8').trim().split('\n') : [];
     return { ...r, cargo, summary: r.stdout.split('\n').filter((l) => l.startsWith('suite ') && l.includes(':')) };
@@ -63,13 +68,17 @@ test('an unknown suite or no argument is a usage error', withCheckout({}, (c) =>
 }));
 
 test('crates runs the four packages, in the target directory SBXW_TEST_TARGET names', withCheckout({}, (c) => {
+  fs.mkdirSync(path.join(c.dir, 'tt'));
   const r = c.run('crates', { SBXW_TEST_TARGET: path.join(c.dir, 'tt') });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.cargo.length, 1);
-  const [cwd, target, , args] = r.cargo[0].split('|');
+  const [cwd, target, , incremental, args] = r.cargo[0].split('|');
   assert.equal(fs.realpathSync(cwd), fs.realpathSync(c.dir));
   assert.equal(target, path.join(c.dir, 'tt', 'crates'));
+  assert.equal(incremental, '0', 'the queue builds a new commit every time: no incremental data');
   assert.equal(args, 'test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw --');
+  // The last line says how big the build dir is and what room is left.
+  assert.match(r.stdout.trim().split('\n').at(-1), new RegExp(`^build dir ${path.join(c.dir, 'tt')}: \\S+, \\S+ free on its disk$`));
   // The seconds are whatever the run took: a loaded machine takes one.
   assert.equal(r.summary.length, 1);
   assert.match(r.summary[0], /^suite crates: PASS \(7 passed, 0 failed, 0 quarantined\) \d+s$/);
@@ -78,12 +87,14 @@ test('crates runs the four packages, in the target directory SBXW_TEST_TARGET na
 test('without SBXW_TEST_TARGET the target is under the checkout', withCheckout({}, (c) => {
   const r = c.run('crates');
   assert.equal(r.cargo[0].split('|')[1], path.join(fs.realpathSync(c.dir), 'target/run-suite/crates'));
+  assert.equal(r.cargo[0].split('|')[3], '', 'a checkout of its own keeps cargo\'s default');
+  assert.equal(c.run('crates', { SBXW_TEST_TARGET: path.join(c.dir, 'tt'), CARGO_INCREMENTAL: '1' }).cargo[1].split('|')[3], '1', 'said, it stands');
 }));
 
 test('desktop runs in desktop/ with no-fail-fast, -j1 and no debug info', withCheckout({}, (c) => {
   const r = c.run('desktop');
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const [cwd, target, debug, args] = r.cargo[0].split('|');
+  const [cwd, target, debug, , args] = r.cargo[0].split('|');
   assert.equal(fs.realpathSync(cwd), fs.realpathSync(path.join(c.dir, 'desktop')));
   assert.match(target, /\/target\/run-suite\/desktop$/);
   assert.equal(debug, '0');
@@ -107,6 +118,21 @@ exec "${process.execPath}" "$@"
   assert.equal(o.status, 1);
   assert.match(o.stderr, /printed no test counts this script can read .*node 22\.1 or later/);
   assert.match(o.summary[0], /^suite js: FAIL/);
+  // A test that leaves an sbxw-* temp folder fails the suite, with the
+  // name, though its tests passed; so does a cargo run that leaves one.
+  // Each suite's own temp dir is gone after it, leaks and all.
+  fs.writeFileSync(
+    path.join(c.dir, 'tests/js/b.test.mjs'),
+    "import { test } from 'node:test';\nimport fs from 'node:fs';\nimport os from 'node:os';\nimport path from 'node:path';\ntest('leaves one', () => { fs.mkdtempSync(path.join(os.tmpdir(), 'sbxw-leak-')); });",
+  );
+  const leak = c.run('js');
+  assert.equal(leak.status, 1);
+  assert.match(leak.stderr, /the js suite left 1 temp entries .*: sbxw-leak-\w{6} /, 'a js leak is named');
+  assert.match(leak.summary[0], /^suite js: FAIL \(2 passed, 1 failed/, 'its tests passed, the suite did not');
+  const crates = c.run('crates', { CARGO_LEAK: '1' });
+  assert.equal(crates.status, 1);
+  assert.match(crates.stderr, /the crates suite left 1 temp entries .*: sbxw-left-behind-1 /, 'a cargo leak is named');
+  assert.deepEqual(fs.readdirSync(path.join(c.dir, 'tmp')), [], 'no suite temp dir is left');
 }));
 
 test('a failing cargo run fails the suite, and all runs every suite anyway', withCheckout({}, (c) => {
@@ -115,6 +141,20 @@ test('a failing cargo run fails the suite, and all runs every suite anyway', wit
   assert.equal(r.cargo.length, 2, 'desktop still ran after crates failed');
   assert.deepEqual(r.summary.map((l) => l.split(' ').slice(0, 3).join(' ')), ['suite crates: FAIL', 'suite js: FAIL', 'suite desktop: FAIL']);
 }));
+
+// A js test that never ends (a full disk once left a server open after a
+// failed test, and node waited for it for 20 minutes): the suite is stopped
+// at its limit, fails, and desktop still runs.
+test('a js suite over its limit is stopped and fails; the next suite runs', withCheckout(
+  { js: "import { test } from 'node:test';\ntest('waits for ever', () => new Promise(() => setInterval(() => {}, 1000)));" },
+  (c) => {
+    const r = c.run('all', { RUN_SUITE_JS_LIMIT: '3' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /the js suite was still running after 3 s .*stopped, a failure/);
+    assert.deepEqual(r.summary.map((l) => l.split(' ').slice(0, 3).join(' ')), ['suite crates: PASS', 'suite js: FAIL', 'suite desktop: PASS']);
+    assert.ok(Number(r.summary[1].match(/(\d+)s$/)[1]) < 60, `stopped at its limit, not by a test's own timeout: ${r.summary[1]}`);
+  },
+));
 
 test('quarantined tests are skipped and named; the rest still blocks', withCheckout(
   { quarantine: 'js | flaky (sometimes) one | SBXW-9 | 2026-11-25\ncrates | core::a::b | #3 | 2026-11-25\n' },

@@ -5,11 +5,11 @@
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
+import { tempDir } from './temp.mjs';
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 1)]);
 
@@ -39,7 +39,7 @@ function fakeDaemon(answer) {
 }
 
 function sandbox(port) {
-  const home = mkdtempSync(join(tmpdir(), 'sbxw-tickets-test-'));
+  const home = tempDir('sbxw-tickets-test-');
   mkdirSync(join(home, '.sbxw'));
   writeFileSync(join(home, '.sbxw', 'token'), 'sbxw_testtoken');
   const tool = readFileSync(new URL('../../assets/relay-tool.js', import.meta.url), 'utf8')

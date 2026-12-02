@@ -30,14 +30,19 @@ fn commit_file(ws: &Path, file: &str, text: &str) -> String {
 
 /// `sbx exec <name> -- bash -lc SCRIPT $0 args…`, run here with `bash -c`;
 /// a run script whose command holds `sleep 30` gets a 1 s limit, so a
-/// time-out takes a second.
+/// time-out takes a second. The space bounds are the test build's, which no
+/// disk reaches (`super::space_bounds`): checked on every run here.
 fn local_exec(home: PathBuf) -> impl Fn(&[String]) -> Output + Send + Sync + 'static {
     move |a: &[String]| match a.first().map(String::as_str) {
         Some("ls") => ls(&[("myapp", "running")]),
         Some("exec") if a.get(3).is_some_and(|x| x == "bash") && a.get(6).is_some_and(|x| x.starts_with("sbxw-tests-")) => {
             let mut rest: Vec<String> = a[7..].to_vec();
-            if a[6] == "sbxw-tests-run" && rest.get(3).is_some_and(|c| c.contains("sleep 30")) {
-                *rest.last_mut().unwrap() = "=1".into();
+            if a[6] == "sbxw-tests-run" {
+                assert_eq!(rest.len(), 8, "ws suite commit cmd run keep space limit: {rest:?}");
+                assert_eq!(rest[6], format!("={}:0:0", u64::MAX / 2), "a test build never bounds the cache by the machine's disk");
+                if rest[3].contains("sleep 30") {
+                    rest[7] = "=1".into();
+                }
             }
             let out = std::process::Command::new("bash").env("HOME", &home).args(["-c", &a[5], &a[6]]).args(&rest).output().unwrap();
             Output { code: out.status.code(), stdout: out.stdout, stderr: out.stderr }
@@ -119,6 +124,15 @@ fn configure(app: &Arc<App>, sb: &SandboxRef, ws: &Path) {
 async fn run(app: &Arc<App>, sb: &SandboxRef, a: TestAsk<'_>) -> (sbxw_core::testq::Job, Took) {
     let (job, took) = app.tests_request(sb, a).await.unwrap();
     (app.tests_wait(&job.id, sb, Duration::from_secs(60)).await.unwrap(), took)
+}
+
+/// A run's log as the command wrote it: after the script's own first line
+/// (`sbxw: build cache ...`), which is checked here too.
+fn output(path: &str) -> String {
+    let text = std::fs::read_to_string(path).unwrap();
+    let (first, rest) = text.split_once('\n').unwrap_or((&text, ""));
+    assert!(first.starts_with("sbxw: build cache ") && first.contains(" free on its disk; cleaned before the run: "), "{first}");
+    rest.trim().to_string()
 }
 
 fn lines(path: &str) -> usize {
@@ -297,7 +311,7 @@ async fn a_timeout_is_answered_not_retried_and_not_stored() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failure_is_retried_once_and_the_retry_recorded() {
+async fn a_failure_is_retried_once_and_the_retry_recorded_but_a_full_disk_is_not() {
     if !has_tools() {
         return;
     }
@@ -317,8 +331,8 @@ async fn a_failure_is_retried_once_and_the_retry_recorded() {
     assert!(res.log.ends_with(&format!("/logs/{flaky}/{}-2.log", j.id)), "{}", res.log);
     assert!(first.tail.contains("first") && !first.tail.contains("second"), "{}", first.tail);
     assert!(!res.tail.contains("first"), "{}", res.tail);
-    assert_eq!(std::fs::read_to_string(&first.log).unwrap().trim(), "first");
-    assert_eq!(std::fs::read_to_string(&res.log).unwrap().trim(), "second");
+    assert_eq!(output(&first.log), "first");
+    assert_eq!(output(&res.log), "second");
     assert!(res.duration_ms >= first.duration_ms);
     // Counted once it has run, as one job; the Board's line names the first log.
     let view = r.app.plan_view(&r.app.plan(&flaky).unwrap());
@@ -335,6 +349,16 @@ async fn a_failure_is_retried_once_and_the_retry_recorded() {
     // A failure that ran to its end is stored.
     let (_, t) = run(&r.app, &r.sb, r.ask(&name("broken"), "HEAD")).await;
     assert_eq!(t, Took::Reused);
+    // A run that failed with the OS's no-space error: the disk, said first;
+    // not run again, not stored, so the next request runs it.
+    r.plan("disk", Some("echo compiling; echo 'error: No space left on device (os error 28)' >&2; exit 101"), TestsChoice::Approve);
+    let (j, _) = run(&r.app, &r.sb, r.ask(&name("disk"), "HEAD")).await;
+    let res = j.result.unwrap();
+    assert_eq!((res.outcome, res.attempts), (Outcome::Error, 1), "{}", res.tail);
+    assert!(res.tail.starts_with("the sandbox's disk filled up during the run (No space left on device): not a test failure"), "{}", res.tail);
+    assert!(res.tail.contains("os error 28") && res.tail.contains("compiling"), "the run's own tail follows: {}", res.tail);
+    let (_, t) = run(&r.app, &r.sb, r.ask(&name("disk"), "HEAD")).await;
+    assert_eq!(t, Took::Queued, "a full disk is never a stored result");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -625,7 +649,7 @@ async fn a_later_job_never_overwrites_an_earlier_jobs_logs_and_old_ones_are_prun
         if i < 2 {
             assert!(!Path::new(&path).exists(), "job {i} pruned");
         } else {
-            assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), format!("run-{}", i + 1), "job {i} kept its own output");
+            assert_eq!(output(&path), format!("run-{}", i + 1), "job {i} kept its own output");
         }
     }
     let kept = std::fs::read_dir(logs.join(&plan)).unwrap().count();

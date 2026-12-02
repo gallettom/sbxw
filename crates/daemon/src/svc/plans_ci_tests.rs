@@ -85,6 +85,9 @@ fn local_exec(home: PathBuf, late: Late) -> impl Fn(&[String]) -> Output + Send 
     move |a: &[String]| match a.first().map(String::as_str) {
         Some("ls") => ls(&[("myapp", "running")]),
         Some("exec") if a.get(3).is_some_and(|x| x == "bash") && a.get(6).is_some_and(|x| x.starts_with("sbxw-tests-") || x.starts_with("sbxw-ci-") || x == "sbxw-thread-merge" || x == "sbxw-thread-end") => {
+            if a[6] == "sbxw-tests-run" {
+                assert_eq!(a[13], format!("={}:0:0", u64::MAX / 2), "a test build never bounds the cache by the machine's disk");
+            }
             if a[6] == "sbxw-ci-ff" {
                 if let Some((ws, t)) = late.lock().unwrap().take() {
                     branch_commit(&ws, &t, "late.txt", "made after the check");

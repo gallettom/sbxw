@@ -772,7 +772,8 @@ mod tests {
         std::fs::write(&script, TEAM_GUARD).unwrap();
         let mut cmd = Command::new("node");
         cmd.arg(&script).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        cmd.env_remove("SBXW_TEAM").env("SBXW_THREAD", "api");
+        // Its state goes to $TMPDIR/sbxw-team-guard: the test's own dir, removed with it.
+        cmd.env_remove("SBXW_TEAM").env("SBXW_THREAD", "api").env("TMPDIR", dir);
         if let Some(t) = env_team {
             cmd.env("SBXW_TEAM", t);
         }

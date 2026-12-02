@@ -36,7 +36,7 @@ pub(super) fn long_name(n: usize) -> String {
     format!("{n:03}-{}.md", "x".repeat(112))
 }
 
-fn fixture(c: &Case) -> String {
+fn fixture(c: &Case) -> crate::test_support::TempPath {
     let mut v: J = serde_json::from_str(include_str!("../../../fixtures/files/standin.json")).unwrap();
     let entries = v["daemon"]["files_tree"][WEB]["entries"].as_array_mut().unwrap();
     if c.long {
@@ -59,9 +59,9 @@ fn fixture(c: &Case) -> String {
     // `extra` and `long` would read each other's half-written file.
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let p = std::env::temp_dir().join(format!("sbxw-files-narrow-{}-{n}-{}-{}.json", std::process::id(), c.extra, c.long));
-    std::fs::write(&p, serde_json::to_string(&v).unwrap()).unwrap();
-    p.to_string_lossy().to_string()
+    let p = crate::test_support::TempPath::named(&format!("sbxw-files-narrow-{}-{n}-{}-{}.json", std::process::id(), c.extra, c.long));
+    std::fs::write(&*p, serde_json::to_string(&v).unwrap()).unwrap();
+    p
 }
 
 fn deep_path() -> String {
@@ -69,7 +69,9 @@ fn deep_path() -> String {
 }
 
 pub(super) fn scene(c: Case) -> Runtime<App> {
-    let a = App::new(Args { fixture: Some(fixture(&c)), ..Args::default() });
+    // The app reads its fixture here, once: the file can go after.
+    let fx = fixture(&c);
+    let a = App::new(Args { fixture: Some(fx.arg()), ..Args::default() });
     let mut rt = Runtime::new(a, view, (c.w, c.h), rune::Env::new(true, 1.0));
     settle(&mut rt);
     rt.update(|s, _| s.set_sidebar(c.sidebar));
