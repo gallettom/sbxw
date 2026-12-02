@@ -5,10 +5,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './temp.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/lead-review.sh', import.meta.url));
 let dir, repo;
@@ -25,7 +25,7 @@ const commit = (cwd, msg) => { git(cwd, 'add', '-A'); git(cwd, 'commit', '-qm', 
 const run = (...args) => spawnSync('bash', [SCRIPT, ...args], { cwd: repo, env, encoding: 'utf8' });
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), 'lead-review-'));
+  dir = tempDir('lead-review-');
   repo = join(dir, 'repo');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');

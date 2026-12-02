@@ -13,7 +13,22 @@
 #
 # SBXW_TEST_TARGET: the cargo target directory (crates and desktop keep a
 # subdirectory each: two packages of one name must not share one). Unset, a
-# git-ignored directory under this checkout (target/run-suite).
+# git-ignored directory under this checkout (target/run-suite). Set (the test
+# queue's runs), cargo builds without incremental data unless
+# CARGO_INCREMENTAL says otherwise: every run there is a new commit, and the
+# data cost 2.7 GB for the crates alone and grew with every commit, for
+# 30 s saved on a run after a one-line change (measured 2026-12-02).
+#
+# The js suite is bounded: one test at most 60 s (--test-timeout), the files'
+# processes end when their tests are over even if a failed test left a
+# server open (--test-force-exit; without it a full disk once hung the suite
+# for 20 minutes), and the whole suite at most RUN_SUITE_JS_LIMIT seconds
+# (default 300; it normally takes under 10 s): a suite over it is stopped
+# and fails, and the next suite runs.
+#
+# Each suite runs with its own temp dir (TMPDIR), removed after it. A suite
+# that left an `sbxw-*` entry there fails, with the names: a test removes
+# the temp folders it makes (tests/js/temp.mjs, tempfile in Rust).
 #
 # tests/quarantine.txt lists tests to skip in this blocking run (see there for
 # the format). They are printed as skipped; a bad line stops the run before
@@ -38,7 +53,15 @@ case "$1" in
 esac
 
 log="$(mktemp)"
-trap 'rm -f "$log"' EXIT
+tmp_root="${TMPDIR:-/tmp}"
+tmp_root="${tmp_root%/}"
+suite_tmp=""
+trap 'rm -f "$log"; [ -z "$suite_tmp" ] || rm -rf "$suite_tmp"' EXIT
+
+if [ -n "${SBXW_TEST_TARGET:-}" ]; then
+  export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+fi
+js_limit="${RUN_SUITE_JS_LIMIT:-300}"
 
 # Quarantined test names of a suite, one per line; a bad list ends the run.
 quarantined() {
@@ -86,8 +109,16 @@ run_one() {
       fi
       # The spec reporter, named: node before 23 picks TAP when its output is
       # not a terminal (it is piped to tee here), and count reads spec's lines.
-      (cd "$root" && node --test --test-reporter=spec ${flags[@]+"${flags[@]}"} tests/js/*.test.mjs) 2>&1 | tee "$log"
+      # --test first: an old node is recognised by it (see the counts below).
+      local bound=()
+      command -v timeout >/dev/null && bound=(timeout --kill-after=10 "$js_limit")
+      (cd "$root" && ${bound[@]+"${bound[@]}"} node --test --test-reporter=spec --test-force-exit --test-timeout=60000 \
+        ${flags[@]+"${flags[@]}"} tests/js/*.test.mjs) 2>&1 | tee "$log"
       local status=$?
+      if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+        echo "run-suite: the js suite was still running after ${js_limit} s (it normally takes under 10 s): stopped, a failure" | tee -a "$log" >&2
+        return 1
+      fi
       if ! grep -q '^ℹ pass [0-9]' "$log"; then
         echo "run-suite: node $(node --version) printed no test counts this script can read (the spec reporter's 'ℹ pass <n>' line); run the js suite on node 22.1 or later" >&2
         return 2
@@ -102,8 +133,16 @@ summary=()
 names=()
 for suite in "${suites[@]}"; do
   start=$SECONDS
-  run_one "$suite"
+  suite_tmp="$(mktemp -d "$tmp_root/run-suite-tmp.XXXXXX")" || { echo "run-suite: cannot make a temp dir in $tmp_root" >&2; exit 2; }
+  TMPDIR="$suite_tmp" run_one "$suite"
   status=$?
+  left="$(cd "$suite_tmp" && ls -d sbxw-* 2>/dev/null)"
+  if [ -n "$left" ]; then
+    echo "run-suite: the $suite suite left $(printf '%s\n' "$left" | wc -l | tr -d ' ') temp entries (a test that does not remove its temp folder): $(printf '%s\n' "$left" | head -n 10 | tr '\n' ' ')" >&2
+    [ "$status" -eq 0 ] && status=1
+  fi
+  rm -rf "$suite_tmp"
+  suite_tmp=""
   read -r passed failed < <(count "$suite")
   [ "$status" -ne 0 ] && overall=1
   if [ "$status" -eq 0 ]; then verdict=PASS; else verdict=FAIL; fi
@@ -112,4 +151,9 @@ done
 
 echo
 printf '%s\n' "${summary[@]}"
+# For whoever watches the queue's disk: the build directory's size and the
+# room left on its filesystem.
+if [ -d "$target" ]; then
+  echo "build dir $target: $(du -sh "$target" 2>/dev/null | cut -f1), $(df -Ph "$target" 2>/dev/null | awk 'NR == 2 {print $4}') free on its disk"
+fi
 exit "$overall"

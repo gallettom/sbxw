@@ -7,11 +7,11 @@
 import { test } from 'node:test';
 import { growth } from './growth.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { tempDir } from './temp.mjs';
 
 const src = readFileSync(new URL('../../assets/status-hook.js', import.meta.url), 'utf8');
 const block = src.slice(src.indexOf('// BEGIN history'), src.indexOf('// END history'));
@@ -58,7 +58,7 @@ const user = (text) => line({ type: 'user', message: { role: 'user', content: te
 const said = (...blocks) => line({ type: 'assistant', message: { role: 'assistant', content: blocks } });
 
 function transcript() {
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-test-'));
+  const dir = tempDir('sbxw-hook-test-');
   return { dir, path: join(dir, SID + '.jsonl') };
 }
 
@@ -187,7 +187,7 @@ test('only its own session\'s transcript, and the state file holds offsets only'
   assert.equal(api.transcriptProblem({ session_id: SID, transcript_path: '/home/agent/.env' }), 'not_this_sessions');
   assert.equal(api.transcriptProblem({ session_id: '../etc', transcript_path: '/x/../etc.jsonl' }), 'no_session');
   assert.equal(api.transcriptProblem({ session_id: SID }), 'no_path');
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-state-'));
+  const dir = tempDir('sbxw-hook-state-');
   api.saveState(dir, SID, { off: 10, ino: 5, text: 'never stored', items: [{ t: 'user', text: 'no' }] });
   assert.deepEqual(readdirSync(dir), [SID + '.json']);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, SID + '.json'), 'utf8')), { off: 10, ino: 5 });
@@ -226,7 +226,7 @@ test('reading a full chunk costs about ten times a tenth of one', () => {
 test('after a daemon restart, a caught-up hook fills the log at its next event', async () => {
   const api = load();
   const t = transcript();
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-state-'));
+  const dir = tempDir('sbxw-hook-state-');
   let text = '';
   for (let i = 0; i < 40; i++) text += user(`prompt ${i}`) + said({ type: 'text', text: `reply ${i}` });
   writeFileSync(t.path, text);
@@ -250,7 +250,7 @@ test('after a daemon restart, a caught-up hook fills the log at its next event',
 test('a backfill through lines longer than a read reaches the end in one event', async () => {
   const api = load();
   const t = transcript();
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-state-'));
+  const dir = tempDir('sbxw-hook-state-');
   const big = (n) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu' + n, content: [{ type: 'image', source: { data: 'A'.repeat(20000) } }] }] } });
   let text = '';
   for (let i = 0; i < 30; i++) text += user(`old ${i}`) + said({ type: 'text', text: `old reply ${i}` });
@@ -271,7 +271,7 @@ test('a backfill through lines longer than a read reaches the end in one event',
 test('one event posts at most a bounded number of pieces; the next event goes on', async () => {
   const api = load();
   const t = transcript();
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-state-'));
+  const dir = tempDir('sbxw-hook-state-');
   let text = '';
   for (let i = 0; i < 400; i++) text += user(`prompt ${i} ` + 'x'.repeat(200));
   writeFileSync(t.path, text);
@@ -289,7 +289,7 @@ test('one event posts at most a bounded number of pieces; the next event goes on
 test('a daemon that does not answer never holds the hook past its budget', async () => {
   const api = load();
   const t = transcript();
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-state-'));
+  const dir = tempDir('sbxw-hook-state-');
   writeFileSync(t.path, user('hello'));
   // The 100 ms budget is the real timeout under test: the post never answers,
   // so without it sync never ends. The bound, 100 times the budget, only
@@ -320,7 +320,7 @@ const toolResult = (id) => line({ type: 'user', message: { content: [{ type: 'to
 test('a message taken mid-turn is the person\'s prompt, once, between the steps that took it', async () => {
   const api = load();
   const t = transcript();
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-state-'));
+  const dir = tempDir('sbxw-hook-state-');
   writeFileSync(t.path, user('Tidy the shelf') + toolUse('tu1') + enqueue('also the drawer')
     + toolResult('tu1') + absorbed('also the drawer', 1) + queued('also the drawer', 1) + toolUse('tu2') + toolResult('tu2')
     + said({ type: 'text', text: 'Both done.' }));
@@ -357,7 +357,7 @@ test('a queued command not from the person gives no prompt', () => {
 test('a re-read (reset, 409, restart backfill) gives an absorbed message once', async () => {
   const api = load();
   const t = transcript();
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-state-'));
+  const dir = tempDir('sbxw-hook-state-');
   const text = user('go') + toolUse('tu1') + toolResult('tu1') + queued('and this', 1) + said({ type: 'text', text: 'ok' });
   writeFileSync(t.path, text);
   const d = fakeDaemon();

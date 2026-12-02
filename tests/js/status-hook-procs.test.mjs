@@ -5,11 +5,11 @@
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { tempDir } from './temp.mjs';
 
 const src = readFileSync(new URL('../../assets/status-hook.js', import.meta.url), 'utf8');
 const block = src.slice(src.indexOf('// BEGIN procs'), src.indexOf('// END procs'));
@@ -31,7 +31,7 @@ function load() {
 
 // A /proc with these processes: [pid, comm, start].
 function fakeProc(procs) {
-  const root = mkdtempSync(join(tmpdir(), 'sbxw-proc-test-'));
+  const root = tempDir('sbxw-proc-test-');
   for (const [pid, comm, start] of procs) {
     mkdirSync(join(root, String(pid)));
     // pid (comm) state ppid ... field 22 is the start time.
@@ -73,7 +73,7 @@ test('hook v6 says which attach started the agent and the name its session goes 
   assert.equal(attachOf({ SBXW_ATTACH: '0a1b2c' }), '0a1b2c');
   assert.equal(attachOf({ SBXW_ATTACH: '0a1b; rm' }), '', 'hex only');
   assert.equal(attachOf({}), '');
-  const cfg = mkdtempSync(join(tmpdir(), 'sbxw-sessions-test-'));
+  const cfg = tempDir('sbxw-sessions-test-');
   mkdirSync(join(cfg, 'sessions'));
   writeFileSync(join(cfg, 'sessions', '909.json'), JSON.stringify({ pid: 909, sessionId: 'x', name: ' sbxw-4a ' }));
   writeFileSync(join(cfg, 'sessions', '910.json'), JSON.stringify({ pid: 910, name: 'two\nlines' }));

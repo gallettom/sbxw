@@ -5,10 +5,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './temp.mjs';
 
 const HOOK = fileURLToPath(new URL('../../assets/thread-start.js', import.meta.url));
 let dir, repo, wt;
@@ -30,7 +30,7 @@ const run = (cwd, thread) => {
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 
 before(() => {
-  dir = mkdtempSync(join(tmpdir(), 'thread-start-'));
+  dir = tempDir('thread-start-');
   repo = join(dir, 'repo');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');

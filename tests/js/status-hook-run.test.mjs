@@ -5,15 +5,15 @@
 // Run: node --test tests/js/status-hook-run.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync} from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from './temp.mjs';
 
 const src = readFileSync(new URL('../../assets/status-hook.js', import.meta.url), 'utf8');
 
 function run(event) {
-  const dir = mkdtempSync(join(tmpdir(), 'sbxw-hook-run-'));
+  const dir = tempDir('sbxw-hook-run-');
   const file = join(dir, 'status-hook.js');
   // Port 9 (discard): nothing answers, so both requests fail and settle.
   writeFileSync(file, src.replaceAll('__PORT__', '9'));

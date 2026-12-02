@@ -6,12 +6,12 @@
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, statSync, existsSync, rmSync, symlinkSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, mkdirSync, statSync, existsSync, rmSync, symlinkSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
+import { tempDir } from './temp.mjs';
 
 const FLOW = JSON.stringify({ version: 1, kind: 'workflow', title: 'Release', nodes: [{ id: 'push', label: 'Push' }, { id: 'test', label: 'Test' }], edges: [{ from: 'push', to: 'test' }] });
 
@@ -37,7 +37,7 @@ function fakeDaemon(answer) {
 }
 
 function sandbox(port) {
-  const home = mkdtempSync(join(tmpdir(), 'sbxw-diagram-test-'));
+  const home = tempDir('sbxw-diagram-test-');
   mkdirSync(join(home, '.sbxw'));
   writeFileSync(join(home, '.sbxw', 'token'), 'sbxw_testtoken');
   const tool = readFileSync(new URL('../../assets/relay-tool.js', import.meta.url), 'utf8')
