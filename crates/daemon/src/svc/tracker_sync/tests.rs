@@ -32,6 +32,8 @@ struct World {
     calls: M<Vec<Vec<String>>>,
     /// The issue's comments, as the `comments` op lists them; `post` adds.
     comments: M<Vec<Value>>,
+    /// The server offers no tool to update a comment (the official one).
+    no_update: M<bool>,
 }
 
 impl World {
@@ -89,6 +91,9 @@ fn answer(w: Arc<World>) -> impl Fn(&[String]) -> Output + Send + Sync + 'static
                         let reason = w.reason.lock().unwrap().clone();
                         return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": kind, "message": "nope", "reason": reason } })));
                     }
+                }
+                if op == "comment" && req["comment_id"].is_string() && *w.no_update.lock().unwrap() {
+                    return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": "unsupported", "message": "no update tool" } })));
                 }
                 let body = match op.as_str() {
                     "probe" => json!({ "ok": true, "tools": ["issue_read"], "identity": "someone", "via": "direct", "ops": { "list": "list_issues" } }),
@@ -447,9 +452,18 @@ async fn agents_never_see_read_or_plan_a_backlog_ticket() {
     assert_eq!(w.ops("comments").len(), polls, "no comment read once it is planned");
 }
 
+/// How the plan reaches main: sbxw's merge, a merge outside sbxw (git
+/// shows it), or the person's Merge through the plan's CI branch.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Sbxw,
+    Outside,
+    Ci,
+}
+
 /// Drives one planned imported ticket through every column; returns the
 /// write-backs sent, as (comment, label) pairs, and whether a close went.
-async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, String)>, usize) {
+async fn through_the_columns(auto_close: bool, way: Way) -> (Vec<(String, String)>, usize) {
     let (_d, app, w) = setup();
     w.issue(9, "Paginate", &["sbxw"]);
     set_ask(&app, auto_close, true);
@@ -466,23 +480,51 @@ async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, S
     let p = app.plans.lock().unwrap().set_thread(SANDBOX, "pages", ThreadState::Done, "Pages of 50, with a cursor.", false, now_ms()).unwrap();
     app.tickets_follow(&p);
     app.tracker_tick().await;
-    if outside {
-        // Git shows the branch in its base: no plan event says so.
-        let ext: HashMap<String, Ext> = [("pages".to_string(), Ext::Outside)].into_iter().collect();
-        app.plan_ext.lock().unwrap().insert("p-1".into(), (std::time::Instant::now(), ext));
-        app.tracker_tick().await;
-    } else {
-        let p = app.plans.lock().unwrap().propose_merge("p-1", SANDBOX, vec!["pages".into()], "", vec![], now_ms()).unwrap();
-        app.tickets_follow(&p);
-        app.tracker_tick().await;
-        let p = {
-            let mut g = app.plans.lock().unwrap();
-            g.start_merge("p-1", None, None, now_ms()).unwrap();
-            g.merge_result("p-1", MergeResult { thread: "pages".into(), ok: true, commit: Some("0123456789abcdef0123".into()), error: None, note: None }, now_ms()).unwrap();
-            g.finish_merge("p-1", now_ms()).unwrap()
-        };
-        app.tickets_follow(&p);
-        app.tracker_tick().await;
+    match way {
+        Way::Outside => {
+            // Git shows the branch in its base: no plan event says so.
+            let ext: HashMap<String, Ext> = [("pages".to_string(), Ext::Outside)].into_iter().collect();
+            app.plan_ext.lock().unwrap().insert("p-1".into(), (std::time::Instant::now(), ext));
+            app.tracker_tick().await;
+        }
+        Way::Sbxw => {
+            let p = app.plans.lock().unwrap().propose_merge("p-1", SANDBOX, vec!["pages".into()], "", vec![], now_ms()).unwrap();
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+            let p = {
+                let mut g = app.plans.lock().unwrap();
+                g.start_merge("p-1", None, None, now_ms()).unwrap();
+                g.merge_result("p-1", MergeResult { thread: "pages".into(), ok: true, commit: Some("0123456789abcdef0123".into()), error: None, note: None }, now_ms()).unwrap();
+                g.finish_merge("p-1", now_ms()).unwrap()
+            };
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+        }
+        Way::Ci => {
+            // Through the CI branch, as `plan_merge_ci` does it: built,
+            // tested, then the person's Merge fast-forwards main (a short
+            // commit in the result), each step a plan event.
+            use sbxw_core::plans::{Built, CiStep, CiTests};
+            let p = app.plans.lock().unwrap().propose_merge_with("p-1", SANDBOX, vec!["pages".into()], "", vec![], true, now_ms()).unwrap();
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+            let step = CiStep { thread: "pages".into(), tip: "1111111".into(), commit: "0123456789abcdef0123".into() };
+            let built = Built { base_branch: "main".into(), base: "2222222".into(), tip: "3333333".into(), merged: vec![step], skipped: vec![] };
+            let p = app.plans.lock().unwrap().ci_built("p-1", 1, built, now_ms()).unwrap();
+            app.tickets_follow(&p);
+            let tests = CiTests { job: "j".into(), outcome: sbxw_core::testq::Outcome::Passed, reused: false, commit: "3333333".into(), attempts: vec![] };
+            let p = app.plans.lock().unwrap().ci_tested("p-1", 1, tests, now_ms()).unwrap();
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+            let p = {
+                let mut g = app.plans.lock().unwrap();
+                g.start_merge("p-1", Some("main".into()), None, now_ms()).unwrap();
+                g.merge_result("p-1", MergeResult { thread: "pages".into(), ok: true, commit: Some("0123456".into()), error: None, note: Some("fast-forwarded".into()) }, now_ms()).unwrap();
+                g.finish_merge("p-1", now_ms()).unwrap()
+            };
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+        }
     }
     assert_eq!(col(&app, n), Some(Column::Merged));
     let comments: Vec<String> = w.ops("comment").iter().map(|r| r["body"].as_str().unwrap().to_string()).collect();
@@ -501,7 +543,7 @@ async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, S
     let v = app.ticket_view(&sb(), n).unwrap();
     assert_eq!((v["summary"]["offered"].as_bool(), v["summary"]["text"].as_str()), (Some(true), Some("Pages of 50, with a cursor.")), "{}", v["summary"]);
     assert!(w.ops("post").is_empty());
-    if outside {
+    if way == Way::Outside {
         app.ticket_summary(&sb(), n, None).unwrap();
         assert_eq!(app.ticket_view(&sb(), n).unwrap()["summary"]["state"], "declined");
     } else {
@@ -512,13 +554,13 @@ async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, S
     }
     assert!(app.ticket_summary(&sb(), n, Some("again")).is_err(), "once");
     refresh(&app).await;
-    assert_eq!(w.ops("post").len(), usize::from(!outside), "never offered nor sent again");
+    assert_eq!(w.ops("post").len(), usize::from(way != Way::Outside), "never offered nor sent again");
     (comments.into_iter().zip(labels).collect(), w.ops("close").len())
 }
 
 #[tokio::test]
 async fn every_column_is_written_back_and_auto_close_closes_after_the_merge() {
-    let (sent, closes) = through_the_columns(true, false).await;
+    let (sent, closes) = through_the_columns(true, Way::Sbxw).await;
     assert_eq!(
         sent,
         [
@@ -531,13 +573,20 @@ async fn every_column_is_written_back_and_auto_close_closes_after_the_merge() {
         .map(|(a, b)| (a.to_string(), b.to_string()))
     );
     assert_eq!(closes, 1);
-    let (_, closes) = through_the_columns(false, false).await;
+    let (_, closes) = through_the_columns(false, Way::Sbxw).await;
     assert_eq!(closes, 0, "no auto-close unless the source says so");
+    // The person's Merge through the CI branch: the same columns, in test
+    // while the CI branch is tested, merged in the commit main got.
+    let (sent, closes) = through_the_columns(true, Way::Ci).await;
+    let labels: Vec<&str> = sent.iter().map(|(_, l)| l.as_str()).collect();
+    assert_eq!(labels, ["sbxw:planned", "sbxw:in-progress", "sbxw:in-test", "sbxw:ready", "sbxw:merged"], "{sent:?}");
+    assert_eq!(sent.last().unwrap().0, "[sbxw] merged in 0123456");
+    assert_eq!(closes, 1);
 }
 
 #[tokio::test]
 async fn a_merge_outside_sbxw_is_written_back_too() {
-    let (sent, closes) = through_the_columns(true, true).await;
+    let (sent, closes) = through_the_columns(true, Way::Outside).await;
     assert_eq!(sent.last().unwrap(), &("[sbxw] merged outside sbxw on branch sbxw/pages".to_string(), "sbxw:merged".to_string()));
     assert_eq!(closes, 1);
 }
