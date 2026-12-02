@@ -141,6 +141,10 @@ local function panel(t, ow)
       text{ im.line or "", size = "xs", color = "text-muted", wrap = true, grow = 1 },
       button{ im.open_label or "Open", icon = "link", variant = "ghost", dense = true, on = "issue", arg = "", key = "kanban-issue", disabled = not im.open, help = im.open_help } }
   end
+  -- The writes to its issue: one that fails (red), or a comment kept as first written.
+  if t.write then
+    kids[#kids + 1] = text{ t.write.line or "", size = "xs", color = t.write.failed and "red" or "text-muted", wrap = true, key = "kanban-write" }
+  end
   if t.plan then
     kids[#kids + 1] = row{ gap = 8, w = "full",
       text{ "In Backlog until you move it: a lead takes tickets from Planned.", size = "xs", color = "text-muted", wrap = true, grow = 1 },

@@ -2875,7 +2875,8 @@ found one), filter label (`kanban-source-label`, `sbxw` by default),
 "Close the issue when its ticket is merged" (`kanban-source-close`, off by
 default), "Agents may ask questions on the issue" (`kanban-source-ask`, off
 by default, with a note), one line saying what sbxw writes to the tracker
-(one comment and one state label per issue, under the person's own account;
+(one state label per issue and one comment kept up to date, a second one at
+the merge where the server cannot edit a comment, under the person's own account;
 with the checkbox on, also the lead's questions and a summary, each only on
 the person's Send, masked, as a new comment starting `[sbxw agent]`), Disconnect
 (`kanban-source-remove`, only when a source is set), Cancel and Save

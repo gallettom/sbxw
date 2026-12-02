@@ -32,6 +32,10 @@ struct World {
     calls: M<Vec<Vec<String>>>,
     /// The issue's comments, as the `comments` op lists them; `post` adds.
     comments: M<Vec<Value>>,
+    /// The server offers no tool to update a comment (the official one).
+    no_update: M<bool>,
+    /// `fail` holds for this issue only.
+    fail_key: M<Option<String>>,
 }
 
 impl World {
@@ -85,10 +89,14 @@ fn answer(w: Arc<World>) -> impl Fn(&[String]) -> Output + Send + Sync + 'static
                 w.requests.lock().unwrap().push(req.clone());
                 let op = req["op"].as_str().unwrap_or("").to_string();
                 if let Some((f, kind)) = w.fail.lock().unwrap().clone() {
-                    if f == op {
+                    let only = w.fail_key.lock().unwrap().clone();
+                    if f == op && only.is_none_or(|k| req["key"] == k.as_str()) {
                         let reason = w.reason.lock().unwrap().clone();
                         return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": kind, "message": "nope", "reason": reason } })));
                     }
+                }
+                if op == "comment" && req["comment_id"].is_string() && *w.no_update.lock().unwrap() {
+                    return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": "no_write_tool", "message": "no update tool" } })));
                 }
                 let body = match op.as_str() {
                     "probe" => json!({ "ok": true, "tools": ["issue_read"], "identity": "someone", "via": "direct", "ops": { "list": "list_issues" } }),
@@ -447,10 +455,25 @@ async fn agents_never_see_read_or_plan_a_backlog_ticket() {
     assert_eq!(w.ops("comments").len(), polls, "no comment read once it is planned");
 }
 
+/// How the plan reaches main: sbxw's merge, a merge outside sbxw (git
+/// shows it), or the person's Merge through the plan's CI branch.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Sbxw,
+    Outside,
+    Ci,
+}
+
 /// Drives one planned imported ticket through every column; returns the
 /// write-backs sent, as (comment, label) pairs, and whether a close went.
-async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, String)>, usize) {
+async fn through_the_columns(auto_close: bool, way: Way) -> (Vec<(String, String)>, usize) {
+    through_with(auto_close, way, false).await
+}
+
+/// [`through_the_columns`], with a server that cannot edit a comment or not.
+async fn through_with(auto_close: bool, way: Way, no_update: bool) -> (Vec<(String, String)>, usize) {
     let (_d, app, w) = setup();
+    *w.no_update.lock().unwrap() = no_update;
     w.issue(9, "Paginate", &["sbxw"]);
     set_ask(&app, auto_close, true);
     app.tracker_tick().await;
@@ -466,23 +489,51 @@ async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, S
     let p = app.plans.lock().unwrap().set_thread(SANDBOX, "pages", ThreadState::Done, "Pages of 50, with a cursor.", false, now_ms()).unwrap();
     app.tickets_follow(&p);
     app.tracker_tick().await;
-    if outside {
-        // Git shows the branch in its base: no plan event says so.
-        let ext: HashMap<String, Ext> = [("pages".to_string(), Ext::Outside)].into_iter().collect();
-        app.plan_ext.lock().unwrap().insert("p-1".into(), (std::time::Instant::now(), ext));
-        app.tracker_tick().await;
-    } else {
-        let p = app.plans.lock().unwrap().propose_merge("p-1", SANDBOX, vec!["pages".into()], "", vec![], now_ms()).unwrap();
-        app.tickets_follow(&p);
-        app.tracker_tick().await;
-        let p = {
-            let mut g = app.plans.lock().unwrap();
-            g.start_merge("p-1", None, None, now_ms()).unwrap();
-            g.merge_result("p-1", MergeResult { thread: "pages".into(), ok: true, commit: Some("0123456789abcdef0123".into()), error: None, note: None }, now_ms()).unwrap();
-            g.finish_merge("p-1", now_ms()).unwrap()
-        };
-        app.tickets_follow(&p);
-        app.tracker_tick().await;
+    match way {
+        Way::Outside => {
+            // Git shows the branch in its base: no plan event says so.
+            let ext: HashMap<String, Ext> = [("pages".to_string(), Ext::Outside)].into_iter().collect();
+            app.plan_ext.lock().unwrap().insert("p-1".into(), (std::time::Instant::now(), ext));
+            app.tracker_tick().await;
+        }
+        Way::Sbxw => {
+            let p = app.plans.lock().unwrap().propose_merge("p-1", SANDBOX, vec!["pages".into()], "", vec![], now_ms()).unwrap();
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+            let p = {
+                let mut g = app.plans.lock().unwrap();
+                g.start_merge("p-1", None, None, now_ms()).unwrap();
+                g.merge_result("p-1", MergeResult { thread: "pages".into(), ok: true, commit: Some("0123456789abcdef0123".into()), error: None, note: None }, now_ms()).unwrap();
+                g.finish_merge("p-1", now_ms()).unwrap()
+            };
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+        }
+        Way::Ci => {
+            // Through the CI branch, as `plan_merge_ci` does it: built,
+            // tested, then the person's Merge fast-forwards main (a short
+            // commit in the result), each step a plan event.
+            use sbxw_core::plans::{Built, CiStep, CiTests};
+            let p = app.plans.lock().unwrap().propose_merge_with("p-1", SANDBOX, vec!["pages".into()], "", vec![], true, now_ms()).unwrap();
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+            let step = CiStep { thread: "pages".into(), tip: "1111111".into(), commit: "0123456789abcdef0123".into() };
+            let built = Built { base_branch: "main".into(), base: "2222222".into(), tip: "3333333".into(), merged: vec![step], skipped: vec![] };
+            let p = app.plans.lock().unwrap().ci_built("p-1", 1, built, now_ms()).unwrap();
+            app.tickets_follow(&p);
+            let tests = CiTests { job: "j".into(), outcome: sbxw_core::testq::Outcome::Passed, reused: false, commit: "3333333".into(), attempts: vec![] };
+            let p = app.plans.lock().unwrap().ci_tested("p-1", 1, tests, now_ms()).unwrap();
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+            let p = {
+                let mut g = app.plans.lock().unwrap();
+                g.start_merge("p-1", Some("main".into()), None, now_ms()).unwrap();
+                g.merge_result("p-1", MergeResult { thread: "pages".into(), ok: true, commit: Some("0123456".into()), error: None, note: Some("fast-forwarded".into()) }, now_ms()).unwrap();
+                g.finish_merge("p-1", now_ms()).unwrap()
+            };
+            app.tickets_follow(&p);
+            app.tracker_tick().await;
+        }
     }
     assert_eq!(col(&app, n), Some(Column::Merged));
     let comments: Vec<String> = w.ops("comment").iter().map(|r| r["body"].as_str().unwrap().to_string()).collect();
@@ -496,29 +547,49 @@ async fn through_the_columns(auto_close: bool, outside: bool) -> (Vec<(String, S
     assert!(ids[1..].iter().all(|i| i == "c-77"), "{ids:?}");
     assert_eq!(by_key(&app, "acme/web#9").unwrap().origin.unwrap().comment_id.as_deref(), Some("c-77"));
     assert!(app.tracker_with(SANDBOX, |x| x.queue.is_empty()));
+    // A server that cannot edit a comment: the first comment made once,
+    // a second posted once at Merged with the commit (the person's choice,
+    // `NEW_COMMENT_AT_MERGE`), every label written; the panel says the
+    // label carries the state in between.
+    let kept = &app.ticket_view(&sb(), n).unwrap()["origin"]["write"];
+    let merged_posts = || w.ops("post").into_iter().filter(|p| p["body"].as_str().unwrap().starts_with("[sbxw] ")).collect::<Vec<_>>();
+    if no_update {
+        assert_eq!(ids.iter().filter(|i| i.is_null()).count(), 1, "made once, never a second one");
+        assert_eq!(merged_posts().iter().map(|p| p["body"].as_str().unwrap()).collect::<Vec<_>>(), ["[sbxw] merged in 0123456"]);
+        assert_eq!(by_key(&app, "acme/web#9").unwrap().origin.unwrap().merged_comment_id.as_deref(), Some("500"));
+        assert_eq!(kept["failed"], false);
+        assert!(kept["line"].as_str().unwrap().contains("stays as first written"), "{kept}");
+        assert!(app.tracker_source_view(&sb()).await["status"]["write"].is_null(), "not a failure");
+    } else {
+        assert!(kept.is_null(), "{kept}");
+        assert!(merged_posts().is_empty(), "a comment the server edits: one, edited");
+    }
+    let sbxw_posts = merged_posts().len();
+    let agent_posts = || w.ops("post").into_iter().filter(|p| p["body"].as_str().unwrap().starts_with("[sbxw agent]")).collect::<Vec<_>>();
     // Merged to main: the summary is offered once, whatever auto-close says,
     // with the thread's report; nothing is sent before the person's click.
     let v = app.ticket_view(&sb(), n).unwrap();
     assert_eq!((v["summary"]["offered"].as_bool(), v["summary"]["text"].as_str()), (Some(true), Some("Pages of 50, with a cursor.")), "{}", v["summary"]);
-    assert!(w.ops("post").is_empty());
-    if outside {
+    assert!(agent_posts().is_empty());
+    if way == Way::Outside {
         app.ticket_summary(&sb(), n, None).unwrap();
         assert_eq!(app.ticket_view(&sb(), n).unwrap()["summary"]["state"], "declined");
     } else {
         app.ticket_summary(&sb(), n, Some("Pages of 50.")).unwrap();
         app.tracker_tick().await;
-        assert_eq!(w.ops("post").len(), 1);
-        assert_eq!(w.ops("post")[0]["body"], "[sbxw agent] Summary of the work:\n\nPages of 50.");
+        assert_eq!(agent_posts().len(), 1);
+        assert_eq!(agent_posts()[0]["body"], "[sbxw agent] Summary of the work:\n\nPages of 50.");
     }
     assert!(app.ticket_summary(&sb(), n, Some("again")).is_err(), "once");
     refresh(&app).await;
-    assert_eq!(w.ops("post").len(), usize::from(!outside), "never offered nor sent again");
+    assert_eq!(agent_posts().len(), usize::from(way != Way::Outside), "never offered nor sent again");
+    assert_eq!(merged_posts().len(), sbxw_posts, "the merged comment never posted again");
     (comments.into_iter().zip(labels).collect(), w.ops("close").len())
 }
 
 #[tokio::test]
 async fn every_column_is_written_back_and_auto_close_closes_after_the_merge() {
-    let (sent, closes) = through_the_columns(true, false).await;
+    let (sent, closes) = through_the_columns(true, Way::Sbxw).await;
     assert_eq!(
         sent,
         [
@@ -531,13 +602,23 @@ async fn every_column_is_written_back_and_auto_close_closes_after_the_merge() {
         .map(|(a, b)| (a.to_string(), b.to_string()))
     );
     assert_eq!(closes, 1);
-    let (_, closes) = through_the_columns(false, false).await;
+    let (_, closes) = through_the_columns(false, Way::Sbxw).await;
     assert_eq!(closes, 0, "no auto-close unless the source says so");
+    // The person's Merge through the CI branch: the same columns, in test
+    // while the CI branch is tested, merged in the commit main got.
+    let (sent, closes) = through_the_columns(true, Way::Ci).await;
+    let labels: Vec<&str> = sent.iter().map(|(_, l)| l.as_str()).collect();
+    assert_eq!(labels, ["sbxw:planned", "sbxw:in-progress", "sbxw:in-test", "sbxw:ready", "sbxw:merged"], "{sent:?}");
+    assert_eq!(sent.last().unwrap().0, "[sbxw] merged in 0123456");
+    assert_eq!(closes, 1);
+    // The official server, which cannot edit a comment: the same labels.
+    let (sent, _) = through_with(false, Way::Ci, true).await;
+    assert_eq!(sent.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), labels);
 }
 
 #[tokio::test]
 async fn a_merge_outside_sbxw_is_written_back_too() {
-    let (sent, closes) = through_the_columns(true, true).await;
+    let (sent, closes) = through_the_columns(true, Way::Outside).await;
     assert_eq!(sent.last().unwrap(), &("[sbxw] merged outside sbxw on branch sbxw/pages".to_string(), "sbxw:merged".to_string()));
     assert_eq!(closes, 1);
 }
@@ -558,8 +639,18 @@ async fn the_queue_survives_a_failure_and_a_restart_and_is_never_dropped() {
     assert_eq!(q.len(), 1);
     assert_eq!((q[0].attempts, q[0].error, q[0].done.clone()), (1, Some(ErrorKind::Network), vec!["comment".to_string()]));
     assert!(q[0].next_ms > now_ms(), "retried after a backoff");
+    // The write's failure has its own status: reads work, the source
+    // reads ok, and says which write fails; the ticket's panel says it too.
     let v = app.tracker_source_view(&sb()).await;
-    assert_eq!((v["status"]["state"].as_str(), v["status"]["error"].as_str(), v["status"]["pending"].as_u64()), (Some("failed"), Some("network"), Some(1)));
+    assert_eq!((v["status"]["state"].as_str(), v["status"]["error"].as_str(), v["status"]["pending"].as_u64()), (Some("ok"), None, Some(1)));
+    assert_eq!((v["status"]["write"]["num"].as_str(), v["status"]["write"]["step"].as_str(), v["status"]["write"]["kind"].as_str()), (Some("T-1"), Some("label"), Some("network")));
+    let panel = app.ticket_view(&sb(), n).unwrap()["origin"]["write"].clone();
+    assert_eq!((panel["failed"].as_bool(), panel["step"].as_str()), (Some(true), Some("label")));
+    assert!(panel["line"].as_str().unwrap().starts_with("sbxw could not set an issue's labels: "), "{panel}");
+    // A poll that reads well hides nothing (it used to set ok over it).
+    let _ = app.tracker_update(SANDBOX, |x| x.last_poll_ms = 0);
+    app.tracker_tick().await;
+    assert_eq!(app.tracker_source_view(&sb()).await["status"]["write"]["kind"], "network");
     drop(app);
 
     // A restart: the queue is read back, and sent once the tracker answers.
@@ -571,6 +662,9 @@ async fn the_queue_survives_a_failure_and_a_restart_and_is_never_dropped() {
     assert_eq!(w.ops("comment").len(), 1, "the comment already sent is not sent twice");
     assert_eq!(w.ops("label").len(), 2);
     assert_eq!(again.tracker_source_view(&sb()).await["status"]["state"], "ok");
+    assert!(again.tracker_source_view(&sb()).await["status"]["write"].is_null(), "a success clears it");
+    let t = by_key(&again, "acme/web#1").unwrap().origin.unwrap();
+    assert_eq!((t.written, t.write_error), (Some(Column::Planned), None));
 
     // A published question whose post fails is retried; one the tracker
     // took though its answer was lost is looked up, never posted twice.
@@ -589,12 +683,37 @@ async fn the_queue_survives_a_failure_and_a_restart_and_is_never_dropped() {
     // The tracker had it after all.
     w.comments.lock().unwrap().push(json!({ "id": "777", "author": "the-person", "body": q[0].comment }));
     *w.fail.lock().unwrap() = None;
-    let _ = again.tracker_update(SANDBOX, |x| x.queue[0].next_ms = 0);
+    let _ = again.tracker_update(SANDBOX, |x| x.queue.iter_mut().for_each(|w| w.next_ms = 0));
     again.tracker_tick().await;
     assert!(again.tracker_with(SANDBOX, |x| x.queue.is_empty()));
     assert_eq!(w.ops("post").len(), 1, "the failed try only: found, not posted again");
     let t = by_key(&again, "acme/web#2").unwrap();
     assert_eq!(t.open_round().unwrap().comment_id.as_deref(), Some("777"));
+    let file = again.tracker_file(SANDBOX).unwrap();
+    drop(again);
+
+    // An older daemon's queue on disk: every column change of an issue, a
+    // summary the person sent among them. A new daemon reads it, folds each
+    // issue's column changes into the latest at its place, keeps the
+    // summary where it was, and sends them.
+    let state = |col: Column, label: &str, at: u64| WriteBack { n: m, key: "acme/web#2".into(), column: col, label: label.into(), comment: format!("[sbxw] {label}"), queued_ms: at, ..Default::default() };
+    let old = vec![
+        state(Column::Progress, "sbxw:in-progress", 1),
+        WriteBack { n: m, key: "acme/web#2".into(), kind: tracker::WriteKind::Summary, comment: "[sbxw agent] Summary of the work:\n\nDone.".into(), queued_ms: 2, ..Default::default() },
+        state(Column::Test, "sbxw:in-test", 3),
+        state(Column::Planned, "sbxw:planned", 4),
+    ];
+    let mut on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    on_disk["queue"] = serde_json::to_value(&old).unwrap();
+    std::fs::write(&file, serde_json::to_vec(&on_disk).unwrap()).unwrap();
+    let (third, _) = app_in_with(d.path(), answer(w.clone()));
+    let q = third.tracker_with(SANDBOX, |x| x.queue.iter().map(|w| (w.kind, w.queued_ms)).collect::<Vec<_>>());
+    assert_eq!(q, [(tracker::WriteKind::Summary, 2), (tracker::WriteKind::State, 4)]);
+    let (posts, labels) = (w.ops("post").len(), w.ops("label").len());
+    third.tracker_tick().await;
+    assert!(third.tracker_with(SANDBOX, |x| x.queue.is_empty()));
+    assert_eq!((w.ops("post").len(), w.ops("label").len()), (posts + 1, labels + 1));
+    assert_eq!(w.ops("label").last().unwrap()["add"], "sbxw:planned");
 }
 
 #[tokio::test]
@@ -624,6 +743,51 @@ async fn a_failure_sets_the_status_with_a_hint_and_warns_the_board_once() {
     refresh(&app).await;
     assert_eq!(app.tracker_source_view(&sb()).await["status"]["state"], "ok");
     assert!(app.tracker_with(SANDBOX, |x| x.status.warned.is_empty()));
+
+    // A write refused (a token that reads and may not write): said in plain
+    // words, one Board warning, not retried before a day nor by a poll; the
+    // other issues wait as long (the account is the same).
+    w.issue(1, "A", &["sbxw"]);
+    w.issue(2, "B", &["sbxw"]);
+    refresh(&app).await;
+    let (a, b) = (by_key(&app, "acme/web#1").unwrap().n, by_key(&app, "acme/web#2").unwrap().n);
+    *w.fail.lock().unwrap() = Some(("comment".into(), "refused".into()));
+    app.ticket_plan(&sb(), a).unwrap();
+    app.ticket_plan(&sb(), b).unwrap();
+    app.tracker_tick().await;
+    let v = app.tracker_source_view(&sb()).await;
+    assert_eq!((v["status"]["state"].as_str(), v["status"]["write"]["kind"].as_str(), v["status"]["write"]["failing"].as_u64()), (Some("ok"), Some("refused"), Some(1)));
+    assert!(v["status"]["write"]["line"].as_str().unwrap().contains("GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues"), "{}", v["status"]["write"]);
+    let day = app.tracker_with(SANDBOX, |x| x.queue.iter().map(|w| w.next_ms).min().unwrap());
+    assert!(day > now_ms() + tracker::WAIT_FOR_PERSON_MS - 60_000, "a day from the failed try, for both");
+    let tries = w.ops("comment").len();
+    let _ = app.tracker_update(SANDBOX, |x| x.last_poll_ms = 0);
+    app.tracker_tick().await;
+    app.tracker_tick().await;
+    assert_eq!(w.ops("comment").len(), tries, "no retry before the day, a poll included");
+    let write_warnings = || app.board_view(SANDBOX).to_string().matches("a write to the issue of").count();
+    assert_eq!(write_warnings(), 1);
+    // No tool to comment (a read-only toolset): its own words. Refresh is
+    // the person's act: tried at once.
+    *w.fail.lock().unwrap() = Some(("comment".into(), "no_write_tool".into()));
+    refresh(&app).await;
+    assert!(w.ops("comment").len() > tries, "Refresh tries again");
+    let line = app.ticket_view(&sb(), a).unwrap()["origin"]["write"]["line"].as_str().unwrap().to_string();
+    assert!(line.contains("The GitHub MCP server offers no tool to comment on an issue: its issues toolset may be read-only"), "{line}");
+    assert_eq!(write_warnings(), 2, "one per kind");
+    // One issue's own failure holds only that issue.
+    *w.fail.lock().unwrap() = Some(("comment".into(), "not_found".into()));
+    *w.fail_key.lock().unwrap() = Some("acme/web#1".into());
+    refresh(&app).await;
+    assert_eq!(by_key(&app, "acme/web#2").unwrap().origin.unwrap().written, Some(Column::Planned), "B is not held by A");
+    assert_eq!(app.tracker_with(SANDBOX, |x| x.queue.iter().map(|w| w.n).collect::<Vec<_>>()), [a]);
+    // Writing works again: the status and the panel are clear, and the
+    // next failure warns again.
+    *w.fail.lock().unwrap() = None;
+    refresh(&app).await;
+    assert!(app.tracker_source_view(&sb()).await["status"]["write"].is_null());
+    assert!(app.ticket_view(&sb(), a).unwrap()["origin"]["write"].is_null());
+    assert!(app.tracker_with(SANDBOX, |x| x.status.write_warned.is_empty()));
 }
 
 #[tokio::test]
@@ -675,12 +839,19 @@ async fn removing_the_source_drops_backlog_and_keeps_the_rest() {
     let v = app.tracker_source_view(&sb()).await;
     assert_eq!((v["configured"].as_bool(), v["status"]["state"].as_str(), v["status"]["pending"].as_u64()), (Some(false), Some("off"), Some(0)));
     assert!(app.tracker_refresh(&sb()).is_err());
-    // On again: nothing of before is replayed.
+    // On again: the discarded write-back is not replayed, but the column B
+    // has now, never written, is: once.
     *w.fail.lock().unwrap() = None;
     let before = w.ops("comment").len();
     set(&app, false);
     app.tracker_tick().await;
-    assert_eq!(w.ops("comment").len(), before, "no replay on reconnect");
+    assert_eq!(w.ops("comment").len(), before + 1, "its column as it is now, once");
+    assert_eq!(w.ops("label").last().unwrap()["add"], "sbxw:planned");
+    assert_eq!(by_key(&app, "acme/web#2").unwrap().origin.unwrap().written, Some(Column::Planned));
+    app.tracker_source_remove(&sb()).unwrap();
+    set(&app, false);
+    app.tracker_tick().await;
+    assert_eq!(w.ops("comment").len(), before + 1, "written already: nothing on a second reconnect");
     assert!(app.tracker_with(SANDBOX, |x| x.queue.is_empty()));
     // Another repository set over a queued write-back: discarded too.
     let _ = app.tracker_update(SANDBOX, |x| x.push(WriteBack { n: b, key: "acme/web#2".into(), ..Default::default() }));
@@ -830,6 +1001,8 @@ fn fixed_times(v: &mut Value) {
 #[tokio::test]
 async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
     let (_d, app, w) = setup();
+    // The official server: sbxw's comment cannot be edited.
+    *w.no_update.lock().unwrap() = true;
     w.issue(1, "Fix the login redirect", &["sbxw"]);
     w.issue(2, "Paginate the orders list", &["sbxw"]);
     w.issue(3, "Export as CSV", &["sbxw"]);
@@ -887,16 +1060,26 @@ async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
     ];
     refresh(&app).await;
     let n5 = by_key(&app, "acme/web#5").unwrap().n;
+    // T-6, planned, its issue's comment refused (a token that cannot write).
+    w.issue(6, "Remember the sort order", &["sbxw"]);
+    refresh(&app).await;
+    let n6 = by_key(&app, "acme/web#6").unwrap().n;
+    *w.fail.lock().unwrap() = Some(("comment".into(), "refused".into()));
+    *w.fail_key.lock().unwrap() = Some("acme/web#6".into());
+    app.ticket_plan(&sb(), n6).unwrap();
+    app.tracker_tick().await;
 
-    let views: serde_json::Map<String, Value> = [n1, n2, n3, n4, n5].iter().map(|n| (format!("{SANDBOX}/{n}"), app.ticket_view(&sb(), *n).unwrap())).collect();
+    let views: serde_json::Map<String, Value> = [n1, n2, n3, n4, n5, n6].iter().map(|n| (format!("{SANDBOX}/{n}"), app.ticket_view(&sb(), *n).unwrap())).collect();
     assert_eq!(views[&format!("{SANDBOX}/{n2}")]["summary"]["offered"], true);
     assert_eq!(views[&format!("{SANDBOX}/{n1}")]["rounds"][0]["comments"][0]["author"], "alice");
     let v5 = &views[&format!("{SANDBOX}/{n5}")];
     assert_eq!((v5["files"].as_array().unwrap().len(), v5["origin"]["not_fetched"].as_array().unwrap().len()), (2, 2), "{v5}");
     assert_eq!((v5["origin"]["not_fetched"][0]["why"].as_str(), v5["origin"]["not_fetched"][1]["why"].as_str()), (Some("no_link"), Some("blocked")));
     assert!(!v5.to_string().contains("SIGNED"));
+    assert!(views[&format!("{SANDBOX}/{n2}")]["origin"]["write"]["line"].as_str().unwrap().contains("stays as first written"));
+    assert_eq!(views[&format!("{SANDBOX}/{n6}")]["origin"]["write"]["kind"], "refused");
     let mut fixture = json!({
-        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with the write to its issue refused; the server cannot edit a comment (T-2's stays as first written, a second one posted at its merge). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
         "app": { "selected": SANDBOX },
         "daemon": {
             "sandboxes": [{ "name": SANDBOX, "agent": "claude", "status": "running", "workspace": "/Users/me/web" }],

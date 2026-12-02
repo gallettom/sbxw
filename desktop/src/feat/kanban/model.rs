@@ -315,6 +315,12 @@ pub fn panel(card: &J, column: Option<&J>, view: Option<&J>, previews: &std::col
             })
             .collect::<Vec<_>>()
             .into();
+        // The writes to its issue: one that fails (fixed words, what to do),
+        // or a comment that cannot be edited; nothing when all is well.
+        v["write"] = match t["origin"]["write"]["line"].as_str() {
+            Some(line) => json!({ "line": line, "failed": t["origin"]["write"]["failed"] == true }),
+            None => J::Null,
+        };
         v["history"] = t["history"].clone();
         // The lead's questions published on the issue and the comments read
         // there since, newest round first: text only (data from the tracker).
@@ -405,15 +411,26 @@ pub fn source_line(src: &J, now_ms: u64) -> J {
             None => ("not synced yet".to_string(), "neutral"),
         },
     };
+    // A write that fails has its own words: reading may work while it does
+    // (and the reverse), so neither hides the other.
+    let write = st["write"].as_object().map(|_| &st["write"]);
+    let mut text = format!("{what} · {status}");
+    if let Some(w) = write {
+        text.push_str(&format!(" · writing to the issue of {} failed", w["num"].as_str().unwrap_or("a ticket")));
+    }
+    let mut help = match (state, st["error"].as_str().filter(|e| !e.is_empty())) {
+        ("failed", Some(e)) => format!("The tracker said: {e}"),
+        _ => format!("Issues of {repo} come in as Backlog tickets; sbxw writes each ticket's progress back to its issue"),
+    };
+    if let Some(line) = write.and_then(|w| w["line"].as_str()) {
+        help = if state == "failed" { format!("{help}. Writes: {line}") } else { line.to_string() };
+    }
     json!({
         "on": true,
-        "text": format!("{what} · {status}"),
-        "help": match (state, st["error"].as_str().filter(|e| !e.is_empty())) {
-            ("failed", Some(e)) => format!("The tracker said: {e}"),
-            _ => format!("Issues of {repo} come in as Backlog tickets; sbxw writes each ticket's progress back to its issue"),
-        },
-        "tone": tone,
-        "failed": state == "failed",
+        "text": text,
+        "help": help,
+        "tone": if write.is_some() { "red" } else { tone },
+        "failed": state == "failed" || write.is_some(),
         "syncing": state == "syncing",
     })
 }

@@ -58,11 +58,20 @@ impl App {
     fn tracker_load(&self, sb: &str) -> SyncFile {
         let Some(f) = self.tracker_file(sb) else { return SyncFile::default() };
         match std::fs::read_to_string(&f) {
-            Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
-                tracing::warn!("tracker sync of {sb}: unreadable at line {} column {}; set aside", e.line(), e.column());
-                let _ = std::fs::rename(&f, f.with_file_name(format!("tracker.unreadable-{}.json", now_ms())));
-                SyncFile::default()
-            }),
+            Ok(t) => {
+                let mut x: SyncFile = serde_json::from_str(&t).unwrap_or_else(|e| {
+                    tracing::warn!("tracker sync of {sb}: unreadable at line {} column {}; set aside", e.line(), e.column());
+                    let _ = std::fs::rename(&f, f.with_file_name(format!("tracker.unreadable-{}.json", now_ms())));
+                    SyncFile::default()
+                });
+                // An older daemon queued every column change and sent them in
+                // one line: each issue's are read back as its latest.
+                let gone = x.collapse();
+                if gone > 0 {
+                    tracing::info!("tracker sync of {sb}: {gone} older queued column change(s) folded into their issue's latest");
+                }
+                x
+            }
             Err(_) => SyncFile::default(),
         }
     }
@@ -151,6 +160,9 @@ impl App {
                 "pending": sync.queue.len(),
                 "via": st.via,
                 "ops": st.ops,
+                "write": src.as_ref().and_then(|s| sync.write_status(s.tracker)).map(|w| json!({
+                    "n": w.n, "num": tickets::num(w.n), "step": w.step, "kind": w.kind, "line": w.line, "retry_at_ms": w.retry_at_ms, "failing": w.failing,
+                })),
             },
         })
     }
@@ -182,6 +194,8 @@ impl App {
                 x.queue.clear();
             }
             x.source = Some(src.clone());
+            // Saving the source is the person's act: what waits for one is tried now.
+            retry_now(x);
             if !same {
                 x.status = Status { state: SyncState::Syncing, last_ok_ms: x.status.last_ok_ms, ..Default::default() };
                 x.last_poll_ms = 0;
@@ -228,6 +242,9 @@ impl App {
         if self.tracker_with(&s, |x| x.source.is_none()) {
             return Err("no tracker source is set for this sandbox".into());
         }
+        // Refresh is the person's act: a write that waits (refused, no
+        // tool, or in its backoff) is tried at once.
+        let _ = self.tracker_update(&s, retry_now);
         self.tracker.refresh.lock().unwrap().insert(s);
         self.tracker_wake();
         Ok(())
@@ -257,6 +274,7 @@ impl App {
         let plans = self.plans_of(Some(sb));
         let by: HashMap<&str, &sbxw_core::plans::Plan> = plans.iter().map(|p| (p.id.as_str(), p)).collect();
         let book = self.tickets_with(sb, |b| b.clone());
+        let queued: HashSet<String> = self.tracker_with(sb, |x| x.queue.iter().filter(|w| w.kind == WriteKind::State).map(|w| w.key.clone()).collect());
         let now = now_ms();
         let mut items = vec![];
         let mut moved: Vec<(u32, Column, Option<tickets::Mark>)> = vec![];
@@ -270,7 +288,15 @@ impl App {
                 continue;
             }
             let (col, marks, _) = tickets::ticket_column(t, &by);
-            if o.reported == Some(col) && o.reported_mark == mark {
+            let writes = tracker::state_label_of(col, &marks).is_some();
+            // Queued already, and either written or still on its way: nothing
+            // to do. Queued once and discarded since (the source off, another
+            // repository), never written: queued again, as it is now.
+            // Only an issue of the source's repository is written again; one
+            // of a repository set before keeps what it had.
+            let written = o.written == Some(col) && o.written_mark == mark;
+            let ours = o.tracker == src.tracker && o.key.starts_with(&format!("{}#", src.repo));
+            if o.reported == Some(col) && o.reported_mark == mark && (written || queued.contains(&o.key) || !writes || !ours) {
                 continue;
             }
             moved.push((t.n, col, mark));
@@ -290,6 +316,7 @@ impl App {
                 label: label.into(),
                 comment,
                 close: src.auto_close && tracker::closes(col, &marks),
+                mark,
                 queued_ms: now,
                 next_ms: now,
                 ..Default::default()
@@ -370,7 +397,7 @@ impl App {
                 continue;
             }
             let poll = refresh || now >= sync.last_poll_ms + POLL_MS;
-            let write = sync.queue.first().is_some_and(|w| w.next_ms <= now);
+            let write = (0..sync.queue.len()).any(|i| sync.sendable(i, now));
             if !poll && !write {
                 continue;
             }
@@ -381,8 +408,12 @@ impl App {
                         if poll {
                             x.last_poll_ms = now;
                         }
+                        // Not a write's failure: the due ones wait a backoff.
                         if write {
-                            bump(x, &f, now);
+                            let wait = now + tracker::backoff_ms(0).max(f.retry_after_s.unwrap_or(0) * 1000);
+                            for w in x.queue.iter_mut().filter(|w| w.next_ms <= now) {
+                                w.next_ms = wait;
+                            }
                         }
                     });
                     self.tracker_failed(&sb, &src, &f);
@@ -650,32 +681,54 @@ impl App {
         self.ticket_attach_checked(sb, tn, &name, &bytes).map(|_| ()).map_err(|_| FetchWhy::Failed)
     }
 
-    /// Sends the due write-backs, in order; the first failure stops the
-    /// queue (order kept) and is retried with backoff.
+    /// Sends the due write-backs: in order for each issue, an issue whose
+    /// write fails holding only its own. A failure that says nothing of one
+    /// issue (the account, the server, the network) makes all wait as long.
     async fn tracker_drain(&self, sb: &str, src: &Source, n: &sbxw_core::SandboxName) {
         let mut sent = 0;
+        let mut tried: HashSet<(String, WriteKind, u64)> = HashSet::new();
         loop {
             let now = now_ms();
-            let Some(w) = self.tracker_with(sb, |x| x.queue.first().cloned()) else { break };
-            if w.next_ms > now {
-                break;
-            }
+            let Some(w) = self.tracker_with(sb, |x| (0..x.queue.len()).find(|&i| x.sendable(i, now) && !tried.contains(&(x.queue[i].key.clone(), x.queue[i].kind, x.queue[i].queued_ms))).map(|i| x.queue[i].clone())) else { break };
+            tried.insert((w.key.clone(), w.kind, w.queued_ms));
+            let same = |h: &WriteBack| h.n == w.n && h.key == w.key && h.kind == w.kind && h.queued_ms == w.queued_ms;
             match self.tracker_send(sb, src, n, &w).await {
                 Ok(()) => {
                     let _ = self.tracker_update(sb, |x| {
-                        if x.queue.first().is_some_and(|h| h.n == w.n && h.key == w.key && h.kind == w.kind && h.queued_ms == w.queued_ms) {
-                            x.queue.remove(0);
-                        }
-                        if x.status.state == SyncState::Failed {
-                            x.status = Status { state: SyncState::Ok, last_ok_ms: Some(now_ms()), via: x.status.via.clone(), ops: x.status.ops.clone(), probed_ms: x.status.probed_ms, ..Default::default() };
+                        x.queue.retain(|h| !same(h));
+                        if x.queue.iter().all(|h| h.error.is_none()) {
+                            x.status.write_warned.clear();
                         }
                     });
+                    self.tracker_written(sb, &w, None);
                     sent += 1;
                 }
-                Err(f) => {
-                    let _ = self.tracker_update(sb, |x| bump(x, &f, now));
-                    self.tracker_failed(sb, src, &f);
-                    break;
+                Err((step, f)) => {
+                    let _ = self.tracker_update(sb, |x| {
+                        let Some(i) = x.queue.iter().position(same) else { return };
+                        let h = &mut x.queue[i];
+                        h.attempts += 1;
+                        h.error = Some(f.kind);
+                        h.error_step = step.to_string();
+                        h.next_ms = if f.kind.waits_for_person() {
+                            now + tracker::WAIT_FOR_PERSON_MS
+                        } else {
+                            now + tracker::backoff_ms(h.attempts - 1).max(f.retry_after_s.unwrap_or(0) * 1000)
+                        };
+                        let until = h.next_ms;
+                        if f.kind.of_every_write() {
+                            for o in x.queue.iter_mut() {
+                                o.next_ms = o.next_ms.max(until);
+                            }
+                        }
+                    });
+                    // The number, the step and the kind: never the tracker's words.
+                    tracing::warn!("tracker sync of {sb}: write-back for {} failed at {step} ({})", tickets::num(w.n), f.kind.id());
+                    self.tracker_written(sb, &w, Some((step, f.kind)));
+                    self.tracker_write_failed(sb, src, w.n, step, f.kind);
+                    if f.kind.of_every_write() {
+                        break;
+                    }
                 }
             }
         }
@@ -685,13 +738,117 @@ impl App {
         }
     }
 
-    /// One write-back's steps, each recorded once done.
-    async fn tracker_send(&self, sb: &str, src: &Source, n: &sbxw_core::SandboxName, w: &WriteBack) -> Result<(), Failure> {
+    /// What one write-back did to its ticket: the column written for good,
+    /// or the step that failed (shown in its panel until a write succeeds).
+    fn tracker_written(&self, sb: &str, w: &WriteBack, failed: Option<(&str, ErrorKind)>) {
+        let now = now_ms();
+        let r = self.tickets_with(sb, |b| {
+            let mut next = b.clone();
+            let Some(o) = next.tickets.iter_mut().filter_map(|t| t.origin.as_mut()).find(|o| o.key == w.key) else { return Ok(()) };
+            let before = o.clone();
+            match failed {
+                Some((step, kind)) => o.write_error = Some(tickets::WriteError { step: step.into(), kind: Some(kind), at_ms: now }),
+                None => {
+                    o.write_error = None;
+                    if w.kind == WriteKind::State {
+                        o.written = Some(w.column);
+                        o.written_mark = w.mark;
+                    }
+                }
+            }
+            if *o == before {
+                return Ok(());
+            }
+            self.tickets_save(&next)?;
+            *b = next;
+            Ok::<_, String>(())
+        });
+        match r {
+            Ok(()) => self.tickets_changed(sb, Some(w.n), "synced"),
+            Err(e) => tracing::warn!("tracker sync of {sb}: {e}"),
+        }
+    }
+
+    /// A failed write in the source's status (kept apart from the reads'),
+    /// one Board warning per kind until no write-back fails.
+    fn tracker_write_failed(&self, sb: &str, src: &Source, n: u32, step: &str, kind: ErrorKind) {
+        let warn = self
+            .tracker_update(sb, |x| {
+                let first = !x.status.write_warned.contains(&kind);
+                if first {
+                    x.status.write_warned.push(kind);
+                }
+                first
+            })
+            .unwrap_or(true);
+        if warn {
+            let text = format!("Ticket sync with {} ({}): a write to the issue of {} failed. {}", src.tracker.title(), src.repo, tickets::num(n), tracker::write_line(src.tracker, step, kind));
+            if let Err(e) = self.board_note(sb, None, "sbxw", sbxw_core::board::Kind::Warning, &text, None, &[]) {
+                tracing::warn!("tracker sync of {sb}: could not post the warning on its board: {e}");
+            }
+        }
+        self.tickets_changed(sb, None, "source");
+    }
+
+    /// Whether the ticket of issue `key` has its comment kept as first
+    /// written (and the comment posted at Merged, with the switch on).
+    fn tracker_comment_kept(&self, sb: &str, key: &str, merged_id: Option<String>) {
+        let _ = self.tickets_with(sb, |b| {
+            let mut next = b.clone();
+            let Some(o) = next.tickets.iter_mut().filter_map(|t| t.origin.as_mut()).find(|o| o.key == key) else { return Ok(()) };
+            if o.comment_kept && merged_id.is_none() {
+                return Ok(());
+            }
+            o.comment_kept = true;
+            if merged_id.is_some() {
+                o.merged_comment_id = merged_id;
+            }
+            self.tickets_save(&next)?;
+            *b = next;
+            Ok::<_, String>(())
+        });
+    }
+
+    /// sbxw's comment already on issue `key` with exactly `body`, made since
+    /// `since_ms`: a try whose answer was lost is found, never made twice.
+    /// `Some(None)`: found without an id.
+    async fn tracker_find_comment(&self, src: &Source, n: &sbxw_core::SandboxName, key: &str, since_ms: u64, body: &str) -> Option<Option<String>> {
+        let v = self.sync_script(n, &tracker::comments(src.tracker, key, since_ms.saturating_sub(60_000)), LIST_BOUND).await.ok()?;
+        let want = tickets::clean(body, tracker::MAX_PUBLISH, true);
+        v.get("comments").and_then(Value::as_array).and_then(|a| {
+            a.iter().find(|c| tickets::clean(c.get("body").and_then(Value::as_str).unwrap_or(""), tracker::MAX_PUBLISH, true) == want).map(|c| c.get("id").and_then(tracker::comment_id))
+        })
+    }
+
+    /// sbxw's comment on the issue cannot be edited (the server has no tool
+    /// for it, or did not say its id): it stays as first written, the label
+    /// carries the state, and with [`tracker::NEW_COMMENT_AT_MERGE`] a
+    /// second comment is posted once, when the ticket reaches Merged (its
+    /// id kept, so never a third).
+    async fn tracker_cannot_edit(&self, sb: &str, src: &Source, n: &sbxw_core::SandboxName, w: &WriteBack) -> Result<(), (&'static str, Failure)> {
+        let posted = self.tickets_with(sb, |b| b.by_key(&w.key).and_then(|t| t.origin.as_ref()).map(|o| o.merged_comment_id.is_some())).unwrap_or(false);
+        if !(tracker::NEW_COMMENT_AT_MERGE && w.column == Column::Merged && !posted) {
+            self.tracker_comment_kept(sb, &w.key, None);
+            return Ok(());
+        }
+        // A try whose answer was lost: found, never posted twice.
+        let found = if w.attempts > 0 { self.tracker_find_comment(src, n, &w.key, w.queued_ms, &w.comment).await } else { None };
+        let id = match found {
+            Some(id) => id,
+            None => self.sync_script(n, &tracker::post(src.tracker, &w.key, &w.comment), WRITE_BOUND).await.map_err(|f| ("post", f))?.get("comment_id").and_then(tracker::comment_id),
+        };
+        self.tracker_comment_kept(sb, &w.key, Some(id.unwrap_or_default()));
+        Ok(())
+    }
+
+    /// One write-back's steps, each recorded once done. `Err`: the step
+    /// that failed, and why.
+    async fn tracker_send(&self, sb: &str, src: &Source, n: &sbxw_core::SandboxName, w: &WriteBack) -> Result<(), (&'static str, Failure)> {
         let t = src.tracker;
         let done = |step: &str| w.done.iter().any(|d| d == step);
         let mark = |step: &'static str| {
             let _ = self.tracker_update(sb, |x| {
-                if let Some(h) = x.queue.first_mut().filter(|h| h.n == w.n && h.kind == w.kind && h.queued_ms == w.queued_ms) {
+                if let Some(h) = x.queue.iter_mut().find(|h| h.n == w.n && h.key == w.key && h.kind == w.kind && h.queued_ms == w.queued_ms) {
                     h.done.push(step.into());
                 }
             });
@@ -702,21 +859,13 @@ impl App {
             }
             // A retry looks first: the last try may have posted it and lost
             // the answer. A tool that cannot list leaves it to post again.
-            let mut found: Option<Option<String>> = None;
-            if w.attempts > 0 {
-                if let Ok(v) = self.sync_script(n, &tracker::comments(t, &w.key, w.queued_ms.saturating_sub(60_000)), LIST_BOUND).await {
-                    let want = tickets::clean(&w.comment, tracker::MAX_PUBLISH, true);
-                    found = v.get("comments").and_then(Value::as_array).and_then(|a| {
-                        a.iter().find(|c| tickets::clean(c.get("body").and_then(Value::as_str).unwrap_or(""), tracker::MAX_PUBLISH, true) == want).map(|c| c.get("id").and_then(tracker::comment_id))
-                    });
-                }
-            }
+            let found = if w.attempts > 0 { self.tracker_find_comment(src, n, &w.key, w.queued_ms, &w.comment).await } else { None };
             let id = match found {
                 Some(id) => {
                     tracing::info!("tracker sync of {sb}: the {:?} for {} was already on its issue", w.kind, tickets::num(w.n));
                     id
                 }
-                None => self.sync_script(n, &tracker::post(t, &w.key, &w.comment), WRITE_BOUND).await?.get("comment_id").and_then(tracker::comment_id),
+                None => self.sync_script(n, &tracker::post(t, &w.key, &w.comment), WRITE_BOUND).await.map_err(|f| ("post", f))?.get("comment_id").and_then(tracker::comment_id),
             };
             mark("post");
             if w.kind == WriteKind::Question {
@@ -732,30 +881,47 @@ impl App {
             return Ok(());
         }
         if !done("comment") && !w.comment.is_empty() {
+            // `Some("")`: made, but the server did not say its id.
             let id = self
                 .tickets_with(sb, |b| b.by_key(&w.key).and_then(|t| t.origin.as_ref()).and_then(|o| o.comment_id.clone()))
                 .or_else(|| self.tracker_with(sb, |x| x.comments.get(&w.key).cloned()));
-            let v = self.sync_script(n, &tracker::comment(t, &w.key, id.as_deref(), &w.comment), WRITE_BOUND).await?;
-            if let Some(id) = v.get("comment_id").and_then(tracker::comment_id) {
-                let _ = self.tracker_update(sb, |x| x.comments.insert(w.key.clone(), id.clone()));
-                let _ = self.tickets_with(sb, |b| {
-                    let mut next = b.clone();
-                    if let Some(o) = next.tickets.iter_mut().filter_map(|t| t.origin.as_mut()).find(|o| o.key == w.key) {
-                        o.comment_id = Some(id.clone());
-                    }
-                    self.tickets_save(&next)?;
-                    *b = next;
-                    Ok::<_, String>(())
-                });
+            match id.as_deref() {
+                // Made, but the server did not say its id: it cannot be edited.
+                Some("") => self.tracker_cannot_edit(sb, src, n, w).await?,
+                Some(id) => match self.sync_script(n, &tracker::comment(t, &w.key, Some(id), &w.comment), WRITE_BOUND).await {
+                    Ok(_) => {}
+                    Err(f) if f.kind == ErrorKind::NoWriteTool => self.tracker_cannot_edit(sb, src, n, w).await?,
+                    Err(f) => return Err(("comment", f)),
+                },
+                None => {
+                    // One comment, made once: a retry looks for the one a
+                    // lost answer may have made before making it.
+                    let found = if w.attempts > 0 { self.tracker_find_comment(src, n, &w.key, w.queued_ms, &w.comment).await } else { None };
+                    let id = match found {
+                        Some(id) => id,
+                        None => self.sync_script(n, &tracker::comment(t, &w.key, None, &w.comment), WRITE_BOUND).await.map_err(|f| ("comment", f))?.get("comment_id").and_then(tracker::comment_id),
+                    };
+                    let id = id.unwrap_or_default();
+                    let _ = self.tracker_update(sb, |x| x.comments.insert(w.key.clone(), id.clone()));
+                    let _ = self.tickets_with(sb, |b| {
+                        let mut next = b.clone();
+                        if let Some(o) = next.tickets.iter_mut().filter_map(|t| t.origin.as_mut()).find(|o| o.key == w.key) {
+                            o.comment_id = Some(id.clone());
+                        }
+                        self.tickets_save(&next)?;
+                        *b = next;
+                        Ok::<_, String>(())
+                    });
+                }
             }
             mark("comment");
         }
         if !done("label") {
-            self.sync_script(n, &tracker::label(t, &w.key, &w.label), WRITE_BOUND).await?;
+            self.sync_script(n, &tracker::label(t, &w.key, &w.label), WRITE_BOUND).await.map_err(|f| ("label", f))?;
             mark("label");
         }
         if w.close && !done("close") {
-            self.sync_script(n, &tracker::close(t, &w.key), WRITE_BOUND).await?;
+            self.sync_script(n, &tracker::close(t, &w.key), WRITE_BOUND).await.map_err(|f| ("close", f))?;
             mark("close");
         }
         Ok(())
@@ -798,8 +964,6 @@ impl App {
     }
 }
 
-/// The queue's head failed: tried again after a backoff (or the tracker's
-/// rate limit), never dropped.
 /// The attachments of `src`'s listed issues to download in this sync: of
 /// tickets free to change (Backlog or Planned, no thread), the oldest
 /// ticket first, those [`tickets::Origin::fetch_due`] says, at most
@@ -827,12 +991,11 @@ fn fetches_due(b: &tickets::Book, src: &Source, issues: &[Issue], by: &HashMap<&
     due
 }
 
-fn bump(x: &mut SyncFile, f: &Failure, now: u64) {
-    if let Some(h) = x.queue.first_mut() {
-        h.attempts += 1;
-        h.error = Some(f.kind);
-        let wait = tracker::backoff_ms(h.attempts - 1).max(f.retry_after_s.unwrap_or(0) * 1000);
-        h.next_ms = now + wait;
+/// The person's Refresh or Save: every write-back that waits (a backoff,
+/// a refusal that waits for them, or held by another's) is due now.
+fn retry_now(x: &mut SyncFile) {
+    for w in x.queue.iter_mut() {
+        w.next_ms = 0;
     }
 }
 
