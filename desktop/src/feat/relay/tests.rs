@@ -402,6 +402,21 @@ fn a_round_about_a_ticket_is_drawn_with_ask_on_the_issue_or_why_not() {
     // The round already published says so.
     let (_, t) = draw(&mut st, &[("relay_open", json!({ "id": "r-1" }))]);
     assert!(t.iter().any(|x| x.starts_with("Published on issue acme/web#1.")), "{t:?}");
+    // A routed request its agent has not read yet says why under it, in the
+    // daemon's words; once read (no `waiting`), nothing.
+    let why = "Waiting for api's agent: it is working";
+    for (waiting, want) in [(json!(why), true), (J::Null, false)] {
+        let mut d2 = d.clone();
+        d2["relay"]["requests"].as_array_mut().unwrap().push(json!({ "id": "r-9", "from": "web", "to": "api", "kind": "question", "question": "Which port?",
+            "state": "routed", "shot_count": 0, "created_ms": 1_795_000_000_001u64, "updated_ms": 1_795_000_000_001u64, "waiting": waiting }));
+        let mut st = State::default();
+        run(&mut st, &d2, "relay_open", json!({ "id": "r-9" })).unwrap();
+        let node = h.render(&json!({ "relay": d2["relay"], "relay_ui": st.ui(&Ctx { data: &d2 }), "sandboxes": d2["sandboxes"], "app": {} })).unwrap();
+        let (mut k, mut t) = (vec![], vec![]);
+        walk(&node, &mut k, &mut t);
+        assert!(t.iter().any(|x| x.starts_with("Sent to api")), "the routed card is drawn: {t:?}");
+        assert_eq!(t.iter().any(|x| x == why), want, "the waiting reason, only while unread: {t:?}");
+    }
 
     // In the App, as a press on the panel runs them (the shared `intent`, by
     // `Host::intents`, which pushes the data to the screens after): open, Ask

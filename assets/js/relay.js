@@ -438,9 +438,18 @@ function relayRenderDocks() {
       <span class="relay-spinner"></span>
       <div class="relay-dock-text">
         <div class="relay-dock-title">${relayIsMac(req) ? 'sbxw is carrying it out' : `${relayEsc(req.to)} is answering`}</div>
-        <div class="relay-dock-sub">for ${relayEsc(req.from)} · ${relayEsc(relayGist(req.question))}</div>
+        <div class="relay-dock-sub">${req.waiting ? relayEsc(req.waiting) : `for ${relayEsc(req.from)} · ${relayEsc(relayGist(req.question))}`}</div>
       </div>`;
   });
+}
+
+/**
+ * Why the routed agent has not been started on a request yet (`waiting`, the
+ * daemon's own words from a closed list), while its notice is unread there.
+ * Nothing once its agent's hook read it.
+ */
+function relayWaitingWhy(req) {
+  return req.waiting ? `<p class="relay-note relay-waiting-why">${relayEsc(req.waiting)}</p>` : '';
 }
 
 /** First line of a question, short enough for a corner card. */
@@ -553,6 +562,7 @@ function relayRender() {
         Sent to <strong>${relayEsc(req.to)}</strong> for a draft. You review it before
         ${relayEsc(req.from)} receives anything.
       </div>`;
+    body += relayWaitingWhy(req);
     body += relayTargetButtons(req, 'Or ask someone else instead');
     foot = `
       <button class="btn-cancel" data-relay-action="dismiss">Later</button>
@@ -589,6 +599,7 @@ function relayRender() {
         Sent to <strong>${relayEsc(req.to)}</strong>, waiting for its agent to answer.
         Nothing reaches ${relayEsc(req.from)} until you approve it.
       </div>`;
+    body += relayWaitingWhy(req);
     body += relayTargetButtons(req, 'Or ask someone else instead');
     foot = `
       <button class="btn-cancel" data-relay-action="dismiss">Later</button>

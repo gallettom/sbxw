@@ -56,7 +56,15 @@ fn ids(v: &Value) -> Vec<String> {
 
 /// A thread session that echoes what is typed into it, with bracketed paste on.
 async fn echo_session(app: &Arc<App>, sb: &SandboxRef, t: &str) -> Arc<crate::pty::PtySession> {
-    let key = SessionKey::thread(sb, &ThreadName::parse(t).unwrap());
+    echo_at(app, SessionKey::thread(sb, &ThreadName::parse(t).unwrap())).await
+}
+
+/// [`echo_session`] as the sandbox's main terminal.
+async fn echo_main(app: &Arc<App>, sb: &SandboxRef) -> Arc<crate::pty::PtySession> {
+    echo_at(app, SessionKey::agent(sb)).await
+}
+
+async fn echo_at(app: &Arc<App>, key: SessionKey) -> Arc<crate::pty::PtySession> {
     let (s, _) = app
         .sessions
         .get_or_open(&key, 0, || async {
@@ -64,6 +72,9 @@ async fn echo_session(app: &Arc<App>, sb: &SandboxRef, t: &str) -> Arc<crate::pt
         })
         .await
         .unwrap();
+    // Its prompt is up (bracketed paste on) before the test goes on: a pass
+    // must not read a shell that has not printed yet.
+    assert!(until(|| sbxw_core::terminal::bracketed_paste_enabled(&s.replay())).await, "the echo session started");
     s
 }
 
@@ -137,7 +148,7 @@ async fn a_session_ending_its_turn_gets_its_messages_before_it_idles() {
 }
 
 #[tokio::test]
-async fn an_idle_session_is_typed_the_fixed_line_and_gets_the_content_by_its_hook() {
+async fn an_idle_session_is_typed_the_fixed_line_into_its_own_terminal_s_session_and_gets_the_content_by_its_hook() {
     let (_d, app) = app();
     let sb = sb();
     let pty = echo_session(&app, &sb, "a").await;
@@ -160,7 +171,72 @@ async fn an_idle_session_is_typed_the_fixed_line_and_gets_the_content_by_its_hoo
     assert_eq!(nudged_ms(&app, &sb, &To::Thread("a".into())), first, "not typed again");
     assert_eq!(shown(&pty).matches(NUDGE_LINE).count(), 1);
     pty.kill();
+
+    // The main session: the terminal's. A harness background session (a
+    // spare Claude Code keeps ready, in the same workspace) never counts; of
+    // two live main processes, the terminal's is the one and its state alone
+    // decides; with no way to tell, nothing is typed and the reason is kept.
+    let main = To::Main;
+    // A spare beside an idle main session: typed.
+    let sb = SandboxRef::parse("inboxspare").unwrap();
+    let pty = echo_main(&app, &sb).await;
+    hook(&app, &sb, &main_ev("sid-main", "100:1", None, "SessionStart"));
+    hook(&app, &sb, &main_ev("sid-main", "100:1", None, "Stop"));
+    hook(&app, &sb, &json!({ "hook_event_name": "SessionStart", "session_id": "sid-spare", "hook_version": 5, "agent_proc": "300:3", "session_kind": "bg" }));
+    app.deliver(&sb, &SessionKind::Agent, Kind::Request, "relay request r-5", "x", None).unwrap();
+    settled(&app, &sb, &main);
+    app.inbox_pass();
+    assert!(nudged_ms(&app, &sb, &main) > 0, "a background spare is not a second main session: {:?}", app.inbox_skip("inboxspare", &main));
+    assert!(until(|| shown(&pty).contains(NUDGE_LINE)).await, "typed: {:?}", shown(&pty));
+    pty.kill();
+
+    // Two live main processes, the terminal on the newer one.
+    let sb = SandboxRef::parse("inboxtwo").unwrap();
+    let pty = echo_main(&app, &sb).await;
+    let nonce = app.note_attach(&sb);
+    hook(&app, &sb, &main_ev("sid-old", "100:1", None, "SessionStart"));
+    hook(&app, &sb, &main_ev("sid-old", "100:1", None, "Stop"));
+    hook(&app, &sb, &main_ev("sid-new", "200:2", Some(&nonce), "SessionStart"));
+    hook(&app, &sb, &main_ev("sid-new", "200:2", Some(&nonce), "UserPromptSubmit"));
+    app.deliver(&sb, &SessionKind::Agent, Kind::Request, "relay request r-6", "x", None).unwrap();
+    settled(&app, &sb, &main);
+    app.inbox_pass();
+    assert_eq!(nudged_ms(&app, &sb, &main), 0, "the terminal's session works, the other idles: not typed");
+    assert_eq!(app.inbox_skip("inboxtwo", &main), Some(sbxw_core::inbox::Skip::Working), "read from the terminal's session");
+    hook(&app, &sb, &main_ev("sid-new", "200:2", Some(&nonce), "Stop"));
+    settled(&app, &sb, &main);
+    app.inbox_pass();
+    assert!(nudged_ms(&app, &sb, &main) > 0, "the terminal's session is idle: typed: {:?}", app.inbox_skip("inboxtwo", &main));
+    assert_eq!(app.inbox_skip("inboxtwo", &main), None, "typed: no reason kept");
+    assert!(until(|| shown(&pty).contains(NUDGE_LINE)).await, "typed: {:?}", shown(&pty));
+    pty.kill();
+
+    // Two live main processes and no attach to tell the terminal's: no guess.
+    let sb = SandboxRef::parse("inboxnone").unwrap();
+    let pty = echo_main(&app, &sb).await;
+    for (sid, proc) in [("sid-a", "100:1"), ("sid-b", "200:2")] {
+        hook(&app, &sb, &main_ev(sid, proc, None, "SessionStart"));
+        hook(&app, &sb, &main_ev(sid, proc, None, "Stop"));
+    }
+    app.deliver(&sb, &SessionKind::Agent, Kind::Request, "relay request r-7", "x", None).unwrap();
+    settled(&app, &sb, &main);
+    app.inbox_pass();
+    assert_eq!(nudged_ms(&app, &sb, &main), 0, "two sessions, the terminal's unknown: not typed");
+    assert_eq!(app.inbox_skip("inboxnone", &main), Some(sbxw_core::inbox::Skip::SeveralSessions));
+    assert!(!shown(&pty).contains("sbxw"), "nothing typed: {:?}", shown(&pty));
+    pty.kill();
 }
+
+/// A main-session hook event of agent process `proc` (hook v5), from the
+/// terminal of attach `attach` when given.
+fn main_ev(sid: &str, proc: &str, attach: Option<&str>, name: &str) -> Value {
+    let mut e = json!({ "hook_event_name": name, "session_id": sid, "hook_version": 5, "agent_proc": proc, "tool_name": "Bash" });
+    if let Some(a) = attach {
+        e["sbxw_attach"] = a.into();
+    }
+    e
+}
+
 
 #[tokio::test]
 async fn a_session_waiting_for_the_person_or_with_an_old_hook_is_not_typed_into() {

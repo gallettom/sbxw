@@ -155,6 +155,12 @@ pub struct RelayRequest {
     /// Why the ticket the round named was ignored (for the asker).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ticket_note: Option<String>,
+    /// Why the routed agent has not been started on it yet, in sbxw's own
+    /// words (`sbxw_core::inbox::Skip::waiting_line`), while its notice
+    /// waits unread. Filled by the daemon when it serves the request; never
+    /// stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 /// The whole request as `state/relay.json` keeps it, images included: what
@@ -239,6 +245,7 @@ impl From<Stored> for RelayRequest {
             reminded_ms: s.reminded_ms,
             ticket: s.ticket,
             ticket_note: s.ticket_note,
+            waiting: None,
         }
     }
 }
@@ -509,6 +516,7 @@ impl RelayBook {
             reminded_ms: None,
             ticket: None,
             ticket_note: None,
+            waiting: None,
         };
         self.requests.insert(req.id.clone(), req.clone());
         (req, true)

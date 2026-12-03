@@ -1257,6 +1257,22 @@ impl AgentBook {
         self.statuses.iter().filter(|(k, st)| k.sandbox == sandbox && !st.bg).map(|(k, _)| k).collect()
     }
 
+    /// The sessions of `sandbox` that may be its main terminal's: counted by
+    /// the rule of the other gates ([`Self::keys_of`]: never a background
+    /// session), not a thread's, started from a tty. Each with its agent
+    /// process when its hook said. Oldest first.
+    pub fn tty_mains(&self, sandbox: &str, now: u64) -> Vec<(SessionInfo, Option<String>)> {
+        let mut out: Vec<(SessionInfo, Option<String>)> = self
+            .keys_of(sandbox)
+            .into_iter()
+            .filter_map(|k| self.statuses.get(k).map(|st| (k, st)))
+            .filter(|(_, st)| st.thread.is_none() && st.origin == SessionOrigin::Tty)
+            .map(|(k, st)| (build(k, st, self.why_not(k, true), now), st.proc.clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.started_ms.cmp(&b.0.started_ms).then(a.0.session_id.cmp(&b.0.session_id)));
+        out
+    }
+
     /// May sbxw type into the terminal of `key`? Only when sbxw's PTY is
     /// unambiguously that session's: a sandbox with one agent session, or
     /// several of which exactly one was started from sbxw's tty. A

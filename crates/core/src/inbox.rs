@@ -88,6 +88,53 @@ impl Kind {
     }
 }
 
+/// Why sbxw does not type its fixed line into a recipient that has messages
+/// waiting: a closed list, so the log and the person's screens say the same
+/// thing in the same words, and no free text from anywhere reaches them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skip {
+    /// sbxw holds no live terminal for the session.
+    NoTerminal,
+    /// No session of the recipient is known to the daemon.
+    NoSession,
+    /// Several sessions could be the terminal's, and none is known to be it.
+    SeveralSessions,
+    /// The agent works (a turn, a tool call that just ran).
+    Working,
+    /// A question or a permission prompt is open for the person.
+    WaitingForPerson,
+    /// The session has ended.
+    Ended,
+    /// The terminal does not take pasted text (bracketed paste not seen).
+    NoPaste,
+    /// The recipient's status hook is too old to print an inbox.
+    OldHook,
+}
+
+impl Skip {
+    /// The reason in a few English words, after "it" or "its": the log line's
+    /// tail and the text under a routed relay request.
+    pub fn text(self) -> &'static str {
+        match self {
+            Skip::NoTerminal => "no terminal of sbxw's is open for it",
+            Skip::NoSession => "no session of its agent is known to sbxw",
+            Skip::SeveralSessions => "several sessions are open in it and sbxw cannot tell which one its terminal runs",
+            Skip::Working => "it is working",
+            Skip::WaitingForPerson => "a question or a permission prompt is open in it",
+            Skip::Ended => "its session has ended",
+            Skip::NoPaste => "its terminal does not take pasted text yet",
+            Skip::OldHook => "its status hook is too old to print messages",
+        }
+    }
+
+    /// What the person reads under a request routed to `sandbox` that its
+    /// agent has not read yet.
+    pub fn waiting_line(self, sandbox: &str) -> String {
+        format!("Waiting for {sandbox}'s agent: {}", self.text())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     /// `m-<n>`, never reused (the counter is persisted with the book).

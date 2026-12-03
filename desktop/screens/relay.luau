@@ -93,6 +93,13 @@ local function foot(r, send_label, can_send, extra)
   return row(kids)
 end
 
+-- Why the routed agent has not been started on it yet: the daemon's own
+-- words (a closed list), while its notice is unread there. Nothing after.
+local function waiting_why(r)
+  if type(r.waiting) ~= "string" or r.waiting == "" then return nil end
+  return text{ r.waiting, size = "sm", color = "amber", wrap = true }
+end
+
 local function from_line(r, why)
   return row{ gap = 8, w = "full", align = "start",
     badge{ who(r), tone = "blue" },
@@ -260,6 +267,7 @@ local function detail(data, ui, r)
       add(round_form(r, ui, false))
       add(row{ gap = 8, w = "full", icon{ "reload", color = "blue", size = 12 },
         text{ "Sent to " .. (r.to or "?") .. " for a draft. You review it before " .. r.from .. " receives anything.", size = "sm", color = "blue", wrap = true, grow = 1 } })
+      add(waiting_why(r))
       add(targets(data, r, "Or ask another sandbox instead"))
       add(foot(r, nil, false))
       return column(kids)
@@ -322,6 +330,7 @@ local function detail(data, ui, r)
   elseif r.state == "routed" then
     add(row{ gap = 8, w = "full", icon{ "reload", color = "blue", size = 12 },
       text{ "Sent to " .. (r.to or "?") .. ": waiting for its agent to answer. Nothing reaches " .. r.from .. " until you approve it.", size = "sm", color = "blue", wrap = true, grow = 1 } })
+    add(waiting_why(r))
     add(targets(data, r, "Or ask someone else instead"))
     add(foot(r, nil, false))
   else

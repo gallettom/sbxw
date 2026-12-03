@@ -15,7 +15,10 @@
 //!    hook event will come: [`NUDGE_LINE`] starts a turn, and that turn's
 //!    `UserPromptSubmit` carries the content. The line is sbxw's own and
 //!    never holds a message's words. Same idle rule as the phone's
-//!    (`remote_can_type`, svc/remote_access.rs).
+//!    (`remote_can_type`, svc/remote_access.rs). When it is not typed while
+//!    messages wait, the reason (a [`Skip`], a closed list) is kept per
+//!    recipient, logged once per change, and shown on a relay request routed
+//!    to that sandbox until its notice is acknowledged (`relay_with_waiting`).
 //! 3. **A session that is not running**: the messages wait for its next
 //!    `SessionStart`.
 //!
@@ -30,7 +33,7 @@ use crate::app::{now_ms, App};
 use crate::bus::Event;
 use crate::pty::PtySession;
 use sbxw_core::agents::{classify_origin, HookEvent, OriginEvidence, SessionOrigin, SessionState};
-use sbxw_core::inbox::{Book, Kind, Offer, Refused, To};
+use sbxw_core::inbox::{Book, Kind, Offer, Refused, Skip, To};
 use sbxw_core::session::{SessionKey, SessionKind};
 use sbxw_core::{SandboxRef, ThreadName};
 use serde_json::{json, Value};
@@ -74,6 +77,8 @@ pub(crate) struct Seen {
     pub hook_version: u64,
     pub event_ms: u64,
     pub nudged_ms: u64,
+    /// Why the last pass did not type the fixed line, while messages waited.
+    pub skip: Option<Skip>,
 }
 
 /// An offer, with the session it is for: what the hook route answers.
@@ -284,6 +289,17 @@ impl App {
             return 0;
         }
         self.persist_inbox();
+        // A recipient with nothing left: no reason to keep for it.
+        for to in gone.iter().map(|m| m.to.clone()).collect::<std::collections::HashSet<_>>() {
+            if self.inbox.lock().unwrap().pending(&sandbox.to_string(), &to).is_empty() {
+                if let Some(s) = self.inbox_seen.lock().unwrap().get_mut(&(sandbox.to_string(), to.clone())) {
+                    s.skip = None;
+                }
+            }
+        }
+        if gone.iter().any(|m| m.kind == Kind::Request && m.to == To::Main) {
+            self.relay_waiting_changed(sandbox);
+        }
         for m in &gone {
             tracing::info!("inbox: {} delivered to the {} of '{sandbox}'", m.id, m.to);
             if m.kind == Kind::TeamNote {
@@ -328,7 +344,7 @@ impl App {
     /// typed the fixed line, at most once per [`NUDGE_EVERY_MS`]. A session
     /// whose hook version is unknown (a daemon restart) is typed it once; an
     /// older hook, never.
-    fn inbox_pass(self: &Arc<Self>) {
+    pub(crate) fn inbox_pass(self: &Arc<Self>) {
         let now = now_ms();
         // A message for one agent process nudges the terminal only when the
         // terminal runs that process.
@@ -356,6 +372,7 @@ impl App {
                 // disk is the new one, so the fixed line may start the turn
                 // whose hook (v5 now) carries the messages.
                 Some(s) if s.hook_version < MIN_HOOK_VERSION && s.event_ms > 0 && !self.inbox_refreshed(&sandbox) => {
+                    self.inbox_note_skip(&sandbox, &to, Some(Skip::OldHook));
                     self.inbox_old_hook(&sandbox, &to, false);
                     continue;
                 }
@@ -363,7 +380,14 @@ impl App {
                 Some(s) if now.saturating_sub(s.event_ms) < SETTLE_MS => continue,
                 _ => {}
             }
-            let Some(session) = self.inbox_idle_session(&sandbox, &to) else { continue };
+            let session = match self.inbox_idle_session(&sandbox, &to) {
+                Ok(s) => s,
+                Err(why) => {
+                    self.inbox_note_skip(&sandbox, &to, Some(why));
+                    continue;
+                }
+            };
+            self.inbox_note_skip(&sandbox, &to, None);
             self.inbox_seen.lock().unwrap().entry((sb.clone(), to.clone())).or_default().nudged_ms = now;
             tracing::info!("inbox: the {to} of '{sb}' is idle with messages: typing the fixed line");
             let app = self.clone();
@@ -476,41 +500,91 @@ impl App {
 
     /// The terminal of `to`, when typed text would land in its prompt now:
     /// the rule of the phone's `remote_can_type` (svc/remote_access.rs), for
-    /// a thread as for the main session. Its one session idle (not working,
-    /// not waiting for the person, no question or prompt open), its last
-    /// history item neither a prompt nor a tool call under
-    /// `TOOL_CALL_QUIET_MS`, its terminal live with bracketed paste on.
-    /// Anything unknown: `None`.
-    pub(crate) fn inbox_idle_session(&self, sandbox: &SandboxRef, to: &To) -> Option<Arc<PtySession>> {
-        let key = key_of(sandbox, to)?;
-        let pty = self.sessions.live(&key)?;
+    /// a thread as for the main session. Its session idle (not working, not
+    /// waiting for the person, no question or prompt open), its last history
+    /// item neither a prompt nor a tool call under `TOOL_CALL_QUIET_MS`, its
+    /// terminal live with bracketed paste on. The main session is the one
+    /// tty session of the sandbox (background sessions never count), or, of
+    /// several, the one whose agent process the terminal runs
+    /// (`terminal_proc`); never a guess among them. `Err`: why not.
+    pub(crate) fn inbox_idle_session(&self, sandbox: &SandboxRef, to: &To) -> Result<Arc<PtySession>, Skip> {
+        let key = key_of(sandbox, to).ok_or(Skip::NoSession)?;
+        let pty = self.sessions.live(&key).ok_or(Skip::NoTerminal)?;
         let sb = sandbox.to_string();
-        let all = self.agents.lock().unwrap().snapshot(|_| true, now_ms());
-        let mine: Vec<_> = all
-            .into_iter()
-            .filter(|i| i.sandbox == sb && !i.ended)
-            .filter(|i| match to {
-                To::Main => i.thread.is_none() && i.origin == SessionOrigin::Tty,
-                To::Thread(t) => i.thread.as_deref() == Some(t.as_str()),
-            })
-            .collect();
-        let [info] = mine.as_slice() else { return None };
-        if info.state != SessionState::Idle || info.question.is_some() || info.steps.as_ref().is_some_and(|s| !s.is_empty()) {
-            return None;
+        let info = match to {
+            To::Main => {
+                let mains = self.agents.lock().unwrap().tty_mains(&sb, now_ms());
+                match mains.as_slice() {
+                    [] => return Err(Skip::NoSession),
+                    [(one, _)] => one.clone(),
+                    several => {
+                        let term = self.terminal_proc(sandbox).ok_or(Skip::SeveralSessions)?;
+                        let mut theirs = several.iter().filter(|(_, p)| p.as_deref() == Some(term.as_str()));
+                        match (theirs.next(), theirs.next()) {
+                            (Some((one, _)), None) => one.clone(),
+                            _ => return Err(Skip::SeveralSessions),
+                        }
+                    }
+                }
+            }
+            To::Thread(t) => {
+                let all = self.agents.lock().unwrap().snapshot(|_| true, now_ms());
+                let mine: Vec<_> = all.into_iter().filter(|i| i.sandbox == sb && !i.ended && i.thread.as_deref() == Some(t.as_str())).collect();
+                match mine.as_slice() {
+                    [] => return Err(Skip::NoSession),
+                    [one] => one.clone(),
+                    _ => return Err(Skip::SeveralSessions),
+                }
+            }
+        };
+        match info.state {
+            SessionState::Idle => {}
+            SessionState::Working => return Err(Skip::Working),
+            SessionState::Attention => return Err(Skip::WaitingForPerson),
+            SessionState::Exited => return Err(Skip::Ended),
         }
-        let sid = info.session_id.as_deref()?;
+        if info.question.is_some() || info.steps.as_ref().is_some_and(|s| !s.is_empty()) {
+            return Err(Skip::WaitingForPerson);
+        }
+        let sid = info.session_id.as_deref().ok_or(Skip::NoSession)?;
         if let Some(last) = self.history_page(sandbox, sid, None, Some(1)).and_then(|p| p.items.last().cloned()) {
             use sbxw_core::history::Kind as H;
             match last.kind {
-                H::Permission | H::Question => return None,
-                H::ToolCall if now_ms().saturating_sub(last.at) < crate::svc::remote_access::TOOL_CALL_QUIET_MS => return None,
+                H::Permission | H::Question => return Err(Skip::WaitingForPerson),
+                H::ToolCall if now_ms().saturating_sub(last.at) < crate::svc::remote_access::TOOL_CALL_QUIET_MS => return Err(Skip::Working),
                 _ => {}
             }
         }
         if !sbxw_core::terminal::bracketed_paste_enabled(&pty.replay()) {
-            return None;
+            return Err(Skip::NoPaste);
         }
-        Some(pty)
+        Ok(pty)
+    }
+
+    /// Why sbxw last did not type the fixed line into `to` of `sandbox`
+    /// while messages wait for it; `None` once it typed it, or never looked.
+    pub(crate) fn inbox_skip(&self, sandbox: &str, to: &To) -> Option<Skip> {
+        self.inbox_seen.lock().unwrap().get(&(sandbox.to_string(), to.clone())).and_then(|s| s.skip)
+    }
+
+    /// Record why the pass did not type into `to` of `sandbox` (`None`: it
+    /// typed). Logged once per (recipient, reason), when it changes; the
+    /// relay requests waiting on that sandbox are shown again with it.
+    fn inbox_note_skip(&self, sandbox: &SandboxRef, to: &To, skip: Option<Skip>) {
+        let changed = {
+            let mut seen = self.inbox_seen.lock().unwrap();
+            let s = seen.entry((sandbox.to_string(), to.clone())).or_default();
+            std::mem::replace(&mut s.skip, skip) != skip
+        };
+        if !changed {
+            return;
+        }
+        if let Some(why) = skip {
+            tracing::info!("inbox: not starting a turn in the {to} of '{sandbox}': {}", why.text());
+        }
+        if *to == To::Main {
+            self.relay_waiting_changed(sandbox);
+        }
     }
 }
 
