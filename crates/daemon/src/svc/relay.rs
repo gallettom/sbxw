@@ -163,13 +163,42 @@ impl App {
 
     fn relay_changed(&self, req: RelayRequest) -> RelayRequest {
         self.persist_relay();
-        self.send(Event::Relay(req.clone()));
+        self.send(Event::Relay(self.relay_with_waiting(req.clone())));
         self.relay_noted(&req);
         req
     }
 
+    /// Every request, as the person's views show them: a routed one whose
+    /// notice its agent has not read yet says why it was not started on it.
     pub fn relay_list(&self) -> Vec<RelayRequest> {
-        self.relay.lock().unwrap().list()
+        let list = self.relay.lock().unwrap().list();
+        list.into_iter().map(|r| self.relay_with_waiting(r)).collect()
+    }
+
+    /// `req` with `waiting` set while it is routed, its notice still waits in
+    /// the inbox of the target's main session, and the inbox loop last did
+    /// not start a turn there (`App::inbox_skip`). Gone once the target's hook
+    /// acknowledged the notice.
+    pub(crate) fn relay_with_waiting(&self, mut req: RelayRequest) -> RelayRequest {
+        req.waiting = None;
+        let Some(to) = req.to.clone().filter(|_| req.state == relay::RelayState::Routed) else { return req };
+        let key = format!("relay:{}", req.id);
+        let unread = self.inbox.lock().unwrap().pending(&to, &sbxw_core::inbox::To::Main).iter().any(|m| m.kind == Kind::Request && m.key.as_deref() == Some(key.as_str()));
+        if unread {
+            req.waiting = self.inbox_skip(&to, &sbxw_core::inbox::To::Main).map(|s| s.waiting_line(&to));
+        }
+        req
+    }
+
+    /// What the inbox knows of `target`'s main session changed (why it is
+    /// not started, or a notice read): the requests routed to it are shown
+    /// again.
+    pub(crate) fn relay_waiting_changed(&self, target: &SandboxRef) {
+        let to = target.to_string();
+        let routed: Vec<RelayRequest> = self.relay.lock().unwrap().list().into_iter().filter(|r| r.state == relay::RelayState::Routed && r.to.as_deref() == Some(to.as_str())).collect();
+        for r in routed {
+            self.send(Event::Relay(self.relay_with_waiting(r)));
+        }
     }
 
     /// A sandbox opens a request (its identity is verified upstream).
@@ -381,8 +410,10 @@ impl App {
         // Into the target agent's inbox, never typed while it works; a
         // retried routing to the same target replaces the waiting notice.
         let key = format!("relay:{id}");
-        if let Err(e) = self.deliver(to, &SessionKind::Agent, Kind::Request, &format!("relay request {id}"), &messages::relay_notice(&req), Some(&key)) {
-            self.relay_route_failed(id, to, &e);
+        match self.deliver(to, &SessionKind::Agent, Kind::Request, &format!("relay request {id}"), &messages::relay_notice(&req), Some(&key)) {
+            // Shown with what the inbox already knows of that session.
+            Ok(_) => self.relay_waiting_changed(to),
+            Err(e) => self.relay_route_failed(id, to, &e),
         }
         Ok(())
     }
@@ -530,7 +561,7 @@ impl App {
         for req in due {
             tracing::info!("relay: {} has waited on the person for {} min; reminding", req.id, relay::REMIND_AFTER_MS / 60_000);
             // The request as now served carries `reminded_ms`: re-read.
-            self.send(Event::Relay(req.clone()));
+            self.send(Event::Relay(self.relay_with_waiting(req.clone())));
             self.relay_note(RelayStep::Reminder, &req);
         }
     }
