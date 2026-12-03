@@ -1355,7 +1355,7 @@ async fn a_plan_s_model_from_the_phone_is_one_it_may_choose() {
             let r = approve_plan(&w, &mut p, &id, &Twist::default()).await;
             assert_eq!(r.status, StatusCode::OK, "{}", r.text());
             assert_eq!(w.app.plan(&id).unwrap().threads[0].effort.as_deref(), Some("high"));
-            assert_eq!(w.app.store.get(&sbxw_core::SandboxRef::parse("myapp").unwrap()).threads["alpha"].effort.as_deref(), Some("high"));
+            assert_eq!(w.app.store.get(sbxw_core::SandboxRef::parse("myapp").unwrap()).threads["alpha"].effort.as_deref(), Some("high"));
         })),
         ("a_model_not_in_the_list_or_on_another_thread_is_refused", Box::pin(async {
             let w = world();
