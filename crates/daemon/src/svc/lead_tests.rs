@@ -327,7 +327,7 @@ async fn a_resumed_copy_takes_the_lead_and_the_old_one_is_refused_and_told() {
     let (st, v) = agent_post(&app, "web-app", "/api/lead/ack", json!({"agent_proc": "100:1", "session_name": "main-a"})).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(app.store.get(&sb).lead.and_then(|r| r.proc).as_deref(), Some("100:1"), "the lead is a process, on disk");
-    let t = |n: &str| PlanThread { name: n.into(), goal: "g".into(), scope: String::new(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
+    let t = |n: &str| PlanThread { name: n.into(), goal: "g".into(), scope: String::new(), repo: None, model: None, effort: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
     {
         let mut b = app.plans.lock().unwrap();
         b.propose("p-lo".into(), "web-app", "s", vec![t("api")], Variant::Split, "one", Some("main-a"), 1).unwrap();

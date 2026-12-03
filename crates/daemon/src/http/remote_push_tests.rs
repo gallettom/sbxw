@@ -126,7 +126,7 @@ fn answered(app: &App, sb: &SandboxRef) {
 
 fn propose(app: &App, sandbox: &str) -> String {
     let id = sbxw_core::ids::plan_id();
-    let t = PlanThread { name: "alpha".into(), goal: "secret goal".into(), scope: "crates/x".into(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
+    let t = PlanThread { name: "alpha".into(), goal: "secret goal".into(), scope: "crates/x".into(), repo: None, model: None, effort: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
     app.plans.lock().unwrap().propose(id.clone(), sandbox, "Secret plan title", vec![t], Variant::Split, "why", Some("lead"), 1).unwrap();
     id
 }

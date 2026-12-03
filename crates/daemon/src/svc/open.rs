@@ -14,7 +14,7 @@ use sbxw_core::agents::SessionState;
 use sbxw_core::config::Config;
 use sbxw_core::{ports, remote};
 use sbxw_core::session::{SessionKey, SessionKind};
-use sbxw_core::{ModelId, SandboxRef, ThreadName};
+use sbxw_core::{Effort, ModelId, SandboxRef, ThreadName};
 use sbxw_sbx::host::HostCmd;
 use sbxw_sbx::scripts;
 use std::sync::Arc;
@@ -281,16 +281,14 @@ impl App {
         // Spelled out even for the default: `sbx exec` carries the
         // environment the sandbox was *created* with, which may name a
         // model since retired.
-        let model = self
-            .store
-            .get(&sandbox)
-            .threads
-            .get(thread.as_str())
-            .and_then(|r| r.model.clone())
-            .or_else(|| Some(cfg.claude_model.clone()))
-            .and_then(|m| ModelId::parse(&m).ok());
+        let record = self.store.get(&sandbox).threads.get(thread.as_str()).cloned().unwrap_or_default();
+        let claude = scripts::ClaudeFlags {
+            model: record.model.or_else(|| Some(cfg.claude_model.clone())).and_then(|m| ModelId::parse(&m).ok()),
+            // The closed list again, here where it reaches a command line.
+            effort: record.effort.and_then(|e| Effort::parse(&e).ok()),
+        };
         if self.is_same_worktree(&sandbox, thread) {
-            return Ok(Spawn::sbx(scripts::same_worktree_run_args(&sandbox.name, &dir, thread, model.as_ref())));
+            return Ok(Spawn::sbx(scripts::same_worktree_run_args(&sandbox.name, &dir, thread, &claude)));
         }
         let team = self.team_for(&sandbox, thread);
         // The worktree first, on its own: a failure here is a reason (a root
@@ -324,7 +322,7 @@ impl App {
         if !prompt.is_empty() {
             self.note_typed(&sandbox.to_string(), &prompt);
         }
-        Ok(Spawn::sbx(scripts::thread_run_args(&sandbox.name, &dir, thread, &prompt, model.as_ref(), team.as_ref(), mode)))
+        Ok(Spawn::sbx(scripts::thread_run_args(&sandbox.name, &dir, thread, &prompt, &claude, team.as_ref(), mode)))
     }
 
     /// A stopped sandbox keeps the mappings it was created with (`-p`), and
@@ -451,6 +449,14 @@ impl App {
             .map_err(|e| format!("could not record the model of thread {thread}: {e:#}"))
     }
 
+    /// Record the reasoning effort an approved plan gives a thread: the
+    /// plan's word, none included (the default), replacing an earlier one.
+    pub fn settle_thread_effort(&self, sandbox: &SandboxRef, thread: &ThreadName, effort: Option<Effort>) -> Result<(), String> {
+        self.store
+            .update(sandbox, |r| r.threads.entry(thread.to_string()).or_default().effort = effort.map(|e| e.as_str().to_string()))
+            .map_err(|e| format!("could not record the effort of thread {thread}: {e:#}"))
+    }
+
     /// Type a line sbxw wrote itself into a session and submit it, opening the
     /// session first if it is not running. The line is recorded as sbxw's, so
     /// the conversation does not show it as the person's.
@@ -546,6 +552,7 @@ mod tests {
             scope: "src/api".into(),
             repo: None,
             model: None,
+            effort: None,
             state: sbxw_core::plans::ThreadState::Starting,
             summary: String::new(),
             updated_ms: 0,
@@ -602,7 +609,7 @@ mod tests {
         assert!(spawn.args.iter().any(|a| a == "=the briefing"), "{:?}", spawn.args);
         let t = app.plan(&p.id).unwrap().threads[0].clone();
         assert_eq!((t.state, t.set_by, t.summary.as_str()), (ThreadState::Starting, None, ""), "cleared");
-        assert_eq!(spawn.args.last().map(String::as_str), Some("=new"));
+        assert_eq!(spawn.args[spawn.args.len() - 2], "=new");
     }
 
     #[tokio::test]
@@ -623,18 +630,25 @@ mod tests {
             .unwrap();
         app.plans.lock().unwrap().approve(&p.id, vec![plan_thread("api")], None, None, 1).unwrap();
         let key = sbxw_core::session::SessionKey::thread(&sb, &sbxw_core::ThreadName::parse("api").unwrap());
+        let api = sbxw_core::ThreadName::parse("api").unwrap();
+        app.settle_thread_effort(&sb, &api, Some(sbxw_core::Effort::High)).unwrap();
         let spawn = app.spawn_for(&key).await.unwrap();
         let n = spawn.args.len();
-        assert_eq!(spawn.args[n - 1], "=reopen");
-        let prompt = &spawn.args[n - 5];
+        assert_eq!((spawn.args[n - 2].as_str(), spawn.args[n - 1].as_str()), ("=reopen", "=high"), "its effort, kept across the restart");
+        let prompt = &spawn.args[n - 6];
         assert!(prompt.starts_with("=[sbxw] This is a restart of thread \"api\""), "{prompt}");
         assert!(prompt.contains("Your goal: do the api") && prompt.contains("report_thread_status") && prompt.contains("\"lead\""), "{prompt}");
+        // A recorded effort that is not a level (a hand-edited state file)
+        // never reaches the command line: the default.
+        app.store.update(&sb, |r| r.threads.get_mut("api").unwrap().effort = Some("high --x".into())).unwrap();
+        let spawn = app.spawn_for(&key).await.unwrap();
+        assert_eq!(spawn.args.last().map(String::as_str), Some("="));
 
         // A thread of no plan reopens as before: nothing to say, resume if it can.
         let solo = sbxw_core::session::SessionKey::thread(&sb, &sbxw_core::ThreadName::parse("solo").unwrap());
         let spawn = app.spawn_for(&solo).await.unwrap();
         let n = spawn.args.len();
-        assert_eq!((spawn.args[n - 5].as_str(), spawn.args[n - 1].as_str()), ("=", "=reopen"));
+        assert_eq!((spawn.args[n - 6].as_str(), spawn.args[n - 2].as_str(), spawn.args[n - 1].as_str()), ("=", "=reopen", "="));
     }
 
     #[tokio::test]

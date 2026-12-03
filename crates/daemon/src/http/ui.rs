@@ -330,8 +330,11 @@ async fn usage(State(app): S) -> Json<Value> {
     Json(json!(app.usage()))
 }
 
+/// The models a thread may be given, and the reasoning efforts
+/// (`Effort::ALL`): the plan dialogs build their selects from this.
 async fn models(State(app): S) -> Json<Value> {
-    ok_with(json!({ "default": app.cfg.claude_model, "models": app.offered_models() }))
+    let efforts: Vec<&str> = sbxw_core::Effort::ALL.map(sbxw_core::Effort::as_str).to_vec();
+    ok_with(json!({ "default": app.cfg.claude_model, "models": app.offered_models(), "efforts": efforts }))
 }
 
 /// The sandboxes that lead (confirmed): a list of names, as before lead

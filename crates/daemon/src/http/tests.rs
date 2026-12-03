@@ -636,7 +636,7 @@ async fn a_sessions_model_reaches_sessions_and_sandboxes() {
     // A thread started on a model: that one, until it says otherwise.
     app.store
         .update(myapp.clone(), |r| {
-            r.threads.insert("t1".into(), crate::store::ThreadRecord { repo: ".".into(), model: Some("claude-opus-5-5".into()), same_worktree: false })
+            r.threads.insert("t1".into(), crate::store::ThreadRecord { repo: ".".into(), model: Some("claude-opus-5-5".into()), same_worktree: false, ..Default::default() })
         })
         .unwrap();
     let thread = json!({"hook_event_name": "SessionStart", "session_id": "t1s", "sbxw_thread": "t1", "hook_version": 2});

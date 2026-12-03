@@ -178,12 +178,18 @@ pub fn needs_approval(e: &anyhow::Error) -> Option<&sbxw_core::consent::NeedsApp
     e.chain().find_map(|c| c.downcast_ref())
 }
 
-/// Which repo a thread works in, and the model it was first opened on.
+/// Which repo a thread works in, the model it was first opened on, and the
+/// reasoning effort its plan gave it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadRecord {
     pub repo: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// `claude --effort`, as the approved plan said; absent: the default.
+    /// Read back through `Effort::parse`, so a hand-edited value never
+    /// reaches the command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// A session in the main checkout, beside the main agent, rather than in
     /// a worktree of its own: no worktree, no branch, the same files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -913,6 +919,7 @@ mod tests {
         assert_eq!(r.workspace.as_deref(), Some(Path::new("/w/myapp")));
         assert_eq!(r.threads["api"].repo, "backend");
         assert_eq!(r.threads["ui"].model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(r.threads["ui"].effort, None, "a record from before efforts has none");
     }
 
     #[test]

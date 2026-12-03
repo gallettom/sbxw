@@ -66,4 +66,4 @@ pub mod uploads;
 pub mod usage;
 pub mod voice;
 
-pub use names::{HostName, ModelId, SandboxName, SandboxRef, ThreadName};
+pub use names::{Effort, HostName, ModelId, SandboxName, SandboxRef, ThreadName};
