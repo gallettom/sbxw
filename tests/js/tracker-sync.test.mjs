@@ -260,6 +260,28 @@ test('label: the other labels with the prefix go, the new one is added, created 
   a = await go(g, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:merged', remove_prefix: 'sbxw:' });
   assert.equal(a.error.kind, 'refused');
   assert.ok(!g.calls().some(c => c.name === 'label_write'));
+  // Each failure says which call failed, as fixed facts: the sub-step, the
+  // tool, the status where the text states it, GitHub's sentence of a
+  // closed list. The refused set:
+  assert.deepEqual(a.error.detail, { sub: 'set-labels', tool: 'issue_write', status: 403, said: 'Resource not accessible by personal access token' });
+  // The label read refused the GraphQL way (no status), the write untried:
+  // auth, at read-labels.
+  g = await gw({ tools: newer({ get: () => ({ error: 'failed to get issue labels: GraphQL: Resource not accessible by personal access token (type: FORBIDDEN)' }) }) });
+  a = await go(g, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:merged', remove_prefix: 'sbxw:' });
+  assert.deepEqual([a.error.kind, a.error.detail], ['auth', { sub: 'read-labels', tool: 'issue_read', said: 'Resource not accessible by personal access token' }]);
+  assert.ok(!g.calls().some(c => c.name === 'issue_write'));
+  // issue_write refusing a field: the arguments, at set-labels, with 422.
+  g = await gw({ tools: newer({ write: () => ({ error: 'PATCH https://api.github.com/repos/acme/shop/issues/7: 422 Validation Failed [{Resource:Issue Field:labels Code:invalid}]' }) }) });
+  a = await go(g, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:merged', remove_prefix: 'sbxw:' });
+  assert.deepEqual([a.error.kind, a.error.detail], ['unsupported', { sub: 'set-labels', tool: 'issue_write', status: 422, said: 'Validation Failed' }]);
+  // The label made, then refused: at create-label, through label_write.
+  g = await gw({ tools: newer({ write: () => ({ error: "Label 'sbxw:merged' does not exist" }), label: () => ({ error: 'POST https://api.github.com/repos/acme/shop/labels: 403 Must have admin rights to Repository. []' }) }) });
+  a = await go(g, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:merged', remove_prefix: 'sbxw:' });
+  assert.deepEqual([a.error.kind, a.error.detail], ['refused', { sub: 'create-label', tool: 'label_write', status: 403, said: 'Must have admin rights to Repository' }]);
+  // A text of no known sentence says none of its words.
+  g = await gw({ tools: newer({ write: () => ({ error: 'PATCH https://api.github.com/repos/acme/shop/issues/7: 403 secret words of the issue []' }) }) });
+  a = await go(g, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:merged', remove_prefix: 'sbxw:' });
+  assert.deepEqual([a.error.kind, a.error.detail], ['refused', { sub: 'set-labels', tool: 'issue_write', status: 403 }]);
 });
 
 test('close: the issue is closed, the state in the schema\'s case', async () => {
@@ -305,7 +327,19 @@ test('each error kind', async () => {
   assert.equal((await kind({ tools: newer({ write: () => refusal }) })).kind, 'refused');
   assert.equal((await kind({ tools: newer({ comment: () => ({ error: 'POST https://api.github.com/repos/acme/shop/issues/7/comments: 401 Bad credentials []' }) }) }, comment)).kind, 'auth');
   assert.equal((await kind({ tools: newer({ get: () => refusal }) }, { op: 'label', tracker: 'github', key: 'acme/shop#7', add: 'sbxw:planned', remove_prefix: 'sbxw:' })).kind, 'auth');
-  assert.equal((await kind({ tools: newer(), http: b => (b.method === 'tools/call' ? [403] : null) }, comment)).kind, 'auth', 'the gateway refusing is no answer of the tracker\'s');
+  const gwRefused = await kind({ tools: newer(), http: b => (b.method === 'tools/call' ? [403] : null) }, comment);
+  assert.equal(gwRefused.kind, 'auth', 'the gateway refusing is no answer of the tracker\'s');
+  assert.deepEqual(gwRefused.detail, { sub: 'create-comment', tool: 'add_issue_comment', status: 403, said: 'Refused by the MCP gateway' });
+  // A status counts where the text states one, never a bare number nor the
+  // word OAuth alone: the false positives the old reading made refusals.
+  const fp = async text => (await kind({ tools: newer({ write: () => ({ error: text }) }) }));
+  assert.equal((await fp('failed to update issue 403 of acme/shop: the server answered nothing')).kind, 'network', 'issue number 403');
+  assert.equal((await fp('PATCH https://api.github.com/repos/acme/shop/issues/403: 404 Not Found (needs the OAuth permission) []')).kind, 'not_found', 'OAuth with a 404');
+  assert.equal((await fp('PATCH https://api.github.com/repos/acme/shop/issues/7: 422 Validation Failed: OAuth App permission []')).kind, 'unsupported', 'OAuth with a 422');
+  assert.equal((await fp('an OAuth app was involved')).kind, 'network', 'OAuth alone');
+  const noStatus = await fp('something went wrong at issue 401');
+  assert.deepEqual([noStatus.kind, noStatus.detail], ['network', { sub: 'close-issue', tool: 'issue_write' }], 'no status stated: none guessed');
+  assert.equal((await fp('HTTP 403: Forbidden')).kind, 'refused', 'a status stated as HTTP');
   // The issues toolset read-only: the write tools are not listed.
   const readOnly = newer();
   for (const t of ['add_issue_comment', 'issue_write', 'label_write']) delete readOnly[t];

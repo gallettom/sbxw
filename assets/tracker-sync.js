@@ -11,7 +11,9 @@
 // `{ok: false, error: {kind, message, retry_after_s?}}`, kind one of auth,
 // missing_server, rate_limit, not_found, network, unsupported, and for a
 // write only: refused (the tracker refused the write, a 403, while reads
-// work) and no_write_tool (the server lists no tool for it). The exit code
+// work) and no_write_tool (the server lists no tool for it). An error of an
+// operation on an issue also carries `detail: {sub, tool?, status?, said?}`,
+// which call failed as fixed facts only (detailOf). The exit code
 // is 0 whenever an answer was printed. Diagnostics go to stderr, and never
 // carry a token or a header value.
 //
@@ -86,6 +88,44 @@ const KINDS = ['auth', 'missing_server', 'rate_limit', 'not_found', 'network', '
 // The operations that write to the tracker: a 403 on one of them is a
 // refusal of the write (`refused`), a tool missing for one `no_write_tool`.
 const WRITE_OPS = new Set(['comment_create', 'comment_update', 'set_labels', 'create_label', 'close']);
+// Which call of an operation failed, said to the daemon as fixed facts
+// (`detail` of an error): the sub-step from this map, the tool's name from
+// the adapter's table, the HTTP status when the text carries one in a known
+// form, and the tracker's own short sentence when it is one of SAID. Never
+// any other text of the tracker's.
+const SUB_STEPS = {
+  get: 'read-labels', set_labels: 'set-labels', create_label: 'create-label',
+  comment_create: 'create-comment', comment_update: 'edit-comment', comments: 'read-comments', close: 'close-issue',
+};
+// GitHub's fixed error sentences (and the gateway's own refusal), matched
+// case-blind, said in this case. crates/core/src/tracker.rs keeps the same
+// list and drops anything else.
+const SAID = [
+  'Resource not accessible by personal access token',
+  'Resource not accessible by integration',
+  'Must have admin rights to Repository',
+  'Repository was archived so is read-only',
+  'Issues are disabled for this repo',
+  'Label does not exist',
+  'Validation Failed',
+  'Bad credentials',
+  'Requires authentication',
+  'API rate limit exceeded',
+  'Not Found',
+  'Forbidden',
+  'Refused by the MCP gateway',
+];
+// The status in the forms GitHub's clients print it (`PATCH <url>: 403 ...`,
+// `HTTP 403`, `status 403`, `status code 403`): never a bare number, which
+// may be an issue's or an id.
+function statusOf(t) {
+  const m = String(t ?? '').match(/:\s([45]\d\d)\s/) || String(t ?? '').match(/\b(?:HTTP|status(?: code)?)[\s:]{1,3}([45]\d\d)\b/i);
+  return m ? Number(m[1]) : null;
+}
+function saidOf(t) {
+  const low = String(t ?? '').toLowerCase();
+  return SAID.find(s => low.includes(s.toLowerCase())) || null;
+}
 // Why a fetch failed: the closed list the daemon reads (FetchWhy).
 const FETCH_REASONS = ['private', 'private_file', 'no_access', 'no_link', 'blocked', 'too_large', 'off_hosts', 'gone', 'rate_limited', 'network'];
 
@@ -105,28 +145,42 @@ const say = msg => { try { process.stderr.write(`sbxw-tracker: ${cut(scrub(msg),
 // A tracker's error text to a kind. `toolMissing` is set when the text says
 // the tool itself does not exist (then the next candidate is tried).
 function classify(text, status) {
+  const e = classifyKind(text, status);
+  if (e.status === undefined) e.status = status || statusOf(text);
+  if (e.said === undefined) e.said = saidOf(text);
+  return e;
+}
+function classifyKind(text, status) {
   const t = String(text ?? '');
   const short = cut(scrub(t.replace(/\s+/g, ' ').trim()), 300) || 'no detail';
   if (/(\btool\b|\bfunction\b)[^.\n]{0,60}(not found|unknown|does not exist|not available|no such)|unknown tool|no such tool/i.test(t)) {
     return new TrackerError('missing_server', `the tool is not there: ${short}`, { toolMissing: true });
   }
-  if (status === 429 || /rate limit|too many requests|abuse detection|\b429\b/i.test(t)) {
+  // The status where the text states one as a status (statusOf), never a
+  // bare number in it (an issue's, an id): stated, it decides.
+  const st = status || statusOf(t);
+  const limited = /rate limit|too many requests|abuse detection/i.test(t);
+  if (st === 429 || limited) {
     const m = t.match(/retry[- ]after[^0-9]{0,10}(\d{1,6})/i) || t.match(/in (\d{1,6}) ?s(?:ec|econds)?\b/i);
     return new TrackerError('rate_limit', `the tracker limits requests: ${short}`, m ? { retry_after_s: Number(m[1]) } : {});
   }
-  if (status === 401 || status === 403 || /\b40[13]\b|bad credentials|unauthori[sz]ed|requires authentication|forbidden|not accessible by|token[^.\n]{0,20}(expired|revoked|invalid)|re-?authenticat|sign in again|oauth/i.test(t)) {
-    // A 403 (not a 401, not a sign-in that is gone): the account is known
-    // and may not do this. On a write, that is a refusal of the write.
-    const signIn = status === 401 || /\b401\b|bad credentials|unauthori[sz]ed|requires authentication|token[^.\n]{0,20}(expired|revoked|invalid)|re-?authenticat|sign in again/i.test(t);
-    const forbidden = !signIn && (status === 403 || /\b403\b|forbidden|not accessible by|permission|must have (push|write|admin)/i.test(t));
-    return new TrackerError('auth', `the tracker refused the account: ${short}`, { forbidden });
+  const signInWords = /bad credentials|unauthori[sz]ed|requires authentication|token[^.\n]{0,20}(expired|revoked|invalid)|re-?authenticat|sign in again/i;
+  const forbiddenWords = /forbidden|not accessible by|must have (push|write|admin)/i;
+  const badArgs = () => new TrackerError('unsupported', `the tool refused these arguments (edit the candidate table in tracker-sync.js): ${short}`, { badArgs: true });
+  // A 403 (not a 401, not a sign-in that is gone): the account is known and
+  // may not do this. On a write, that is a refusal of the write.
+  const auth = forbidden => new TrackerError('auth', `the tracker refused the account: ${short}`, { forbidden });
+  if (st) {
+    if (st === 401) return auth(false);
+    if (st === 403) return auth(true);
+    if (st === 400 || st === 422) return badArgs();
+    if (st === 404 || st === 410) return new TrackerError('not_found', `not found: ${short}`);
+    return new TrackerError('network', `the tracker failed: ${short}`);
   }
-  if (/\b(400|422)\b|validation failed|invalid (argument|param|input|request)|missing required|required (parameter|property|argument|field)|unknown (argument|parameter|property|field)|unexpected (argument|parameter|property)|failed to parse|schema/i.test(t)) {
-    return new TrackerError('unsupported', `the tool refused these arguments (edit the candidate table in tracker-sync.js): ${short}`, { badArgs: true });
-  }
-  if (status === 404 || /\b404\b|not found|does not exist|could not resolve to/i.test(t)) {
-    return new TrackerError('not_found', `not found: ${short}`);
-  }
+  if (signInWords.test(t)) return auth(false);
+  if (forbiddenWords.test(t)) return auth(true);
+  if (/validation failed|invalid (argument|param|input|request)|missing required|required (parameter|property|argument|field)|unknown (argument|parameter|property|field)|unexpected (argument|parameter|property)|failed to parse|schema/i.test(t)) return badArgs();
+  if (/not found|does not exist|could not resolve to/i.test(t)) return new TrackerError('not_found', `not found: ${short}`);
   return new TrackerError('network', `the tracker failed: ${short}`);
 }
 
@@ -249,7 +303,7 @@ class McpClient {
       await this.init();
       return this.request(method, params, true);
     }
-    if (status === 401 || status === 403) throw new TrackerError('auth', `the MCP gateway refused the request (HTTP ${status})`);
+    if (status === 401 || status === 403) throw new TrackerError('auth', `the MCP gateway refused the request (HTTP ${status})`, { status, said: 'Refused by the MCP gateway' });
     if (status === 429) {
       const ra = Number(headers.get('retry-after'));
       throw new TrackerError('rate_limit', 'the MCP gateway limits requests (HTTP 429)', Number.isFinite(ra) && ra >= 0 ? { retry_after_s: Math.ceil(ra) } : {});
@@ -368,13 +422,17 @@ class Session {
   // listed, else through mcp-exec. A candidate whose arguments are refused
   // gives way to the next; any other failure is the answer. A write the
   // tracker refuses (403) is `refused`, one with no tool `no_write_tool`.
+  // Each failure says which operation (`op`) and which tool failed.
   async run(op, p) {
     try {
       return await this.runCandidates(op, p);
     } catch (e) {
-      if (!(e instanceof TrackerError) || !WRITE_OPS.has(op)) throw e;
-      if (e.kind === 'auth' && e.forbidden) throw new TrackerError('refused', `the tracker refused the write (${op}): ${e.message}`);
-      if (e.kind === 'unsupported' && e.noTool) throw new TrackerError('no_write_tool', e.message);
+      if (!(e instanceof TrackerError)) throw e;
+      if (!e.op) e.op = op;
+      if (!WRITE_OPS.has(op)) throw e;
+      const facts = { op: e.op, tool: e.tool, status: e.status, said: e.said };
+      if (e.kind === 'auth' && e.forbidden) throw new TrackerError('refused', `the tracker refused the write (${op}): ${e.message}`, facts);
+      if (e.kind === 'unsupported' && e.noTool) throw new TrackerError('no_write_tool', e.message, facts);
       throw e;
     }
   }
@@ -394,6 +452,7 @@ class Session {
           this.used[op] = c.tool;
           return c.read ? c.read(data, p) : data;
         } catch (e) {
+          if (e instanceof TrackerError && !e.tool) e.tool = c.tool;
           if (!(e instanceof TrackerError) || !(e.badArgs || e.toolMissing)) throw e;
           say(`${c.tool}: ${e.message}: next candidate`);
           last = e;
@@ -410,6 +469,7 @@ class Session {
           this.used[op] = c.tool;
           return c.read ? c.read(data, p) : data;
         } catch (e) {
+          if (e instanceof TrackerError && !e.tool) e.tool = c.tool;
           if (!(e instanceof TrackerError) || !(e.badArgs || e.toolMissing)) throw e;
           say(`mcp-exec ${c.tool}: ${e.message}: next candidate`);
           last = e;
@@ -1095,9 +1155,24 @@ function errorOf(e) {
     const err = { kind: e.kind, message: cut(scrub(e.message), 600) };
     if (Number.isFinite(e.retry_after_s)) err.retry_after_s = Math.max(0, Math.min(86400, Math.round(e.retry_after_s)));
     if (FETCH_REASONS.includes(e.reason)) err.reason = e.reason;
+    const detail = detailOf(e);
+    if (detail) err.detail = detail;
     return err;
   }
   return { kind: 'network', message: cut(scrub(`internal error: ${e && e.message}`), 600) };
+}
+
+// The fixed facts of a failed call, or null: the sub-step, a tool of the
+// adapters' own tables, a status, a sentence of SAID.
+function detailOf(e) {
+  const sub = Object.prototype.hasOwnProperty.call(SUB_STEPS, e.op) ? SUB_STEPS[e.op] : null;
+  if (!sub) return null;
+  const known = new Set(Object.values(ADAPTERS).flatMap(a => a.knownTools()));
+  const d = { sub };
+  if (typeof e.tool === 'string' && known.has(e.tool)) d.tool = e.tool;
+  if (Number.isInteger(e.status) && e.status >= 400 && e.status <= 599) d.status = e.status;
+  if (SAID.includes(e.said)) d.said = e.said;
+  return d;
 }
 
 let answered = false;
@@ -1121,5 +1196,5 @@ async function main() {
 
 if (typeof module !== 'undefined' && (require.main === module || process.argv[1] === '-')) main();
 if (typeof module !== 'undefined') {
-  module.exports = { McpClient, Session, GITHUB, fitArgs, classify, extractAttachments, normIssue, readIssueList, normComment, safeName, scrub, parseRequest, readGateway };
+  module.exports = { McpClient, Session, GITHUB, fitArgs, classify, detailOf, SAID, extractAttachments, normIssue, readIssueList, normComment, safeName, scrub, parseRequest, readGateway };
 }
