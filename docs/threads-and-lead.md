@@ -262,7 +262,7 @@ branches are cut from `HEAD`. The count is read on the host when the plan is
 proposed (`main_uncommitted` on the plan), so files a sandbox merely does not
 mount are not counted.
 
-Nothing starts without you. Edit any thread's name, goal, scope, repo or model;
+Nothing starts without you. Edit any thread's name, goal, scope, repo, model or effort;
 remove or add threads; check the variant against the lead's justification; then **Approve and start**, **Refuse** (final), or
 **Later** (**Review plan** on the main pane brings it back). Approval is
 refused if the threads wouldn't fit under `max_agent_sessions`.
@@ -1225,6 +1225,20 @@ later through the same contract.
   resume; checked against `^[a-z0-9][a-z0-9.\-]{0,63}$`.
   `GET /api/models` lists the choices, `GET /api/sandboxes/<name>/threads` gives
   each thread's model.
+- **Effort.** A plan's thread may name a reasoning effort, one of `low`,
+  `medium`, `high`, `xhigh`, `max` (the levels `claude --effort` takes; the
+  one list is `Effort` in `crates/core/src/names.rs`, and `GET /api/models`
+  gives it as `efforts`). Another value refuses the plan, naming the thread
+  and the levels. The plan dialogs show it beside the model, with Default
+  (none) first. Approval records it on the thread (`effort` in
+  `~/.sbxw/state/threads/<sandbox>.json`), so a reopen, a daemon restart and a
+  resume keep it; the plan's word replaces an earlier one, none included. It
+  is passed as `claude --effort <level>` on a fresh start and on a resume,
+  only if the sandbox's Claude Code lists `--effort` in its `--help`: an older
+  one would refuse the option and the session would end at once, so the
+  thread starts on its default effort and its pane says so. Claude Code
+  2.1.335 takes a level it does not know with a warning and starts on its
+  default effort; it does not refuse to start.
 - **Worktree graph API.** `GET /api/sandboxes/<name>/worktrees` returns
   `{ok, workspace, repos: [{path, base, head, dirty, log, threads: [{name, branch, worktree, tip, fork, ahead, behind, dirty, commits, tip_subject, tip_at}], error}]}`.
   `tip_subject` and `tip_at` are the branch tip's subject and commit date

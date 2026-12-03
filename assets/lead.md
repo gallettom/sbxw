@@ -89,7 +89,9 @@ repo.
 
 A thread may name a `model`: `claude-opus-5-5` for hard work (design, tricky
 debugging), `claude-haiku-5-5` for mechanical work (renames, boilerplate,
-docs). Leave it out for the sandbox's default.
+docs). Leave it out for the sandbox's default. It may also name an `effort`
+(`low`, `medium`, `high`, `xhigh` or `max`): raise it for hard design or
+debugging, lower it for mechanical work; leave it out for the session's default.
 
 When the project has tests, find the one command that runs them all from the
 repository root (its README, `package.json`, `Makefile`, CI workflow or own
