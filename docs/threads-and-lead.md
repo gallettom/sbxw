@@ -1114,14 +1114,40 @@ source.
 
 A failed **write** has a status of its own, beside the reads': a sync that
 reads the issues well never hides a write that fails, and the reverse. The
-source line ends with "writing to the issue of T-n failed", red, and its
-tooltip and the ticket's panel say which write and what to do, in fixed
-words (never the tracker's own):
+source line ends, in red, with the step, the ticket and the reason
+("setting the labels on the issue of T-15 failed: refused, 403 Resource not
+accessible by personal access token"), and its tooltip and the ticket's
+panel say which write, which call of it and what to do, in fixed words.
+
+**Which call failed.** A step is several calls: setting the label reads the
+issue's labels (`issue_read`), sets the list (`issue_write` method update),
+and creates a missing `sbxw:` label only on a "label does not exist" answer
+(`label_write`). The script says which one failed as fixed facts only: the
+sub-step (`read-labels`, `set-labels`, `create-label`, `create-comment`,
+`edit-comment`, `read-comments`, `close-issue`), the tool's name from its own
+table, the HTTP status where the tool's text states one as a status (`: 403 `,
+`HTTP 403`, `status 403`; never a bare number, which may be an issue's), and
+GitHub's sentence when it is one of a closed list (`SAID` in
+`sbxw_core::tracker`: "Resource not accessible by personal access token",
+"Not Found", "Validation Failed", "Must have admin rights to Repository" and
+a few more). Nothing else of the tracker's text is kept. The log line:
+`write-back for T-15 failed at label/set-labels via issue_write: 403 Resource
+not accessible by personal access token (refused)`. A stated status decides
+the kind (401 sign in again, 403 refused on a write, 400 or 422 the
+arguments, 404 not found); with none, fixed words do, and the word OAuth or
+a bare number alone never makes an error a refusal. The ticket's panel also
+says sbxw's comment on the issue as recorded, its id and when it was last
+written, so "was anything written" is read without opening GitHub.
+
+The kinds:
 
 - **Refused**: GitHub answered 403 to a write while reads work. "GitHub
   refused the write: the account or token the GitHub MCP server uses cannot
   write issues." Give it write access to issues in Setup, MCP, then press
-  Refresh. (A 401, or a refused read, stays "sign in again".)
+  Refresh. With "Resource not accessible by personal access token", the line
+  says to check the token's Repository access and its Issues permission;
+  with "Must have admin rights to Repository" (making a label), to create
+  the label by hand. (A 401, or a refused read, stays "sign in again".)
 - **No write tool**: the server lists no tool for it (its issues toolset is
   read-only). "The GitHub MCP server offers no tool to comment on an issue:
   its issues toolset may be read-only." Turn its issues write tools on, then
@@ -1134,8 +1160,8 @@ fails. A refused write and a missing tool do not change by themselves, so
 they are **not retried with backoff**: they are tried again a day after the
 failed try (the time is kept with the write-back on disk, so restarting the
 daemon does not try sooner), or at once when you press Refresh or save the
-source. The log says the ticket's number, the step and the kind, nothing of
-the issue's text.
+source. The log says the ticket's number, the step, the call's fixed facts
+and the kind, nothing of the issue's text.
 
 **Turning it off** (Remove) drops the imported tickets still in Backlog,
 but those waiting on a question asked on their issue (see below);
