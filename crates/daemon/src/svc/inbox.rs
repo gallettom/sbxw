@@ -15,7 +15,10 @@
 //!    hook event will come: [`NUDGE_LINE`] starts a turn, and that turn's
 //!    `UserPromptSubmit` carries the content. The line is sbxw's own and
 //!    never holds a message's words. Same idle rule as the phone's
-//!    (`remote_can_type`, svc/remote_access.rs).
+//!    (`remote_can_type`, svc/remote_access.rs). When it is not typed while
+//!    messages wait, the reason (a [`Skip`], a closed list) is kept per
+//!    recipient, logged once per change, and shown on a relay request routed
+//!    to that sandbox until its notice is acknowledged (`relay_with_waiting`).
 //! 3. **A session that is not running**: the messages wait for its next
 //!    `SessionStart`.
 //!
@@ -341,7 +344,7 @@ impl App {
     /// typed the fixed line, at most once per [`NUDGE_EVERY_MS`]. A session
     /// whose hook version is unknown (a daemon restart) is typed it once; an
     /// older hook, never.
-    fn inbox_pass(self: &Arc<Self>) {
+    pub(crate) fn inbox_pass(self: &Arc<Self>) {
         let now = now_ms();
         // A message for one agent process nudges the terminal only when the
         // terminal runs that process.

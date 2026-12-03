@@ -907,8 +907,8 @@ mod tests {
         assert!(super::expired_text(&r).contains("closed"));
     }
 
-    #[test]
-    fn an_outcome_and_a_routed_request_go_to_an_inbox_not_a_terminal() {
+    #[tokio::test]
+    async fn an_outcome_and_a_routed_request_go_to_an_inbox_not_a_terminal() {
         let (_d, app) = app();
         let long = "Q1 : ".to_string() + &"word ".repeat(6000);
         let r = app.relay_open(&sb("alpha"), None, RelayKind::Ask, "Q1?").unwrap();
@@ -926,5 +926,28 @@ mod tests {
         assert_eq!(request.len(), 1, "routed twice to the same agent: one notice waits");
         assert_eq!(request[0].sandbox, "beta");
         assert!(request[0].text.contains(&q.id) && !request[0].text.contains("where?"), "the id, never the asker's words");
+        drop(inbox);
+        // beta has no terminal of sbxw's: the pass says why, on the request,
+        // to the person's views, until beta's hook acknowledges the notice.
+        let waiting = |app: &crate::app::App| app.relay_list().into_iter().find(|r| r.id == q.id).unwrap().waiting;
+        assert_eq!(waiting(&app), None, "no pass yet: nothing said");
+        let mut rx = app.bus.subscribe();
+        app.inbox_pass();
+        let line = "Waiting for beta's agent: no terminal of sbxw's is open for it";
+        assert_eq!(waiting(&app).as_deref(), Some(line));
+        let shown: Vec<Option<String>> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|e| match e {
+                crate::bus::Event::Relay(r) if r.id == q.id => Some(r.waiting),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, [Some(line.to_string())], "the views hear it once");
+        app.inbox_pass();
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).all(|e| !matches!(e, crate::bus::Event::Relay(_))), "the same reason is not sent again");
+        let start = serde_json::json!({ "hook_event_name": "SessionStart", "session_id": "sid-b", "hook_version": 5 });
+        let offer = app.inbox_offer(&sb("beta"), &start, 9_000).expect("offered at its start");
+        app.inbox_ack(&sb("beta"), "sid-b", &offer.offer.ids);
+        assert_eq!(waiting(&app), None, "read: the text goes away");
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, crate::bus::Event::Relay(r) if r.id == q.id && r.waiting.is_none())), "and the views hear it");
     }
 }

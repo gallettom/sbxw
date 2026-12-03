@@ -349,7 +349,19 @@ did not read), kept in `state/inbox.json` across restarts, and handed over:
    message's words. It is typed under the phone's idle rule (one session,
    idle, no question or prompt open, no tool call in the last 3 s, bracketed
    paste on), at most once a minute per session, and never to a session
-   whose hook is too old to print an inbox.
+   whose hook is too old to print an inbox. The main session is the one
+   tty session of the sandbox, Claude Code's background sessions and their
+   spares never counted; of several, the one whose agent process sbxw's
+   terminal runs (its attach), and none when that cannot be told.
+
+   When the line is not typed while messages wait, the reason is one of a
+   closed list (no terminal of sbxw's, no session known, several sessions,
+   working, a question or permission prompt open, ended, no bracketed
+   paste, an old hook). The log says it once per change:
+   `inbox: not starting a turn in the main session of 'api': it is working`.
+   A request routed to that sandbox carries it as `waiting` in `/api/relay`
+   ("Waiting for api's agent: it is working"), shown under the request in
+   the web UI and the app, until the agent's hook acknowledges the notice.
 3. **A session that is not running**: the messages wait for its next start.
 
 Each message has an id (`m-<n>`), a kind (answer, request, team note, merge
