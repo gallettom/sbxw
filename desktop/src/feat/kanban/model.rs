@@ -321,6 +321,21 @@ pub fn panel(card: &J, column: Option<&J>, view: Option<&J>, previews: &std::col
             Some(line) => json!({ "line": line, "failed": t["origin"]["write"]["failed"] == true }),
             None => J::Null,
         };
+        // sbxw's comment on the issue as recorded: whether it was written,
+        // and when, so a failing write can be read without the tracker.
+        v["comment_line"] = match t["origin"]["comment"]["id"].as_str() {
+            Some(id) => {
+                let id = if id.is_empty() { "id not said by the server".to_string() } else { format!("id {id}") };
+                let when = match t["origin"]["comment"]["when"].as_str().filter(|w| !w.is_empty()) {
+                    Some("now") => "last written just now".to_string(),
+                    Some(w) => format!("last written {w} ago"),
+                    None => "written before sbxw kept the time".to_string(),
+                };
+                J::String(format!("sbxw's comment on the issue: {id}, {when}."))
+            }
+            None if t["origin"]["write"]["failed"] == true => J::String("No comment of sbxw's is recorded on the issue.".into()),
+            None => J::Null,
+        };
         v["history"] = t["history"].clone();
         // The lead's questions published on the issue and the comments read
         // there since, newest round first: text only (data from the tracker).
@@ -416,7 +431,11 @@ pub fn source_line(src: &J, now_ms: u64) -> J {
     let write = st["write"].as_object().map(|_| &st["write"]);
     let mut text = format!("{what} · {status}");
     if let Some(w) = write {
-        text.push_str(&format!(" · writing to the issue of {} failed", w["num"].as_str().unwrap_or("a ticket")));
+        // The step and the reason (the daemon's fixed words), else the old words.
+        match w["short"].as_str().filter(|s| !s.is_empty()) {
+            Some(short) => text.push_str(&format!(" · {short}")),
+            None => text.push_str(&format!(" · writing to the issue of {} failed", w["num"].as_str().unwrap_or("a ticket"))),
+        }
     }
     let mut help = match (state, st["error"].as_str().filter(|e| !e.is_empty())) {
         ("failed", Some(e)) => format!("The tracker said: {e}"),

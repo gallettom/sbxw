@@ -1267,7 +1267,11 @@ is off unless you set it for a sandbox. When it is on:
   archives, no programs, 8 MB each), downloaded with no credential sent by
   sbxw (see above for what sbx's proxy adds);
   one that fails keeps its link (with no query, so no signed token is
-  stored) and a reason from a fixed list, never the tracker's words. Of a
+  stored) and a reason from a fixed list, never the tracker's words. A
+  failed write keeps which call failed as fixed facts only: a sub-step and
+  a sentence from closed lists, a tool name of the script's own table, an
+  HTTP status; any other text of the tracker's is dropped by the script and
+  again by the daemon. Of a
   proxy's refusal at most 2 KB are read, matched against fixed words, and
   dropped. An imported ticket waits in Backlog,
   where no agent can list, read or plan it, until you move it to Planned:

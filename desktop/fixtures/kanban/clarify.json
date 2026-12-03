@@ -1,5 +1,5 @@
 {
-  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with the write to its issue refused; the server cannot edit a comment (T-2's stays as first written, a second one posted at its merge). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+  "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with its comment written and its label refused (set-labels via issue_write, 403, GitHub's sentence); the server cannot edit a comment (T-2's stays as first written, a second one posted at its merge). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
   "app": {
     "selected": "web"
   },
@@ -430,13 +430,20 @@
           "state": "ok",
           "via": "direct",
           "write": {
+            "detail": {
+              "said": "Resource not accessible by personal access token",
+              "status": 403,
+              "sub": "set-labels",
+              "tool": "issue_write"
+            },
             "failing": 1,
             "kind": "refused",
-            "line": "GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues. Give it write access to issues in Setup, MCP (server 'github'), then press Refresh.",
+            "line": "sbxw could not set an issue's labels (setting the issue's labels (tool issue_write) answered HTTP 403, \"Resource not accessible by personal access token\"): The token the GitHub MCP server uses lacks a permission for this call: on GitHub, open the token's settings, check that its Repository access includes this repository and that its Repository permissions give Issues: Read and write, then press Refresh (the token is the secret of server 'github' in Setup, MCP).",
             "n": 6,
             "num": "T-6",
             "retry_at_ms": 1795000000000,
-            "step": "comment"
+            "short": "setting the labels on the issue of T-6 failed: refused, 403 Resource not accessible by personal access token",
+            "step": "label"
           }
         },
         "tracker": "github"
@@ -527,6 +534,11 @@
         "num": "T-1",
         "origin": {
           "closed_upstream": false,
+          "comment": {
+            "at_ms": 1795000000000,
+            "id": "c-77",
+            "when": "now"
+          },
           "key": "acme/web#1",
           "labels": [
             "sbxw"
@@ -695,6 +707,11 @@
         "num": "T-2",
         "origin": {
           "closed_upstream": false,
+          "comment": {
+            "at_ms": 1795000000000,
+            "id": "c-77",
+            "when": "now"
+          },
           "key": "acme/web#2",
           "labels": [
             "sbxw"
@@ -787,6 +804,11 @@
         "num": "T-3",
         "origin": {
           "closed_upstream": false,
+          "comment": {
+            "at_ms": 1795000000000,
+            "id": "c-77",
+            "when": "now"
+          },
           "key": "acme/web#3",
           "labels": [
             "sbxw"
@@ -970,6 +992,7 @@
         "num": "T-5",
         "origin": {
           "closed_upstream": false,
+          "comment": null,
           "key": "acme/web#5",
           "labels": [
             "sbxw"
@@ -1066,6 +1089,11 @@
         "num": "T-6",
         "origin": {
           "closed_upstream": false,
+          "comment": {
+            "at_ms": 1795000000000,
+            "id": "c-77",
+            "when": "now"
+          },
           "key": "acme/web#6",
           "labels": [
             "sbxw"
@@ -1077,10 +1105,16 @@
           "url": "https://github.com/acme/web/issues/6",
           "write": {
             "at_ms": 1795000000000,
+            "detail": {
+              "said": "Resource not accessible by personal access token",
+              "status": 403,
+              "sub": "set-labels",
+              "tool": "issue_write"
+            },
             "failed": true,
             "kind": "refused",
-            "line": "GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues. Give it write access to issues in Setup, MCP (server 'github'), then press Refresh.",
-            "step": "comment"
+            "line": "sbxw could not set an issue's labels (setting the issue's labels (tool issue_write) answered HTTP 403, \"Resource not accessible by personal access token\"): The token the GitHub MCP server uses lacks a permission for this call: on GitHub, open the token's settings, check that its Repository access includes this repository and that its Repository permissions give Issues: Read and write, then press Refresh (the token is the secret of server 'github' in Setup, MCP).",
+            "step": "label"
           }
         },
         "priority": "none",

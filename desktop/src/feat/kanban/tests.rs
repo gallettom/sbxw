@@ -935,7 +935,11 @@ fn an_imported_ticket_is_read_only_and_opens_its_issue_and_shows_its_questions_a
     let v6 = show(&mut st6, &mut d6, "web");
     let (v6, _) = run(&mut st6, &mut d6, "kanban_open", json!({ "id": card_id(&v6, "T-6") }));
     assert_eq!(v6["ticket"]["write"]["failed"], true);
-    assert!(v6["ticket"]["write"]["line"].as_str().unwrap().contains("cannot write issues"), "{}", v6["ticket"]["write"]);
+    let line6 = v6["ticket"]["write"]["line"].as_str().unwrap();
+    assert!(line6.starts_with("sbxw could not set an issue's labels (setting the issue's labels (tool issue_write) answered HTTP 403"), "{line6}");
+    assert!(line6.contains("Issues: Read and write"), "{line6}");
+    // Its comment was written: the panel says so, and when.
+    assert_eq!(v6["ticket"]["comment_line"], "sbxw's comment on the issue: id c-77, last written just now.");
     assert_eq!(sm["text"], "Orders come 50 a page, with a cursor; the list keeps its place on Back.");
     let (v, _) = run(&mut st, &mut d, "kanban_summary_text", json!({ "text": "Orders come 50 a page. Thanks Jeanne Martin." }));
     assert_eq!(v["ticket"]["summary"]["text"], "Orders come 50 a page. Thanks Jeanne Martin.", "the person's edit is kept");
@@ -1099,9 +1103,10 @@ fn the_header_says_the_source_in_each_state() {
     let mut d = data_of(CLARIFY, 1260.0);
     let mut st = State::default();
     let w = show(&mut st, &mut d, "web")["source"].clone();
-    assert!(w["text"].as_str().unwrap().ends_with("· writing to the issue of T-6 failed"), "{w}");
+    // The step and the reason on the line itself, not only "failed".
+    assert!(w["text"].as_str().unwrap().ends_with("· setting the labels on the issue of T-6 failed: refused, 403 Resource not accessible by personal access token"), "{w}");
     assert_eq!((w["failed"].as_bool(), w["tone"].as_str()), (Some(true), Some("red")));
-    assert!(w["help"].as_str().unwrap().starts_with("GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues."), "{w}");
+    assert!(w["help"].as_str().unwrap().contains("Repository access includes this repository"), "what to do in the tooltip: {w}");
     // Every sandbox shown: a source is one sandbox's, no line.
     let mut d = data_of(BACKLOG, 1260.0);
     let mut st = State::default();

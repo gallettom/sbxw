@@ -161,7 +161,7 @@ impl App {
                 "via": st.via,
                 "ops": st.ops,
                 "write": src.as_ref().and_then(|s| sync.write_status(s.tracker)).map(|w| json!({
-                    "n": w.n, "num": tickets::num(w.n), "step": w.step, "kind": w.kind, "line": w.line, "retry_at_ms": w.retry_at_ms, "failing": w.failing,
+                    "n": w.n, "num": tickets::num(w.n), "step": w.step, "kind": w.kind, "detail": w.detail, "line": w.line, "short": w.short, "retry_at_ms": w.retry_at_ms, "failing": w.failing,
                 })),
             },
         })
@@ -710,6 +710,7 @@ impl App {
                         h.attempts += 1;
                         h.error = Some(f.kind);
                         h.error_step = step.to_string();
+                        h.error_detail = f.detail.clone();
                         h.next_ms = if f.kind.waits_for_person() {
                             now + tracker::WAIT_FOR_PERSON_MS
                         } else {
@@ -722,10 +723,14 @@ impl App {
                             }
                         }
                     });
-                    // The number, the step and the kind: never the tracker's words.
-                    tracing::warn!("tracker sync of {sb}: write-back for {} failed at {step} ({})", tickets::num(w.n), f.kind.id());
-                    self.tracker_written(sb, &w, Some((step, f.kind)));
-                    self.tracker_write_failed(sb, src, w.n, step, f.kind);
+                    // The number, the step, the kind and the call's fixed
+                    // facts: never the tracker's other words.
+                    match &f.detail {
+                        Some(d) => tracing::warn!("tracker sync of {sb}: write-back for {} failed at {step}/{} ({})", tickets::num(w.n), d.log(), f.kind.id()),
+                        None => tracing::warn!("tracker sync of {sb}: write-back for {} failed at {step} ({})", tickets::num(w.n), f.kind.id()),
+                    }
+                    self.tracker_written(sb, &w, Some((step, f.kind, f.detail.clone())));
+                    self.tracker_write_failed(sb, src, w.n, step, f.kind, f.detail.as_ref());
                     if f.kind.of_every_write() {
                         break;
                     }
@@ -740,14 +745,14 @@ impl App {
 
     /// What one write-back did to its ticket: the column written for good,
     /// or the step that failed (shown in its panel until a write succeeds).
-    fn tracker_written(&self, sb: &str, w: &WriteBack, failed: Option<(&str, ErrorKind)>) {
+    fn tracker_written(&self, sb: &str, w: &WriteBack, failed: Option<(&str, ErrorKind, Option<tracker::CallFailed>)>) {
         let now = now_ms();
         let r = self.tickets_with(sb, |b| {
             let mut next = b.clone();
             let Some(o) = next.tickets.iter_mut().filter_map(|t| t.origin.as_mut()).find(|o| o.key == w.key) else { return Ok(()) };
             let before = o.clone();
-            match failed {
-                Some((step, kind)) => o.write_error = Some(tickets::WriteError { step: step.into(), kind: Some(kind), at_ms: now }),
+            match &failed {
+                Some((step, kind, detail)) => o.write_error = Some(tickets::WriteError { step: (*step).into(), kind: Some(*kind), detail: detail.clone(), at_ms: now }),
                 None => {
                     o.write_error = None;
                     if w.kind == WriteKind::State {
@@ -771,7 +776,7 @@ impl App {
 
     /// A failed write in the source's status (kept apart from the reads'),
     /// one Board warning per kind until no write-back fails.
-    fn tracker_write_failed(&self, sb: &str, src: &Source, n: u32, step: &str, kind: ErrorKind) {
+    fn tracker_write_failed(&self, sb: &str, src: &Source, n: u32, step: &str, kind: ErrorKind, detail: Option<&tracker::CallFailed>) {
         let warn = self
             .tracker_update(sb, |x| {
                 let first = !x.status.write_warned.contains(&kind);
@@ -782,12 +787,29 @@ impl App {
             })
             .unwrap_or(true);
         if warn {
-            let text = format!("Ticket sync with {} ({}): a write to the issue of {} failed. {}", src.tracker.title(), src.repo, tickets::num(n), tracker::write_line(src.tracker, step, kind));
+            let text = format!("Ticket sync with {} ({}): a write to the issue of {} failed. {}", src.tracker.title(), src.repo, tickets::num(n), tracker::write_line(src.tracker, step, kind, detail));
             if let Err(e) = self.board_note(sb, None, "sbxw", sbxw_core::board::Kind::Warning, &text, None, &[]) {
                 tracing::warn!("tracker sync of {sb}: could not post the warning on its board: {e}");
             }
         }
         self.tickets_changed(sb, None, "source");
+    }
+
+    /// sbxw's comment on issue `key` written now (made, with its id, or
+    /// edited), as its panel says.
+    fn tracker_comment_written(&self, sb: &str, key: &str, made: Option<String>) {
+        let now = now_ms();
+        let _ = self.tickets_with(sb, |b| {
+            let mut next = b.clone();
+            let Some(o) = next.tickets.iter_mut().filter_map(|t| t.origin.as_mut()).find(|o| o.key == key) else { return Ok(()) };
+            if let Some(id) = made {
+                o.comment_id = Some(id);
+            }
+            o.comment_written_ms = Some(now);
+            self.tickets_save(&next)?;
+            *b = next;
+            Ok::<_, String>(())
+        });
     }
 
     /// Whether the ticket of issue `key` has its comment kept as first
@@ -889,7 +911,7 @@ impl App {
                 // Made, but the server did not say its id: it cannot be edited.
                 Some("") => self.tracker_cannot_edit(sb, src, n, w).await?,
                 Some(id) => match self.sync_script(n, &tracker::comment(t, &w.key, Some(id), &w.comment), WRITE_BOUND).await {
-                    Ok(_) => {}
+                    Ok(_) => self.tracker_comment_written(sb, &w.key, None),
                     Err(f) if f.kind == ErrorKind::NoWriteTool => self.tracker_cannot_edit(sb, src, n, w).await?,
                     Err(f) => return Err(("comment", f)),
                 },
@@ -903,15 +925,7 @@ impl App {
                     };
                     let id = id.unwrap_or_default();
                     let _ = self.tracker_update(sb, |x| x.comments.insert(w.key.clone(), id.clone()));
-                    let _ = self.tickets_with(sb, |b| {
-                        let mut next = b.clone();
-                        if let Some(o) = next.tickets.iter_mut().filter_map(|t| t.origin.as_mut()).find(|o| o.key == w.key) {
-                            o.comment_id = Some(id.clone());
-                        }
-                        self.tickets_save(&next)?;
-                        *b = next;
-                        Ok::<_, String>(())
-                    });
+                    self.tracker_comment_written(sb, &w.key, Some(id));
                 }
             }
             mark("comment");

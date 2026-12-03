@@ -388,11 +388,108 @@ pub struct Failure {
     pub retry_after_s: Option<u64>,
     /// Why a `fetch` failed, when the script says (a closed list).
     pub reason: Option<FetchWhy>,
+    /// Which call of the operation failed, when the script says.
+    pub detail: Option<CallFailed>,
 }
 
 impl Failure {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Failure {
-        Failure { kind, message: tickets::clean(&message.into(), 300, false), retry_after_s: None, reason: None }
+        Failure { kind, message: tickets::clean(&message.into(), 300, false), retry_after_s: None, reason: None, detail: None }
+    }
+}
+
+/// The sub-steps of a write-back step, as the script names them, and in
+/// plain words.
+pub const SUB_STEPS: &[(&str, &str)] = &[
+    ("read-labels", "reading the issue's labels"),
+    ("set-labels", "setting the issue's labels"),
+    ("create-label", "creating the label"),
+    ("create-comment", "posting a comment"),
+    ("edit-comment", "editing sbxw's comment"),
+    ("read-comments", "reading the issue's comments"),
+    ("close-issue", "closing the issue"),
+];
+
+/// The tracker's own error sentences sbxw may show, GitHub's fixed ones
+/// (and the gateway's refusal): the script's `SAID`. Anything else the
+/// tracker says is never kept.
+pub const SAID: &[&str] = &[
+    "Resource not accessible by personal access token",
+    "Resource not accessible by integration",
+    "Must have admin rights to Repository",
+    "Repository was archived so is read-only",
+    "Issues are disabled for this repo",
+    "Label does not exist",
+    "Validation Failed",
+    "Bad credentials",
+    "Requires authentication",
+    "API rate limit exceeded",
+    "Not Found",
+    "Forbidden",
+    "Refused by the MCP gateway",
+];
+
+/// Which call of a write-back step failed, as fixed, safe facts only: the
+/// sub-step and the sentence from closed lists, a tool's name, a status.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallFailed {
+    pub sub: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub said: String,
+}
+
+impl CallFailed {
+    /// The script's `detail`, each fact kept only when it is one of the
+    /// closed lists or of its shape; none without a known sub-step.
+    pub fn parse(v: &Value) -> Option<CallFailed> {
+        let sub = v.get("sub").and_then(Value::as_str).and_then(|s| SUB_STEPS.iter().find(|(k, _)| *k == s))?.0;
+        let tool = v.get("tool").and_then(Value::as_str).filter(|t| (1..=60).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).unwrap_or("");
+        let status = v.get("status").and_then(Value::as_u64).filter(|s| (400..=599).contains(s)).map(|s| s as u16);
+        let said = v.get("said").and_then(Value::as_str).and_then(|s| SAID.iter().find(|k| **k == s)).copied().unwrap_or("");
+        Some(CallFailed { sub: sub.into(), tool: tool.into(), status, said: said.into() })
+    }
+    fn sub_words(&self) -> &'static str {
+        SUB_STEPS.iter().find(|(k, _)| *k == self.sub).map(|(_, w)| *w).unwrap_or("a call")
+    }
+    /// The status and the sentence, `403 Resource not accessible by ...`.
+    pub fn answer(&self) -> String {
+        match (self.status, self.said.as_str()) {
+            (Some(s), "") => s.to_string(),
+            (Some(s), w) => format!("{s} {w}"),
+            (None, w) => w.to_string(),
+        }
+    }
+    /// For the log: `read-labels via issue_read: 403 Resource ...`.
+    pub fn log(&self) -> String {
+        let mut out = self.sub.clone();
+        if !self.tool.is_empty() {
+            out.push_str(&format!(" via {}", self.tool));
+        }
+        let a = self.answer();
+        if !a.is_empty() {
+            out.push_str(&format!(": {a}"));
+        }
+        out
+    }
+    /// In plain words: `reading the issue's labels (tool issue_read)
+    /// answered HTTP 403, "Resource ..."`.
+    pub fn words(&self) -> String {
+        let mut out = self.sub_words().to_string();
+        if !self.tool.is_empty() {
+            out.push_str(&format!(" (tool {})", self.tool));
+        }
+        match (self.status, self.said.as_str()) {
+            (Some(s), "") => out.push_str(&format!(" answered HTTP {s}")),
+            (Some(s), w) => out.push_str(&format!(" answered HTTP {s}, \"{w}\"")),
+            (None, "") => {}
+            (None, w) => out.push_str(&format!(" answered \"{w}\"")),
+        }
+        out
     }
 }
 
@@ -538,6 +635,7 @@ pub fn parse_answer(stdout: &str) -> Result<Value, Failure> {
             let mut f = Failure::new(kind, e.get("message").and_then(Value::as_str).unwrap_or(""));
             f.retry_after_s = e.get("retry_after_s").and_then(Value::as_u64).map(|s| s.min(24 * 3600));
             f.reason = e.get("reason").and_then(Value::as_str).and_then(FetchWhy::parse);
+            f.detail = e.get("detail").and_then(CallFailed::parse);
             Err(f)
         }
         None => Err(Failure::new(ErrorKind::BadAnswer, "the answer has no ok")),
@@ -881,6 +979,9 @@ pub struct WriteBack {
     /// The step the last failure stopped at.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error_step: String,
+    /// Which call of that step failed, when the script said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<CallFailed>,
     /// The clarification mark written with a Backlog column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<Mark>,
@@ -903,19 +1004,75 @@ fn step_words(step: &str) -> &'static str {
     }
 }
 
-/// A failed write in plain words, fixed text from the step and the kind
-/// only (never the tracker's own words), with what to do.
-pub fn write_line(t: Tracker, step: &str, kind: ErrorKind) -> String {
+/// A write-back step as the source's line names it.
+fn step_doing(step: &str) -> &'static str {
+    match step {
+        "comment" => "commenting",
+        "label" => "setting the labels",
+        "close" => "closing",
+        "post" => "posting a comment",
+        _ => "writing",
+    }
+}
+
+/// A failure kind in two or three words, for the source's line.
+fn kind_words(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::Refused => "refused",
+        ErrorKind::NoWriteTool => "no tool for it",
+        ErrorKind::Auth => "sign-in refused",
+        ErrorKind::MissingServer => "no MCP server",
+        ErrorKind::RateLimit => "rate limited",
+        ErrorKind::NotFound => "not found",
+        ErrorKind::Network => "no answer",
+        ErrorKind::Unsupported => "arguments refused",
+        ErrorKind::Timeout => "timed out",
+        ErrorKind::BadAnswer => "unreadable answer",
+        ErrorKind::Sandbox => "sync sandbox down",
+    }
+}
+
+/// What to do about a refused write, from GitHub's sentence when it is a
+/// known one.
+fn refused_advice(t: Tracker, d: Option<&CallFailed>) -> String {
     let name = t.title();
     let s = t.mcp_server();
-    match kind {
-        ErrorKind::Refused => kind.hint(t, None),
-        ErrorKind::NoWriteTool => format!(
-            "The {name} MCP server offers no tool to {}: its issues toolset may be read-only. Turn its issues write tools on in Setup, MCP (server '{s}'), then press Refresh.",
-            step_words(step)
+    match d.map(|d| d.said.as_str()) {
+        Some("Resource not accessible by personal access token") => format!(
+            "The token the {name} MCP server uses lacks a permission for this call: on {name}, open the token's settings, check that its Repository access includes this repository and that its Repository permissions give Issues: Read and write, then press Refresh (the token is the secret of server '{s}' in Setup, MCP)."
         ),
-        _ => format!("sbxw could not {}: {}", step_words(step), kind.hint(t, None)),
+        Some("Must have admin rights to Repository") => format!("Making a label needs admin rights on the repository: create the sbxw: label by hand on {name}, then press Refresh."),
+        Some("Refused by the MCP gateway") => "sbx's MCP gateway refused the call: check its policy for the tool, then press Refresh.".into(),
+        _ => ErrorKind::Refused.hint(t, None),
     }
+}
+
+/// A failed write in plain words, fixed text from the step, the kind and
+/// the call that failed (its fixed facts only, never the tracker's other
+/// words), with what to do.
+pub fn write_line(t: Tracker, step: &str, kind: ErrorKind, d: Option<&CallFailed>) -> String {
+    let name = t.title();
+    let s = t.mcp_server();
+    let at = d.map(|d| format!(" ({})", d.words())).unwrap_or_default();
+    let what = step_words(step);
+    match kind {
+        ErrorKind::Refused => format!("sbxw could not {what}{at}: {}", refused_advice(t, d)),
+        ErrorKind::NoWriteTool => format!(
+            "The {name} MCP server offers no tool to {what}: its issues toolset may be read-only. Turn its issues write tools on in Setup, MCP (server '{s}'), then press Refresh."
+        ),
+        _ => format!("sbxw could not {what}{at}: {}", kind.hint(t, None)),
+    }
+}
+
+/// A failed write on the source's line, short: the step, the ticket, the
+/// reason. `setting the labels on the issue of T-15 failed: refused, 403
+/// Resource not accessible by personal access token`.
+pub fn write_short(step: &str, n: u32, kind: ErrorKind, d: Option<&CallFailed>) -> String {
+    let mut why = kind_words(kind).to_string();
+    if let Some(a) = d.map(CallFailed::answer).filter(|a| !a.is_empty()) {
+        why.push_str(&format!(", {a}"));
+    }
+    format!("{} on the issue of {} failed: {why}", step_doing(step), tickets::num(n))
 }
 
 /// The line of a ticket whose comment on its issue cannot be edited.
@@ -935,7 +1092,10 @@ pub struct WriteStatus {
     pub n: u32,
     pub step: String,
     pub kind: ErrorKind,
+    pub detail: Option<CallFailed>,
     pub line: String,
+    /// The source line's words: the step, the ticket, the reason.
+    pub short: String,
     /// When it is tried again (by itself; Refresh tries at once).
     pub retry_at_ms: u64,
     /// Write-backs failing now.
@@ -1003,7 +1163,17 @@ impl Sync {
         let failing = self.queue.iter().filter(|w| w.error.is_some()).count();
         let w = self.queue.iter().find(|w| w.error.is_some())?;
         let kind = w.error?;
-        Some(WriteStatus { n: w.n, step: w.error_step.clone(), kind, line: write_line(t, &w.error_step, kind), retry_at_ms: w.next_ms, failing })
+        let d = w.error_detail.as_ref();
+        Some(WriteStatus {
+            n: w.n,
+            step: w.error_step.clone(),
+            kind,
+            detail: w.error_detail.clone(),
+            line: write_line(t, &w.error_step, kind, d),
+            short: write_short(&w.error_step, w.n, kind, d),
+            retry_at_ms: w.next_ms,
+            failing,
+        })
     }
 }
 
