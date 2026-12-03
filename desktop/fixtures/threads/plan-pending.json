@@ -75,7 +75,8 @@
             "goal": "Add the /v2/orders routes to the API. Keep the v1 routes untouched; write handler tests for each new route and the error shapes.",
             "scope": "api/src/routes/v2/, api/tests/v2_orders.rs",
             "repo": "api",
-            "model": "claude-sonnet-5-5"
+            "model": "claude-sonnet-5-5",
+            "effort": "high"
           },
           {
             "name": "web-orders",
@@ -114,6 +115,13 @@
           "id": "claude-haiku-5-5",
           "label": "Haiku 5.5"
         }
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ]
     },
     "board": {},

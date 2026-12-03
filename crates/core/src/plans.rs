@@ -11,7 +11,7 @@
 //! one sandbox. The book is pure: the daemon persists it, broadcasts it, and
 //! launches the sessions.
 
-use crate::names::{is_valid_model_id, is_valid_thread_name, normalize_repo_path};
+use crate::names::{is_valid_model_id, is_valid_thread_name, normalize_repo_path, Effort};
 use crate::team::{self, EventKind, TeamLog};
 use crate::testq::PlanTests;
 use serde::{Deserialize, Serialize};
@@ -133,6 +133,11 @@ pub struct PlanThread {
     pub repo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The reasoning effort its session starts with (`claude --effort`), one
+    /// of [`Effort::ALL`]; absent keeps the session's default. A plan stored
+    /// before efforts loads with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default)]
     pub state: ThreadState,
     #[serde(default)]
@@ -393,7 +398,7 @@ fn brief(s: &str, max: usize, what: &str) -> Result<String, String> {
 }
 
 /// The threads of a proposal or of an edited plan: names a worktree can be
-/// made from, none twice, each with a goal, repo and model well-formed.
+/// made from, none twice, each with a goal, repo, model and effort well-formed.
 pub fn validate(threads: Vec<PlanThread>) -> Result<Vec<PlanThread>, String> {
     if threads.is_empty() {
         return Err("a plan needs at least one thread".into());
@@ -429,12 +434,20 @@ pub fn validate(threads: Vec<PlanThread>) -> Result<Vec<PlanThread>, String> {
                 Some(m) if is_valid_model_id(m) => Some(m.to_string()),
                 Some(m) => return Err(format!("thread {name:?}: {m:?} is not a model id")),
             };
+            let effort = match t.effort.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(e) => match Effort::parse(e) {
+                    Ok(e) => Some(e.as_str().to_string()),
+                    Err(_) => return Err(format!("thread {name:?}: effort {e:?} is not one of {}", Effort::levels())),
+                },
+            };
             Ok(PlanThread {
                 name,
                 goal,
                 scope,
                 repo,
                 model,
+                effort,
                 state: ThreadState::Starting,
                 summary: String::new(),
                 updated_ms: 0,
@@ -1261,6 +1274,7 @@ mod tests {
             scope: String::new(),
             repo: None,
             model: None,
+            effort: None,
             state: ThreadState::Starting,
             summary: String::new(),
             updated_ms: 0,
@@ -1365,6 +1379,14 @@ mod tests {
         assert!(bad(&mut b, vec![PlanThread { goal: " ".into(), ..t("a") }]));
         assert!(bad(&mut b, vec![PlanThread { repo: Some("../x".into()), ..t("a") }]));
         assert!(bad(&mut b, vec![PlanThread { model: Some("Opus!".into()), ..t("a") }]));
+        // An effort: one of `claude --effort`'s levels, or none; a wrong one
+        // names the thread and the levels.
+        let e = b.propose("p".into(), "n", "", vec![PlanThread { effort: Some("turbo".into()), ..t("a") }], Variant::Split, "why", None, 1).unwrap_err();
+        assert!(e.contains("\"a\"") && e.contains("\"turbo\"") && e.contains("low, medium, high, xhigh, max"), "{e}");
+        for (given, kept) in [(Some(" high "), Some("high")), (Some(""), None), (None, None)] {
+            let th = validate(vec![PlanThread { effort: given.map(Into::into), ..t("a") }]).unwrap();
+            assert_eq!(th[0].effort.as_deref(), kept, "{given:?}");
+        }
         assert!(bad(&mut b, (0..9).map(|i| t(&format!("t{i}"))).collect()));
     }
 
@@ -1592,7 +1614,7 @@ mod tests {
         let plans: Vec<Plan> = serde_json::from_str(raw).unwrap();
         let b = PlanBook::load(plans);
         let p = b.get("p-1").unwrap();
-        assert_eq!(p.threads[0].state, ThreadState::Starting);
+        assert_eq!((p.threads[0].state, p.threads[0].effort.as_deref()), (ThreadState::Starting, None));
         assert_eq!((p.variant, p.justification.as_str(), p.worktree.as_deref()), (Variant::Split, "", None));
         let raw = r#"{"order":["a"],"note":"","state":"merged"}"#;
         assert!(serde_json::from_str::<Merge>(raw).unwrap().distillate.is_empty());

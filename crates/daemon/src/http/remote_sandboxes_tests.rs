@@ -471,7 +471,7 @@ async fn leaders_carry_counts_for_threads_canvas_and_planned_tickets() {
         }
     }
     // Two working threads in an approved plan of the leader.
-    let th = |n: &str| PlanThread { name: n.into(), goal: "SECRET GOAL".into(), scope: String::new(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
+    let th = |n: &str| PlanThread { name: n.into(), goal: "SECRET GOAL".into(), scope: String::new(), repo: None, model: None, effort: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
     {
         let mut b = app.plans.lock().unwrap();
         b.propose("p-1".into(), "lead1", "s", vec![th("a"), th("b"), th("c")], Variant::Split, "why", None, 1).unwrap();

@@ -113,6 +113,55 @@ impl<'de> Deserialize<'de> for ModelId {
     }
 }
 
+/// A reasoning effort as `claude --effort` takes it. The one list of the
+/// levels sbxw offers: the plan's validation, the session's command line, the
+/// dialogs (through `/api/models`) and the relay tool's schema (checked
+/// against it by a test in `tooling.rs`) all read it from here. It reaches a
+/// sandbox command line, so it is a closed list, never a free string.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    /// Every level, lowest first: `claude --help` in a 2.1 sandbox lists
+    /// these and no other.
+    pub const ALL: [Effort; 5] = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
+
+    /// One of [`Effort::ALL`], spelled as `as_str` spells it (surrounding
+    /// spaces aside).
+    pub fn parse(raw: &str) -> Result<Self, NameError> {
+        let raw = raw.trim();
+        Self::ALL.into_iter().find(|e| e.as_str() == raw).ok_or(NameError("not an effort level"))
+    }
+
+    /// The levels as a person reads them: `low, medium, high, xhigh, max`.
+    pub fn levels() -> String {
+        Self::ALL.map(Effort::as_str).join(", ")
+    }
+}
+
+impl fmt::Display for Effort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// The host the daemon runs on. Reserved: no remote host may take this name.
 pub const LOCAL_HOST: &str = "local";
 
@@ -467,6 +516,24 @@ mod tests {
         for bad in ["", "-x", "Opus", "a b", "a;b", &"a".repeat(65)] {
             assert!(ModelId::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn effort_levels_are_a_closed_list() {
+        for e in Effort::ALL {
+            assert_eq!(Effort::parse(e.as_str()), Ok(e));
+            assert_eq!(serde_json::to_string(&e).unwrap(), format!("\"{e}\""));
+        }
+        assert_eq!(Effort::parse(" high "), Ok(Effort::High));
+        for bad in ["", "High", "turbo", "--model", "low high"] {
+            assert!(Effort::parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(Effort::levels(), "low, medium, high, xhigh, max");
+        // The relay tool's schema carries a copy (a JS file cannot read this
+        // one): it must be the same list, in the same order.
+        let relay = include_str!("../../../assets/relay-mcp.js");
+        let quoted = Effort::ALL.map(|e| format!("\"{e}\"")).join(", ");
+        assert!(relay.contains(&format!("enum: [{quoted}]")), "assets/relay-mcp.js: effort enum is not [{quoted}]");
     }
 
     #[test]

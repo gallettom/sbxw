@@ -273,6 +273,13 @@ const THREAD_ITEM = {
         "model id for this thread, e.g. claude-opus-5-5 for hard work, claude-haiku-5-5 for " +
         "mechanical work; omit for the default",
     },
+    effort: {
+      type: "string",
+      enum: ["low", "medium", "high", "xhigh", "max"],
+      description:
+        "reasoning effort for this thread's session (claude --effort): higher for hard design " +
+        "or debugging, lower for mechanical work; omit to keep the session's default",
+    },
     ticket: {
       type: "string",
       description:
@@ -1183,6 +1190,7 @@ function planText(res) {
     if (t.scope) lines.push(`  scope: ${t.scope}`);
     if (t.repo !== undefined && t.repo !== null) lines.push(`  repo: ${t.repo || "(the workspace)"}`);
     if (t.model) lines.push(`  model: ${t.model}`);
+    if (t.effort) lines.push(`  effort: ${t.effort}`);
     if (t.ticket) lines.push(`  ticket: T-${t.ticket}`);
     if (t.merged_outside) {
       lines.push(

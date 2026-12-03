@@ -615,11 +615,13 @@ function planViewHtml(t) {
 // inputs are the card's source of truth (Approve reads them whether or not
 // they were ever shown), so reading and editing cannot drift apart. The repo
 // is kept in `data-repo`, absent while the thread has none: '' is a repo too,
-// the workspace itself. The model is kept the same way, in `data-model`.
+// the workspace itself. The model and the effort are kept the same way, in
+// `data-model` and `data-effort`.
 function planRowHtml(t = { name: '', goal: '', scope: '' }, i = 0) {
   const repo = typeof t.repo === 'string' ? ` data-repo="${escHtml(t.repo)}"` : '';
   const model = t.model ? ` data-model="${escHtml(t.model)}"` : '';
-  return `<div class="plan-thread" style="--plan-accent: var(${PLAN_HUES[i % PLAN_HUES.length]})"${repo}${model}>
+  const effort = t.effort ? ` data-effort="${escHtml(t.effort)}"` : '';
+  return `<div class="plan-thread" style="--plan-accent: var(${PLAN_HUES[i % PLAN_HUES.length]})"${repo}${model}${effort}>
       <div class="plan-card-tools">
         <button type="button" class="plan-edit" aria-pressed="false">Edit</button>
         <button type="button" class="plan-remove" title="Remove this thread from the plan" aria-label="Remove thread">✕</button>
@@ -643,12 +645,14 @@ function planRowHtml(t = { name: '', goal: '', scope: '' }, i = 0) {
       </div>
       <label class="plan-model-field"><span class="plan-owns-label">Model</span>
         <select class="field-input plan-model-select"></select>
+        <span class="plan-owns-label">Effort</span>
+        <select class="field-input plan-effort-select" aria-label="Effort"></select>
       </label>
     </div>`;
 }
 
-// `repo` and `model` are added only when the thread has one, so a plan that
-// names neither approves exactly as it did before either was a thing.
+// `repo`, `model` and `effort` are added only when the thread has one, so a
+// plan that names none approves exactly as it did before any was a thing.
 function rowThread(row) {
   const t = {
     name: row.querySelector('.plan-name').value.trim(),
@@ -657,6 +661,7 @@ function rowThread(row) {
   };
   if (row.dataset.repo !== undefined) t.repo = row.dataset.repo;
   if (row.dataset.model) t.model = row.dataset.model;
+  if (row.dataset.effort) t.effort = row.dataset.effort;
   return t;
 }
 
@@ -672,6 +677,12 @@ function fillModelSelect(row) {
   row.querySelector('.plan-model-select').innerHTML =
     `<option value="">Default (${escHtml(modelLabel(planModels.default, planModels))})</option>`
     + list.map(m => `<option value="${escHtml(m.id)}"${m.id === cur ? ' selected' : ''}>${escHtml(m.label)}</option>`).join('');
+  const esel = row.querySelector('.plan-effort-select');
+  const levels = planModels.efforts || [];
+  // An older daemon lists no levels: no select, and the card keeps its effort.
+  esel.hidden = !levels.length;
+  esel.previousElementSibling.hidden = esel.hidden;
+  if (!esel.hidden) esel.innerHTML = planEffortOptions(levels, row.dataset.effort || '');
 }
 
 // The Repository select of a card, from the workspace's repos. Values are
@@ -760,6 +771,15 @@ function paintPlanVariant(plan) {
 }
 
 // BEGIN plans tests pure
+// The Effort select's options: the default first ('': no --effort), then each
+// level of /api/models. A level the list does not know is kept, as given.
+function planEffortOptions(levels, cur) {
+  const list = levels.slice();
+  if (cur && !list.includes(cur)) list.push(cur);
+  return '<option value="">Default</option>'
+    + list.map(e => `<option value="${escHtml(e)}"${e === cur ? ' selected' : ''}>${escHtml(e)}</option>`).join('');
+}
+
 // The test command the lead proposed with the plan: approving the plan
 // approves it, and sbxw then runs it on the threads' commits. So it is drawn
 // in full, as text (an agent's words are data), with its time limit, and
@@ -921,6 +941,13 @@ planRows.addEventListener('change', e => {
     const row = msel.closest('.plan-thread');
     if (msel.value) row.dataset.model = msel.value;
     else delete row.dataset.model;
+    return;
+  }
+  const esel = e.target.closest('.plan-effort-select');
+  if (esel) {
+    const row = esel.closest('.plan-thread');
+    if (esel.value) row.dataset.effort = esel.value;
+    else delete row.dataset.effort;
     return;
   }
   const sel = e.target.closest('.plan-repo-select');

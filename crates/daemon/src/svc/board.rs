@@ -242,6 +242,7 @@ mod tests {
             scope: String::new(),
             repo: None,
             model: None,
+            effort: None,
             state: ThreadState::Starting,
             summary: String::new(),
             updated_ms: 0,

@@ -1,6 +1,6 @@
 -- The plan dialog (modal, `data.app.modal.arg` = the plan's id), the web
 -- UI's plans.js: a plan the lead proposes, its threads with goal, scope,
--- repository and model, editable before approval (remove, add, edit text,
+-- repository, model and effort, editable before approval (remove, add, edit text,
 -- change the variant, approve without the proposed test command); then its threads' state and reports once approved;
 -- then the merge the lead proposes, with its order and note, and how it went;
 -- a CI merge (`merge.ci`) with its CI branch, build, tests and failure, its
@@ -152,14 +152,26 @@ local function card(state, data, p, t, i, repos)
     table.insert(items, row(chips))
   end
   local models = data.models or {}
+  local pick = { gap = 8, w = "full", wrap = true, key = key .. "-pick" }
   if models.ok and #(models.models or {}) > 0 then
     local mitems = { { id = "", label = "Default (" .. model_label(data, models.default) .. ")" } }
     local known = false
     for _, m in ipairs(models.models) do table.insert(mitems, { id = m.id, label = m.label }); if m.id == t.model then known = true end end
     if t.model and not known then table.insert(mitems, { id = t.model, label = t.model }) end
-    table.insert(items, row{ gap = 8, w = "full", text{ "Model", size = "sm", color = "text-muted" },
-      select{ id = key .. "-model", items = mitems, value = t.model or "", on = "set_model", arg = { id = id, i = i } } })
+    table.insert(pick, text{ "Model", size = "sm", color = "text-muted" })
+    table.insert(pick, select{ id = key .. "-model", items = mitems, value = t.model or "", on = "set_model", arg = { id = id, i = i } })
   end
+  -- The reasoning effort, from the daemon's levels (`claude --effort`); an
+  -- older daemon lists none, and the select is not drawn.
+  if models.ok and #(models.efforts or {}) > 0 then
+    local eitems = { { id = "", label = "Default" } }
+    local known = false
+    for _, e in ipairs(models.efforts) do table.insert(eitems, { id = e, label = e }); if e == t.effort then known = true end end
+    if t.effort and not known then table.insert(eitems, { id = t.effort, label = t.effort }) end
+    table.insert(pick, text{ "Effort", size = "sm", color = "text-muted" })
+    table.insert(pick, select{ id = key .. "-effort", items = eitems, value = t.effort or "", on = "set_effort", arg = { id = id, i = i } })
+  end
+  if #pick > 0 then table.insert(items, row(pick)) end
   return column(items), needs_repo
 end
 
@@ -545,6 +557,10 @@ return {
     set_model = function(_, a, v)
       if v == "" then return intent("plan_edit", { id = a.id, index = a.i, field = "model" }) end
       return intent("plan_edit", { id = a.id, index = a.i, field = "model", value = v })
+    end,
+    set_effort = function(_, a, v)
+      if v == "" then return intent("plan_edit", { id = a.id, index = a.i, field = "effort" }) end
+      return intent("plan_edit", { id = a.id, index = a.i, field = "effort", value = v })
     end,
     variant = function(_, id, v) return intent("plan_variant", { id = id, variant = v }) end,
     no_tests = function(_, id, on) return intent("plan_no_tests", { id = id, on = on }) end,

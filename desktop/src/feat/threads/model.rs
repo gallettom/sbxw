@@ -108,6 +108,8 @@ pub struct Session {
     pub summary: String,
     pub repo: Option<String>,
     pub model: Option<String>,
+    /// The reasoning effort its plan gave it (`claude --effort`).
+    pub effort: Option<String>,
 }
 
 impl Session {
@@ -143,7 +145,7 @@ impl Session {
         json!({
             "thread": self.thread, "kind": self.kind, "running": self.running, "state": self.state,
             "word": self.word(), "tone": self.tone(), "label": self.label(), "summary": self.summary,
-            "repo": self.repo, "model": self.model,
+            "repo": self.repo, "model": self.model, "effort": self.effort,
         })
     }
 }
@@ -210,7 +212,7 @@ pub fn sessions(data: &J, sandbox: &str) -> Vec<Session> {
             _ => "idle",
         }
     };
-    out.push(Session { thread: None, kind: "same".into(), running: up, state: main_state, summary: String::new(), repo: None, model: None });
+    out.push(Session { thread: None, kind: "same".into(), running: up, state: main_state, summary: String::new(), repo: None, model: None, effort: None });
     let mut rest: Vec<Session> = names
         .into_iter()
         .map(|(name, t)| {
@@ -241,6 +243,7 @@ pub fn sessions(data: &J, sandbox: &str) -> Vec<Session> {
                 summary: plan.and_then(|p| p["summary"].as_str()).unwrap_or("").to_string(),
                 repo: t["repo"].as_str().map(str::to_string),
                 model: t["model"].as_str().map(str::to_string),
+                effort: t["effort"].as_str().map(str::to_string),
                 thread: Some(name),
             }
         })
@@ -352,13 +355,16 @@ pub fn draft_of(plan: &J) -> J {
             if let Some(m) = t["model"].as_str() {
                 d["model"] = json!(m);
             }
+            if let Some(e) = t["effort"].as_str() {
+                d["effort"] = json!(e);
+            }
             d
         })
         .collect();
     json!({ "threads": threads, "variant": plan["variant"].as_str().unwrap_or("split") })
 }
 
-/// What the approval sends: `{threads, variant}`, `repo` and `model` only
+/// What the approval sends: `{threads, variant}`, `repo`, `model` and `effort` only
 /// where the thread has one (as plans.js `rowThread`), and `clear_tests`
 /// when the person approves without the proposed test command.
 pub fn approve_body(draft: &J) -> J {
@@ -373,6 +379,9 @@ pub fn approve_body(draft: &J) -> J {
             }
             if let Some(m) = t["model"].as_str().filter(|m| !m.is_empty()) {
                 o["model"] = json!(m);
+            }
+            if let Some(e) = t["effort"].as_str().filter(|e| !e.is_empty()) {
+                o["effort"] = json!(e);
             }
             o
         })
@@ -428,6 +437,9 @@ pub fn draft_changes(plan: &J, draft: &J) -> Vec<String> {
                 }
                 if p["model"].as_str().unwrap_or("") != t["model"].as_str().unwrap_or("") {
                     what.push(format!("model {}", t["model"].as_str().filter(|m| !m.is_empty()).unwrap_or("default")));
+                }
+                if p["effort"].as_str().unwrap_or("") != t["effort"].as_str().unwrap_or("") {
+                    what.push(format!("effort {}", t["effort"].as_str().filter(|e| !e.is_empty()).unwrap_or("default")));
                 }
                 if !what.is_empty() {
                     out.push(format!("{name}: {}", what.join(", ")));

@@ -119,7 +119,7 @@ struct Rig {
 }
 
 fn t(name: &str) -> PlanThread {
-    PlanThread { name: name.into(), goal: "g".into(), scope: String::new(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None }
+    PlanThread { name: name.into(), goal: "g".into(), scope: String::new(), repo: None, model: None, effort: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None }
 }
 
 /// main with `verdict` = pass and two files; sandbox `myapp` on it.

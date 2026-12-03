@@ -13,7 +13,7 @@ use sbxw_core::plans::{DistillItem, Ext, MergeResult, MergeState, Plan, PlanStat
 use sbxw_core::testq::PlanTests;
 use sbxw_sbx::scripts::Team;
 use sbxw_core::session::{SessionKey, SessionKind};
-use sbxw_core::{ModelId, SandboxRef, ThreadName};
+use sbxw_core::{Effort, ModelId, SandboxRef, ThreadName};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
@@ -428,8 +428,14 @@ impl App {
             let Ok(name) = ThreadName::parse(&t.name) else { continue };
             if let Err(e) = self.settle_thread_repo(&sandbox, &name, t.repo.as_deref()).await {
                 tracing::warn!("plans: thread '{name}' of '{sandbox}': {e}");
-            } else if let Some(m) = t.model.as_deref().and_then(|m| ModelId::parse(m).ok()) {
-                if let Err(e) = self.settle_thread_model(&sandbox, &name, &m, true) {
+            } else {
+                if let Some(m) = t.model.as_deref().and_then(|m| ModelId::parse(m).ok()) {
+                    if let Err(e) = self.settle_thread_model(&sandbox, &name, &m, true) {
+                        tracing::warn!("plans: {e}");
+                    }
+                }
+                let effort = t.effort.as_deref().and_then(|e| Effort::parse(e).ok());
+                if let Err(e) = self.settle_thread_effort(&sandbox, &name, effort) {
                     tracing::warn!("plans: {e}");
                 }
             }
@@ -1409,6 +1415,7 @@ mod tests {
             scope: String::new(),
             repo: None,
             model: None,
+            effort: None,
             state: ThreadState::Starting,
             summary: String::new(),
             updated_ms: 0,
@@ -1521,8 +1528,8 @@ mod tests {
         let api = sbxw_core::ThreadName::parse("api").unwrap();
         let tm = app.team_for(&sb, &api).unwrap();
         assert_eq!((tm.plan.as_str(), tm.worktree.as_str()), (p.id.as_str(), team.as_str()));
-        let argv = sbxw_sbx::scripts::thread_run_args(&sb.name, "/w", &api, "", None, Some(&tm), sbxw_sbx::scripts::StartMode::New);
-        assert_eq!(&argv[argv.len() - 3..], [format!("={team}"), format!("={}", p.id), "=new".to_string()]);
+        let argv = sbxw_sbx::scripts::thread_run_args(&sb.name, "/w", &api, "", &Default::default(), Some(&tm), sbxw_sbx::scripts::StartMode::New);
+        assert_eq!(&argv[argv.len() - 4..argv.len() - 1], [format!("={team}"), format!("={}", p.id), "=new".to_string()]);
         let listed: Vec<String> = app.threads(&sb).await.threads.iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(listed, ["api", "web"], "its threads are listed though they have no worktree of their own");
 

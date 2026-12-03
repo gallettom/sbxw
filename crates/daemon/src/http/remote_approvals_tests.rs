@@ -175,7 +175,7 @@ async fn enrolled(w: &World, name: &str) -> Phone {
 /// A pending plan in `sandbox` whose goal carries `goal`.
 fn pending_plan(w: &World, sandbox: &str, goal: &str) -> String {
     let id = sbxw_core::ids::plan_id();
-    let t = PlanThread { name: "alpha".into(), goal: goal.into(), scope: "crates/x".into(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
+    let t = PlanThread { name: "alpha".into(), goal: goal.into(), scope: "crates/x".into(), repo: None, model: None, effort: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
     w.app.plans.lock().unwrap().propose(id.clone(), sandbox, "Do the thing", vec![t], Variant::Split, "independent work", Some("lead"), 1).unwrap();
     id
 }
@@ -1324,6 +1324,38 @@ async fn a_plan_s_model_from_the_phone_is_one_it_may_choose() {
             assert_eq!(plan.state, PlanState::Approved);
             assert_eq!(plan.threads[0].model.as_deref(), Some("claude-haiku-5-5"));
             assert_eq!((plan.threads[0].goal.as_str(), plan.threads[0].scope.as_str()), ("goal", "crates/x"), "nothing else of the thread changed");
+        })),
+        ("a_plan_s_effort_is_shown_and_covered_by_the_digest", Box::pin(async {
+            let w = world();
+            let mut p = enrolled(&w, "phone").await;
+            let id = pending_plan(&w, "myapp", "goal");
+            // No effort: the very digest a plan had before efforts.
+            let d = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&p.token), json!({})).await.json();
+            let pl = w.app.plan(&id).unwrap();
+            let t = &pl.threads[0];
+            let before = json!({ "id": pl.id, "sandbox": pl.sandbox, "summary": pl.summary, "justification": pl.justification, "variant": pl.variant,
+                "threads": [{ "name": t.name, "goal": t.goal, "scope": t.scope, "repo": t.repo, "model": t.model, "ticket": t.ticket }] });
+            assert_eq!(d["digest"].as_str(), Some(sbxw_core::remote_access::level2::digest(&before).as_str()));
+            assert!(d["plan"]["threads"][0]["effort"].is_null(), "{d}");
+            // With one: shown, and a different digest, so a challenge made
+            // before it was set is refused.
+            let ch = challenge(&w, &p, "plan_approve", &id, &format!("/r/plans/{id}"), None).await.unwrap();
+            {
+                let mut book = w.app.plans.lock().unwrap();
+                let mut list = book.list();
+                list.iter_mut().filter(|pl| pl.id == id).for_each(|pl| pl.threads[0].effort = Some("high".into()));
+                *book = sbxw_core::plans::PlanBook::load(list);
+            }
+            let e = call(&w.router, "GET", &format!("/r/plans/{id}"), Some(&p.token), json!({})).await.json();
+            assert_eq!(e["plan"]["threads"][0]["effort"], "high", "{e}");
+            assert_ne!(e["digest"], d["digest"], "the digest covers the effort");
+            let a = assertion(&mut p, &ch, &Twist::default());
+            assert_eq!(act(&w, &p, &format!("/r/plans/{id}/approve"), a, None).await.json()["reason"], "changed");
+            // Approved as shown: the thread starts with it.
+            let r = approve_plan(&w, &mut p, &id, &Twist::default()).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+            assert_eq!(w.app.plan(&id).unwrap().threads[0].effort.as_deref(), Some("high"));
+            assert_eq!(w.app.store.get(sbxw_core::SandboxRef::parse("myapp").unwrap()).threads["alpha"].effort.as_deref(), Some("high"));
         })),
         ("a_model_not_in_the_list_or_on_another_thread_is_refused", Box::pin(async {
             let w = world();

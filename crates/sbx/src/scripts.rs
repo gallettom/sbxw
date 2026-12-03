@@ -6,7 +6,7 @@
 //! sentence a human typed, and nothing downstream would notice if one of them
 //! became a command.
 
-use sbxw_core::{ModelId, SandboxName, ThreadName};
+use sbxw_core::{Effort, ModelId, SandboxName, ThreadName};
 
 fn owned(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
@@ -33,6 +33,27 @@ fn pos(value: &str) -> String {
 /// empty argument. The script strips the `=`.
 pub fn tracker_args(request: &str) -> Vec<String> {
     vec!["node".into(), "-".into(), pos(request)]
+}
+
+/// Shell function `sbxw_effort <level> <thread>`: prints `<level>` back when
+/// this sandbox's `claude` takes `--effort` (its `--help` lists it), else
+/// says on stderr, in the pane, that the thread starts on Claude Code's
+/// default effort, and prints nothing. An older Claude Code refuses an
+/// unknown option and exits, which would leave a pane that died at once.
+/// Claude Code itself takes a level it does not know with a warning, on its
+/// default effort, so a level is never a reason not to start.
+macro_rules! effort_fn {
+    () => {
+        r#"
+        sbxw_effort() {
+            [ -n "$1" ] || return 0
+            if claude --help 2>/dev/null | grep -q -e '--effort'; then
+                printf '%s' "$1"
+            else
+                printf '\033[33m[sbxw] this Claude Code has no --effort option (update Claude Code in the sandbox): %s starts on its default effort, not %s.\033[0m\r\n' "$2" "$1" >&2
+            fi
+        }"#
+    };
 }
 
 /// Shell function `sbxw_no_repo`: why the current directory cannot hold a
@@ -213,9 +234,12 @@ macro_rules! merge_check_fn {
 ///   as `Tooling::trust_workspace` does for the workspace: Claude Code does
 ///   not extend a folder's trust to the folders under it, so a new worktree
 ///   would open on the trust dialog instead of on its briefing.
-/// * `model`, when given, is passed as `claude --model`, on a fresh start and
-///   on `--continue` alike; empty leaves the sandbox's default
-///   (`ANTHROPIC_DEFAULT_MODEL`) in charge.
+/// * `claude.model`, when given, is passed as `claude --model`, on a fresh
+///   start and on `--continue` alike; empty leaves the sandbox's default
+///   (`ANTHROPIC_DEFAULT_MODEL`) in charge. `claude.effort` likewise as
+///   `--effort`, but only if this Claude Code lists the flag in its `--help`:
+///   an older one would refuse the unknown option and the session would die
+///   at once, so it starts on its default effort instead, and says so.
 /// * `team`, for a thread of a shared plan (Team mode), is that plan: the
 ///   session opens in the plan's one worktree, `.sbxw-worktrees/team-<plan>`
 ///   on branch `sbxw/team-<plan>`, made under a lock by whichever thread
@@ -223,18 +247,18 @@ macro_rules! merge_check_fn {
 ///   `SBXW_TEAM_PLAN=<plan>` set. Such a thread never `--continue`s: all
 ///   share the cwd transcripts are filed under, so "its last conversation"
 ///   could be another thread's. It resumes by session id only.
-/// * Workspace, thread name, prompt, model, plan and mode are positional (`$1`–`$7`),
+/// * Workspace, thread name, prompt, model, plan, mode and effort are positional (`$1`–`$8`),
 ///   never script text: the thread name comes from a WebSocket query parameter.
 pub fn thread_run_args(
     name: &SandboxName,
     workspace: &str,
     thread: &ThreadName,
     prompt: &str,
-    model: Option<&ModelId>,
+    claude: &ClaudeFlags,
     team: Option<&Team>,
     mode: StartMode,
 ) -> Vec<String> {
-    const SCRIPT: &str = concat!(unwrap_args!(), no_repo_fn!(), worktree_fn!(), r#"
+    const SCRIPT: &str = concat!(unwrap_args!(), no_repo_fn!(), worktree_fn!(), effort_fn!(), r#"
         [ -n "$1" ] && cd "$1" 2>/dev/null
         if ! root=$(git rev-parse --show-toplevel 2>/dev/null); then
             printf '\033[31m[sbxw] %s\033[0m\r\n' "$(sbxw_no_repo)"
@@ -279,6 +303,7 @@ pub fn thread_run_args(
         # files. Otherwise, reopened: the thread's last conversation in this
         # worktree, by its id (a shared worktree holds every thread's), and
         # only failing that a fresh start with the goal sbxw passed.
+        effort=$(sbxw_effort "$8" "$2")
         cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
         tr="$cfg/projects/$(printf '%s' "$wt" | sed 's/[^A-Za-z0-9]/-/g')"
         set -- "$@" $(node -e '
@@ -311,7 +336,7 @@ pub fn thread_run_args(
             if (live) console.log("live " + live.pid + " " + live.sessionId);
             else if (ours[0]) console.log("last 0 " + ours[0].sessionId);
         ' "$cfg/sessions" "$2" "$wt" 2>/dev/null)
-        found="${8:-}"; found_pid="${9:-}"; found_id="${10:-}"
+        found="${9:-}"; found_pid="${10:-}"; found_id="${11:-}"
         resume=""; resume_note=""
         if [ "$found" = live ]; then
             printf '\033[33m[sbxw] thread %s already has a session running in this sandbox (pid %s) that no pane shows (its terminal was lost, e.g. when the daemon restarted): stopping it so that one session works in this worktree.\033[0m\r\n' "$2" "$found_pid"
@@ -334,23 +359,39 @@ pub fn thread_run_args(
         fi
         if [ -n "$resume" ]; then
             printf '\033[2m[sbxw] resuming its conversation (%s)\033[0m\r\n' "$resume"
-            exec claude --dangerously-skip-permissions --name "$2" ${4:+--model "$4"} --resume "$resume" ${resume_note:+"$resume_note"}
+            exec claude --dangerously-skip-permissions --name "$2" ${4:+--model "$4"} ${effort:+--effort "$effort"} --resume "$resume" ${resume_note:+"$resume_note"}
         fi
         # A thread started before sbxw resumed by id: its last conversation
         # in its own worktree. Never in a shared one.
         if [ "$7" != new ] && [ -z "$5" ] && [ -z "$3" ] && ls "$tr"/*.jsonl >/dev/null 2>&1; then
             printf '\033[2m[sbxw] resuming its last conversation\033[0m\r\n'
-            exec claude --dangerously-skip-permissions --name "$2" ${4:+--model "$4"} --continue
+            exec claude --dangerously-skip-permissions --name "$2" ${4:+--model "$4"} ${effort:+--effort "$effort"} --continue
         fi
         if [ "$7" != new ] && [ -n "$3" ]; then
             printf '\033[2m[sbxw] no conversation of thread %s to resume: starting it again with its goal\033[0m\r\n' "$2"
         fi
-        exec claude --dangerously-skip-permissions --name "$2" ${4:+--model "$4"} ${3:+"$3"}"#);
+        exec claude --dangerously-skip-permissions --name "$2" ${4:+--model "$4"} ${effort:+--effort "$effort"} ${3:+"$3"}"#);
     let mut args = owned(&["exec", "-it", name.as_str(), "--", "bash", "-lc", SCRIPT, "sbxw-thread"]);
-    let model = model.map(ModelId::as_str).unwrap_or("");
+    let (model, effort) = claude.args();
     let (worktree, plan) = team.map_or(("", ""), |t| (t.worktree.as_str(), t.plan.as_str()));
-    args.extend([workspace, thread.as_str(), prompt, model, worktree, plan, mode.as_str()].map(pos));
+    args.extend([workspace, thread.as_str(), prompt, model, worktree, plan, mode.as_str(), effort].map(pos));
     args
+}
+
+/// What a thread's `claude` is started with beyond its defaults: its model
+/// (`--model`) and its reasoning effort (`--effort`). Typed, so only a
+/// well-formed model id and one of [`Effort::ALL`] reach the command line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaudeFlags {
+    pub model: Option<ModelId>,
+    pub effort: Option<Effort>,
+}
+
+impl ClaudeFlags {
+    /// The two positional values, empty for "the default".
+    fn args(&self) -> (&str, &'static str) {
+        (self.model.as_ref().map_or("", ModelId::as_str), self.effort.map_or("", Effort::as_str))
+    }
 }
 
 /// How a thread's session is being started.
@@ -411,15 +452,16 @@ pub fn thread_prepare_args(name: &SandboxName, workspace: &str, thread: &ThreadN
 /// never `--continue`s: it shares the main agent's cwd, so "its last
 /// conversation" would be the main agent's. Workspace, name and model are
 /// positional, as in `thread_run_args`.
-pub fn same_worktree_run_args(name: &SandboxName, workspace: &str, thread: &ThreadName, model: Option<&ModelId>) -> Vec<String> {
-    const SCRIPT: &str = concat!(unwrap_args!(), r#"
+pub fn same_worktree_run_args(name: &SandboxName, workspace: &str, thread: &ThreadName, claude: &ClaudeFlags) -> Vec<String> {
+    const SCRIPT: &str = concat!(unwrap_args!(), effort_fn!(), r#"
         [ -n "$1" ] && cd "$1" 2>/dev/null
         printf '\033[2m[sbxw] session %s - same checkout as the main session (%s)\033[0m\r\n' "$2" "$PWD"
         export SBXW_THREAD="$2"
-        exec claude --dangerously-skip-permissions --name "$2" ${3:+--model "$3"}"#);
+        effort=$(sbxw_effort "$4" "$2")
+        exec claude --dangerously-skip-permissions --name "$2" ${3:+--model "$3"} ${effort:+--effort "$effort"}"#);
     let mut args = owned(&["exec", "-it", name.as_str(), "--", "bash", "-lc", SCRIPT, "sbxw-session"]);
-    let model = model.map(ModelId::as_str).unwrap_or("");
-    args.extend([workspace, thread.as_str(), model].map(pos));
+    let (model, effort) = claude.args();
+    args.extend([workspace, thread.as_str(), model, effort].map(pos));
     args
 }
 
@@ -1135,32 +1177,32 @@ mod tests {
 
     #[test]
     fn a_thread_passes_everything_as_arguments_not_as_script() {
-        let model = ModelId::parse("claude-opus-5-5").unwrap();
-        let args = thread_run_args(&sb(), "/w s", &th(), "do it; rm -rf /", Some(&model), None, StartMode::New);
+        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::Xhigh) };
+        let args = thread_run_args(&sb(), "/w s", &th(), "do it; rm -rf /", &flags, None, StartMode::New);
         let script = &args[6];
         assert!(!script.contains("rm -rf") && !script.contains("api-auth") && !script.contains("/w s"));
-        assert_eq!(&args[7..], ["sbxw-thread", "=/w s", "=api-auth", "=do it; rm -rf /", "=claude-opus-5-5", "=", "=", "=new"]);
+        assert_eq!(&args[7..], ["sbxw-thread", "=/w s", "=api-auth", "=do it; rm -rf /", "=claude-opus-5-5", "=", "=", "=new", "=xhigh"]);
         assert_eq!(&args[..3], ["exec", "-it", "myapp"]);
-        let no_model = thread_run_args(&sb(), "", &th(), "", None, None, StartMode::New);
-        assert_eq!(no_model[11], "=");
+        let no_model = thread_run_args(&sb(), "", &th(), "", &ClaudeFlags::default(), None, StartMode::New);
+        assert_eq!((no_model[11].as_str(), no_model[15].as_str()), ("=", "="), "no model, no effort: the defaults");
     }
 
     #[test]
     fn a_same_worktree_session_starts_in_the_checkout_under_its_name() {
-        let model = ModelId::parse("claude-opus-5-5").unwrap();
-        let args = same_worktree_run_args(&sb(), "/w s", &th(), Some(&model));
+        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::Low) };
+        let args = same_worktree_run_args(&sb(), "/w s", &th(), &flags);
         let script = &args[6];
         assert!(!script.contains("api-auth") && !script.contains("/w s"));
         assert!(!script.contains("worktree add") && !script.contains("--continue"), "no worktree, never main's conversation");
         assert!(script.contains(r#"export SBXW_THREAD="$2""#) && script.contains(r#"--name "$2""#));
-        assert_eq!(&args[7..], ["sbxw-session", "=/w s", "=api-auth", "=claude-opus-5-5"]);
+        assert_eq!(&args[7..], ["sbxw-session", "=/w s", "=api-auth", "=claude-opus-5-5", "=low"]);
     }
 
     #[test]
     fn a_shared_plan_thread_opens_in_the_plan_worktree_with_its_env() {
         let team = Team { plan: "p-1".into(), worktree: ThreadName::parse("team-p-1").unwrap() };
-        let args = thread_run_args(&sb(), "/w", &th(), "", None, Some(&team), StartMode::New);
-        assert_eq!(&args[12..], ["=team-p-1", "=p-1", "=new"]);
+        let args = thread_run_args(&sb(), "/w", &th(), "", &ClaudeFlags::default(), Some(&team), StartMode::New);
+        assert_eq!(&args[12..], ["=team-p-1", "=p-1", "=new", "="]);
         let script = &args[6];
         assert!(script.contains(r#"wt="$wtd/$key""#) && script.contains(r#"key="${5:-$2}""#));
         assert!(script.contains(r#"export SBXW_TEAM=shared SBXW_TEAM_PLAN="$6""#));
@@ -1193,7 +1235,7 @@ mod tests {
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);
         let team = Team { plan: "p-1".into(), worktree: ThreadName::parse("team-p-1").unwrap() };
         for t in ["api", "web"] {
-            let args = thread_run_args(&sb(), r.to_str().unwrap(), &ThreadName::parse(t).unwrap(), "go", None, Some(&team), StartMode::New);
+            let args = thread_run_args(&sb(), r.to_str().unwrap(), &ThreadName::parse(t).unwrap(), "go", &ClaudeFlags::default(), Some(&team), StartMode::New);
             let script = args[6].replace("exec claude", "echo claude").replace("node -e", "true");
             let out = std::process::Command::new("bash")
                 .env("HOME", &d)
@@ -1208,7 +1250,7 @@ mod tests {
         assert!(wt.is_dir());
         assert!(!r.join(".sbxw-worktrees/api").exists(), "no worktree of its own");
         let env = std::process::Command::new("bash")
-            .args(["-c", &thread_run_args(&sb(), "", &th(), "", None, Some(&team), StartMode::Reopen)[6].replace("exec claude", "env #").replace("node -e", "true")])
+            .args(["-c", &thread_run_args(&sb(), "", &th(), "", &ClaudeFlags::default(), Some(&team), StartMode::Reopen)[6].replace("exec claude", "env #").replace("node -e", "true")])
             .args(["x", &format!("={}", r.display()), "=api-auth", "=", "=", "=team-p-1", "=p-1"])
             .env("HOME", &d)
             .output()
@@ -1577,16 +1619,26 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
     /// `thread_run_args`' script against a real repo, `claude` printed
     /// rather than run, with Claude Code's registry under the repo's HOME.
     fn run_thread(r: &Repo, prompt: &str, team: Option<&Team>, mode: StartMode) -> String {
-        let args = thread_run_args(&sb(), r.root.to_str().unwrap(), &th(), prompt, None, team, mode);
+        run_thread_with(r, prompt, team, mode, &ClaudeFlags::default(), None).0
+    }
+
+    /// `run_thread` with flags, and with `help` as what a fake `claude
+    /// --help` prints (on PATH first) when given. Stdout and stderr.
+    fn run_thread_with(r: &Repo, prompt: &str, team: Option<&Team>, mode: StartMode, flags: &ClaudeFlags, help: Option<&str>) -> (String, String) {
+        let args = thread_run_args(&sb(), r.root.to_str().unwrap(), &th(), prompt, flags, team, mode);
         let script = args[6].replace("exec claude", "exec echo claude");
-        let out = std::process::Command::new("bash")
-            .args(["-c", &script])
-            .args(&args[7..])
-            .env("HOME", &r.dir)
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        let mut cmd = std::process::Command::new("bash");
+        cmd.args(["-c", &script]).args(&args[7..]).env("HOME", &r.dir).env_remove("CLAUDE_CONFIG_DIR");
+        if let Some(help) = help {
+            let bin = r.dir.join("fake-bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let fake = bin.join("claude");
+            std::fs::write(&fake, format!("#!/bin/sh\ncat <<'EOF'\n{help}\nEOF\n")).unwrap();
+            std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        }
+        let out = cmd.output().unwrap();
+        (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
     }
 
     fn register(r: &Repo, pid: u32, session: &str, cwd: &str, started: u64) {
@@ -1630,6 +1682,17 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         // A new plan's first start never resumes an old conversation.
         let fresh = run_thread(&r, "a new briefing", None, StartMode::New);
         assert!(fresh.trim_end().ends_with("--name api-auth a new briefing"), "{fresh}");
+
+        // Its model and effort, on a resume as on a start; an effort only
+        // when this Claude Code has the option, else its default, said.
+        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::High) };
+        let (out, _) = run_thread_with(&r, "restart: the briefing", None, StartMode::Reopen, &flags, Some("  --effort <level>  Effort level"));
+        assert!(out.trim_end().ends_with(&format!("--name api-auth --model claude-opus-5-5 --effort high --resume {sid}")), "{out}");
+        let (out, _) = run_thread_with(&r, "a new briefing", None, StartMode::New, &flags, Some("  --effort <level>  Effort level"));
+        assert!(out.trim_end().ends_with("--name api-auth --model claude-opus-5-5 --effort high a new briefing"), "{out}");
+        let (out, err) = run_thread_with(&r, "a new briefing", None, StartMode::New, &flags, Some("  --model <model>"));
+        assert!(out.trim_end().ends_with("--name api-auth --model claude-opus-5-5 a new briefing"), "{out}");
+        assert!(err.contains("no --effort option") && err.contains("api-auth starts on its default effort, not high"), "{err}");
     }
 
     #[test]

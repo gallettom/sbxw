@@ -76,7 +76,7 @@ const DATA: &[Data] = &[
 
 const KINDS: &[&str] = &["thread", "session"];
 const TABS: &[&str] = &["sessions", "worktrees", "board"];
-const FIELDS: &[&str] = &["name", "goal", "scope", "repo", "model"];
+const FIELDS: &[&str] = &["name", "goal", "scope", "repo", "model", "effort"];
 const VARIANTS: &[&str] = &["split", "shared"];
 
 use crate::intent::direct as d;
@@ -106,7 +106,7 @@ pub const INTENTS: &[Spec] = &[
     d(
         "plan_edit",
         &[("id", Arg::Str, true), ("index", Arg::Int(1, 64), true), ("field", Arg::OneOf(FIELDS), true), ("value", Arg::Str, false)],
-        "Edits one thread of a waiting plan's draft (`index` from 1): `name`, `goal`, `scope`, `repo` (`=` then its path, none: the default), `model` (none: the default).",
+        "Edits one thread of a waiting plan's draft (`index` from 1): `name`, `goal`, `scope`, `repo` (`=` then its path, none: the default), `model` (none: the default), `effort` (one of `/api/models`' `efforts`; none: the default).",
     ),
     d("plan_remove", &[("id", Arg::Str, true), ("index", Arg::Int(1, 64), true)], "Removes a thread from the draft."),
     d("plan_add", &[("id", Arg::Str, true)], "Adds an empty thread to the draft."),
@@ -509,6 +509,14 @@ fn edit_draft(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             }
             Some(m) => t["model"] = json!(m),
         },
+        "effort" => match v {
+            None => {
+                t.as_object_mut().unwrap().remove("effort");
+            }
+            // One of the daemon's levels; the daemon checks it again.
+            Some(e) if ctx.get("models")["efforts"].as_array().is_some_and(|l| l.iter().any(|x| x == e)) => t["effort"] = json!(e),
+            Some(e) => return Err(format!("effort: {e:?} is not one of the levels")),
+        },
         f => t[f] = json!(v.unwrap_or("")),
     }
     Ok(vec![set_ui(u)])
@@ -589,8 +597,9 @@ fn approve_build(ctx: &Ctx, q: &Asked, view: &J) -> Result<Confirm, String> {
     let mut list = String::new();
     for (i, t) in draft["threads"].as_array().into_iter().flatten().enumerate() {
         let m = t["model"].as_str().filter(|m| !m.is_empty()).map(model_label).unwrap_or_else(|| "default model".into());
+        let effort = t["effort"].as_str().filter(|e| !e.is_empty()).map(|e| format!(", {e} effort")).unwrap_or_default();
         let repo = t["repo"].as_str().map(|r| format!(", in {}", model::repo_label(Some(r)))).unwrap_or_default();
-        list += &format!("{}. {} ({m}{repo})\n   {}\n", i + 1, t["name"].as_str().unwrap_or(""), model::first_sentence(t["goal"].as_str().unwrap_or("")));
+        list += &format!("{}. {} ({m}{effort}{repo})\n   {}\n", i + 1, t["name"].as_str().unwrap_or(""), model::first_sentence(t["goal"].as_str().unwrap_or("")));
         if let Some(s) = t["scope"].as_str().filter(|s| !s.trim().is_empty()) {
             list += &format!("   Owns: {}\n", s.trim());
         }

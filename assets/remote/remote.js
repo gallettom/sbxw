@@ -2908,7 +2908,7 @@
       const card = el('div', 'rc-thread');
       const top = el('div', 'rc-thread-top');
       top.append(dataEl('span', 'rc-thread-name', str(t.name), true));
-      const meta = [str(t.model), str(t.repo) && str(t.repo) !== '.' ? str(t.repo) : '', str(t.ticket)].filter(Boolean);
+      const meta = [str(t.model), str(t.effort) ? `${str(t.effort)} effort` : '', str(t.repo) && str(t.repo) !== '.' ? str(t.repo) : '', str(t.ticket)].filter(Boolean);
       if (meta.length) top.append(rcFactsInto(dataEl('span', 'rc-thread-meta', '', true), meta.map(m => dataEl('span', null, m, true))));
       card.append(top);
       if (str(t.scope)) card.append(field_('Scope', str(t.scope), { fold: true }));

@@ -542,7 +542,7 @@ mod tests {
         app.ticket_attach(&sb, n, "..//etc/shot.png", &png()).unwrap();
         // A plan working on it, so the card has a thread.
         let now = crate::app::now_ms();
-        let th = PlanThread { name: "pages".into(), goal: "Build pages in /Users/me/dev/x".into(), scope: String::new(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: Some(n) };
+        let th = PlanThread { name: "pages".into(), goal: "Build pages in /Users/me/dev/x".into(), scope: String::new(), repo: None, model: None, effort: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: Some(n) };
         let p = app.plans.lock().unwrap().propose("p-1".into(), "web", "s", vec![th], Variant::Split, "why", None, now).unwrap();
         app.tickets_follow(&p);
 

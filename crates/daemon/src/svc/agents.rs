@@ -415,8 +415,8 @@ mod tests {
             app.store
                 .update(sb, |r| {
                     r.config_snapshot = Some(Box::new(sbxw_core::config::Config { claude_model: main.into(), ..Default::default() }));
-                    r.threads.insert("t1".into(), crate::store::ThreadRecord { repo: ".".into(), model: Some(format!("{main}-t1")), same_worktree: false });
-                    r.threads.insert("t2".into(), crate::store::ThreadRecord { repo: ".".into(), model: None, same_worktree: false });
+                    r.threads.insert("t1".into(), crate::store::ThreadRecord { repo: ".".into(), model: Some(format!("{main}-t1")), same_worktree: false, ..Default::default() });
+                    r.threads.insert("t2".into(), crate::store::ThreadRecord { repo: ".".into(), model: None, same_worktree: false, ..Default::default() });
                 })
                 .unwrap();
         }

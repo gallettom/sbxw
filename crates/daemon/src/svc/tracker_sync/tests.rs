@@ -174,7 +174,7 @@ async fn refresh(app: &Arc<App>) {
 }
 
 fn th(name: &str, ticket: Option<u32>) -> PlanThread {
-    PlanThread { name: name.into(), goal: format!("Build {name}."), scope: String::new(), repo: None, model: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket }
+    PlanThread { name: name.into(), goal: format!("Build {name}."), scope: String::new(), repo: None, model: None, effort: None, state: ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket }
 }
 
 #[tokio::test]

@@ -671,6 +671,7 @@ impl App {
                 .into_iter()
                 .map(|(name, (open, repo))| {
                     let model = rec.threads.get(&name).and_then(|r| r.model.clone());
+                    let effort = rec.threads.get(&name).and_then(|r| r.effort.clone());
                     // Where it works: the main checkout (`same`), a shared
                     // plan's one worktree (`team`), or a worktree of its own.
                     let worktree = if rec.threads.get(&name).is_some_and(|r| r.same_worktree) {
@@ -680,7 +681,7 @@ impl App {
                     } else {
                         "own"
                     };
-                    serde_json::json!({ "name": name, "open": open, "repo": repo, "model": model, "worktree": worktree })
+                    serde_json::json!({ "name": name, "open": open, "repo": repo, "model": model, "effort": effort, "worktree": worktree })
                 })
                 .collect(),
             open: self.sessions.agents_open(&sandbox.to_string()),

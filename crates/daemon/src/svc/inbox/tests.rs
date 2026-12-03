@@ -263,6 +263,7 @@ fn t(name: &str) -> PlanThread {
         scope: "s".into(),
         repo: None,
         model: None,
+        effort: None,
         state: sbxw_core::plans::ThreadState::Starting,
         summary: String::new(),
         updated_ms: 0,

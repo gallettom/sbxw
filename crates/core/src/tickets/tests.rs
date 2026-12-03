@@ -2,7 +2,7 @@ use super::*;
 use crate::plans::{Merge, MergeResult, Variant};
 
 fn th(name: &str, state: ThreadState, ticket: Option<u32>) -> PlanThread {
-    PlanThread { name: name.into(), goal: format!("Do {name}\nmore"), scope: String::new(), repo: None, model: None, state, summary: String::new(), updated_ms: 10, set_by: None, ticket }
+    PlanThread { name: name.into(), goal: format!("Do {name}\nmore"), scope: String::new(), repo: None, model: None, effort: None, state, summary: String::new(), updated_ms: 10, set_by: None, ticket }
 }
 
 fn plan(id: &str, state: PlanState, threads: Vec<PlanThread>) -> Plan {

@@ -608,7 +608,19 @@ impl App {
 
     fn plan_shown(&self, p: &Plan) -> Shown {
         let m = self.mask();
-        let threads: Vec<Value> = p.threads.iter().map(|t| json!({ "name": t.name, "goal": t.goal, "scope": t.scope, "repo": t.repo, "model": t.model, "ticket": t.ticket })).collect();
+        let threads: Vec<Value> = p
+            .threads
+            .iter()
+            .map(|t| {
+                let mut v = json!({ "name": t.name, "goal": t.goal, "scope": t.scope, "repo": t.repo, "model": t.model, "ticket": t.ticket });
+                // Covered only when the thread has one: a plan without an
+                // effort keeps the digest it always had.
+                if let Some(e) = &t.effort {
+                    v["effort"] = json!(e);
+                }
+                v
+            })
+            .collect();
         // The test command the lead proposed is approved with the plan: it is
         // shown, and the digest covers it, so a command changed between
         // showing and approving is refused.
@@ -621,7 +633,7 @@ impl App {
         let shown: Vec<Value> = p
             .threads
             .iter()
-            .map(|t| json!({ "name": t.name, "model": t.model, "repo": t.repo, "scope": m(&t.scope), "goal": m(&t.goal), "ticket": t.ticket.map(|n| format!("T-{n}")) }))
+            .map(|t| json!({ "name": t.name, "model": t.model, "effort": t.effort, "repo": t.repo, "scope": m(&t.scope), "goal": m(&t.goal), "ticket": t.ticket.map(|n| format!("T-{n}")) }))
             .collect();
         // The models a thread may be switched to (`GET /r/models`'s list): not
         // in the digest, which covers the plan; the choice is bound to the
