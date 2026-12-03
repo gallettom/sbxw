@@ -1529,7 +1529,7 @@ mod tests {
         let tm = app.team_for(&sb, &api).unwrap();
         assert_eq!((tm.plan.as_str(), tm.worktree.as_str()), (p.id.as_str(), team.as_str()));
         let argv = sbxw_sbx::scripts::thread_run_args(&sb.name, "/w", &api, "", &Default::default(), Some(&tm), sbxw_sbx::scripts::StartMode::New);
-        assert_eq!(&argv[argv.len() - 3..], [format!("={team}"), format!("={}", p.id), "=new".to_string()]);
+        assert_eq!(&argv[argv.len() - 4..argv.len() - 1], [format!("={team}"), format!("={}", p.id), "=new".to_string()]);
         let listed: Vec<String> = app.threads(&sb).await.threads.iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(listed, ["api", "web"], "its threads are listed though they have no worktree of their own");
 

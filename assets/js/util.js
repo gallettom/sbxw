@@ -164,7 +164,7 @@ function fetchModels() {
   modelsAsk ??= fetch('/api/models')
     .then(r => r.json())
     .then(r => r && r.ok && Array.isArray(r.models) && r.models.length
-      ? { ok: true, default: r.default, models: r.models } : { ok: false })
+      ? { ok: true, default: r.default, models: r.models, efforts: Array.isArray(r.efforts) ? r.efforts : [] } : { ok: false })
     .catch(() => ({ ok: false }));
   return modelsAsk;
 }

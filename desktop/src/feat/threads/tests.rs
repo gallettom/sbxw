@@ -103,11 +103,14 @@ fn the_plan_screen_asks_and_never_approves_by_itself() {
 #[test]
 fn the_approval_dialog_lists_the_draft_and_the_sessions_it_starts() {
     let mut data = fixture("plan-pending");
-    // The person removes web-orders, edits the docs goal, picks Haiku, shares.
+    // The person removes web-orders, edits the docs goal, picks Haiku and a
+    // low effort, shares. An effort the daemon does not list is refused.
+    assert!(run(&data, "plan_edit", json!({ "id": "p-1", "index": 3, "field": "effort", "value": "turbo" })).unwrap_err().contains("not one of the levels"));
     for (name, args) in [
         ("plan_remove", json!({ "id": "p-1", "index": 2 })),
         ("plan_edit", json!({ "id": "p-1", "index": 2, "field": "goal", "value": "Document the v2 orders API, with curl examples." })),
         ("plan_edit", json!({ "id": "p-1", "index": 2, "field": "model", "value": "claude-haiku-5-5" })),
+        ("plan_edit", json!({ "id": "p-1", "index": 2, "field": "effort", "value": "low" })),
         ("plan_variant", json!({ "id": "p-1", "variant": "shared" })),
     ] {
         let acts = run(&data, name, args).unwrap();
@@ -122,12 +125,13 @@ fn the_approval_dialog_lists_the_draft_and_the_sessions_it_starts() {
     let names: Vec<&str> = c.call.body["threads"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["api-routes", "docs"]);
     assert_eq!(c.call.body["threads"][1]["model"], "claude-haiku-5-5");
+    assert_eq!((c.call.body["threads"][0]["effort"].as_str(), c.call.body["threads"][1]["effort"].as_str()), (Some("high"), Some("low")), "the lead's, kept, and the person's");
     assert_eq!(c.call.body["threads"][1]["goal"], "Document the v2 orders API, with curl examples.");
     let preview = &c.preview.as_ref().unwrap().text;
-    assert!(preview.contains("1. api-routes (Sonnet 5.5, in api)") && preview.contains("2. docs (Haiku 5.5)"), "{preview}");
+    assert!(preview.contains("1. api-routes (Sonnet 5.5, high effort, in api)") && preview.contains("2. docs (Haiku 5.5, low effort)"), "{preview}");
     let all = c.lines.join("\n");
     assert!(all.contains("Removed: web-orders"), "{all}");
-    assert!(all.contains("docs: goal edited, model claude-haiku-5-5"), "{all}");
+    assert!(all.contains("docs: goal edited, model claude-haiku-5-5, effort low"), "{all}");
     assert!(all.contains("Variant: shared instead of split"), "{all}");
     assert!(all.contains("Starts 2 new Claude sessions: web-app has 2 of 5 open now (main, t1), 3 free."), "{all}");
 }
@@ -435,9 +439,16 @@ fn a_whole_plan_against_the_standin() {
     assert_eq!(code, 400);
     assert_eq!(model::parse_ceiling(v["error"].as_str().unwrap()), Some((3, 4, 5)));
     d["threads"]["web-app"]["open"] = json!(1);
+    // The first thread approved with an effort: its session carries it.
+    let mut body = body;
+    body["threads"][0]["effort"] = json!("high");
+    let first = body["threads"][0]["name"].as_str().unwrap().to_string();
     let (code, v) = call(&mut d, "POST", &format!("/api/plans/{id}/approve"), body);
     assert_eq!((code, v["plan"]["state"].as_str()), (200, Some("approved")));
     assert_eq!(d["threads"]["web-app"]["open"], 4);
+    let s = model::sessions(&d, "web-app");
+    let one = s.iter().find(|x| x.thread.as_deref() == Some(first.as_str())).expect("its session");
+    assert_eq!((one.effort.as_deref(), one.to_json()["effort"].as_str()), (Some("high"), Some("high")));
     // Each read moves it on: working, done, then the merge proposed.
     for _ in 0..3 {
         call(&mut d, "GET", "/api/plans", J::Null);

@@ -681,6 +681,7 @@ impl State {
                 let meta: Vec<String> = [
                     Some(if team["variant"] == "shared" { "shared worktree".to_string() } else { format!(".sbxw-worktrees/{n}") }),
                     th["model"].as_str().map(str::to_string),
+                    th["effort"].as_str().map(|e| format!("{e} effort")),
                     th["set_by"].as_str().map(|s| format!("set by {s}")),
                 ]
                 .into_iter()

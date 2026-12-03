@@ -76,13 +76,13 @@ fn plan_index(data: &J, id: &str) -> Option<usize> {
 }
 
 /// Starts a thread's session, as `launch_thread` does: listed open, counted.
-fn launch(data: &mut J, sb: &str, name: &str, kind: &str, model: Option<&str>, repo: Option<&str>) {
+fn launch(data: &mut J, sb: &str, name: &str, kind: &str, model: Option<&str>, effort: Option<&str>, repo: Option<&str>) {
     let v = view(data, sb);
     let list = v["threads"].as_array_mut().unwrap();
     match list.iter_mut().find(|t| t["name"] == name) {
         Some(t) if t["open"] == true => return,
         Some(t) => t["open"] = json!(true),
-        None => list.push(json!({ "name": name, "open": true, "repo": repo.unwrap_or(""), "model": model, "worktree": kind })),
+        None => list.push(json!({ "name": name, "open": true, "repo": repo.unwrap_or(""), "model": model, "effort": effort, "worktree": kind })),
     }
     v["open"] = json!(v["open"].as_u64().unwrap_or(1) + 1);
 }
@@ -112,7 +112,7 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             let q = |k: &str| crate::feat::query(path, k);
             let (Some(sb), Some(t)) = (q("sandbox"), q("thread")) else { return Some((400, J::Null)) };
             let kind = if q("checkout").as_deref() == Some("1") { "same" } else { "own" };
-            launch(st.data, &sb, &t, kind, q("model").as_deref(), q("repo").as_deref());
+            launch(st.data, &sb, &t, kind, q("model").as_deref(), None, q("repo").as_deref());
             if !st.data["sessions"].is_array() {
                 st.data["sessions"] = json!([]);
             }
@@ -346,7 +346,7 @@ fn approve(st: &mut Standin, id: &str, body: &J) -> Option<(u16, J)> {
     }
     for t in &rows {
         let kind = if variant == "shared" { "team" } else { "own" };
-        launch(st.data, &sb, t["name"].as_str().unwrap_or(""), kind, t["model"].as_str(), t["repo"].as_str());
+        launch(st.data, &sb, t["name"].as_str().unwrap_or(""), kind, t["model"].as_str(), t["effort"].as_str(), t["repo"].as_str());
     }
     let plan = st.data["plans"][i].clone();
     (st.publish)("plan", plan.clone());

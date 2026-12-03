@@ -1647,6 +1647,10 @@ fn chips_and_detail_rows_sit_on_the_4_pt_steps() {
     if rt.presented("board-summary-more").is_none() {
         tap(&mut rt, "board-summary-details");
     }
+    // A thread's row names its model and effort (api-routes has both).
+    let node = rt.state.screens.iter().find(|s| s.name == SCREEN).and_then(|s| s.last_good.clone()).unwrap();
+    let row = crate::test_support::find_by_key(&node, "board-detail-api-routes").expect("api-routes' row");
+    assert!(format!("{row:?}").contains("claude-sonnet-5-5 · high effort"), "{row:?}");
     let els = rt.elements();
     let (mut chips, mut rows) = (0, 0);
     for e in &els {

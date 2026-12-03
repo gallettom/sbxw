@@ -1224,7 +1224,7 @@
   /* The model, in view and in edit alike: a setting of the thread that is
      changed often enough to need no Edit first. */
   .plan-model-field { display: flex; align-items: center; gap: var(--sp-1); margin-top: var(--sp-2); }
-  .plan-model-field[hidden] { display: none; }
+  .plan-model-field[hidden], .plan-model-field [hidden] { display: none; }
   .plan-thread .plan-model-field .field-input { width: auto; max-width: 100%; font-size: var(--fs-sm); padding: var(--sp-half) var(--sp-1); }
   .plan-label[hidden] { display: none; }
   .plan-thread.needs-repo { border-top-color: var(--c-amber); border-right-color: var(--c-amber); border-bottom-color: var(--c-amber); }

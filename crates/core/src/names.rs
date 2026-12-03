@@ -529,6 +529,11 @@ mod tests {
             assert!(Effort::parse(bad).is_err(), "{bad}");
         }
         assert_eq!(Effort::levels(), "low, medium, high, xhigh, max");
+        // The relay tool's schema carries a copy (a JS file cannot read this
+        // one): it must be the same list, in the same order.
+        let relay = include_str!("../../../assets/relay-mcp.js");
+        let quoted = Effort::ALL.map(|e| format!("\"{e}\"")).join(", ");
+        assert!(relay.contains(&format!("enum: [{quoted}]")), "assets/relay-mcp.js: effort enum is not [{quoted}]");
     }
 
     #[test]

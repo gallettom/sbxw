@@ -82,7 +82,7 @@ run.append(job(m(111), "docs-update", "timed_out", h("docs-update" + "api guide:
 run.append(job(m(112), "lead", "error", h("docs-update" + "api guide: v2 orders routes")[:7], 2_000))
 run.reverse()
 run_team = {"id": "p-run", "sandbox": "web-app", "summary": "Orders v2: the API routes, the web page that uses them, and their docs", "state": "running", "variant": "split",
-  "lead": "orders-planner", "threads": [{"name": "api-routes", "state": "done", "model": "claude-sonnet-5-5"}, {"name": "web-page", "state": "blocked"}, {"name": "docs-update", "state": "done"}],
+  "lead": "orders-planner", "threads": [{"name": "api-routes", "state": "done", "model": "claude-sonnet-5-5", "effort": "high"}, {"name": "web-page", "state": "blocked"}, {"name": "docs-update", "state": "done"}],
   "created_ms": m(0), "updated_ms": m(104), "last_ms": m(104)}
 cl = [e for e in run if e["kind"] == "commit"]
 def totals(cs):

@@ -65,6 +65,7 @@ local function session_row(data, sb, s, running_sb)
   if s.kind == "team" then table.insert(meta, "shared worktree") elseif t and s.kind == "same" then table.insert(meta, "main checkout") elseif t then table.insert(meta, ".sbxw-worktrees/" .. t) end
   if s.repo and s.repo ~= "" then table.insert(meta, "in " .. s.repo) end
   if s.model then table.insert(meta, s.model) end
+  if s.effort then table.insert(meta, s.effort .. " effort") end
   local buttons = { gap = 4, w = "full" }
   if running_sb then
     table.insert(buttons, button{ pane and "Go to" or (s.running and "Show" or "Start"), icon = "terminal", on = "open", arg = args, key = key .. "-open",

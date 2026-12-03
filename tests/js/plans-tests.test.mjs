@@ -15,8 +15,8 @@ const pure = src.slice(src.indexOf('// BEGIN plans tests pure'), src.indexOf('//
 const esc = util.slice(util.indexOf('function escHtml'), util.indexOf('\n}\n', util.indexOf('function escHtml')) + 2);
 
 const ctx = vm.createContext({});
-vm.runInContext(`${esc}\n${pure}\nglobalThis.api = { planTestsHtml };`, ctx);
-const { planTestsHtml } = ctx.api;
+vm.runInContext(`${esc}\n${pure}\nglobalThis.api = { planTestsHtml, planEffortOptions };`, ctx);
+const { planTestsHtml, planEffortOptions } = ctx.api;
 
 test('the dialog draws the command, labelled, with its time limit', () => {
   const h = planTestsHtml({ command: 'npm test -- --ci', timeout_minutes: 45 });
@@ -39,6 +39,15 @@ test('no proposed command: nothing drawn', () => {
   assert.equal(planTestsHtml(undefined), '');
   assert.equal(planTestsHtml(null), '');
   assert.equal(planTestsHtml({ command: '' }), '');
+  // A thread's Effort select: the default first, the daemon's levels, the
+  // thread's own selected; one the list lacks kept, escaped (the lead's text).
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const h = planEffortOptions(levels, 'high');
+  assert.match(h, /^<option value="">Default<\/option><option value="low">low<\/option>/);
+  assert.match(h, /<option value="high" selected>high<\/option>/);
+  assert.equal((h.match(/selected/g) || []).length, 1);
+  assert.ok(!planEffortOptions(levels, '').includes('selected'), 'none: the default');
+  assert.match(planEffortOptions(levels, '<b>'), /<option value="&lt;b&gt;" selected>&lt;b&gt;<\/option>$/);
 });
 
 test('the dialog draws it beside the justification and Approve sends the choice', () => {
