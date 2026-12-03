@@ -705,6 +705,10 @@ pub struct Origin {
     /// The write to its issue that fails now, until one succeeds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub write_error: Option<WriteError>,
+    /// When sbxw last wrote its comment on the issue (made or edited), so
+    /// the panel says whether anything was written, and when.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_written_ms: Option<u64>,
     /// sbxw's comment on the issue cannot be edited (the MCP server has no
     /// tool for it): it stays as first written, the label carries the state.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -736,6 +740,9 @@ pub struct Origin {
 pub struct WriteError {
     pub step: String,
     pub kind: Option<crate::tracker::ErrorKind>,
+    /// Which call of the step failed: fixed facts only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<crate::tracker::CallFailed>,
     pub at_ms: u64,
 }
 
@@ -1788,7 +1795,8 @@ pub fn ticket_view(sb: &str, t: &Ticket, plans: &[Plan], log: Option<&TeamLog>, 
         "link": t.link,
         "origin": t.origin.as_ref().map(|o| json!({ "tracker": o.tracker, "key": o.key, "url": o.url, "upstream": o.upstream, "labels": o.labels, "synced_ms": o.synced_ms, "closed_upstream": o.closed_upstream_ms.is_some(),
             "not_fetched": o.not_fetched.iter().map(|x| json!({ "name": x.name, "url": x.url, "why": x.why, "line": x.why.line(o.tracker) })).collect::<Vec<_>>(),
-            "write": write_view(o) })),
+            "write": write_view(o),
+            "comment": comment_view(o, now) })),
         "rounds": rounds_view(t, now),
         "summary": summary_view(t, card.column),
         "files": files,
@@ -1804,12 +1812,21 @@ pub fn ticket_view(sb: &str, t: &Ticket, plans: &[Plan], log: Option<&TeamLog>, 
 fn write_view(o: &Origin) -> Value {
     if let Some(e) = &o.write_error {
         let kind = e.kind.unwrap_or(crate::tracker::ErrorKind::BadAnswer);
-        return json!({ "failed": true, "step": e.step, "kind": kind, "line": crate::tracker::write_line(o.tracker, &e.step, kind), "at_ms": e.at_ms });
+        return json!({ "failed": true, "step": e.step, "kind": kind, "detail": e.detail, "line": crate::tracker::write_line(o.tracker, &e.step, kind, e.detail.as_ref()), "at_ms": e.at_ms });
     }
     if o.comment_kept {
         return json!({ "failed": false, "line": crate::tracker::comment_kept_line(o.tracker, o.merged_comment_id.is_some()) });
     }
     Value::Null
+}
+
+/// sbxw's comment on the issue as recorded: its id (empty when the server
+/// did not say it) and when it was last written; null when none is.
+fn comment_view(o: &Origin, now: u64) -> Value {
+    match &o.comment_id {
+        Some(id) => json!({ "id": id, "at_ms": o.comment_written_ms, "when": o.comment_written_ms.map(|at| age_label(now, at)) }),
+        None => Value::Null,
+    }
 }
 
 /// The rounds of questions as the ticket's panel shows them, newest first:

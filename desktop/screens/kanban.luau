@@ -145,6 +145,9 @@ local function panel(t, ow)
   if t.write then
     kids[#kids + 1] = text{ t.write.line or "", size = "xs", color = t.write.failed and "red" or "text-muted", wrap = true, key = "kanban-write" }
   end
+  if t.comment_line then
+    kids[#kids + 1] = text{ t.comment_line, size = "xs", color = "text-muted", wrap = true, key = "kanban-comment" }
+  end
   if t.plan then
     kids[#kids + 1] = row{ gap = 8, w = "full",
       text{ "In Backlog until you move it: a lead takes tickets from Planned.", size = "xs", color = "text-muted", wrap = true, grow = 1 },

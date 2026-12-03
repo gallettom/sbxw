@@ -202,9 +202,32 @@ fn hints_name_what_to_do() {
     assert!(ErrorKind::MissingServer.hint(Tracker::Github, None).contains("Add the GitHub MCP server"));
     assert!(ErrorKind::RateLimit.hint(Tracker::Github, Some("14:05")).contains("after 14:05"));
     // A failed write: fixed words from the step and the kind, with what to do.
-    assert!(write_line(Tracker::Github, "label", ErrorKind::Refused).starts_with("GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues."));
-    assert!(write_line(Tracker::Github, "close", ErrorKind::NoWriteTool).starts_with("The GitHub MCP server offers no tool to close an issue: its issues toolset may be read-only."));
-    assert!(write_line(Tracker::Github, "comment", ErrorKind::Network).starts_with("sbxw could not comment on an issue: GitHub could not be reached"));
+    assert!(write_line(Tracker::Github, "label", ErrorKind::Refused, None).starts_with("sbxw could not set an issue's labels: GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues."));
+    assert!(write_line(Tracker::Github, "close", ErrorKind::NoWriteTool, None).starts_with("The GitHub MCP server offers no tool to close an issue: its issues toolset may be read-only."));
+    assert!(write_line(Tracker::Github, "comment", ErrorKind::Network, None).starts_with("sbxw could not comment on an issue: GitHub could not be reached"));
+    // The call that failed, from the script's detail: its fixed facts in
+    // the log, the line and the short line; a known sentence picks what to do.
+    let pat = "Resource not accessible by personal access token";
+    let f = parse_answer(&format!(r#"SBXW-TRACKER {{"ok":false,"error":{{"kind":"refused","detail":{{"sub":"set-labels","tool":"issue_write","status":403,"said":"{pat}"}}}}}}"#)).unwrap_err();
+    let d = f.detail.clone().unwrap();
+    assert_eq!(d.log(), format!("set-labels via issue_write: 403 {pat}"));
+    let line = write_line(Tracker::Github, "label", ErrorKind::Refused, Some(&d));
+    assert!(line.starts_with(&format!("sbxw could not set an issue's labels (setting the issue's labels (tool issue_write) answered HTTP 403, \"{pat}\"): The token the GitHub MCP server uses lacks a permission for this call")), "{line}");
+    assert!(line.contains("Issues: Read and write"), "{line}");
+    assert_eq!(write_short("label", 15, ErrorKind::Refused, Some(&d)), format!("setting the labels on the issue of T-15 failed: refused, 403 {pat}"));
+    assert_eq!(write_short("label", 15, ErrorKind::Refused, None), "setting the labels on the issue of T-15 failed: refused");
+    // Anything off the closed lists is dropped: a sentence of the tracker's
+    // own, a tool name of another shape, a status that is not an error;
+    // no sub-step known, no detail at all.
+    let odd = |v: &str| CallFailed::parse(&serde_json::from_str(v).unwrap());
+    assert_eq!(
+        odd(r#"{"sub":"read-labels","tool":"issue_read; rm","status":200,"said":"the issue's secret words"}"#),
+        Some(CallFailed { sub: "read-labels".into(), ..Default::default() })
+    );
+    assert_eq!(odd(r#"{"sub":"read-labels","said":"Not Found","status":404}"#).unwrap().log(), "read-labels: 404 Not Found");
+    assert_eq!(odd(r#"{"sub":"steal","tool":"issue_read"}"#), None);
+    assert_eq!(write_line(Tracker::Github, "label", ErrorKind::Auth, odd(r#"{"sub":"read-labels","tool":"issue_read","said":"Resource not accessible by personal access token"}"#).as_ref()),
+        "sbxw could not set an issue's labels (reading the issue's labels (tool issue_read) answered \"Resource not accessible by personal access token\"): Sign in to GitHub again in Setup, MCP (server 'github').");
     assert!(ErrorKind::Refused.waits_for_person() && ErrorKind::NoWriteTool.waits_for_person() && !ErrorKind::Network.waits_for_person());
     assert!(ErrorKind::Refused.of_every_write() && !ErrorKind::NotFound.of_every_write());
     for k in ["refused", "no_write_tool"] {

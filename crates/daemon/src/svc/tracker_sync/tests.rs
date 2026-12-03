@@ -36,6 +36,8 @@ struct World {
     no_update: M<bool>,
     /// `fail` holds for this issue only.
     fail_key: M<Option<String>>,
+    /// The `detail` a failing op gives with it (which call failed).
+    fail_detail: M<Option<Value>>,
 }
 
 impl World {
@@ -92,7 +94,8 @@ fn answer(w: Arc<World>) -> impl Fn(&[String]) -> Output + Send + Sync + 'static
                     let only = w.fail_key.lock().unwrap().clone();
                     if f == op && only.is_none_or(|k| req["key"] == k.as_str()) {
                         let reason = w.reason.lock().unwrap().clone();
-                        return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": kind, "message": "nope", "reason": reason } })));
+                        let detail = w.fail_detail.lock().unwrap().clone();
+                        return Output::ok(&format!("SBXW-TRACKER {}\n", json!({ "ok": false, "error": { "kind": kind, "message": "nope", "reason": reason, "detail": detail } })));
                     }
                 }
                 if op == "comment" && req["comment_id"].is_string() && *w.no_update.lock().unwrap() {
@@ -758,6 +761,7 @@ async fn a_failure_sets_the_status_with_a_hint_and_warns_the_board_once() {
     let v = app.tracker_source_view(&sb()).await;
     assert_eq!((v["status"]["state"].as_str(), v["status"]["write"]["kind"].as_str(), v["status"]["write"]["failing"].as_u64()), (Some("ok"), Some("refused"), Some(1)));
     assert!(v["status"]["write"]["line"].as_str().unwrap().contains("GitHub refused the write: the account or token the GitHub MCP server uses cannot write issues"), "{}", v["status"]["write"]);
+    assert_eq!(v["status"]["write"]["short"], format!("commenting on the issue of {} failed: refused", tickets::num(a)), "the step and the reason on the source's line");
     let day = app.tracker_with(SANDBOX, |x| x.queue.iter().map(|w| w.next_ms).min().unwrap());
     assert!(day > now_ms() + tracker::WAIT_FOR_PERSON_MS - 60_000, "a day from the failed try, for both");
     let tries = w.ops("comment").len();
@@ -781,6 +785,26 @@ async fn a_failure_sets_the_status_with_a_hint_and_warns_the_board_once() {
     refresh(&app).await;
     assert_eq!(by_key(&app, "acme/web#2").unwrap().origin.unwrap().written, Some(Column::Planned), "B is not held by A");
     assert_eq!(app.tracker_with(SANDBOX, |x| x.queue.iter().map(|w| w.n).collect::<Vec<_>>()), [a]);
+    // Nothing written yet: no comment recorded on the panel.
+    assert!(app.ticket_view(&sb(), a).unwrap()["origin"]["comment"].is_null());
+    // The comment made, the label refused, the script saying which call:
+    // the step, the sub-step, the tool and GitHub's sentence, on the source's
+    // line, the panel, and what to do for that sentence.
+    *w.fail_key.lock().unwrap() = None;
+    *w.fail.lock().unwrap() = Some(("label".into(), "refused".into()));
+    *w.fail_detail.lock().unwrap() = Some(json!({ "sub": "set-labels", "tool": "issue_write", "status": 403, "said": "Resource not accessible by personal access token" }));
+    refresh(&app).await;
+    let v = app.tracker_source_view(&sb()).await;
+    assert_eq!(v["status"]["write"]["short"], format!("setting the labels on the issue of {} failed: refused, 403 Resource not accessible by personal access token", tickets::num(a)));
+    assert_eq!(v["status"]["write"]["detail"], json!({ "sub": "set-labels", "tool": "issue_write", "status": 403, "said": "Resource not accessible by personal access token" }));
+    let t = app.ticket_view(&sb(), a).unwrap();
+    let line = t["origin"]["write"]["line"].as_str().unwrap().to_string();
+    assert!(line.starts_with("sbxw could not set an issue's labels (setting the issue's labels (tool issue_write) answered HTTP 403"), "{line}");
+    assert!(line.contains("Issues: Read and write"), "{line}");
+    // The comment step did write: its id and time recorded, shown.
+    assert_eq!(t["origin"]["comment"]["id"], "c-77");
+    assert!(t["origin"]["comment"]["at_ms"].as_u64().is_some_and(|m| m > 0), "{}", t["origin"]["comment"]);
+    *w.fail_detail.lock().unwrap() = None;
     // Writing works again: the status and the panel are clear, and the
     // next failure warns again.
     *w.fail.lock().unwrap() = None;
@@ -929,9 +953,13 @@ async fn nothing_of_a_ticket_s_text_is_logged() {
     let n = by_key(&app, "acme/web#1").unwrap().n;
     app.ticket_plan(&sb(), n).unwrap();
     *w.fail.lock().unwrap() = Some(("comment".into(), "auth".into()));
+    // Which call failed is logged, as its fixed facts: a sentence off the
+    // closed list is not.
+    *w.fail_detail.lock().unwrap() = Some(json!({ "sub": "create-comment", "tool": "add_issue_comment", "status": 401, "said": "Zebra says no" }));
     app.tracker_tick().await;
     let text = log.lock().unwrap().clone();
     assert!(text.contains("tracker sync of web"), "the capture works: {text}");
+    assert!(text.contains("failed at comment/create-comment via add_issue_comment: 401 (auth)"), "{text}");
     for secret in ["Zebra", "Body of", "Llama", "Okapi", "nope"] {
         assert!(!text.contains(secret), "{secret} logged:\n{text}");
     }
@@ -1060,11 +1088,13 @@ async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
     ];
     refresh(&app).await;
     let n5 = by_key(&app, "acme/web#5").unwrap().n;
-    // T-6, planned, its issue's comment refused (a token that cannot write).
+    // T-6, planned, its comment made and its label refused, the script
+    // saying which call (a token that cannot set labels).
     w.issue(6, "Remember the sort order", &["sbxw"]);
     refresh(&app).await;
     let n6 = by_key(&app, "acme/web#6").unwrap().n;
-    *w.fail.lock().unwrap() = Some(("comment".into(), "refused".into()));
+    *w.fail.lock().unwrap() = Some(("label".into(), "refused".into()));
+    *w.fail_detail.lock().unwrap() = Some(json!({ "sub": "set-labels", "tool": "issue_write", "status": 403, "said": "Resource not accessible by personal access token" }));
     *w.fail_key.lock().unwrap() = Some("acme/web#6".into());
     app.ticket_plan(&sb(), n6).unwrap();
     app.tracker_tick().await;
@@ -1079,7 +1109,7 @@ async fn the_desktops_clarify_fixture_is_the_daemons_answer() {
     assert!(views[&format!("{SANDBOX}/{n2}")]["origin"]["write"]["line"].as_str().unwrap().contains("stays as first written"));
     assert_eq!(views[&format!("{SANDBOX}/{n6}")]["origin"]["write"]["kind"], "refused");
     let mut fixture = json!({
-        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with the write to its issue refused; the server cannot edit a comment (T-2's stays as first written, a second one posted at its merge). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
+        "about": "A ticket source with \"Agents may ask questions on the issue\" ticked, as the daemon answers: T-1 asked on its issue and answered there (waiting for plan), T-2 merged with its summary offered, T-3 Planned with the lead's round waiting (Ask on the issue offered), T-4 the person's own with a round that cannot be asked on an issue, T-5 imported with two pictures fetched and two not (a private repository's picture with no signed link, host not opened), T-6 planned with its comment written and its label refused (set-labels via issue_write, 403, GitHub's sentence); the server cannot edit a comment (T-2's stays as first written, a second one posted at its merge). Written by sbxw-daemon's the_desktops_clarify_fixture_is_the_daemons_answer from a run with a fake tracker; times fixed; do not edit by hand.",
         "app": { "selected": SANDBOX },
         "daemon": {
             "sandboxes": [{ "name": SANDBOX, "agent": "claude", "status": "running", "workspace": "/Users/me/web" }],
