@@ -1591,6 +1591,9 @@ function renderPaneMenu() {
     <button type="button" role="menuitem" data-act="env"${host ? ' disabled' : ''}
       title="This sandbox's workspace and published ports in sbx's own format (.sbxenv.yaml)">
       <span class="pane-menu-name">Environment file</span><span class="pane-menu-hint">For a colleague to bring the same sandbox up</span></button>
+    <button type="button" role="menuitem" data-act="folders"${host ? ' disabled' : ''}
+      title="The host folders this sandbox mounts; add one, read-only or read-write (sbx 0.54)">
+      <span class="pane-menu-name">Folders</span><span class="pane-menu-hint">Add a host folder, read-only or read-write</span></button>
     <button type="button" role="menuitem" data-act="reconnect"${name ? '' : ' disabled'}
       title="Close this pane's socket and open it again; the session keeps running">
       <span class="pane-menu-name">Reconnect</span><span class="pane-menu-hint">Reattach to the running session</span></button>`;
@@ -1615,6 +1618,7 @@ function onPaneMenuClick(e) {
   if (item.dataset.act === 'remote') startRemoteControl(idx);
   else if (item.dataset.act === 'ssh') toggleSshPop(pane.sandbox, anchor);
   else if (item.dataset.act === 'env') toggleEnvPop(pane.sandbox, anchor);
+  else if (item.dataset.act === 'folders') openFoldersModal(pane.sandbox);
   else connectPane(idx, pane.sandbox, pane.mode);
 }
 

@@ -74,3 +74,20 @@ test('the MCP line is sbx\'s words or plainly unknown', () => {
   assert.equal(mcpModeLine('web', { ok: true, supported: false, mode: 'unknown', servers: [], note: 'needs sbx 0.54' }), 'web: MCP mode and connected servers needs sbx 0.54');
   assert.match(mcpModeLine('web', { ok: false, error: 'boom' }), /not read \(boom\)/);
 });
+
+test('the Folders dialog shows each folder\'s mode and sends the folder as typed', () => {
+  const { folderRow, folderAddBody, folderRmBody } = load('folders.js', 'folders', ['folderRow', 'folderAddBody', 'folderRmBody']);
+  const plain = v => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(plain(folderRow({ path: '/proj/app', readonly: false, origin: 'workspace' })),
+    { path: '/proj/app', inside: '', mode: 'RW', modeWords: 'The agent may change it', origin: 'workspace', removable: false });
+  assert.deepEqual(plain(folderRow({ path: '/data', target: '/workspace/data', readonly: true, origin: 'added' })),
+    { path: '/data', inside: 'at /workspace/data', mode: 'RO', modeWords: 'The agent can only read it', origin: 'added', removable: true });
+  const created = folderRow({ path: '/proj/docs', readonly: true, origin: 'created' });
+  assert.deepEqual([created.origin, created.removable], ['at creation', false], 'a creation folder stays');
+  // Read-only unless switched off; no target when none is typed.
+  assert.deepEqual(plain(folderAddBody(' /data ', '  ', undefined)), { path: '/data', readonly: true });
+  assert.deepEqual(plain(folderAddBody('/data', ' /workspace/data ', false)), { path: '/data', readonly: false, target: '/workspace/data' });
+  // Removed with the target it was mounted at, which `sbx umount` needs back.
+  assert.deepEqual(plain(folderRmBody({ path: '/data', target: '/workspace/data', readonly: true })), { path: '/data', target: '/workspace/data' });
+  assert.deepEqual(plain(folderRmBody({ path: '/data', readonly: true })), { path: '/data' });
+});

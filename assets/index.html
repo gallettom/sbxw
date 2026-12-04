@@ -808,6 +808,40 @@
       </div>
   </dialog>
 
+  <!-- ── Folders of a sandbox (its pane menu's Folders): what it mounts, and
+       a host folder added (sbx mount) or removed (sbx umount). Filled by
+       /js/folders.js. -->
+  <dialog class="modal" id="folders-modal" aria-labelledby="folders-modal-title" style="width:600px" closedby="any">
+      <div class="modal-head">
+        <h2 class="modal-title" id="folders-modal-title">Folders of <span id="folders-modal-name" class="modal-name"></span></h2>
+        <button class="modal-close" id="folders-modal-close" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="repo-rows" id="folders-rows"></div>
+        <p class="create-hint">Folders mounted outside sbxw, with <code>sbx mount</code> by hand, are not listed.</p>
+        <span class="field-label" style="margin:var(--sp-1) 0 0">Add a folder</span>
+        <p class="create-hint folders-warn hidden" id="folders-cannot"></p>
+        <div class="folders-line">
+          <input id="folders-path" class="port-input" type="text" spellcheck="false" autocapitalize="off" autocomplete="off"
+                 placeholder="Folder on the host, /data" aria-label="Folder on the host">
+          <button class="refresh-btn hidden" id="folders-pick" type="button" title="This machine's folder picker">Choose…</button>
+        </div>
+        <div class="folders-line">
+          <input id="folders-target" class="port-input" type="text" spellcheck="false" autocapitalize="off" autocomplete="off"
+                 placeholder="Path inside the sandbox (optional: the same path)" aria-label="Path inside the sandbox">
+          <span class="repo-mode" id="folders-mode" role="group" aria-label="Read-only or read-write">
+            <button type="button" data-mode="rw" title="The agent may change it">RW</button><button
+                    type="button" data-mode="ro" class="on" title="The agent can only read it">RO</button></span>
+        </div>
+        <p class="create-hint" id="folders-mode-hint">The agent can only read it</p>
+      </div>
+      <div class="modal-foot">
+        <span class="create-error hidden" id="folders-error"></span>
+        <button class="btn-cancel" id="folders-modal-done">Close</button>
+        <button class="btn-create" id="folders-add" disabled>Add folder</button>
+      </div>
+  </dialog>
+
   <!-- ── New chat sandbox wizard ── -->
   <dialog class="modal" id="chat-modal-overlay" aria-labelledby="chat-modal-title" style="width:380px" closedby="any">
       <div class="modal-head">
