@@ -10,6 +10,9 @@
 --   starting…  grey                           (any state in progress; no button)
 --   stopped    grey                           (a start button and a remove)
 --   failed     red                            (unreachable, or a state sbx calls an error)
+--   usage limit, rate limited, API error, limit reset
+--              red, semibold                  (its agent's last turn ended on an
+--              API error; the reset in the model's place, the reason in the tooltip)
 -- The dot that stood before the name said the same as the word, and went;
 -- so did the rail the rows had (a 3 pt bar per state). Only "wants you"
 -- keeps its notch at the edge. The name and the word start at one x.
@@ -154,6 +157,11 @@ local function state_of(sb, data)
   end
   if wants then return { word = "wants you", tone = "amber", shape = "notch" } end
   if working then return { word = "working", tone = "blue", shape = "dashed" } end
+  -- Its main session's last turn ended on a usage limit or another API
+  -- error: said in place of "running", the reset in the model's place, the
+  -- rest in the tooltip (the core's `app.stops`, scope.rs `stops_json`).
+  local stop = (data.app.stops or {})[sb.name]
+  if stop then return { word = stop.word, tone = "red", shape = "broken", help = stop.help, left = stop.left } end
   return { word = "running", tone = "green", shape = "solid" }
 end
 
@@ -362,7 +370,12 @@ local function item(sb, app, data)
     first = row{ key = "extra-sandbox-" .. name .. "-" .. lead.id, on = lead.intent and "extra" or nil, arg = name .. "\n" .. lead.id,
       help = lead.help, hover = "active-bg", radius = "xs", h = 24, badge{ label, tone = "amber" } }
   else
-    first = text{ st.word, size = "caption", weight = st.tone == "amber" and "semibold" or "normal", color = word_color[st.tone] }
+    first = text{ st.word, size = "caption", weight = (st.tone == "amber" or st.help) and "semibold" or "normal", color = word_color[st.tone], help = st.help, key = st.help and ("stop-" .. name) or nil }
+  end
+  -- A stop's reset takes the model's place: the model goes to its tooltip.
+  if st.left then
+    model_help = (st.help or "") .. "\n" .. model_help
+    model, model_vendor = st.left, nil
   end
   -- What is left after the state word, the model and the buttons, with
   -- every gap of the line (4 each) counted: the model is never cut for a

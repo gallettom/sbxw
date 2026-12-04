@@ -14,7 +14,7 @@ use sbxw_core::remote_access::journal::{self, Entry, Kind};
 use sbxw_core::remote_access::limits::Limiter;
 use sbxw_core::remote_access::pairing::{ApproveError, PairingBook, RequestView, StartError, Status};
 use sbxw_core::remote_access::reach::{self, ReachKind};
-use sbxw_core::remote_access::view::{phone_activity, phone_page_with, phone_question, phone_state, PhonePage, PhoneQuestion};
+use sbxw_core::remote_access::view::{phone_activity, phone_page_with, phone_question, phone_state, phone_stop, PhonePage, PhoneQuestion, PhoneStop};
 use sbxw_core::remote_access::{self as rules, State, TailnetStatus};
 use sbxw_core::session::{SessionKey, SessionKind};
 use sbxw_core::SandboxRef;
@@ -527,6 +527,10 @@ pub struct LeaderView {
     /// Tickets in the Planned column of its Kanban; omitted when 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tickets_planned: Option<usize>,
+    /// Why its last turn ended on an API error (a usage limit and its
+    /// reset), until its next turn: the kind and the time only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<PhoneStop>,
 }
 
 #[derive(Serialize, Debug)]
@@ -1106,6 +1110,7 @@ impl App {
                 threads_working,
                 canvas_new,
                 tickets_planned,
+                stopped: info.stopped.as_deref().map(phone_stop),
             });
         }
         out

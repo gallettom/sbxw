@@ -738,6 +738,24 @@ function rcStateLabel(state) {
   return RC_STATE[state] || 'stopped';
 }
 
+// Why a leader's last turn ended on an API error (its `stopped`: a usage
+// limit, a burst limit, another error), in the phone's own fixed words with
+// the reset when the daemon knows it (rcUsageReset's form); '' when none or
+// a kind this page does not know. The daemon sends no text of the agent's.
+const RC_STOP = {
+  usage_limit: 'Stopped: usage limit',
+  rate_limit: 'Stopped: rate limited',
+  api_error: 'Stopped: API error',
+  resuming: 'Usage limit reset: continuing',
+  limit_reset: 'Usage limit reset: press Enter to continue',
+};
+function rcStopWords(stop, now) {
+  if (!stop || typeof stop !== 'object' || typeof stop.kind !== 'string' || !Object.hasOwn(RC_STOP, stop.kind)) return '';
+  const ms = Number(stop.resets_ms);
+  const reset = stop.kind === 'usage_limit' && ms > 0 ? rcUsageReset(ms / 1000, now) : '';
+  return reset && reset !== 'reset passed' ? `${RC_STOP[stop.kind]}, ${reset}` : RC_STOP[stop.kind];
+}
+
 // "now", "4 min", "2 h", "3 d": the last activity, short enough for a row.
 function rcAgo(ms, now) {
   const t = Number(ms);

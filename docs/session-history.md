@@ -16,7 +16,8 @@ history` and `END history`), tests in `crates/core/src/history/tests.rs`,
 Two sources, one log per session (sandbox, `session_id`):
 
 - **Hook events.** Claude Code's hooks (`SessionStart`, `SessionEnd`,
-  `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`)
+  `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`,
+  and from hook v7 `StopFailure`)
   already reach the daemon. They give what is live: a question
   (`AskUserQuestion`), a permission prompt (with the tool it is about, from
   the `PreToolUse` before it), the start and end, and the final reply

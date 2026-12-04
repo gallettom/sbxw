@@ -1553,9 +1553,9 @@
             <span class="create-opt-text">
               <span class="create-opt-title">Trust this host with secrets</span>
               <span class="create-opt-desc hosts-trust-warn" id="hosts-trust-warn">
-                sbxw then sends it your Anthropic token (<code>CLAUDE_CODE_OAUTH_TOKEN</code> or API key),
-                the OAuth kit (your Claude login) and your skills. Anyone with root on the host can
-                read them. Without it, sandboxes there start with no Claude login.</span>
+                sbxw then sends it your kept skills, and an OAuth kit if a sandbox file there still
+                names one. Anyone with root on the host can read them. Your Anthropic API key is never
+                sent to another host; Claude signs in there through sbx (<code>/login</code> once).</span>
             </span>
             <input type="checkbox" id="hosts-f-trust">
           </label>

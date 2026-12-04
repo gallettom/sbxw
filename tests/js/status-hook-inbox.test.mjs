@@ -81,7 +81,7 @@ for (const name of ['PostToolUse', 'UserPromptSubmit', 'SessionStart', 'Stop']) 
     const want = answerFor(name);
     delete want.sbxw_inbox;
     assert.deepEqual(printed, want);
-    assert.equal(d.hooks[0].hook_version, 6);
+    assert.equal(d.hooks[0].hook_version, 7);
     assert.equal(d.hooks[0].sbxw_attach, 'ab12', 'v6: the attach that started the agent');
     assert.deepEqual(d.acks.map((a) => a.body), [{ session_id: 's-1', ids: ['m-1', 'm-2'] }]);
     assert.equal(d.acks[0].auth, 'Bearer sbxw_testtoken');
@@ -122,10 +122,20 @@ test('an answer with nothing to print is not printed and the inbox part alone is
     res.end(JSON.stringify({ sbxw_inbox: { session_id: 's-1', ids: ['m-1'], files: [] } }));
   });
   const r = await run(d.port, event('PostToolUse'));
-  d.server.close();
   assert.equal(r.status, 0, r.err);
   assert.equal(r.out, '');
+  // A StopFailure (v7) likewise prints nothing, and reaches the daemon with
+  // its error and its texts cut.
+  const failed = await run(d.port, { ...event('StopFailure'), error: 'rate_limit', error_details: 'd'.repeat(900), last_assistant_message: "You've hit your 5-hour limit · resets 2pm" });
+  d.server.close();
+  assert.equal(failed.status, 0, failed.err);
+  assert.equal(failed.out, '');
   assert.equal(d.acks.length, 0);
+  const sent = d.hooks.find((h) => h.hook_event_name === 'StopFailure');
+  assert.equal(sent.hook_version, 7);
+  assert.equal(sent.error, 'rate_limit');
+  assert.equal(sent.error_details.length, 300);
+  assert.equal(sent.last_assistant_message, "You've hit your 5-hour limit · resets 2pm");
 });
 
 test('a daemon slower than the hook limit: exit 0 fast, nothing printed, nothing acked', async () => {

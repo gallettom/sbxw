@@ -64,12 +64,20 @@ test('the session kind is forwarded only as a plain short word', () => {
   assert.ok(api.claudeLike('2.1.328') && api.claudeLike('claude') && !api.claudeLike('node') && !api.claudeLike('2'));
 });
 
-test('hook v6 says which attach started the agent and the name its session goes by', () => {
+test('hook v6 says which attach started the agent and the name its session goes by; v7 cuts a StopFailure', () => {
   const src6 = readFileSync(new URL('../../assets/status-hook.js', import.meta.url), 'utf8');
   const ident = src6.slice(src6.indexOf('// BEGIN ident'), src6.indexOf('// END ident'));
   const ctx = vm.createContext({ require, fs: require('fs'), process: { env: {} } });
-  vm.runInContext(`${ident}\n globalThis.api = { attachOf, agentSessionName };`, ctx);
-  const { attachOf, agentSessionName } = ctx.api;
+  vm.runInContext(`${ident}\n globalThis.api = { attachOf, agentSessionName, stopFailureFields };`, ctx);
+  const { attachOf, agentSessionName, stopFailureFields } = ctx.api;
+  const limit = stopFailureFields({ error: 'rate_limit', last_assistant_message: "You've hit your 5-hour limit \u00b7 resets 2pm" });
+  assert.equal(limit.error, 'rate_limit');
+  assert.equal(limit.last_assistant_message, "You've hit your 5-hour limit \u00b7 resets 2pm");
+  assert.equal(limit.error_details, undefined, 'absent stays absent');
+  const odd = stopFailureFields({ error: 'Rate Limit; rm -rf', error_details: 'x'.repeat(5000), last_assistant_message: 42 });
+  assert.equal(odd.error, 'unknown', 'a short lower-case word only');
+  assert.equal(odd.error_details.length, 300, 'cut like an api_error item');
+  assert.equal(odd.last_assistant_message, undefined, 'text only');
   assert.equal(attachOf({ SBXW_ATTACH: '0a1b2c' }), '0a1b2c');
   assert.equal(attachOf({ SBXW_ATTACH: '0a1b; rm' }), '', 'hex only');
   assert.equal(attachOf({}), '');

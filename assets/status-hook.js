@@ -58,7 +58,10 @@ function done() {
 // v6: the attach that started the agent process (`sbxw_attach`) and the
 // process's Claude Code session name (`agent_session_name`): which process
 // is sbxw's terminal's, and what other sessions call it.
-const HOOK_VERSION = 6;
+// v7: `StopFailure` (an API error, a usage limit among them, ended the turn),
+// its `error`, `error_details` and `last_assistant_message` cut (see
+// `stopFailureFields`).
+const HOOK_VERSION = 7;
 
 // Which sshd-set variables are in this session's environment.
 //
@@ -102,6 +105,17 @@ function agentSessionName(pid, configDir) {
   } catch (_) {
     return "";
   }
+}
+
+// A StopFailure's fields as the daemon takes them: `error` a short word from
+// Claude Code's list (else "unknown"), `error_details` (the API's message)
+// and `last_assistant_message` (Claude Code's error line) cut like an
+// `api_error` item, 300 characters. Text from the agent's side: the daemon
+// reads it as data only.
+function stopFailureFields(evt) {
+  const cut = (v) => (typeof v === "string" ? v.slice(0, 300) : undefined);
+  const error = typeof evt.error === "string" && /^[a-z_]{1,40}$/.test(evt.error) ? evt.error : "unknown";
+  return { error, error_details: cut(evt.error_details), last_assistant_message: cut(evt.last_assistant_message) };
 }
 // END ident
 
@@ -597,6 +611,7 @@ process.stdin.on("end", () => {
   // here: the daemon owns the rule, so it can be corrected without reinstalling
   // the hook into every existing sandbox.
   evt.hook_version = HOOK_VERSION;
+  if (evt.hook_event_name === "StopFailure") Object.assign(evt, stopFailureFields(evt));
   evt.ssh_env = sshEnvNames();
   const chain = ancestors();
   evt.ancestry = chain.map((a) => a.name);

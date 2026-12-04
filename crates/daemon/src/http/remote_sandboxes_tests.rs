@@ -447,9 +447,10 @@ async fn defect_a_resumed_main_session_drops_a_restarted_lead() {
 }
 
 /// The home screen's counts (API.md 2.4): threads working, canvases with new
-/// shots, Planned tickets. Counts only; each is absent when zero.
+/// shots, Planned tickets. Counts only; each is absent when zero. And a stop
+/// on a usage limit or another API error: its kind and reset, never its text.
 #[tokio::test]
-async fn leaders_carry_counts_for_threads_canvas_and_planned_tickets() {
+async fn leaders_carry_counts_for_threads_canvas_and_planned_tickets_and_a_stop() {
     use sbxw_core::plans::{PlanThread, ThreadState, Variant};
     let (d, app) = on();
     let router = remote_router(app.clone());
@@ -505,7 +506,22 @@ async fn leaders_carry_counts_for_threads_canvas_and_planned_tickets() {
     assert_eq!(e["tickets_planned"], 2, "{e}");
     assert!(get("lead1").await.get("tickets_planned").is_none());
     let _ = lead;
-    // Counts only: no title or goal reaches the list.
+    // A usage limit: the kind, the reading's reset and Claude Code's time
+    // words; the error's own text stays on the Mac.
+    assert!(get("app1").await.get("stopped").is_none());
+    let reset_s = (crate::app::now_ms() / 1000 + 7200) as i64;
+    app.report_usage(sbxw_core::usage::Reading { five_hour_pct: Some(100.0), five_hour_resets_at: Some(reset_s), ..Default::default() });
+    hook(&app, &app1, "s1", json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+        "last_assistant_message": "You've hit your 5-hour limit \u{b7} resets 2pm (Europe/Zurich) SECRET"}));
+    let e = get("app1").await;
+    assert_eq!(e["stopped"], json!({"kind": "usage_limit", "resets_ms": reset_s as u64 * 1000}), "{e}");
+    // Another error: "API error", no time.
+    hook(&app, &app1, "s1", json!({"hook_event_name": "StopFailure", "error": "server_error", "error_details": "SECRET", "last_assistant_message": "API Error: 500 SECRET"}));
+    assert_eq!(get("app1").await["stopped"], json!({"kind": "api_error"}));
+    // Counts and kinds only: no title, goal or error text reaches the list.
     let all = call(&router, "GET", "/r/leaders", Some(&token), json!({})).await.text();
     assert!(!all.contains("SECRET"), "{all}");
+    // The next turn clears it.
+    hook(&app, &app1, "s1", json!({"hook_event_name": "UserPromptSubmit", "prompt": "go on"}));
+    assert!(get("app1").await.get("stopped").is_none());
 }

@@ -17,9 +17,14 @@
 //! | `Notification` any other type | unchanged (a notice) |
 //! | a subagent's (`agent_id`) `PreToolUse` / `PostToolUse` | unchanged, but answers a permission prompt |
 //! | `Stop` | idle (captures the reply) |
+//! | `StopFailure` (an API error ended the turn) | idle, [`Stopped`] set ([`crate::limits::classify`]) |
+//! | `Notification` `quota_auto_resume_fired` / `_stale` after a stop | unchanged, the stop says the limit reset |
+//! | `SessionStart`, `UserPromptSubmit`, a tool, `Stop` | clear [`Stopped`] |
 //! | `Stop` listing background work of its own | working, [`Background`] set, until a turn or [`BACKGROUND_MAX_MS`] |
 //! | `SessionEnd` | exited, dropped |
 
+use crate::limits::{StopKind, Stopped};
+use crate::usage::Usage;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -166,6 +171,11 @@ pub struct SessionInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Boxed, like `background`: every bus event carries a `SessionInfo`.
     pub unanswerable: Option<Box<Unanswerable>>,
+    /// Set while the session's last turn ended on an API error (a usage
+    /// limit, a burst limit, another error), until its next turn or start.
+    /// Boxed, like `background`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Box<Stopped>>,
 }
 
 /// What a record is, when it is not an ordinary session ([`SessionInfo::kind`]).
@@ -328,6 +338,8 @@ struct Status {
     hook_version: u64,
     /// When the session last sent an event.
     event_ms: u64,
+    /// Why its last turn ended on an API error, until the next one.
+    stopped: Option<Stopped>,
 }
 
 /// What a hook event says about where its session came from.
@@ -666,7 +678,7 @@ fn notice(kind: &str) -> Notice {
 }
 
 /// Fold an event into a status. `true` when the session ended.
-fn apply(event: &HookEvent<'_>, st: &mut Status, now: u64, sbxw_typed: &dyn Fn(&str) -> bool) -> bool {
+fn apply(event: &HookEvent<'_>, st: &mut Status, now: u64, usage: &Usage, sbxw_typed: &dyn Fn(&str) -> bool) -> bool {
     let body = event.body;
     // A subagent's tool calls come under its parent's session, marked with
     // `agent_id`. They are not the parent's turn: an idle parent stays idle
@@ -683,6 +695,10 @@ fn apply(event: &HookEvent<'_>, st: &mut Status, now: u64, sbxw_typed: &dyn Fn(&
             }
         }
         return false;
+    }
+    // A turn, a start or a tool: whatever stopped the last turn is over.
+    if matches!(event.event(), "SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop") {
+        st.stopped = None;
     }
     match event.event() {
         "SessionStart" => {
@@ -770,8 +786,19 @@ fn apply(event: &HookEvent<'_>, st: &mut Status, now: u64, sbxw_typed: &dyn Fn(&
             // A login finishing, a teammate done, an elicitation answered, a
             // push the model sent: news. Above all not a summons while the
             // session works (the reported case: a notice during a foreground
-            // `cargo test` lit "wants you" until the tool ended).
-            Notice::Info => {}
+            // `cargo test` lit "wants you" until the tool ended). Except
+            // that a stop on a limit learns the limit reset: Claude Code
+            // goes on by itself (`fired`), or waits for the person (`stale`).
+            Notice::Info => {
+                let now_kind = match event.str("notification_type") {
+                    "quota_auto_resume_fired" => Some(StopKind::Resuming),
+                    "quota_auto_resume_stale" => Some(StopKind::LimitReset),
+                    _ => None,
+                };
+                if let (Some(kind), Some(stop)) = (now_kind, st.stopped.as_mut()) {
+                    *stop = stop.became(kind);
+                }
+            }
         },
         "Stop" => {
             st.prompt.clear();
@@ -799,6 +826,16 @@ fn apply(event: &HookEvent<'_>, st: &mut Status, now: u64, sbxw_typed: &dyn Fn(&
                     st.reply = Some(text);
                 }
             }
+        }
+        // Fired instead of `Stop` when an API error ended the turn: the
+        // prompt is open again, and the session says why it stopped.
+        "StopFailure" => {
+            st.prompt.clear();
+            st.background = None;
+            st.state = SessionState::Idle;
+            st.activity = None;
+            st.reply = None;
+            st.stopped = Some(crate::limits::classify(event.str("error"), event.str("error_details"), event.str("last_assistant_message"), usage, now));
         }
         "SessionEnd" => {
             st.state = SessionState::Exited;
@@ -850,6 +887,9 @@ pub struct AgentBook {
     /// conversation resumed in a second process while the first lives on
     /// is one session record there, two processes here.
     procs: BTreeMap<(String, String), ProcRec>,
+    /// The account's latest usage reading, as the daemon last handed it
+    /// ([`AgentBook::set_usage`]): evidence for a usage limit.
+    usage: Usage,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -899,6 +939,12 @@ struct Early {
 const EARLY_MAX: usize = 64;
 
 impl AgentBook {
+    /// The account's latest usage reading: what a `StopFailure` is read
+    /// against ([`crate::limits::classify`]).
+    pub fn set_usage(&mut self, usage: Usage) {
+        self.usage = usage;
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -1079,7 +1125,7 @@ impl AgentBook {
         if origin != SessionOrigin::Unknown {
             st.origin = origin;
         }
-        let ended = apply(event, st, now, &|t| typed.typed(sandbox, t, now));
+        let ended = apply(event, st, now, &self.usage, &|t| typed.typed(sandbox, t, now));
         out.extend(self.emit(sandbox, has_pty, now));
         if ended {
             let reason = match event.str("reason") {
@@ -1508,6 +1554,7 @@ fn build(key: &AgentKey, st: &Status, why: Result<(), Unanswerable>, now: u64) -
         kind: st.bg.then_some(RecordKind::Background),
         event_ms: st.event_ms,
         unanswerable: why.err().filter(|_| st.thread.is_none()).map(Box::new),
+        stopped: st.stopped.clone().map(Box::new),
     }
 }
 
@@ -1737,6 +1784,45 @@ mod tests {
                     assert_eq!(state_after(&mut book, &perm, 2).state, SessionState::Attention);
                     assert_eq!(state_after(&mut book, first, 3).state, SessionState::Working, "{first}");
                 }
+            }),
+            ("an_api_error_ends_the_turn_and_says_why_until_the_next_turn", &|| {
+                use crate::limits::StopKind;
+                let prompt = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "go on"});
+                let bash = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "make"}});
+                let limit = json!({"hook_event_name": "StopFailure", "session_id": "s1", "error": "rate_limit",
+                    "last_assistant_message": "You've hit your 5-hour limit \u{b7} resets 2pm (Europe/Zurich)"});
+                let other = json!({"hook_event_name": "StopFailure", "session_id": "s1", "error": "server_error",
+                    "error_details": "500 {\"type\":\"error\"}", "last_assistant_message": "API Error: 500 Internal server error"});
+                // A limit: idle, the stop with the reading's reset.
+                let mut book = AgentBook::new();
+                let reset_s = 1_800_000_000_i64;
+                book.set_usage(Usage { five_hour_pct: Some(100.0), five_hour_resets_at: Some(reset_s), ..Usage::default() });
+                state_after(&mut book, &prompt, 1);
+                state_after(&mut book, &bash, 2);
+                let out = state_after(&mut book, &limit, 3);
+                assert_eq!((out.state, out.activity.as_deref()), (SessionState::Idle, None), "the turn is over");
+                let stop = out.stopped.as_deref().expect("a limit stop");
+                assert_eq!((stop.kind, stop.resets_ms, stop.resets_text.as_deref()), (StopKind::UsageLimit, Some(reset_s as u64 * 1000), Some("2pm (Europe/Zurich)")));
+                let wire = serde_json::to_value(&out).unwrap();
+                assert_eq!(wire["stopped"]["kind"], "usage_limit");
+                assert_eq!(wire["stopped"]["label"], "Stopped: usage limit");
+                // A notice that is not about the limit changes nothing; the
+                // limit's own notice says it resets; the next turn clears it.
+                assert_eq!(state_after(&mut book, &note("agent_completed", "done"), 4).stopped.unwrap().kind, StopKind::UsageLimit);
+                let out = state_after(&mut book, &note("quota_auto_resume_fired", "Usage limit reset, Claude is continuing your task"), 5);
+                assert_eq!(out.stopped.unwrap().label, "Usage limit reset: continuing");
+                assert_eq!(state_after(&mut book, &note("quota_auto_resume_stale", "Usage limit reset, press enter to continue"), 6).stopped.unwrap().kind, StopKind::LimitReset);
+                let out = state_after(&mut book, &prompt, 7);
+                assert_eq!((out.state, out.stopped.clone()), (SessionState::Working, None), "the next turn clears it");
+                assert!(serde_json::to_value(&out).unwrap().get("stopped").is_none(), "absent from the wire when clear");
+                // Another error: "API error" with a short reason; a start clears it.
+                let out = state_after(&mut book, &other, 8);
+                let stop = out.stopped.as_deref().unwrap();
+                assert_eq!((stop.kind, stop.error, stop.detail.as_deref()), (StopKind::ApiError, "server_error", Some("API Error: 500 Internal server error")));
+                let start = json!({"hook_event_name": "SessionStart", "session_id": "s1"});
+                assert_eq!(state_after(&mut book, &start, 9).stopped, None, "a start clears it");
+                // A resume notice with no stop does not invent one.
+                assert_eq!(state_after(&mut book, &note("quota_auto_resume_fired", "x"), 10).stopped, None);
             }),
         ]);
     }

@@ -66,6 +66,8 @@ pub const FIRECRAWL_MCP_ARGS: [&str; 2] = ["mcp", "--public-only"];
 
 /// Claude Code lifecycle events forwarded to the daemon. (Permission prompts
 /// arrive as `Notification`; structured questions as `PreToolUse`.)
+/// `StopFailure` fires instead of `Stop` when an API error (a usage limit
+/// among them) ended the turn: without it such a session read as working.
 pub const STATUS_HOOK_EVENTS: &[&str] = &[
     "SessionStart",
     "SessionEnd",
@@ -74,6 +76,7 @@ pub const STATUS_HOOK_EVENTS: &[&str] = &[
     "PostToolUse",
     "Notification",
     "Stop",
+    "StopFailure",
 ];
 
 const ARTIFACT_HOOK: &str = include_str!("../../../assets/enforce-artifacts.js");
@@ -745,6 +748,7 @@ mod tests {
         assert_eq!(s["statusLine"]["command"], "mine");
         assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 4, "the user's, artifacts, status, team guard");
         assert_eq!(s["hooks"]["PostToolUse"].as_array().unwrap().len(), 2, "status, team guard");
+        assert_eq!(s["hooks"]["StopFailure"].as_array().unwrap().len(), 1, "status: an API error ends the turn");
         assert!(read(".sbxw/team-guard.js").contains("SBXW_TEAM"));
         let starts = s["hooks"]["SessionStart"].as_array().unwrap();
         assert_eq!(starts.len(), 2, "status, thread start: once, however often the batch runs");
