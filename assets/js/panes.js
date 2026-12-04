@@ -9,6 +9,9 @@ let paneCount = 1;
 // read these, and a `const` is in its temporal dead zone until the top-level
 // body reaches it. See the "Agent activity" section for what fills them.
 const agentStates = new Map();  // "<sandbox>::<mode>" -> "working"|"idle"|"attention"
+// Same keys: why the session's last turn ended on an API error (a usage
+// limit, a burst limit, another error), its `stopped`, until its next turn.
+const agentStops = new Map();
 const doneFlashes = new Map();  // sandbox -> { at: epoch ms, timer } for the green flash
 const DONE_FLASH_MS = 4500;     // keep in step with the liseret-land durations
 
@@ -967,6 +970,49 @@ function handlePaneData(pane, ev) {
   }
 }
 
+// BEGIN agent stop pure: no DOM; tests/js/pane-highlight.test.mjs runs it.
+// A session's `stopped` in words. The kinds are a closed list, so the words
+// are this page's own; `resets_text` and `detail` come from the agent's side
+// and are text for the caller to escape, never markup. `clock(ms)`: the
+// local "14:00".
+const AGENT_STOP = {
+  usage_limit: ['usage limit', 'Stopped: usage limit'],
+  rate_limit: ['rate limited', 'Stopped: rate limited'],
+  api_error: ['API error', 'Stopped: API error'],
+  resuming: ['limit reset', 'Usage limit reset: continuing'],
+  limit_reset: ['limit reset', 'Usage limit reset: press Enter to continue'],
+};
+function agentStopKnown(stop) {
+  return !!stop && typeof stop === 'object' && typeof stop.kind === 'string' && Object.hasOwn(AGENT_STOP, stop.kind);
+}
+function agentStopReset(stop, clock) {
+  if (stop.kind !== 'usage_limit') return '';
+  const ms = Number(stop.resets_ms);
+  if (ms > 0) return `resets ${clock(ms)}`;
+  return typeof stop.resets_text === 'string' && stop.resets_text ? `resets ${stop.resets_text.slice(0, 40)}` : '';
+}
+// The short word of a session row ("usage limit"), '' when none.
+function agentStopWord(stop) {
+  return agentStopKnown(stop) ? AGENT_STOP[stop.kind][0] : '';
+}
+// The sentence of a sandbox row: "Stopped: usage limit, resets 14:00".
+function agentStopText(stop, clock) {
+  if (!agentStopKnown(stop)) return '';
+  const reset = agentStopReset(stop, clock);
+  return AGENT_STOP[stop.kind][1] + (reset ? `, ${reset}` : '');
+}
+// Its tooltip: the sentence, the error's code and its short reason.
+function agentStopTitle(stop, clock) {
+  const text = agentStopText(stop, clock);
+  if (!text) return '';
+  const code = typeof stop.error === 'string' && /^[a-z_]{1,40}$/.test(stop.error) ? ` (${stop.error})` : '';
+  const detail = typeof stop.detail === 'string' && stop.detail ? `\n${stop.detail.slice(0, 200)}` : '';
+  return text + code + detail;
+}
+// END agent stop pure
+// The local "14:00" of a reset.
+const agentClock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
 // BEGIN pane highlight pure: no DOM; tests/js/pane-highlight.test.mjs runs it
 // (with MONITOR_SANDBOX given).
 // Which mode a pane must use when connecting to `name`, given what the caller
@@ -1719,6 +1765,7 @@ function threadMark(sandbox, name) {
   const live = agentStates.get(`${sandbox}::thread:${name}`);
   if (live === 'working') return { mark: '●', state: 'working' };
   if (live === 'attention') return { mark: '?', state: 'blocked' };
+  if (agentStopWord(agentStops.get(`${sandbox}::thread:${name}`))) return { mark: '!', state: 'apistop' };
   return { mark: '', state: '' };
 }
 
@@ -1746,9 +1793,13 @@ const SIDEBAR_STATE_WORDS = {
 function sidebarRowHtml(sandbox, thread) {
   const at = sessionPaneIndex(sandbox, thread);
   const { mark, state } = sessionMark(sandbox, thread);
-  const word = SIDEBAR_STATE_WORDS[state];
+  // A turn ended on an API error: its own word ("usage limit"), the rest in
+  // the tooltip.
+  const stop = state === 'apistop' ? agentStops.get(thread ? `${sandbox}::thread:${thread}` : `${sandbox}::claude`) : null;
+  const word = stop ? agentStopWord(stop) : SIDEBAR_STATE_WORDS[state];
   const badge = at >= 0 && paneCount > 1 ? `<span class="sbx-pane-badge">P${at + 1}</span>` : '';
-  const title = thread ? threadVerb(sandbox, thread) : at >= 0 ? 'Go to the main session' : 'Show the main session';
+  const verb = thread ? threadVerb(sandbox, thread) : at >= 0 ? 'Go to the main session' : 'Show the main session';
+  const title = stop ? `${agentStopTitle(stop, agentClock)}\n${verb}` : verb;
   return `<button type="button" class="sbx-thread${at >= 0 ? ' shown' : ''}" data-state="${state}"
       data-sandbox="${escHtml(sandbox)}" ${thread ? `data-thread="${escHtml(thread)}"` : 'data-main'} title="${escHtml(title)}">
       <span class="thread-mark sbx-smark" data-state="${state}" aria-hidden="true">${mark || '•'}</span>
@@ -1807,6 +1858,7 @@ function sessionMark(sandbox, thread) {
   const live = agentStates.get(`${sandbox}::claude`);
   if (live === 'working') return { mark: '●', state: 'working' };
   if (live === 'attention') return { mark: '?', state: 'blocked' };
+  if (agentStopWord(agentStops.get(`${sandbox}::claude`))) return { mark: '!', state: 'apistop' };
   return { mark: '', state: '' };
 }
 

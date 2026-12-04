@@ -221,6 +221,10 @@ function paintLiseret(el, sandbox, watchedSandbox = null, thread = null) {
   // watched just because nothing else is.
   const watched = !thread && !!sandbox && sandbox === watchedSandbox;
   el.classList.toggle('agent-attention', st === 'attention' && !watched);
+  // A turn ended on a usage limit or another API error: a still red strip,
+  // until the next turn (the row's words say which).
+  const stop = sandbox ? agentStops.get(thread ? `${sandbox}::thread:${thread}` : `${sandbox}::claude`) : null;
+  el.classList.toggle('agent-apistop', !!agentStopWord(stop) && st !== 'working' && st !== 'attention');
 
   const flash = sandbox && !thread ? doneFlashes.get(sandbox) : null;
   if (!flash) {
@@ -329,6 +333,12 @@ function ingestSession(info, seed = false) {
     const row = sandboxes.find(s => s.name === info.sandbox);
     if (row && row.status !== 'running') expectRunning(info.sandbox);
   }
+  // Why its last turn ended on an API error, until the next one. The
+  // sandbox row speaks for the main session: drawn again when that changes.
+  const hadStop = JSON.stringify(agentStops.get(key) || null);
+  if (info.state !== 'exited' && info.stopped) agentStops.set(key, info.stopped);
+  else agentStops.delete(key);
+  if (!thread && hadStop !== JSON.stringify(agentStops.get(key) || null) && typeof renderSidebar === 'function') renderSidebar();
   if (info.state === 'exited') agentStates.delete(key);
   // A main session that ended takes its lead role with it.
   if (info.state === 'exited' && !thread && typeof refreshLeads === 'function') refreshLeads();

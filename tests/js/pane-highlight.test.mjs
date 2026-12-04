@@ -1,6 +1,7 @@
 // Which sidebar row and which pane are highlighted, given the visible panes
 // and the focused one (assets/js/panes.js, between its "pane highlight pure"
-// markers), and where a click on a row lands. Invented sandboxes.
+// markers), and where a click on a row lands; and a session stopped on an API
+// error in words (its "agent stop pure" markers). Invented sandboxes.
 // Run: node --test tests/js/pane-highlight.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -84,4 +85,29 @@ test('connectTarget keeps what connectPane did: thread sticks to Bash, not to an
   assert.deepEqual(plain(connectTarget(pane('alpha'), 'alpha', 'thread', 'fix-b')), { mode: 'thread', thread: 'fix-b' });
   assert.equal(connectTarget(pane('alpha'), 'alpha', 'thread'), null);
   assert.deepEqual(plain(connectTarget(pane('alpha'), '__host__')), { mode: 'monitor', thread: null });
+});
+
+// A session's `stopped` in words (assets/js/panes.js, between its "agent stop
+// pure" markers): the page's own words for a closed list of kinds, the reset
+// in local time, the agent's text only in the tooltip, for the caller to escape.
+test('a turn ended on a usage limit or an API error, in the page\'s own words', () => {
+  const stopPure = src.slice(src.indexOf('// BEGIN agent stop pure'), src.indexOf('// END agent stop pure'));
+  const c = vm.createContext({});
+  vm.runInContext(`${stopPure}\nglobalThis.api = { agentStopWord, agentStopText, agentStopTitle };`, c);
+  const { agentStopWord, agentStopText, agentStopTitle } = c.api;
+  const clock = ms => `@${ms}`;
+  const limit = { kind: 'usage_limit', label: 'Stopped: usage limit', error: 'rate_limit', resets_ms: 5000, resets_text: '2pm (Europe/Zurich)', detail: "You've hit your 5-hour limit" };
+  assert.equal(agentStopWord(limit), 'usage limit');
+  assert.equal(agentStopText(limit, clock), 'Stopped: usage limit, resets @5000', 'the reading\'s time first');
+  assert.equal(agentStopText({ ...limit, resets_ms: undefined }, clock), 'Stopped: usage limit, resets 2pm (Europe/Zurich)', 'else Claude Code\'s words');
+  assert.equal(agentStopTitle(limit, clock), "Stopped: usage limit, resets @5000 (rate_limit)\nYou've hit your 5-hour limit");
+  const other = { kind: 'api_error', error: 'server_error', resets_ms: 9, detail: '<img src=x onerror=alert(1)>' };
+  assert.equal(agentStopText(other, clock), 'Stopped: API error', 'no reset for another error');
+  assert.ok(agentStopTitle(other, clock).endsWith('<img src=x onerror=alert(1)>'), 'text, as given: the caller escapes it');
+  assert.equal(agentStopText({ kind: 'resuming' }, clock), 'Usage limit reset: continuing');
+  for (const odd of [null, undefined, {}, { kind: 'toString' }, { kind: '<b>' }]) {
+    assert.equal(agentStopWord(odd), '', JSON.stringify(odd));
+    assert.equal(agentStopTitle(odd, clock), '', JSON.stringify(odd));
+  }
+  assert.equal(agentStopTitle({ kind: 'rate_limit', error: 'x; y' }, clock), 'Stopped: rate limited', 'an odd error code is left out');
 });

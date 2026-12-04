@@ -395,8 +395,15 @@ function sandboxItemHtml(s, groupColor) {
   const agentTag = s.agent && s.agent !== 'claude' ? `<span class="sbx-agent">${escHtml(s.agent)}</span>` : '';
   // Under its host's header the `host~` prefix says nothing the header does not.
   const shown = sidebarByHost() ? sandboxShortName(s.name) : s.name;
+  // Its agent's last turn ended on a usage limit or another API error: said
+  // in place of "running", until its next turn (agentStops, from the daemon's
+  // session events). The reason is the agent's text: escaped, in the tooltip.
+  const stop = isRunning && typeof agentStops !== 'undefined' ? agentStops.get(`${s.name}::claude`) : null;
+  const stopText = stop ? agentStopText(stop, agentClock) : '';
   const status = down
     ? `<span class="sbx-status sbx-unreachable-note" title="${escHtml(down)}">unreachable since ${escHtml(hostClock(s.unreachable_since))}</span>`
+    : stopText
+    ? `<span class="sbx-status sbx-stop-note" title="${escHtml(agentStopTitle(stop, agentClock))}">${escHtml(stopText)}</span>`
     : `<span class="sbx-status">${escHtml(s.status)}</span>`;
   return `<div class="sbx-item${isActive ? ' active' : ''}${isFocused ? ' focused' : ''}${down ? ' unreachable' : ''}" data-name="${escHtml(s.name)}"${borderStyle}>
     <div class="sbx-name"><span class="sbx-name-text" title="${escHtml(s.name)}">${escHtml(shown)}</span><span class="sbx-name-state"><span class="dot ${dotClass(s.status)}" title="${escHtml(s.status)}"></span>${flagTag}</span>${paneTag}${readyDot}${mapBadge}${addTag}</div>

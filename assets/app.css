@@ -1450,6 +1450,7 @@
   .sbx-sstate[data-state="blocked"] { color: var(--c-amber-strong); font-weight: 600; }
   .sbx-sstate[data-state="done"] { color: var(--c-green); }
   .sbx-sstate[data-state="failed"] { color: var(--c-red); }
+  .sbx-sstate[data-state="apistop"] { color: var(--c-red); font-weight: 600; }
   /* A row in no pane: + at its top right opens it in a spare pane. */
   .sbx-name > .sbx-pane-add {
     order: 2; margin-left: auto; width: 18px; height: 18px; padding: 0; cursor: pointer;
@@ -1544,6 +1545,7 @@
   .sbx-item.unreachable .sbx-actions button:disabled { cursor: not-allowed; opacity: var(--disabled-opacity); }
   /* Small enough that "unreachable since HH:MM" fits the narrow sidebar. */
   .sbx-unreachable-note { color: var(--c-amber); font-size: var(--fs-xs); letter-spacing: -.02em; }
+  .sbx-stop-note { color: var(--c-red); font-size: var(--fs-xs); font-weight: 600; }
   .sbx-item.unreachable .sbx-agent, .sbx-item.unreachable .sbx-age { display: none; }
 
   /* Setup → Hosts: the form is label/field pairs, two columns. */
@@ -2215,6 +2217,13 @@
   }
   @keyframes liseret-breathe { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 
+  /* Stopped on a usage limit or another API error: red, held still. It is
+     not news about to fade but a state, until the session's next turn. */
+  .pane.agent-apistop .pane-bar::after,
+  .sbx-item.agent-apistop::after {
+    opacity: 1; background-image: linear-gradient(90deg, var(--c-red), var(--c-red));
+  }
+
   /* Done: one green sweep, then the line settles full-width and fades out over
      a few seconds. Transient on purpose — the useful moment is "this one just
      landed while you were reading another pane", and a permanent green line on
@@ -2660,6 +2669,7 @@
   .thread-mark { font-weight: 600; }
   .thread-mark[data-state="working"]  { color: var(--c-blue); }
   .thread-mark[data-state="blocked"]  { color: var(--c-amber); }
+  .thread-mark[data-state="apistop"]  { color: var(--c-red); }
   .thread-mark[data-state="done"]     { color: var(--c-green); }
   .thread-mark[data-state="failed"]   { color: var(--c-red); }
   .thread-mark[data-state="starting"] { color: var(--c-text-muted); }
