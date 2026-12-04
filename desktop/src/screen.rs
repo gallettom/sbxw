@@ -2402,9 +2402,10 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
         let mut data = fx.screen_data(&crate::fixture::AppView::default());
         let more = |sb: &str| serde_json::json!({ "id": "more", "label": "", "icon": "more", "tone": "muted", "help": "Remove, duplicate, recreate…", "count": null, "intent": { "name": "open_modal", "args": { "screen": "sandbox-actions", "arg": sb } } });
         let net = |sb: &str| serde_json::json!({ "id": "network", "label": "", "icon": "ports", "tone": "muted", "help": "Network: policy, blocked hosts, ports", "count": null, "intent": { "name": "network_show", "args": { "sandbox": sb } } });
+        let folders = |sb: &str| serde_json::json!({ "id": "folders", "label": "Folders", "icon": "folder", "tone": "muted", "help": "The host folders it mounts", "count": null, "intent": { "name": "folders_show", "args": { "sandbox": sb } } });
         let asks = serde_json::json!({ "id": "relay", "label": "?", "icon": null, "tone": "amber", "help": "waits for your answer", "count": 1, "intent": { "name": "relay_open", "args": {} } });
         data["app"]["extras"] = serde_json::json!({ "sandboxes": {
-            "test-sbx": [net("test-sbx"), more("test-sbx")],
+            "test-sbx": [net("test-sbx"), folders("test-sbx"), more("test-sbx")],
             "sbxw-desktop-design": [asks, more("sbxw-desktop-design")],
             "chat-release-notes": [more("chat-release-notes")],
         } });
@@ -2429,7 +2430,9 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
         // The menu holds the extras under their old keys (extra-sandbox-<name>-<id>).
         let menu = find(&n, "extra-sandbox-test-sbx").unwrap();
         let ids: Vec<&str> = menu.items.iter().filter(|i| !i.divider).map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["bash", "spare", "network", "more", "stop"]);
+        assert_eq!(ids, ["bash", "spare", "network", "folders", "more", "stop"]);
+        // Folders goes to a view, as Network does: blue, the folder icon, its label.
+        assert!(menu.items.iter().any(|i| i.id == "folders" && i.label == "Folders" && i.icon.as_deref() == Some("folder") && i.tone.as_deref() == Some("blue")), "the Folders entry");
         // In groups, a line between: open, go to, manage, then stop (red).
         assert_eq!(menu.items.iter().filter(|i| i.divider).count(), 3);
         assert!(menu.items.iter().any(|i| i.id == "stop" && i.tone.as_deref() == Some("red")));

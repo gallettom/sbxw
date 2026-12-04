@@ -207,6 +207,24 @@ fn extras(cx: &Ctx) -> Vec<Extra> {
             count: None,
             intent: Some(("open_modal".into(), json!({ "screen": "sandbox-actions", "arg": name }))),
         });
+        // Folders, one press from the sidebar's menu and the pane's bar: the
+        // intent the Manage dialog's "Folders…" runs, on the sandboxes it
+        // offers it for (one with a workspace folder). Adding and removing
+        // stay the person's press inside the dialog (folders.rs).
+        if sb["workspace"].as_str().is_some_and(|w| !w.is_empty()) {
+            for place in [Place::Sandbox(name.clone()), Place::Pane(name.clone())] {
+                v.push(Extra {
+                    place,
+                    id: "folders".into(),
+                    label: "Folders".into(),
+                    icon: Some("folder".into()),
+                    tone: "muted".into(),
+                    help: format!("The host folders {name} mounts: add one, read-only or read-write"),
+                    count: None,
+                    intent: Some(("folders_show".into(), json!({ "sandbox": name }))),
+                });
+            }
+        }
     }
     v
 }

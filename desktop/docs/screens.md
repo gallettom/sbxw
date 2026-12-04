@@ -996,7 +996,7 @@ in it, with its tint under the pointer and the keyboard focus.
 | `green` | start, open, allow, confirm | Start, + (open in a new pane), Open shell, Allow, Add rule, Publish, New |
 | `red` | stop, remove, refuse, anything destructive | Stop, Remove, Refuse, Unpublish, Close thread |
 | `amber` | needs you | a request waiting, sbx holding something, a session that wants you |
-| `blue` | go to, informative | Network, Requests, Threads and plans, Project, Browser, Remote, the network count |
+| `blue` | go to, informative | Network, Requests, Threads and plans, Folders, Project, Browser, Remote, the network count |
 | `purple` | Jarvis and the team | Jarvis, a lead |
 | `neutral` | everything else | Manage…, Setup, Help, Later, layout |
 
@@ -1062,7 +1062,7 @@ left to right with a hairline between two groups (`bar::zone`,
 `bar::ORDER`): identity (the grip, the state dot, the name) | the session
 (the Claude / Bash switch, Esc, Redraw terminal as the reload icon alone, the microphone) | the team (Threads, a plan
 to review, Merge or Retry merge) | attention (wants you, a question, the sbx
-shield and its count) | tools (Browser, Project) | Remote (and Close thread)
+shield and its count) | tools (Browser, Project, Folders) | Remote (and Close thread)
 last. The name carries team mode: on the main session of a running sandbox
 it is a pill that turns it on and off (the `lead_start` / `lead_end`
 intents, ending it through the same dialog); on, it is purple with the
@@ -2611,9 +2611,21 @@ automatic reconnect (a new socket runs a new bridge in the sandbox).
 
 A sandbox's host folders, in a dialog (the web UI's `folders.js`;
 `docs/web-ui.md`, "Folders of a sandbox"). Files: `src/feat/folders.rs`,
-`screens/folders.luau`, `fixtures/folders/`. Opened from the Manage dialog
-(`sandbox-actions`, **Folders…**, `sa-folders`, shown for a sandbox with a
-workspace).
+`screens/folders.luau`, `fixtures/folders/`. Opened, for a sandbox with a
+workspace, from three places, all by `folders_show {sandbox}`:
+
+- the Manage dialog (`sandbox-actions`, **Folders…**, `sa-folders`);
+- the sandbox's "..." menu in the sidebar: **Folders**, with the folder
+  icon, in the group of Network and Threads and plans (item `folders` of
+  `extra-sandbox-<name>`);
+- the bar of a pane showing the sandbox (its agent, a thread or its shell):
+  the **Folders** chip (`pane-<n>-x-folders`) in the tools group, inline
+  when the bar has room, else a row of the bar's overflow menu.
+
+The last two are the `folders` extras (`Place::Sandbox` and `Place::Pane`)
+that `src/feat/shell_extras.rs` emits beside Manage's, on the same condition
+as Manage's button. Opening the dialog is a plain navigation; adding and
+removing stay the person's press inside it.
 
 **Screen.** `folders` (dialog, 600 pt): the list, one row per folder, its
 host path, `at <target>` when it is mounted elsewhere inside, its origin
