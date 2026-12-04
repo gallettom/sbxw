@@ -65,7 +65,17 @@ impl App {
         // Which agent process each session runs in: whether it can read a team note.
         self.note_reader_seen(sandbox, ev.thread(), ev.agent_proc());
         let has_pty = self.sessions.is_live(&SessionKey::agent(sandbox));
-        let infos = self.agents.lock().unwrap().apply(&sandbox.to_string(), &ev, origin, has_pty, now_ms());
+        // A turn ended on an API error is read against the account's latest
+        // usage reading: evidence of a usage limit, and its reset. Read
+        // before the book is locked: one lock at a time.
+        let usage = (ev.event() == "StopFailure").then(|| self.usage());
+        let infos = {
+            let mut book = self.agents.lock().unwrap();
+            if let Some(u) = usage {
+                book.set_usage(u);
+            }
+            book.apply(&sandbox.to_string(), &ev, origin, has_pty, now_ms())
+        };
         // A bring-up's timeline notes its main session's first start and
         // first idle prompt (`svc::timings`); measured only.
         if ev.thread().is_none() {

@@ -215,6 +215,20 @@ pub fn phone_activity(state: SessionState, question: bool) -> &'static str {
     }
 }
 
+/// Why a session stopped, as the phone gets it: the closed kind and the
+/// reset from the usage reading, never a text of the agent's side (not
+/// even Claude Code's words for the reset time).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct PhoneStop {
+    pub kind: crate::limits::StopKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_ms: Option<u64>,
+}
+
+pub fn phone_stop(s: &crate::limits::Stopped) -> PhoneStop {
+    PhoneStop { kind: s.kind, resets_ms: s.resets_ms }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
