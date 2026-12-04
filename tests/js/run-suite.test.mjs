@@ -18,7 +18,7 @@ function checkout({ quarantine = '', failing = false, js = '' } = {}) {
   fs.mkdirSync(path.join(dir, 'tests/js'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'desktop'));
   fs.mkdirSync(path.join(dir, 'bin'));
-  for (const f of ['run-suite.sh', 'quarantine.mjs']) fs.copyFileSync(path.join(root, 'scripts', f), path.join(dir, 'scripts', f));
+  for (const f of ['run-suite.sh', 'quarantine.mjs', 'js-ledger.mjs']) fs.copyFileSync(path.join(root, 'scripts', f), path.join(dir, 'scripts', f));
   fs.chmodSync(path.join(dir, 'scripts/run-suite.sh'), 0o755);
   fs.writeFileSync(path.join(dir, 'tests/quarantine.txt'), quarantine);
   fs.writeFileSync(
@@ -133,6 +133,24 @@ exec "${process.execPath}" "$@"
   assert.equal(crates.status, 1);
   assert.match(crates.stderr, /the crates suite left 1 temp entries .*: sbxw-left-behind-1 /, 'a cargo leak is named');
   assert.deepEqual(fs.readdirSync(path.join(c.dir, 'tmp')), [], 'no suite temp dir is left');
+  // A file whose process ends before its report is through (as
+  // --test-force-exit once did) exits 0 and node counts no failure: the
+  // suite fails anyway, naming the file and how many tests are missing,
+  // counted by running it alone (here it is cut only the first time).
+  fs.writeFileSync(path.join(c.dir, 'tests/js/a.test.mjs'), "import { test } from 'node:test';\ntest('good one', () => {});");
+  fs.writeFileSync(
+    path.join(c.dir, 'tests/js/b.test.mjs'),
+    `import { test } from 'node:test';\nimport fs from 'node:fs';\nconst once = ${JSON.stringify(path.join(c.dir, 'cut-once'))};
+test('first', () => {});
+test('second', () => { if (!fs.existsSync(once)) { fs.writeFileSync(once, ''); process.exit(0); } });
+test('third', () => {});`,
+  );
+  const cut = c.run('js');
+  assert.equal(cut.status, 1, cut.stdout + cut.stderr);
+  const [, reported, missing] = cut.stderr.match(/run-suite: tests\/js\/b\.test\.mjs was cut short: (\d+) tests reported, (\d+) missing of 3; its report ended before its summary/) ?? [];
+  assert.equal(Number(reported) + Number(missing), 3, cut.stderr);
+  assert.doesNotMatch(cut.stderr, /a\.test\.mjs was cut short/, 'a whole file is not named');
+  assert.match(cut.summary[0], /^suite js: FAIL \(\d+ passed, 0 failed/, 'nothing failed, yet the suite did not pass');
 }));
 
 test('a failing cargo run fails the suite, and all runs every suite anyway', withCheckout({}, (c) => {

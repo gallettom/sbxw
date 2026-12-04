@@ -5,7 +5,8 @@
 #
 #   crates   cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw
 #   js       node --test --test-reporter=spec tests/js/*.test.mjs (node 22.1 or
-#            later: an older node's output cannot be counted, a failure)
+#            later: an older node's output cannot be counted, a failure); a
+#            file that reported fewer tests than it ran fails the suite
 #   desktop  (in desktop/) CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --no-fail-fast
 #            (--no-fail-fast: without it a failing lib test makes cargo skip
 #            desktop/tests/*, which once hid failures)
@@ -19,12 +20,18 @@
 # data cost 2.7 GB for the crates alone and grew with every commit, for
 # 30 s saved on a run after a one-line change (measured 2026-12-02).
 #
-# The js suite is bounded: one test at most 60 s (--test-timeout), the files'
-# processes end when their tests are over even if a failed test left a
-# server open (--test-force-exit; without it a full disk once hung the suite
-# for 20 minutes), and the whole suite at most RUN_SUITE_JS_LIMIT seconds
-# (default 300; it normally takes under 10 s): a suite over it is stopped
-# and fails, and the next suite runs.
+# The js suite is bounded: one test at most 60 s (--test-timeout), and the
+# whole suite at most RUN_SUITE_JS_LIMIT seconds (default 300; it normally
+# takes under 10 s): a suite over it is stopped and fails, and the next suite
+# runs. A file whose failed test left a server open waits for it, up to that
+# limit (a full disk once did that for 20 minutes). Not --test-force-exit:
+# it ends a file's process while its last results are still on their way
+# to the runner, and the file passed with fewer tests (seen 2026-12-04).
+#
+# Every file must report all its tests: scripts/js-ledger.mjs, a second
+# reporter, counts what each file reported against the file's own summary,
+# and the suite fails, naming the file and how many tests are missing, when
+# one was cut short.
 #
 # Each suite runs with its own temp dir (TMPDIR), removed after it. A suite
 # that left an `sbxw-*` entry there fails, with the names: a test removes
@@ -111,9 +118,11 @@ run_one() {
       # The spec reporter, named: node before 23 picks TAP when its output is
       # not a terminal (it is piped to tee here), and count reads spec's lines.
       # --test first: an old node is recognised by it (see the counts below).
-      local bound=()
+      local bound=() ledger="$TMPDIR/js-ledger"
       command -v timeout >/dev/null && bound=(timeout --kill-after=10 "$js_limit")
-      (cd "$root" && ${bound[@]+"${bound[@]}"} node --test --test-reporter=spec --test-force-exit --test-timeout=60000 \
+      (cd "$root" && ${bound[@]+"${bound[@]}"} node --test --test-timeout=60000 \
+        --test-reporter=spec --test-reporter-destination=stdout \
+        --test-reporter="$here/js-ledger.mjs" --test-reporter-destination="$ledger" \
         ${flags[@]+"${flags[@]}"} tests/js/*.test.mjs) 2>&1 | tee "$log"
       local status=$?
       if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
@@ -124,6 +133,9 @@ run_one() {
         echo "run-suite: node $(node --version) printed no test counts this script can read (the spec reporter's 'ℹ pass <n>' line); run the js suite on node 22.1 or later" >&2
         return 2
       fi
+      # A file cut short is a failure, though node said nothing.
+      (cd "$root" && node "$here/js-ledger.mjs" check "$ledger" tests/js/*.test.mjs) 2>&1 | tee -a "$log" >&2
+      [ "${PIPESTATUS[0]}" -eq 0 ] || [ "$status" -ne 0 ] || status=1
       return "$status"
       ;;
   esac

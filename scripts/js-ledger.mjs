@@ -1,0 +1,99 @@
+// Did every js test file report all its tests? run-suite.sh's guard.
+//
+// node --test runs each file in a child process, which sends its results to
+// the parent and, last, its own summary with the number of tests it ran. A
+// child that ends before its report is through (once: --test-force-exit
+// called process.exit() while stdout, a socket to the parent, still held
+// the last results) gives a file with fewer tests and no failure. So:
+//
+//   node --test --test-reporter=spec --test-reporter-destination=stdout \
+//     --test-reporter=./scripts/js-ledger.mjs --test-reporter-destination=<ledger> \
+//     tests/js/*.test.mjs
+//   node scripts/js-ledger.mjs check <ledger> tests/js/*.test.mjs
+//
+// As a reporter it writes one line per file at the end of the run:
+// `<file>\t<tests reported>\t<tests in the file's summary, or ->`. As
+// `check` it fails, naming each file and how many tests are missing, when a
+// file has no line, no summary, or a summary that counts more tests than
+// were reported. The number of tests needs no list kept by hand: a file
+// that was cut short is run once more alone, and its own summary says it.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = fileURLToPath(import.meta.url);
+
+export default async function* ledger(source) {
+  const reported = new Map();
+  const declared = new Map();
+  for await (const { type, data } of source) {
+    if ((type === 'test:pass' || type === 'test:fail') && data.entryFile && data.details?.type !== 'suite') {
+      reported.set(data.entryFile, (reported.get(data.entryFile) ?? 0) + 1);
+    } else if (type === 'test:summary' && data.file) {
+      declared.set(data.file, data.counts.tests);
+    }
+  }
+  for (const file of new Set([...reported.keys(), ...declared.keys()])) {
+    yield `${file}\t${reported.get(file) ?? 0}\t${declared.get(file) ?? '-'}\n`;
+  }
+}
+
+// The number of tests a file runs, from its own summary when run alone; null
+// when that run gives none either.
+function countAlone(file) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'js-ledger-'));
+  try {
+    const out = path.join(dir, 'ledger');
+    spawnSync(process.execPath, ['--test', `--test-reporter=${here}`, `--test-reporter-destination=${out}`, '--test-timeout=60000', file], {
+      stdio: 'ignore',
+      timeout: 120_000,
+    });
+    const line = readLedger(out).get(file);
+    return line && line.declared !== null ? line.declared : null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function readLedger(file) {
+  const lines = new Map();
+  let text = '';
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return lines;
+  }
+  for (const line of text.split('\n')) {
+    const [name, reported, declared] = line.split('\t');
+    if (!name || reported === undefined) continue;
+    lines.set(name, { reported: Number(reported), declared: declared === '-' ? null : Number(declared) });
+  }
+  return lines;
+}
+
+// Problems, one sentence each; empty when every file reported all its tests.
+export function check(ledgerFile, files, count = countAlone) {
+  const lines = readLedger(ledgerFile);
+  const problems = [];
+  for (const shown of files) {
+    const file = path.resolve(shown);
+    const line = lines.get(file) ?? { reported: 0, declared: null };
+    let declared = line.declared;
+    if (declared !== null && declared === line.reported) continue;
+    const ended = declared !== null;
+    declared ??= count(file);
+    const missing = declared === null ? 'how many are missing is unknown (run alone, it gave no summary either)'
+      : `${declared - line.reported} missing of ${declared}`;
+    problems.push(`${shown} was cut short: ${line.reported} tests reported, ${missing}; ${ended ? 'its summary counts more tests than came' : 'its report ended before its summary'}`);
+  }
+  return problems;
+}
+
+if (process.argv[1] === here && process.argv[2] === 'check') {
+  const [ledgerFile, ...files] = process.argv.slice(3);
+  const problems = check(ledgerFile, files);
+  for (const p of problems) console.error(`run-suite: ${p}`);
+  process.exit(problems.length > 0 ? 1 : 0);
+}
