@@ -173,13 +173,14 @@ test('a leaders event during a conversation does not rebuild the hidden home lis
   const dom = await openBig(conversation(20));
   const list = dom.$('leaders');
   const was = list.firstChild;
-  const l = { leaders: [{ sandbox: 'big', name: 'big', kind: 'leader', state: 'idle', activity: '', last_at: 3, asks: false }, { sandbox: 'new-one', name: 'new-one', kind: 'leader', state: 'working', activity: 'Starting', last_at: 4, asks: false }] };
+  const l = { leaders: [{ sandbox: 'big', name: 'big', kind: 'leader', state: 'idle', activity: '', last_at: 3, asks: false, stopped: { kind: 'api_error' } }, { sandbox: 'new-one', name: 'new-one', kind: 'leader', state: 'working', activity: 'Starting', last_at: 4, asks: false }] };
   dom.emit('leaders', l);
   await dom.advance(0);
   assert.equal(list.firstChild, was, 'hidden list untouched');
   dom.$('back').click();
   await dom.advance(0);
   assert.ok(list.textContent.includes('new-one'), 'drawn when it shows');
+  assert.ok(list.textContent.includes('Stopped: API error'), 'a stop in place of idle');
 });
 
 test('at the end, a long conversation keeps its newest rows; scrolling up reads the rest again', async () => {

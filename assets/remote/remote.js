@@ -563,8 +563,11 @@
     line.className = 'rc-leader-line';
     const state = document.createElement('span');
     state.className = 'rc-leader-state';
-    state.textContent = l.asks ? 'needs you' : rcStateLabel(l.state);
-    rcFactsInto(line, [state, rcActivity(l)]);
+    // A turn ended on a limit or an API error says so in place of "idle".
+    const stop = l.asks ? '' : rcStopWords(l.stopped, now);
+    state.textContent = l.asks ? 'needs you' : stop || rcStateLabel(l.state);
+    if (stop) state.classList.add('rc-leader-stopped');
+    rcFactsInto(line, [state, stop ? '' : rcActivity(l)]);
     b.append(tile, name, ago, line);
     const info = rcLeaderInfo(l, st.models);
     if (info.parts.length || info.canvas) {

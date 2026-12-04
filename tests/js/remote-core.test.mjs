@@ -17,7 +17,7 @@ const chatSrc = read('../../assets/js/chat-core.js');
 const fx = JSON.parse(read('./remote-fixtures.json'));
 
 const NAMES = ['rcAgentHtml', 'RC_PILL_TONES', 'rcPills', 'rcRows', 'rcMerge', 'rcPage', 'rcLeaders', 'rcStateLabel', 'rcAgo', 'rcPending', 'rcAnswerPick', 'rcAnswers', 'rcAnswerFail', 'rcActivity', 'rcPairCode',
-  'RC_PAIR_TEXT', 'rcPairState', 'rcDeviceName', 'rcCleanName', 'rcClient', 'rcFailText', 'rcMessageCheck', 'RC_INVISIBLE_RANGES', 'rcAwayFromEnd', 'rcSkillMatches', 'rcSkillInsert', 'rcSkillLine', 'RC_MSG_REASON', 'rcSendGate', 'rcGroups', 'rcStopped', 'rcFold', 'rcWaiting', 'rcToastChoice', 'rcLeaderInfo', 'rcReadOnly', 'rcReadOnlyShort', 'rcWithDictation', 'chatMarkdown',
+  'RC_PAIR_TEXT', 'rcPairState', 'rcDeviceName', 'rcCleanName', 'rcClient', 'rcFailText', 'rcMessageCheck', 'RC_INVISIBLE_RANGES', 'rcAwayFromEnd', 'rcSkillMatches', 'rcSkillInsert', 'rcSkillLine', 'RC_MSG_REASON', 'rcSendGate', 'rcGroups', 'rcStopped', 'rcFold', 'rcWaiting', 'rcToastChoice', 'rcLeaderInfo', 'rcStopWords', 'rcReadOnly', 'rcReadOnlyShort', 'rcWithDictation', 'chatMarkdown',
   'CHAT_SECRET_NAMES', 'chatSecretName', 'chatShortName', 'chatUploadName', 'rcCheckAttach', 'RC_UPLOAD_MAX_FILES', 'RC_UPLOAD_MAX_BYTES', 'RC_UPLOAD_MAX_TOTAL',
   'RC_UPLOAD_REASON', 'rcUploadFail', 'rcUploadDone', 'rcUploadXhr', 'rcTray', 'rcStatus', 'rcLevel', 'rcClock', 'rcWaveMode',
   'rcB64u', 'rcFromB64u', 'rcCreateOptions', 'rcGetOptions', 'rcRegistrationBody', 'rcAssertionBody', 'rcCeremonyError', 'rcApprovalsBlock',
@@ -1087,6 +1087,16 @@ test('the home and its picker: groups, tiles, cards and read-only entries', () =
     assert.deepEqual(plain(rc.rcLeaderInfo({ model: 'odd-id', threads_working: 1 }, models)), { parts: ['odd-id', '1 thread working'], canvas: 0 }, 'the id when the list lacks it');
     assert.deepEqual(plain(rc.rcLeaderInfo({}, [])), { parts: [], canvas: 0 });
     assert.deepEqual(plain(rc.rcLeaderInfo({ threads_working: 0, canvas_new: 'x', tickets_planned: -2 }, null)), { parts: [], canvas: 0 });
+  },
+  'a stop on a limit or an API error: fixed words, the reset when known': () => {
+    const now = 1_800_000_000_000;
+    assert.equal(rc.rcStopWords({ kind: 'usage_limit', resets_ms: now + 2 * 3600_000 + 5 * 60_000 }, now), 'Stopped: usage limit, resets in 2 h 5 min');
+    assert.equal(rc.rcStopWords({ kind: 'usage_limit' }, now), 'Stopped: usage limit', 'no reset known');
+    assert.equal(rc.rcStopWords({ kind: 'usage_limit', resets_ms: now - 1000 }, now), 'Stopped: usage limit', 'a reset passed is not said');
+    assert.equal(rc.rcStopWords({ kind: 'api_error', resets_ms: now + 60_000 }, now), 'Stopped: API error');
+    assert.equal(rc.rcStopWords({ kind: 'rate_limit' }, now), 'Stopped: rate limited');
+    assert.equal(rc.rcStopWords({ kind: 'resuming' }, now), 'Usage limit reset: continuing');
+    for (const odd of [null, {}, { kind: '<b>x</b>' }, { kind: 'toString' }, 'usage_limit']) assert.equal(rc.rcStopWords(odd, now), '', JSON.stringify(odd));
   },
   'a read-only entry says why, and Send says it too': () => {
     const two = { sandbox: 'a', kind: 'sandbox', state: 'idle', read_only: 'several_sessions' };
