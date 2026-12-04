@@ -902,8 +902,29 @@ fn the_configure_panels_and_folders_open_on_the_sandbox_they_are_opened_for() {
     assert_eq!(a.feats.modal.as_ref().map(|(s, arg)| (s.as_str(), arg.clone())), Some(("folders", J::String("docs".into()))), "folders: a dialog");
     assert_eq!((a.screen_data()["folders"]["sandbox"].as_str(), a.screen_data()["folders"]["loading"].as_bool()), (Some("docs"), Some(true)), "folders: read for docs");
     run(&mut a, serde_json::json!({ "kind": "intent", "name": "close_modal", "args": {} }));
-    // The pane menu's entries run the same intents.
+    // The sidebar's "..." menu and the pane bar open the same dialog by the
+    // same intent, each on its own sandbox.
+    let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+    h.load("sandboxes", include_str!("../../screens/sandboxes.luau")).unwrap();
+    h.render(&a.screen_data()).unwrap();
+    let asks = h.act("extra", &J::String("web-api\nfolders".into()), &J::Null).unwrap();
+    assert_eq!(asks["name"], "folders_show", "sidebar: the Manage dialog's intent: {asks}");
+    run(&mut a, asks);
+    assert_eq!(a.feats.modal.as_ref().map(|(s, arg)| (s.as_str(), arg.clone())), Some(("folders", J::String("web-api".into()))), "sidebar: the dialog of the stopped web-api");
+    run(&mut a, serde_json::json!({ "kind": "intent", "name": "close_modal", "args": {} }));
     let data = a.screen_data();
+    let all: Vec<crate::feat::Extra> = crate::feat::FEATURES.iter().filter_map(|f| f.extras).flat_map(|x| x(&crate::feat::Ctx { data: &data })).collect();
+    let pane = all.iter().find(|e| e.id == "folders" && e.place == crate::feat::Place::Pane("web-app".into())).expect("pane bar: a Folders entry");
+    let (name, args) = pane.intent.clone().unwrap();
+    a.press_extra("pane", &name, &args);
+    assert_eq!(a.feats.modal.as_ref().map(|(s, arg)| (s.as_str(), arg.clone())), Some(("folders", J::String("web-app".into()))), "pane bar: the dialog of web-app");
+    run(&mut a, serde_json::json!({ "kind": "intent", "name": "close_modal", "args": {} }));
+    // A sandbox with no workspace folder (Manage offers no Folders…) gets none.
+    let mut bare = data.clone();
+    bare["sandboxes"].as_array_mut().unwrap().iter_mut().for_each(|s| s["workspace"] = J::Null);
+    let none = crate::feat::FEATURES.iter().filter_map(|f| f.extras).flat_map(|x| x(&crate::feat::Ctx { data: &bare })).filter(|e| e.id == "folders").count();
+    assert_eq!(none, 0, "no workspace: no Folders entry");
+    // The pane menu's entries run the same intents.
     for id in ["mcp-view", "skills-view", "kits-view"] {
         let e = data["app"]["extras"]["panes"]["web-app"].as_array().and_then(|l| l.iter().find(|e| e["id"] == id).cloned());
         let e = e.or_else(|| {

@@ -792,7 +792,8 @@ features! {
     emphasis,
     envfile,
     files,
-    // A sandbox's host folders: its Folders dialog, from the Manage dialog.
+    // A sandbox's host folders: its Folders dialog, from the Manage dialog
+    // (and the sidebar's menu and the pane bar: shell_extras).
     folders,
     kanban,
     network,

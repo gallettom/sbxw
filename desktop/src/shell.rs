@@ -4949,6 +4949,28 @@ mod tests {
                 rt.frame(0.016);
                 assert!(!rt.state.drawn("pane-1-more-list"));
             }
+            // Four panes, Folders is a row of each bar's menu: it opens
+            // test-sbx's Folders dialog.
+            let f = rt.state.pane_fit(0).unwrap();
+            assert!(f.hidden.iter().any(|i| i.id == "folders"), "{w}: Folders in pane 1's menu: {:?}", f.hidden);
+            tap(&mut rt, "pane-1-more");
+            let (r, _) = rt.presented("pane-1-more-list").unwrap();
+            for _ in 0..20 {
+                let (row, _) = rt.presented("pane-1-x-folders").expect("the Folders row");
+                if row[1] + row[3] <= r[1] + r[3] {
+                    break;
+                }
+                rt.wheel(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, -60.0);
+                rt.frame(0.05);
+            }
+            tap(&mut rt, "pane-1-x-folders");
+            crate::test_support::rest(&mut rt, 0.016, 3);
+            assert_eq!(rt.state.feats.modal.clone(), Some(("folders".to_string(), J::from("test-sbx"))), "{w}: the menu's Folders");
+            rt.update(|s, _| {
+                s.feats.modal = None;
+                s.push_data();
+            });
+            rt.frame(0.016);
             // Nothing a pane offered became unreachable, sidebar shown or hidden.
             every_pane_action_is_reachable(&rt, &format!("{w}, sidebar shown"));
             rt.update(|s, _| s.set_sidebar(false));
@@ -4967,6 +4989,29 @@ mod tests {
             }
             let top = rt.state.screen_data()["app"]["topbar"].clone();
             assert_eq!(top["compact"], w < 1000.0, "{w}: {top}");
+            if w > 1000.0 {
+                // One pane at 1400 (api: test-sbx's bar is full of what needs
+                // the person): Folders is a chip of the bar, one press opens
+                // the dialog.
+                rt.update(|s, _| {
+                    while s.panes.len() > 1 {
+                        let i = s.panes.iter().position(|p| p.sandbox.as_deref() != Some("api")).unwrap_or(1);
+                        s.remove_pane(i);
+                    }
+                    s.push_data();
+                });
+                let land = std::time::Instant::now();
+                while land.elapsed() < std::time::Duration::from_millis(600) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    rt.frame(0.05);
+                }
+                assert_eq!(rt.state.panes[0].sandbox.as_deref(), Some("api"));
+                let f = rt.state.pane_fit(0).unwrap();
+                assert!(f.shown.iter().any(|i| i.id == "folders"), "{w}, one pane: Folders inline: {:?} (menu {:?})", f.shown.iter().map(|i| &i.id).collect::<Vec<_>>(), f.hidden.iter().map(|i| &i.id).collect::<Vec<_>>());
+                tap(&mut rt, "pane-1-x-folders");
+                crate::test_support::rest(&mut rt, 0.016, 3);
+                assert_eq!(rt.state.feats.modal.clone(), Some(("folders".to_string(), J::from("api"))), "{w}: the bar's Folders chip");
+            }
         }
     }
 

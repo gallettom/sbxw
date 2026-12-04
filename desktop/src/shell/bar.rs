@@ -29,7 +29,7 @@ pub fn rank(tone: &str, count: Option<u64>) -> u8 {
 /// (a lead, Jarvis) purple, an interrupt red, anything else neutral.
 pub fn meaning(id: &str) -> &'static str {
     match id {
-        "approvals" | "relay" | "threads" | "project" | "browser" | "network" | "plan" | "codemap" | "remote" | "envfile" => "blue",
+        "approvals" | "relay" | "threads" | "project" | "browser" | "network" | "plan" | "codemap" | "remote" | "envfile" | "folders" => "blue",
         "lead" | "jarvis" | "team" => "purple",
         "interrupt" => "red",
         _ => "neutral",
@@ -48,7 +48,7 @@ pub fn meaning(id: &str) -> &'static str {
 /// 2. the team: Threads, a plan to review, Merge / Retry merge;
 /// 3. attention: a session that wants you, a question, sbx's requests
 ///    (the shield and its count);
-/// 4. tools: Browser, Project, and any other extra;
+/// 4. tools: Browser, Project, Folders, and any other extra;
 /// 5. the session's remote control, then closing a thread, last.
 pub fn zone(id: &str) -> u8 {
     match id {
@@ -61,7 +61,7 @@ pub fn zone(id: &str) -> u8 {
 }
 
 /// The order inside a group (an id not listed comes after the listed ones of its group).
-pub const ORDER: &[&str] = &["interrupt", REDRAW, DICTATE, "model", "state", "status", "threads", "plan", "merge", "attention", "relay", "approvals", "browser", "project", "codemap", "remote", "close"];
+pub const ORDER: &[&str] = &["interrupt", REDRAW, DICTATE, "model", "state", "status", "threads", "plan", "merge", "attention", "relay", "approvals", "browser", "project", "codemap", "folders", "remote", "close"];
 
 /// Where `id` is drawn: its group, then its place in [`ORDER`].
 pub fn place(id: &str) -> (u8, usize) {
@@ -748,6 +748,16 @@ mod tests {
                 assert!(f.shown.windows(2).all(|w| zone(&w[0].id) <= zone(&w[1].id)), "{width} {n}");
             }
         }
+        // Folders (shell_extras): a quiet tool, inline on a wide bar, in the
+        // overflow menu on a narrow one, never lost.
+        let folders = ex("folders", "Folders", "muted", None);
+        for (width, inline) in [(1100.0, true), (560.0, false), (230.0, false)] {
+            let f = pane_fit(width, "test-sbx", Some("Claude"), [many(), vec![folders.clone()]].concat(), true, false);
+            assert_eq!(f.shown.len() + f.hidden.len(), 9, "{width}: everything placed once");
+            assert_eq!(f.shown.iter().any(|i| i.id == "folders"), inline, "{width}: Folders inline {inline}");
+            assert_eq!(f.hidden.iter().any(|i| i.id == "folders"), !inline, "{width}: Folders in the menu {}", !inline);
+        }
+        assert_eq!((zone("folders"), menu_tone(&folders)), (4, "blue"), "the tools group, blue as a go-to");
     }
 
     #[test]
