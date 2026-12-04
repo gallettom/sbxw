@@ -5,11 +5,10 @@
 //
 // node --test runs each test file in its own process, and the removal is
 // that process's 'exit' handler: it runs when the file's tests are over,
-// passed or failed, and when run-suite.sh's --test-force-exit ends a file
-// that a failed test left with an open server. Not for a folder a later
-// process must still read. A file killed outright (SIGKILL) leaves its
-// folders: run-suite.sh gives each suite its own temp dir and removes it,
-// and fails the suite when an `sbxw-*` entry was left there.
+// passed or failed. Not for a folder a later process must still read. A
+// file killed outright (SIGKILL) leaves its folders: run-suite.sh gives
+// each suite its own temp dir and removes it, and fails the suite when an
+// `sbxw-*` entry was left there.
 //
 // Used by every tests/js file that makes a temp folder.
 import { mkdtempSync, rmSync } from 'node:fs';

@@ -191,11 +191,28 @@ other docs, scripts or CI: call the script.
 | `desktop` | in `desktop/`: `CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --no-fail-fast` | the lib tests, then `desktop/tests/*` (real stand-in process, pump, memory). `--no-fail-fast`: without it one failing lib test makes cargo skip `desktop/tests/*` |
 | `all` | the three, one after the other | none is skipped because another failed |
 
-**Bounds of a run.** The js suite runs with `--test-force-exit` (a file
-whose failed test left a server open still ends; a full disk once hung the
-suite for 20 minutes that way) and `--test-timeout=60000`, and is stopped
-after `RUN_SUITE_JS_LIMIT` seconds (300; it takes under 10): a suite over it
-fails and the next one runs. Each suite gets its own `TMPDIR`, removed after
+**Bounds of a run.** The js suite runs with `--test-timeout=60000` and is
+stopped after `RUN_SUITE_JS_LIMIT` seconds (300; it takes under 10): a suite
+over it fails and the next one runs. A file whose failed test left a server
+open waits for it up to that limit (a full disk once hung the suite for 20
+minutes that way). It does not run with `--test-force-exit`: that flag ends
+a file's process while the file's last results are still on their way to
+the runner (the child's stdout is a socket, written asynchronously), and the
+file passed with fewer tests and no failure.
+
+**No test lost.** Each test file must report every test it ran:
+`scripts/js-ledger.mjs`, a second reporter, counts the results each file
+sent against the file's own summary, which comes last. A file cut short
+fails the suite, though node reported no failure, with a line such as
+`run-suite: tests/js/x.test.mjs was cut short: 19 tests reported, 6 missing
+of 25; its report ended before its summary` (the count comes from running
+that file once more alone). That summary per file came in node 22.10.0: on
+an older node the suite fails with one line saying so. The cargo suites need no such check: libtest
+writes its results synchronously, and a test binary only exits early with
+status 0 if the code under test calls `std::process::exit(0)` (only
+`/api/shutdown` does, and no test reaches it).
+
+Each suite gets its own `TMPDIR`, removed after
 it; a suite that left an `sbxw-*` entry there fails with the names. A test
 removes what it makes: `tempDir(prefix)` from `tests/js/temp.mjs` in JS,
 `tempfile` or `test_support::TempPath` (the desktop) in Rust, never a bare
