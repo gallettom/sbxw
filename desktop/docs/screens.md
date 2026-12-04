@@ -2607,6 +2607,42 @@ clipboard or `open_link`. A paste is the person's own ⌘V / Ctrl+V on the
 picture, text only. Hiding the panel leaves the browser running; no
 automatic reconnect (a new socket runs a new bridge in the sandbox).
 
+### folders
+
+A sandbox's host folders, in a dialog (the web UI's `folders.js`;
+`docs/web-ui.md`, "Folders of a sandbox"). Files: `src/feat/folders.rs`,
+`screens/folders.luau`, `fixtures/folders/`. Opened from the Manage dialog
+(`sandbox-actions`, **Folders…**, `sa-folders`, shown for a sandbox with a
+workspace).
+
+**Screen.** `folders` (dialog, 600 pt): the list, one row per folder, its
+host path, `at <target>` when it is mounted elsewhere inside, its origin
+(`workspace`, `at creation`, `added`) and its mode (RW or RO, with the create
+dialog's words), and **Remove** (`folders-rm-<n>`) on an added one; the note
+that folders mounted outside sbxw are not listed; **Add a folder**: why none
+can be added now (`cannot_add`), the host path (input `folders-path`;
+**Choose…**, `folders-pick`, for a sandbox on this machine), the path inside
+(input `folders-target`, optional), the RW / RO switch (`folders-mode-a`,
+`folders-mode-b`), read-only by default, its words under it (RW in amber:
+*The agent may change it*), the error, **Close** and **Add folder**
+(`folders-add`).
+
+**Data.** `folders`, set by the feature: `{sandbox, loading, busy, folders,
+running, local, cannot_add, error, picked: {seq, path}, done}`, the daemon's
+`GET /api/sandboxes/:name/folders` answer plus the dialog's state (`picked`:
+the folder the system's picker gave; `done` counts the folders added, so the
+screen empties its fields). An answer for another sandbox than the one shown
+is dropped.
+
+**Intents.** `folders_show {sandbox}` and `folders_pick {sandbox}`: direct.
+`folders_add {sandbox, path, target?, readonly?}` and `folders_remove
+{sandbox, path, target?}`: **Press**, run only from the person's own press on
+the `folders` screen (the core refuses them from a feature's chain, a notice,
+the palette, a shortcut, another screen or Jarvis), with no dialog after it:
+the press is the decision, as in the web UI. They post to `POST
+.../folders/add` (`sbx mount`) and `POST .../folders/rm` (`sbx umount`); the
+daemon's refusal, or sbx's, lands in `error` as it came.
+
 ### commits
 
 The Commits view: an **overlay** over the pane area (`Slot::Overlay`), from

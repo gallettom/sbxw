@@ -105,7 +105,10 @@ sbxw env export -o -                   # print it instead
 From the web UI: the **Env** button in a pane's bar
 ([screenshot](web-ui.md#environment-file-and-ssh-cards)). Prefer it when the two
 differ: it reads the ports the sandbox **actually has**, including ones added in
-the UI or moved because a host port was busy.
+the UI or moved because a host port was busy, and lists the folders beside the
+workspace that sbxw mounted, the create dialog's and the ones added later from
+the sandbox's [Folders dialog](web-ui.md#folders-of-a-sandbox), as
+`additionalWorkspaces` (with `target` and `readOnly` as they were mounted).
 
 **Every path is relative to the file**, so one committed file works wherever
 people keep their repos:

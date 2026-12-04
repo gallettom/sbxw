@@ -792,6 +792,8 @@ features! {
     emphasis,
     envfile,
     files,
+    // A sandbox's host folders: its Folders dialog, from the Manage dialog.
+    folders,
     kanban,
     network,
     relay,
