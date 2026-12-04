@@ -27,7 +27,7 @@ local function folder_row(i, f)
     f.target and text{ "at " .. f.target, mono = true, size = "xs", color = "text-muted", truncate = true, help = "Its path inside the sandbox" } or false,
     badge{ ORIGIN[f.origin] or tostring(f.origin), tone = added and "blue" or "neutral" },
     badge{ f.readonly and "RO" or "RW", tone = f.readonly and "green" or "amber", help = f.readonly and RO_WORDS or RW_WORDS },
-    added and button{ "Remove", variant = "ghost", on = "remove", arg = i, key = "folders-rm-" .. i,
+    added and button{ "Remove", variant = "ghost", compact = true, on = "remove", arg = i, key = "folders-rm-" .. i,
       help = "Unmount it: the agent loses it, the folder stays on the host" } or false,
   }
 end
@@ -65,7 +65,7 @@ return {
         button{ icon = "close", variant = "ghost", on = "close", key = "folders-close", help = "Close" },
       },
       e.loading and text{ "Reading its folders…", size = "sm", color = "text-muted" } or column(rows),
-      text{ "Folders mounted outside sbxw, with `sbx mount` by hand, are not listed.", size = "xs", color = "text-muted", wrap = true },
+      text{ "Folders mounted outside sbxw, with sbx mount by hand, are not listed.", size = "xs", color = "text-muted", wrap = true },
       divider{},
       text{ "Add a folder", weight = "semibold", color = "text-bright" },
       e.cannot_add and text{ e.cannot_add, size = "sm", color = "amber", wrap = true } or false,
