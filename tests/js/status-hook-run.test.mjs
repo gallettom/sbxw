@@ -25,7 +25,7 @@ function run(event) {
   });
 }
 
-for (const name of ['SessionStart', 'UserPromptSubmit', 'Stop']) {
+for (const name of ['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure']) {
   test(`the hook ends cleanly on ${name} with no daemon`, () => {
     const r = run({ hook_event_name: name, session_id: 's-1', transcript_path: '/nonexistent/s-1.jsonl' });
     assert.equal(r.status, 0, `exit ${r.status}, signal ${r.signal}: ${r.stderr}`);
