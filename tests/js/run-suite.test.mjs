@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { tempDir } from './temp.mjs';
+import { check } from '../../scripts/js-ledger.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 
@@ -116,7 +117,7 @@ exec "${process.execPath}" "$@"
   fs.chmodSync(path.join(old, 'node'), 0o755);
   const o = c.run('js', { PATH: `${old}:${path.join(c.dir, 'bin')}:${process.env.PATH}` });
   assert.equal(o.status, 1);
-  assert.match(o.stderr, /printed no test counts this script can read .*node 22\.1 or later/);
+  assert.match(o.stderr, /printed no test counts this script can read .*node 22\.10 or later/);
   assert.match(o.summary[0], /^suite js: FAIL/);
   // A test that leaves an sbxw-* temp folder fails the suite, with the
   // name, though its tests passed; so does a cargo run that leaves one.
@@ -151,6 +152,13 @@ test('third', () => {});`,
   assert.equal(Number(reported) + Number(missing), 3, cut.stderr);
   assert.doesNotMatch(cut.stderr, /a\.test\.mjs was cut short/, 'a whole file is not named');
   assert.match(cut.summary[0], /^suite js: FAIL \(\d+ passed, 0 failed/, 'nothing failed, yet the suite did not pass');
+  // A node that sends no summary per file (before 22.10): one sentence
+  // naming the version needed, no file called cut short, nothing rerun.
+  const none = path.join(c.dir, 'ledger-none');
+  fs.writeFileSync(none, `${path.join(c.dir, 'a.test.mjs')}\t1\t-\n${path.join(c.dir, 'b.test.mjs')}\t3\t-\n`);
+  const noSummary = check(none, [path.join(c.dir, 'a.test.mjs'), path.join(c.dir, 'b.test.mjs')], () => assert.fail('no rerun'));
+  assert.equal(noSummary.length, 1, noSummary.join('\n'));
+  assert.match(noSummary[0], /^node v[\d.]+ sent no summary for any test file .*node 22\.10 or later$/);
 }));
 
 test('a failing cargo run fails the suite, and all runs every suite anyway', withCheckout({}, (c) => {

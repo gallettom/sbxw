@@ -206,7 +206,8 @@ sent against the file's own summary, which comes last. A file cut short
 fails the suite, though node reported no failure, with a line such as
 `run-suite: tests/js/x.test.mjs was cut short: 19 tests reported, 6 missing
 of 25; its report ended before its summary` (the count comes from running
-that file once more alone). The cargo suites need no such check: libtest
+that file once more alone). That summary per file came in node 22.10.0: on
+an older node the suite fails with one line saying so. The cargo suites need no such check: libtest
 writes its results synchronously, and a test binary only exits early with
 status 0 if the code under test calls `std::process::exit(0)` (only
 `/api/shutdown` does, and no test reaches it).

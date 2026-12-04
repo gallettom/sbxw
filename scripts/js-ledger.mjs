@@ -76,6 +76,11 @@ function readLedger(file) {
 // Problems, one sentence each; empty when every file reported all its tests.
 export function check(ledgerFile, files, count = countAlone) {
   const lines = readLedger(ledgerFile);
+  // A node before 22.10 sends no summary per file ('test:summary' came in
+  // 22.10.0): one sentence, not every file "cut short".
+  if (files.length > 0 && ![...lines.values()].some((l) => l.declared !== null)) {
+    return [`node ${process.version} sent no summary for any test file ('test:summary', added in node 22.10.0), so a file cut short cannot be told apart: run the js suite on node 22.10 or later`];
+  }
   const problems = [];
   for (const shown of files) {
     const file = path.resolve(shown);

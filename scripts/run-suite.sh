@@ -4,8 +4,9 @@
 #   scripts/run-suite.sh crates|js|desktop|all
 #
 #   crates   cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw
-#   js       node --test --test-reporter=spec tests/js/*.test.mjs (node 22.1 or
-#            later: an older node's output cannot be counted, a failure); a
+#   js       node --test --test-reporter=spec tests/js/*.test.mjs (node 22.10 or
+#            later: an older node's output cannot be counted, or sends no
+#            summary per file, a failure); a
 #            file that reported fewer tests than it ran fails the suite
 #   desktop  (in desktop/) CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --no-fail-fast
 #            (--no-fail-fast: without it a failing lib test makes cargo skip
@@ -130,7 +131,7 @@ run_one() {
         return 1
       fi
       if ! grep -q '^ℹ pass [0-9]' "$log"; then
-        echo "run-suite: node $(node --version) printed no test counts this script can read (the spec reporter's 'ℹ pass <n>' line); run the js suite on node 22.1 or later" >&2
+        echo "run-suite: node $(node --version) printed no test counts this script can read (the spec reporter's 'ℹ pass <n>' line); run the js suite on node 22.10 or later" >&2
         return 2
       fi
       # A file cut short is a failure, though node said nothing.
