@@ -1501,4 +1501,130 @@ mod tests {
         std::fs::write(home.join(".ssh/config"), "Host *.sbx\n").unwrap();
         assert!(!old.ssh_status().await.refresh_due, "an older sbx asks for nothing");
     }
+
+    #[tokio::test]
+    async fn folders_are_added_to_a_running_sandbox_listed_exported_and_removed() {
+        use super::CheckRefused;
+        use std::path::PathBuf;
+        // sbx 0.54, whose `sbx mount` adds a folder to a running sandbox; it
+        // refuses one folder, as a mount policy would.
+        let (d, app, fake) = app_with(on("0.54.0", |a| match a[0].as_str() {
+            "ls" => Some(crate::testing::ls(&[("multi", "running")])),
+            "mount" if a[2].contains("locked") => Some(Output { code: Some(1), stdout: vec![], stderr: b"ERROR: mount policy denies this folder\n".to_vec() }),
+            _ => None,
+        }));
+        let [ws, docs, lib, data, more, locked] = ["ws", "docs", "lib", "data", "more", "locked"].map(|n| {
+            let p = d.path().join(n);
+            std::fs::create_dir_all(&p).unwrap();
+            p.canonicalize().unwrap().to_string_lossy().into_owned()
+        });
+        // As the create dialog leaves it: the workspace, two folders beside it.
+        let name = SandboxRef::parse("multi").unwrap();
+        let made = |p: &str, readonly| crate::store::MountRecord { path: p.into(), readonly, target: None, added: false };
+        app.store
+            .update(&name, |r| {
+                r.workspace = Some(PathBuf::from(&ws));
+                r.mounts = vec![made(&docs, true), made(&lib, false)];
+            })
+            .unwrap();
+
+        // Read-only at its own path is HOST:HOST:ro, `HOST:ro` being a mount at `ro`.
+        app.add_folder(&name, &data, "", true).await.unwrap();
+        let f = app.add_folder(&name, &more, "/workspace/more/", false).await.unwrap();
+        let log = fake.log();
+        assert!(log.contains(&format!("mount multi {data}:{data}:ro --no-input")), "{log:?}");
+        assert!(log.contains(&format!("mount multi {more}:/workspace/more --no-input")), "{log:?}");
+        let listed: Vec<_> = f.folders.iter().map(|x| (x.path.as_str(), x.target.as_deref(), x.readonly, x.origin)).collect();
+        assert_eq!(
+            listed,
+            [
+                (ws.as_str(), None, false, "workspace"),
+                (docs.as_str(), None, true, "created"),
+                (lib.as_str(), None, false, "created"),
+                (data.as_str(), None, true, "added"),
+                (more.as_str(), Some("/workspace/more"), false, "added"),
+            ]
+        );
+        assert_eq!(f.folders[4].line, format!("mount (read-write): {more} at /workspace/more"));
+        assert!(f.running && f.local && f.cannot_add.is_none(), "{f:?}");
+
+        // Refused before sbx is asked, in the create dialog's words where the
+        // check is its own (`check_folder`).
+        let refused = |r: Result<super::Folders, CheckRefused>| match r {
+            Err(CheckRefused::Bad(why)) => why,
+            other => format!("not refused: {other:?}"),
+        };
+        let inner = format!("{ws}/frontend");
+        std::fs::create_dir_all(&inner).unwrap();
+        let (file, sub, around) = (format!("{ws}/README"), format!("{data}/sub"), d.path().to_string_lossy().into_owned());
+        std::fs::write(&file, "x").unwrap();
+        let mut bad = vec![];
+        for (path, target, why) in [
+            (docs.as_str(), "", "already mounted in this sandbox"),
+            (inner.as_str(), "", "are nested: sbx mounts only the outer one"),
+            (around.as_str(), "", "are nested"),
+            (sub.as_str(), "", "is not a directory"),
+            (file.as_str(), "", "is not a directory"),
+            ("relative/dir", "", "give the folder's full path"),
+            (locked.as_str(), "/home/agent", "would hide the agent's home"),
+            (locked.as_str(), "/home", "would hide the agent's home"),
+            (locked.as_str(), "/workspace/more/x", "are nested inside the sandbox"),
+            (locked.as_str(), data.as_str(), "already one of its folders"),
+            (locked.as_str(), "data", "TARGET must be an absolute path"),
+            (locked.as_str(), "/workspace/../etc", "without '..'"),
+            (locked.as_str(), "/a:b", "containing ':'"),
+        ] {
+            let why_not = refused(app.add_folder(&name, path, target, true).await);
+            if !why_not.contains(why) {
+                bad.push(format!("{path} at {target:?}: {why_not}"));
+            }
+        }
+        std::fs::create_dir_all(&sub).unwrap();
+        let why_not = refused(app.add_folder(&name, &sub, "", true).await);
+        if !why_not.contains("are nested") {
+            bad.push(format!("inside an added folder: {why_not}"));
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        // sbx's own refusal is the answer, and nothing is recorded.
+        let e = app.add_folder(&name, &locked, "", false).await.unwrap_err();
+        assert!(matches!(&e, CheckRefused::Failed(_)) && e.to_string().contains("mount policy denies this folder"), "{e}");
+        assert_eq!(app.store.get(&name).mounts.len(), 4);
+        // A sandbox that does not run is not started for it, and the dialog
+        // says why before anything is typed; sbxw's own get no folder.
+        let idle = SandboxRef::parse("idle").unwrap();
+        app.store.update(&idle, |r| r.workspace = Some(PathBuf::from(&ws))).unwrap();
+        let why = app.folders(&idle).await.unwrap().cannot_add.unwrap();
+        assert!(why.contains("'idle' is not running: start it"), "{why}");
+        assert_eq!(refused(app.add_folder(&idle, &locked, "", true).await), why);
+        let jarvis = SandboxRef::parse(crate::svc::jarvis_sandbox::NAME).unwrap();
+        assert!(refused(app.add_folder(&jarvis, &locked, "", true).await).contains("sbxw's own sandboxes"));
+
+        // The environment file lists every folder beside the workspace.
+        let env = app.render_env_file(&name, None).await.unwrap().yaml;
+        for line in ["  - path: ./docs\n    readOnly: true\n", "  - path: ./lib\n", "  - path: ./data\n    readOnly: true\n", "  - path: ./more\n    target: /workspace/more\n"] {
+            assert!(env.contains(line), "{line:?} in\n{env}");
+        }
+
+        // Removed with the host path and target they were mounted with; a
+        // creation folder is not.
+        app.remove_folder(&name, &more, Some("/workspace/more")).await.unwrap();
+        let f = app.remove_folder(&name, &data, None).await.unwrap();
+        let log = fake.log();
+        assert!(log.contains(&format!("umount multi {more}:/workspace/more --no-input")), "{log:?}");
+        assert!(log.contains(&format!("umount multi {data}:{data} --no-input")), "{log:?}");
+        assert!(f.folders.iter().all(|x| x.origin != "added"), "{f:?}");
+        assert!(refused(app.remove_folder(&name, &docs, None).await).contains("was not added from the Folders dialog"));
+        // Stopped, it is removed too: sbx forgets the saved mount.
+        app.store.update(&idle, |r| r.mounts.push(crate::store::MountRecord { path: PathBuf::from(&data), readonly: true, target: None, added: true })).unwrap();
+        app.remove_folder(&idle, &data, None).await.unwrap();
+        assert!(fake.log().contains(&format!("umount idle {data}:{data} --no-input")));
+        assert!(app.store.get(&idle).mounts.is_empty());
+        // Never --force nor --workdir: sbx's working-directory prompt is not met.
+        assert!(!fake.log().iter().any(|c| c.contains("--force") || c.contains("--workdir")), "{:?}", fake.log());
+
+        // An older sbx has no `sbx mount`: said before anything runs.
+        let (_d, old, _) = app_with(on("0.53.0", |_| None));
+        old.store.update(&name, |r| r.workspace = Some(PathBuf::from(&ws))).unwrap();
+        assert_eq!(refused(old.add_folder(&name, &data, "", true).await), super::MOUNT_NEEDS_054);
+    }
 }
