@@ -432,7 +432,7 @@ fn host_confirm(ctx: &Ctx, q: &Asked, key: Option<&J>) -> Result<Confirm, String
     }
     let trust = form["trust_secrets"] == true;
     if trust && old.as_ref().is_none_or(|h| h["trust_secrets"] != true) {
-        c = c.line("Trusted with secrets: sbxw sends it your Anthropic token (CLAUDE_CODE_OAUTH_TOKEN or API key), the OAuth kit (your Claude login) and your skills. Anyone with root on the host can read them.").danger();
+        c = c.line("Trusted with secrets: sbxw sends it your kept skills, and an OAuth kit if a sandbox file there still names one. Anyone with root on the host can read them. Your Anthropic API key is never sent to another host.").danger();
     } else if !trust && old.as_ref().is_some_and(|h| h["trust_secrets"] == true) {
         c = c.line("No longer trusted with secrets: sbxw stops sending them.");
     }

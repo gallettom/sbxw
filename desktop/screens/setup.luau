@@ -298,7 +298,7 @@ local function hosts_tab(state, d)
   form[#form + 1] = field("sbx path", input{ id = "host-sbx-path", value = f.sbx_path or "", on = "host_field", arg = { k = "sbx_path", reset = done }, placeholder = "optional" })
   form[#form + 1] = checkbox{ "Trust this host with secrets", value = f.trust == true, on = "host_trust", arg = { reset = done } }
   if f.trust then
-    form[#form + 1] = note("sbxw then sends it your Anthropic token (CLAUDE_CODE_OAUTH_TOKEN or API key), the OAuth kit (your Claude login) and your skills. Anyone with root on the host can read them.", "amber")
+    form[#form + 1] = note("sbxw then sends it your kept skills, and an OAuth kit if a sandbox file there still names one. Anyone with root on the host can read them. Your Anthropic API key is never sent to another host.", "amber")
   end
   form[#form + 1] = note("For a new address, sbxw first reads the host's SSH key; the next dialog shows its fingerprints. Trust them only if they are the host's.")
   local ready = trim(f.name) ~= "" and trim(f.mode == "direct" and f.host or f.ssh) ~= ""

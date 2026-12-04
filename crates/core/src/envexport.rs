@@ -156,10 +156,11 @@ pub fn notes(cfg: &Config, aliases: &[(u16, String)]) -> Vec<String> {
         notes.push(note);
     }
     notes.push(
-        "OAuth credentials. sbxw injects CLAUDE_CODE_OAUTH_TOKEN as a kit at creation;\n\
-         `sbx env run` does not. Run /login inside the sandbox, or add a secrets:\n\
-         entry whose `command:` resolves the token on the host — by absolute path\n\
-         or by name on PATH: since sbx 0.46 it runs from a fresh temporary directory."
+        "OAuth credentials. Neither sbxw nor `sbx env run` injects\n\
+         CLAUDE_CODE_OAUTH_TOKEN: sbx keeps the claude.ai sign-in on the host. Run\n\
+         /login once inside the sandbox, or add a secrets: entry whose `command:`\n\
+         resolves the token on the host — by absolute path or by name on PATH:\n\
+         since sbx 0.46 it runs from a fresh temporary directory."
             .into(),
     );
     if cfg.keep_running {

@@ -72,7 +72,7 @@ What sbxw assumes, unconditionally:
 | `run -d --name NAME` (0.47) | `keep_running` |
 | `create --pull=always\|missing\|never` | `pull` |
 | Kit spec v3 only (0.51: `claude` is the v3 workload `docker.io/sbx/claude`) | every bundled and generated kit; local v1/v2 kits refused |
-| `secret set --sandbox NAME` | the Anthropic secret |
+| `secret set` (global, no `--sandbox`) | the Anthropic API key (`--use-api-key`), stored once for every sandbox |
 | `SANDBOX_NAME` | in-sandbox hooks naming their own sandbox |
 | `create --kit` repeated | every kit applied at creation |
 | `--format json` on `ls`, `ports`, `rm` (0.48) | sandbox state, live ports, per-target removal |
