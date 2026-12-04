@@ -201,6 +201,27 @@ pub struct ThreadRecord {
 pub struct MountRecord {
     pub path: PathBuf,
     pub readonly: bool,
+    /// Where it is inside the sandbox when that is not `path` (a folder
+    /// added with a path of its own there). `sbx umount` needs it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Added to the existing sandbox (`sbx mount`, its Folders dialog)
+    /// rather than at creation: what that dialog may remove.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
+}
+
+impl MountRecord {
+    /// The folder as the mount grammars spell it (`sbx create`, `sbx mount`,
+    /// `sbx umount`, the consent line).
+    pub fn folder(&self) -> sbxw_core::config::Workspace {
+        sbxw_core::config::Workspace { path: self.path.to_string_lossy().into_owned(), target: self.target.clone(), readonly: self.readonly }
+    }
+
+    /// Where it is inside the sandbox.
+    pub fn inside(&self) -> PathBuf {
+        self.target.as_ref().map(PathBuf::from).unwrap_or_else(|| self.path.clone())
+    }
 }
 
 /// The carves a sandbox was created with: mounts are fixed at creation, so a

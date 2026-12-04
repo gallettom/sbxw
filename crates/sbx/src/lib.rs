@@ -80,6 +80,10 @@ pub const SKIP_VERSION_CHECK_ENV: &str = "SBXW_SKIP_SBX_VERSION_CHECK";
 /// port; `sbx ports` stays, deprecated.
 pub const PORT_SINCE: (u32, u32, u32) = (0, 54, 0);
 
+/// The release with `sbx mount` and `sbx umount`: a host folder added to a
+/// sandbox that exists, or taken back.
+pub const MOUNT_SINCE: (u32, u32, u32) = (0, 54, 0);
+
 /// `sbx exec`'s status when it could not run the command (no such sandbox).
 /// A stopped sandbox is not that: `exec` starts it first, so callers that must
 /// not wake one check `is_running` first.
@@ -723,8 +727,10 @@ pub fn upgrade_notes(before: &str, now: &str) -> Vec<&'static str> {
         );
         notes.push(
             "sbx 0.54 refuses to start a sandbox whose saved mount now resolves to a different directory (a \
-             moved folder, a changed symlink). sbxw shows sbx's message; the fix is `sbx umount` for that mount, \
-             then mount it again (or `sbxw rm <name>` and `sbxw up <name>`).",
+             moved folder, a changed symlink). sbxw shows sbx's message. A folder added in sbxw is fixed from \
+             the sandbox's menu, Folders: Remove it (a stopped sandbox takes that too), start the sandbox, then \
+             add the folder again. For another mount, `sbx umount` it, then mount it again (or `sbxw rm <name>` \
+             and `sbxw up <name>`).",
         );
         notes.push(
             "If HTTPS from sandboxes stalls behind a firewall or a TLS-inspecting proxy since sbx 0.54, it may drop \
@@ -970,6 +976,21 @@ pub fn secret_args(service: &str, sandbox: Option<&SandboxName>) -> Vec<String> 
 /// takes it only with `--cloud` and refuses a local save that carries it.
 pub fn template_save_args(name: &SandboxName, tag: &str) -> Vec<String> {
     vec!["template".to_string(), "save".into(), name.to_string(), tag.into()]
+}
+
+/// `sbx mount SANDBOX MOUNT_SPEC` (0.54): a host folder bind-mounted into a
+/// running sandbox, restored after a stop and start. `--no-input` (global):
+/// sbxw answers no prompt, so a mount that wanted one fails with sbx's own
+/// words. Never `--force`, and never `--workdir`, whose prompt `--force` skips.
+pub fn mount_args(name: &SandboxName, folder: &sbxw_core::config::Workspace) -> Vec<String> {
+    vec!["mount".into(), name.to_string(), folder.mount_spec(), "--no-input".into()]
+}
+
+/// `sbx umount SANDBOX MOUNT_SPEC` (0.54): the host path and target the
+/// folder was mounted with, no mode. sbx takes it on a stopped sandbox (the
+/// saved mount goes) and for a host folder that no longer exists.
+pub fn umount_args(name: &SandboxName, folder: &sbxw_core::config::Workspace) -> Vec<String> {
+    vec!["umount".into(), name.to_string(), folder.umount_spec(), "--no-input".into()]
 }
 
 pub fn prune_args(until: Option<&str>, dry_run: bool) -> Vec<String> {
@@ -1356,6 +1377,18 @@ impl Sbx {
 
     pub async fn stop(&self, name: &SandboxName) -> Result<()> {
         self.checked(Invocation::new(s(&["stop", name.as_str()]))).await.map(drop)
+    }
+
+    /// Mount a host folder into a running sandbox ([`mount_args`]); a
+    /// refusal is sbx's own words.
+    pub async fn mount(&self, name: &SandboxName, folder: &sbxw_core::config::Workspace) -> Result<()> {
+        self.checked(Invocation::new(mount_args(name, folder))).await.map(drop)
+    }
+
+    /// Undo a [`Self::mount`] ([`umount_args`]), running or stopped; a
+    /// refusal is sbx's own words.
+    pub async fn umount(&self, name: &SandboxName, folder: &sbxw_core::config::Workspace) -> Result<()> {
+        self.checked(Invocation::new(umount_args(name, folder))).await.map(drop)
     }
 
     /// `--force`: sbxw's own daemon keeps a session attached, and an unforced
@@ -2229,6 +2262,18 @@ mod tests {
         assert_eq!(template_save_args(&sb("n"), "me/base:1").join(" "), "template save n me/base:1");
         assert_eq!(prune_args(Some("168h"), false).join(" "), "prune --force --filter until=168h");
         assert_eq!(env_create_args(&["/d".into()], &sb("n"), &["p=1".into()]).join(" "), "env create /d --name n --env-arg p=1");
+        // A folder added to a sandbox that exists (0.54): a read-only one at
+        // its own path names its target, umount takes it back without the mode.
+        let folder = |target: Option<&str>, readonly| sbxw_core::config::Workspace { path: "/data".into(), target: target.map(String::from), readonly };
+        for (f, mount, umount) in [
+            (folder(None, true), "mount n /data:/data:ro --no-input", "umount n /data:/data --no-input"),
+            (folder(None, false), "mount n /data --no-input", "umount n /data --no-input"),
+            (folder(Some("/workspace/data"), true), "mount n /data:/workspace/data:ro --no-input", "umount n /data:/workspace/data --no-input"),
+            (folder(Some("/workspace/data"), false), "mount n /data:/workspace/data --no-input", "umount n /data:/workspace/data --no-input"),
+        ] {
+            assert_eq!((mount_args(&sb("n"), &f).join(" "), umount_args(&sb("n"), &f).join(" ")), (mount.to_string(), umount.to_string()), "{f:?}");
+            assert!(!mount_args(&sb("n"), &f).iter().any(|a| a == "--force" || a == "--workdir"), "never --force nor --workdir");
+        }
     }
 
     #[tokio::test]
@@ -2237,6 +2282,14 @@ mod tests {
         let sbx = Sbx::new(fake.clone());
         let e = sbx.stop(&sb("n")).await.unwrap_err();
         assert!(format!("{e:#}").contains("Blocked by network policy"));
+        // A mount or umount sbx refuses (its mount policy, a target neither
+        // mounted nor saved) is sbx's message, never retried with --force.
+        let fake = Fake::new(|_| Output::fail(1, "ERROR: mount policy denies /data"));
+        let sbx = Sbx::new(fake.clone());
+        let f = sbxw_core::config::Workspace { path: "/data".into(), target: None, readonly: true };
+        assert!(format!("{:#}", sbx.mount(&sb("n"), &f).await.unwrap_err()).contains("mount policy denies /data"));
+        assert!(format!("{:#}", sbx.umount(&sb("n"), &f).await.unwrap_err()).contains("mount policy denies /data"));
+        assert_eq!(fake.log(), ["mount n /data:/data:ro --no-input", "umount n /data:/data --no-input"], "one call each");
     }
 
     #[tokio::test]

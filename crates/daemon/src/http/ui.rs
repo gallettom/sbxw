@@ -106,6 +106,11 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/sandboxes/:name/mcp/load", post(mcp_load))
         .route("/api/sandboxes/:name/mcp/unload", post(mcp_unload))
         .route("/api/sandboxes/:name/envfile", get(envfile).post(envfile))
+        // The person's own click in its Folders dialog: no agent, relay or
+        // phone route mounts a host folder.
+        .route("/api/sandboxes/:name/folders", get(folders))
+        .route("/api/sandboxes/:name/folders/add", post(folder_add))
+        .route("/api/sandboxes/:name/folders/rm", post(folder_rm))
         .route(
             "/api/sandboxes/:name/paste-image",
             post(paste_image).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
@@ -1163,6 +1168,45 @@ async fn envfile(State(app): S, Path(name): Path<String>, body: Option<Json<EnvF
     Ok(ok_with(json!({ "yaml": r.yaml, "dest": r.dest, "dir": r.dir, "written": written })))
 }
 
+/// What a sandbox mounts, for its Folders dialog.
+async fn folders(State(app): S, Path(name): Path<String>) -> ApiResult {
+    Ok(ok_with(json!(app.folders(&sandbox(&name)?).await?)))
+}
+
+#[derive(Deserialize)]
+struct FolderBody {
+    path: String,
+    /// Where inside the sandbox; empty or absent: the host path.
+    #[serde(default)]
+    target: Option<String>,
+    /// Read-only unless the person switched it off.
+    #[serde(default)]
+    readonly: Option<bool>,
+}
+
+fn folder_answer(r: Result<crate::svc::sandboxes::Folders, crate::svc::sandboxes::CheckRefused>) -> ApiResult {
+    use crate::svc::sandboxes::CheckRefused;
+    match r {
+        Ok(f) => Ok(ok_with(json!(f))),
+        Err(CheckRefused::Bad(e)) => Err(ApiError::bad(e)),
+        Err(CheckRefused::Failed(e)) => Err(e.into()),
+    }
+}
+
+/// Add a host folder to a sandbox that runs (`sbx mount`, sbx 0.54),
+/// checked as the create dialog's folders are.
+async fn folder_add(State(app): S, Path(name): Path<String>, Json(b): Json<FolderBody>) -> ApiResult {
+    let sb = sandbox(&name)?;
+    folder_answer(app.add_folder(&sb, &b.path, b.target.as_deref().unwrap_or_default(), b.readonly.unwrap_or(true)).await)
+}
+
+/// Remove a folder the Folders dialog added (`sbx umount`), the sandbox
+/// running or stopped.
+async fn folder_rm(State(app): S, Path(name): Path<String>, Json(b): Json<FolderBody>) -> ApiResult {
+    let sb = sandbox(&name)?;
+    folder_answer(app.remove_folder(&sb, &b.path, b.target.as_deref()).await)
+}
+
 async fn paste_image(State(app): S, Path(name): Path<String>, headers: HeaderMap, body: Bytes) -> ApiResult {
     let sb = sandbox(&name)?;
     if body.is_empty() {
@@ -1901,7 +1945,9 @@ async fn sandbox_fs_list(State(app): S, Path(name): Path<String>, Query(q): Quer
     let l = sandbox_fs::list(&sbx, &host, &sb.name, ws.as_deref(), &q.path).await.map_err(|e| ApiError::not_found(format!("{e:#}")))?;
     let ws_s = ws.map(|w| w.to_string_lossy().into_owned());
     let artifacts = ws_s.as_ref().map(|w| format!("{}/{}", w.trim_end_matches('/'), artifacts::ARTIFACTS_DIR));
-    let mounts = app.store.get(&sb).mounts;
+    // Browsed inside the sandbox: a folder added at a path of its own there
+    // is shown at that path.
+    let mounts: Vec<Value> = app.store.get(&sb).mounts.iter().map(|m| json!({ "path": m.inside(), "readonly": m.readonly })).collect();
     let worktrees = thread_worktrees(&app, &sb).await;
     Ok(ok_with(json!({
         "path": l.path, "parent": l.parent, "entries": l.entries, "offline": l.offline,
@@ -1951,7 +1997,7 @@ async fn sandbox_fs_recent(State(app): S, Path(name): Path<String>) -> ApiResult
 /// `/tmp`. What Recent scans, and the only places a file may be deleted from.
 fn writable_roots(app: &App, sb: &SandboxRef, ws: Option<&str>) -> Vec<String> {
     let mut roots: Vec<String> = ws.map(str::to_string).into_iter().collect();
-    roots.extend(app.store.get(sb).mounts.iter().filter(|m| !m.readonly).map(|m| m.path.to_string_lossy().into_owned()));
+    roots.extend(app.store.get(sb).mounts.iter().filter(|m| !m.readonly).map(|m| m.inside().to_string_lossy().into_owned()));
     roots.extend([sandbox_fs::SANDBOX_HOME.to_string(), "/tmp".to_string()]);
     roots
 }

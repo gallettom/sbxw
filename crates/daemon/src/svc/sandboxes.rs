@@ -554,14 +554,19 @@ impl App {
         tracing::info!("recreating '{name}' on {}", ws.display());
         self.remove(std::slice::from_ref(name)).await?;
         let mut req = self.bring_up_request(name.clone(), ws, cfg, vec![], false, Consent::Checked(vec![]));
-        for m in &rec.mounts {
+        // The creation's folders come back with it; the ones added since are
+        // added again once it runs, so the dialog can still remove them.
+        let (added, created): (Vec<_>, Vec<_>) = rec.mounts.into_iter().partition(|m| m.added);
+        for m in &created {
             let p = m.path.to_string_lossy().into_owned();
             if m.readonly { req.ro.push(p) } else { req.rw.push(p) }
         }
         req.remote_control = rec.remote_control;
         req.chrome = rec.chrome;
         req.carve = rec.carve.map(|c| c.extra).unwrap_or_default();
-        self.provision(req, None).await
+        let mut warnings = self.provision(req, None).await?;
+        warnings.extend(self.add_folders_again(name, &added).await);
+        Ok(warnings)
     }
 
     /// The island's composer and the chat dock: type into a chat agent,
@@ -850,6 +855,9 @@ impl App {
         // sbx knows no `sbxw:` kit: the file names the written-out directory,
         // sbxw's base kit first, as the bring-up applies it.
         cfg.kits = crate::bundled::resolve(&self.store.paths, &sbxw_core::kits::with_base(&cfg.kits))?;
+        // The folders beside the workspace, the create dialog's and the
+        // Folders dialog's, are the file's additional workspaces too.
+        cfg.workspaces.extend(self.store.get(name).mounts.iter().map(|m| m.folder().spec()));
         let live = self.sbx_for(name).await?.ports(&name.name).await;
         let ports: Vec<envfile::Port> = if live.is_empty() {
             envexport::ports_from_config(&cfg)
@@ -917,12 +925,22 @@ pub struct PolicyCheckAnswer {
     pub note: Option<String>,
 }
 
-/// Why a policy check was not run: a target that is not one (the caller's),
-/// or sbx failing it.
+/// Why a policy check, or a folder added or removed, did not happen: the
+/// request is refused (the caller's to fix, in its words), or sbx or the
+/// host failed it (sbx's own message).
 #[derive(Debug)]
 pub enum CheckRefused {
     Bad(String),
     Failed(anyhow::Error),
+}
+
+impl std::fmt::Display for CheckRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bad(why) => f.write_str(why),
+            Self::Failed(e) => write!(f, "{e:#}"),
+        }
+    }
 }
 
 /// `host` or `host:port` (1..65535), the host checked as a host name:
@@ -977,35 +995,15 @@ pub async fn list_strict(sbx: &sbxw_sbx::Sbx) -> Result<Vec<sbxw_sbx::SandboxInf
     Ok(sbxw_sbx::parse_ls_json(&out.stdout_str()).unwrap_or_default())
 }
 
-/// The repos to mount beside `workspace`, split `(read-only, writable)`. Each
-/// is canonical (sbx mounts it at the same path inside) and apart from every
-/// other: sbx shares a directory once, so a repo inside the workspace, inside
-/// another repo, or around one is reached through that mount with its mode, and
-/// a `:ro` on it is silently writable.
+/// The repos to mount beside `workspace`, split `(read-only, writable)`, each
+/// checked by [`check_folder`] against the workspace and the ones before it.
 async fn extra_mounts(host: &Host, workspace: &std::path::Path, mounts: Vec<(String, bool)>) -> Result<(Vec<String>, Vec<String>)> {
     let workspace = host.fs.canonicalize(workspace).await.with_context(|| format!("workspace path does not exist: {}", workspace.display()))?;
     let mut seen = vec![workspace];
     let (mut ro, mut rw) = (vec![], vec![]);
     for (path, readonly) in mounts {
-        let shown = path.trim();
-        let dir = match host.fs.canonicalize(std::path::Path::new(shown)).await {
-            Ok(d) if matches!(host.fs.stat(&d).await, Ok(Some(m)) if m.kind == crate::host::Kind::Dir) => d,
-            _ => bail!("{shown} is not a directory"),
-        };
+        let dir = check_folder(host, path.trim(), &seen).await.map_err(anyhow::Error::msg)?;
         let s = dir.to_string_lossy().into_owned();
-        if s.contains(':') || s.contains(',') {
-            bail!("{shown}: sbx cannot mount a path containing ':' or ','");
-        }
-        if let Some(other) = seen.iter().find(|o| dir.starts_with(o) || o.starts_with(&dir)) {
-            if *other == dir {
-                bail!("{shown} is already mounted in this sandbox");
-            }
-            let other = other.display();
-            bail!(
-                "{shown} and {other} are nested: sbx mounts only the outer one, so the inner one gets its mode — \
-                 pick sibling folders (or make the outer one the only repo)"
-            );
-        }
         seen.push(dir);
         if readonly {
             ro.push(s);
@@ -1014,6 +1012,281 @@ async fn extra_mounts(host: &Host, workspace: &std::path::Path, mounts: Vec<(Str
         }
     }
     Ok((ro, rw))
+}
+
+/// A host folder for a sandbox, checked the same way at creation (the create
+/// dialog's repos) and later (its Folders dialog): a directory, canonical
+/// (sbx mounts it at that path), no ':' or ',' (sbx's spec separators), and
+/// apart from every folder in `seen`, the sandbox's other mounts: sbx shares
+/// a directory once, so a folder inside the workspace, inside another
+/// folder, or around one is reached through that mount with its mode, and a
+/// `:ro` on it is silently writable. The canonical path.
+async fn check_folder(host: &Host, shown: &str, seen: &[PathBuf]) -> Result<PathBuf, String> {
+    let dir = match host.fs.canonicalize(std::path::Path::new(shown)).await {
+        Ok(d) if matches!(host.fs.stat(&d).await, Ok(Some(m)) if m.kind == crate::host::Kind::Dir) => d,
+        _ => return Err(format!("{shown} is not a directory")),
+    };
+    let s = dir.to_string_lossy();
+    if s.contains(':') || s.contains(',') {
+        return Err(format!("{shown}: sbx cannot mount a path containing ':' or ','"));
+    }
+    if let Some(other) = seen.iter().find(|o| dir.starts_with(o) || o.starts_with(&dir)) {
+        if *other == dir {
+            return Err(format!("{shown} is already mounted in this sandbox"));
+        }
+        let other = other.display();
+        return Err(format!(
+            "{shown} and {other} are nested: sbx mounts only the outer one, so the inner one gets its mode. \
+             Pick sibling folders, or only the outer one"
+        ));
+    }
+    Ok(dir)
+}
+
+/// The host path typed or picked in the Folders dialog: absolute, or `~/…`
+/// on this machine (the daemon's home is the person's).
+fn folder_host_path(raw: &str, local: bool) -> Result<PathBuf, String> {
+    let p = raw.trim();
+    if p.is_empty() {
+        return Err("give the folder's path on the host".into());
+    }
+    if let (Some(rest), true) = (p.strip_prefix("~/"), local) {
+        if let Some(home) = std::env::var_os("HOME") {
+            return Ok(PathBuf::from(home).join(rest));
+        }
+    }
+    if !Path::new(p).is_absolute() {
+        return Err(format!("{p}: give the folder's full path, starting with /"));
+    }
+    Ok(PathBuf::from(p))
+}
+
+/// Where the Folders dialog mounts a folder inside the sandbox: empty is the
+/// host path; else absolute (as `workspaces`'s TARGET), one line, nothing
+/// sbx reads as a separator (':' and ','), no `..`. A trailing `/` is dropped.
+fn folder_target(raw: &str) -> Result<Option<String>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    sbxw_core::config::check_target(t)?;
+    if t.contains(':') || t.contains(',') || t.chars().any(char::is_control) {
+        return Err(format!("{t}: sbx cannot mount at a path containing ':', ',' or a line break"));
+    }
+    let p = Path::new(t);
+    if p.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(format!("{t}: write the path inside the sandbox without '..'"));
+    }
+    Ok(Some(p.components().collect::<PathBuf>().to_string_lossy().into_owned()))
+}
+
+/// The paths inside the sandbox are checked as the host's are: a folder
+/// mounted at, inside or around another one hides it or part of it; and
+/// none around the agent's home, which it would hide.
+fn check_inside(inside: &Path, taken: &[PathBuf]) -> Result<(), String> {
+    let shown = inside.display();
+    if Path::new(crate::sandbox_fs::SANDBOX_HOME).starts_with(inside) {
+        return Err(format!("{shown} inside the sandbox would hide the agent's home ({}): pick another path there", crate::sandbox_fs::SANDBOX_HOME));
+    }
+    if let Some(other) = taken.iter().find(|o| inside.starts_with(o) || o.starts_with(inside)) {
+        if other == inside {
+            return Err(format!("{shown} inside the sandbox is already one of its folders: pick another path there"));
+        }
+        return Err(format!("{shown} and {} are nested inside the sandbox: one would hide part of the other. Pick a path beside them", other.display()));
+    }
+    Ok(())
+}
+
+/// One folder a sandbox mounts, as its Folders dialog lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Folder {
+    /// On the sandbox's host.
+    pub path: String,
+    /// Where the sandbox sees it, when that is not `path`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub readonly: bool,
+    /// `workspace` (the main one), `created` (mounted at creation: the create
+    /// dialog's, `sbxw.toml`'s `workspaces`, a kit's folder) or `added`
+    /// (since, from the Folders dialog: the ones it removes).
+    pub origin: &'static str,
+    /// The folder in the words of the consent lines.
+    pub line: String,
+}
+
+impl Folder {
+    fn of(w: sbxw_core::config::Workspace, origin: &'static str) -> Self {
+        let line = sbxw_core::consent::mount_line(&w);
+        Self { path: w.path, target: w.target, readonly: w.readonly, origin, line }
+    }
+}
+
+/// `GET /api/sandboxes/:name/folders`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Folders {
+    pub folders: Vec<Folder>,
+    pub running: bool,
+    /// On this machine: the native folder picker is offered.
+    pub local: bool,
+    /// Why no folder can be added now, in the person's words; absent when one can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cannot_add: Option<String>,
+}
+
+/// What a sandbox mounts, on its host and inside it, for the checks of a
+/// folder added to it.
+struct Mounted {
+    host: Vec<PathBuf>,
+    inside: Vec<PathBuf>,
+}
+
+pub const MOUNT_NEEDS_054: &str = "adding a folder to a sandbox that exists needs sbx 0.54 or newer (`sbx mount`)";
+
+/// A sandbox's Folders dialog: what it mounts, and a folder added to it or
+/// removed from it with `sbx mount` / `sbx umount` (sbx 0.54). Only from the
+/// person's own UI: no agent, relay, Jarvis or phone route reaches these.
+impl App {
+    /// The folders `sb` mounts: its workspace, the ones it was created with
+    /// (the create dialog's, `sbxw.toml`'s `workspaces`, a kit's folder), and
+    /// the ones added since, which are the ones the dialog removes. A folder
+    /// mounted outside sbxw (`sbx mount` by hand) is not known here.
+    pub async fn folders(&self, sb: &SandboxRef) -> Result<Folders> {
+        use sbxw_core::config::{parse_workspace, Workspace};
+        let rec = self.store.get(sb);
+        let cfg = self.config_for(sb).await;
+        let mut folders = Vec::new();
+        if let Some(ws) = &rec.workspace {
+            folders.push(Folder::of(Workspace { path: ws.to_string_lossy().into_owned(), target: None, readonly: false }, "workspace"));
+        }
+        folders.extend(cfg.workspaces.iter().filter_map(|w| parse_workspace(w).ok()).map(|w| Folder::of(w, "created")));
+        let kit = |(target, host): (&String, &String)| Workspace { path: host.clone(), target: Some(target.clone()), readonly: false };
+        folders.extend(cfg.kit_mounts.iter().map(kit).map(|w| Folder::of(w, "created")));
+        folders.extend(rec.mounts.iter().map(|m| Folder::of(m.folder(), if m.added { "added" } else { "created" })));
+        let sbx = self.sbx_for(sb).await?;
+        let running = sbx.is_running(&sb.name).await;
+        let cannot_add = cannot_add_folder(sb, &rec, &sbx, running).await;
+        Ok(Folders { folders, running, local: sb.is_local(), cannot_add })
+    }
+
+    /// Mount the host folder `path` in `sb`, at `target` inside (empty: the
+    /// same path), read-only or read-write, and record it. Checked first as
+    /// the create dialog's folders are ([`check_folder`]), against
+    /// everything `sb` mounts, inside it too; sbx's own refusal is the error
+    /// otherwise.
+    pub async fn add_folder(&self, sb: &SandboxRef, path: &str, target: &str, readonly: bool) -> Result<Folders, CheckRefused> {
+        let rec = self.store.get(sb);
+        let sbx = self.sbx_for(sb).await.map_err(CheckRefused::Failed)?;
+        let running = sbx.is_running(&sb.name).await;
+        if let Some(why) = cannot_add_folder(sb, &rec, &sbx, running).await {
+            return Err(CheckRefused::Bad(why));
+        }
+        let wanted = folder_host_path(path, sb.is_local()).map_err(CheckRefused::Bad)?;
+        let target = folder_target(target).map_err(CheckRefused::Bad)?;
+        let host = self.host_for(sb).await.map_err(CheckRefused::Failed)?;
+        let mounted = self.mounted(sb, &host, &rec).await.map_err(CheckRefused::Failed)?;
+        let dir = check_folder(&host, &wanted.to_string_lossy(), &mounted.host).await.map_err(CheckRefused::Bad)?;
+        let path = dir.to_string_lossy().into_owned();
+        let target = target.filter(|t| *t != path);
+        let inside = target.as_ref().map(PathBuf::from).unwrap_or_else(|| dir.clone());
+        check_inside(&inside, &mounted.inside).map_err(CheckRefused::Bad)?;
+        let folder = sbxw_core::config::Workspace { path, target, readonly };
+        sbx.mount(&sb.name, &folder).await.map_err(CheckRefused::Failed)?;
+        tracing::info!("web UI: {} added to '{sb}'", sbxw_core::consent::mount_line(&folder));
+        let m = crate::store::MountRecord { path: dir, readonly, target: folder.target.clone(), added: true };
+        self.store
+            .update(sb, |r| r.mounts.push(m))
+            .with_context(|| format!("{} is mounted, but sbxw could not record it", folder.path))
+            .map_err(CheckRefused::Failed)?;
+        self.folders(sb).await.map_err(CheckRefused::Failed)
+    }
+
+    /// Unmount a folder added to `sb` (`path` and `target` as listed), with
+    /// `sbx umount`, running or stopped, and forget it. A folder `sb` was
+    /// created with is refused: sbx keeps a creation mount for good.
+    pub async fn remove_folder(&self, sb: &SandboxRef, path: &str, target: Option<&str>) -> Result<Folders, CheckRefused> {
+        let target = target.map(str::trim).filter(|t| !t.is_empty());
+        let rec = self.store.get(sb);
+        let Some(m) = rec.mounts.iter().find(|m| m.added && m.path == Path::new(path.trim()) && m.target.as_deref() == target) else {
+            return Err(CheckRefused::Bad(format!(
+                "{} was not added from the Folders dialog: only those are removed there. A folder the sandbox was created with stays until it is created again",
+                path.trim()
+            )));
+        };
+        let sbx = self.sbx_for(sb).await.map_err(CheckRefused::Failed)?;
+        if !sbx.known_version().await.is_some_and(|v| v >= sbxw_sbx::MOUNT_SINCE) {
+            return Err(CheckRefused::Bad(MOUNT_NEEDS_054.into()));
+        }
+        let folder = m.folder();
+        sbx.umount(&sb.name, &folder).await.map_err(CheckRefused::Failed)?;
+        tracing::info!("web UI: {} removed from '{sb}'", sbxw_core::consent::mount_line(&folder));
+        let gone = (m.path.clone(), m.target.clone());
+        self.store
+            .update(sb, |r| r.mounts.retain(|x| !(x.added && (&x.path, &x.target) == (&gone.0, &gone.1))))
+            .with_context(|| format!("{} is unmounted, but sbxw could not forget it", folder.path))
+            .map_err(CheckRefused::Failed)?;
+        self.folders(sb).await.map_err(CheckRefused::Failed)
+    }
+
+    /// Mount again, after a recreate, the folders added to the sandbox it
+    /// replaced: each goes through [`Self::add_folder`]'s checks, and one
+    /// that fails is a warning naming the dialog.
+    async fn add_folders_again(&self, sb: &SandboxRef, added: &[crate::store::MountRecord]) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for m in added {
+            let path = m.path.to_string_lossy();
+            if let Err(e) = self.add_folder(sb, &path, m.target.as_deref().unwrap_or_default(), m.readonly).await {
+                warnings.push(format!("{path} was not added again: {e}. Add it from the sandbox's Folders dialog"));
+            }
+        }
+        warnings
+    }
+
+    /// Everything `sb` mounts, canonical where it can be read, on its host
+    /// and inside it: the workspace, `sbxw.toml`'s `workspaces` and kit
+    /// folders, the recorded mounts, and the kit cache when the sandbox's
+    /// kits use it.
+    async fn mounted(&self, sb: &SandboxRef, host: &Host, rec: &crate::store::SandboxRecord) -> Result<Mounted> {
+        let cfg = self.config_for(sb).await;
+        let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+        if let Some(ws) = &rec.workspace {
+            pairs.push((ws.clone(), ws.clone()));
+        }
+        for w in cfg.workspaces.iter().filter_map(|w| sbxw_core::config::parse_workspace(w).ok()) {
+            let inside = PathBuf::from(w.target.as_deref().unwrap_or(&w.path));
+            pairs.push((PathBuf::from(&w.path), inside));
+        }
+        pairs.extend(cfg.kit_mounts.iter().map(|(target, host)| (PathBuf::from(host), PathBuf::from(target))));
+        pairs.extend(rec.mounts.iter().map(|m| (m.path.clone(), m.inside())));
+        if cfg.cache && crate::cache::wanted_by(&sbxw_core::kits::with_base(&cfg.kits)) {
+            let cache = self.root_on(sb).await?.join("cache");
+            pairs.push((cache.clone(), cache));
+        }
+        let mut out = Mounted { host: vec![], inside: vec![] };
+        for (on_host, inside) in pairs {
+            // A folder gone from the host since cannot be nested with a new one.
+            out.host.push(host.fs.canonicalize(&on_host).await.unwrap_or(on_host));
+            out.inside.push(inside);
+        }
+        Ok(out)
+    }
+}
+
+/// Why no folder can be added to `sb` now, if none can: the checks that do
+/// not depend on the folder, in the order the person can act on them.
+async fn cannot_add_folder(sb: &SandboxRef, rec: &crate::store::SandboxRecord, sbx: &sbxw_sbx::Sbx, running: bool) -> Option<String> {
+    if crate::svc::jarvis_sandbox::reserved(sb).is_some() {
+        return Some(format!("'{sb}' is one of sbxw's own sandboxes: no folder is added to it"));
+    }
+    if rec.workspace.is_none() {
+        return Some(format!("sbxw does not know which workspace '{sb}' was created on: bring it up once with sbxw first"));
+    }
+    if !sbx.known_version().await.is_some_and(|v| v >= sbxw_sbx::MOUNT_SINCE) {
+        return Some(MOUNT_NEEDS_054.into());
+    }
+    if !running {
+        return Some(format!("'{sb}' is not running: start it, then add the folder. sbx adds a folder to a running sandbox only"));
+    }
+    None
 }
 
 /// `CLAUDE_CODE_OAUTH_TOKEN`, or its legacy alias, when set and non-empty.
