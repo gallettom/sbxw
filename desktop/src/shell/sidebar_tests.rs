@@ -82,9 +82,24 @@ impl List {
     fn draw(&mut self, d: &J) -> Node {
         let mut d = d.clone();
         d["app"]["tiers"] = crate::scope::tiers_json(&d);
+        d["app"]["stops"] = crate::scope::stops_json(&d, now_ms());
         self.s.set_data_shown(Rc::new(d), true);
         assert!(self.s.error.is_none(), "{:?}", self.s.error);
         self.s.last_good.clone().unwrap()
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+/// Every text under `n`, with its tooltip.
+fn texts(n: &Node, out: &mut Vec<(String, Option<String>)>) {
+    if !n.text.is_empty() {
+        out.push((n.text.clone(), n.help.clone()));
+    }
+    for c in &n.children {
+        texts(c, out);
     }
 }
 
@@ -169,6 +184,33 @@ fn a_state_flicker_reorders_nothing_and_slow_facts_do() {
         set_state(&mut d, "atlas-web", st);
         assert_eq!(rows(&l.draw(&d)), ORDER, "{st}");
     }
+    // A turn ended on a usage limit: no move either; the row says it in place
+    // of "running", the reset in the model's place, the reason in the tooltip.
+    // Another API error says "API error"; the next turn clears it.
+    let row_texts = |n: &Node| {
+        let mut t = vec![];
+        texts(find(n, "row-ivy").expect("ivy's row"), &mut t);
+        t
+    };
+    let ivy = |d: &mut J, stopped: J| {
+        for s in d["sessions"].as_array_mut().unwrap().iter_mut().filter(|s| s["sandbox"] == "ivy") {
+            s["stopped"] = stopped.clone();
+        }
+    };
+    ivy(&mut d, serde_json::json!({ "kind": "usage_limit", "label": "Stopped: usage limit", "error": "rate_limit",
+        "resets_ms": now_ms() + 125 * 60_000, "detail": "You've hit your 5-hour limit <b>x</b>", "since_ms": 1 }));
+    let n = l.draw(&d);
+    assert_eq!(rows(&n), ORDER, "a stop moves nothing");
+    let t = row_texts(&n);
+    let word = t.iter().find(|(w, _)| w == "usage limit").unwrap_or_else(|| panic!("the stop's word: {t:?}"));
+    assert_eq!(word.1.as_deref(), Some("Stopped: usage limit, resets in 2 h 05 (rate_limit)\nYou've hit your 5-hour limit <b>x</b>"), "the tooltip, the reason as text");
+    assert!(t.iter().any(|(w, _)| w == "in 2 h 05"), "the reset in the model's place: {t:?}");
+    ivy(&mut d, serde_json::json!({ "kind": "api_error", "label": "Stopped: API error", "error": "server_error", "since_ms": 1 }));
+    let t = row_texts(&l.draw(&d));
+    assert!(t.iter().any(|(w, h)| w == "API error" && h.as_deref() == Some("Stopped: API error (server_error)")), "{t:?}");
+    ivy(&mut d, J::Null);
+    let t = row_texts(&l.draw(&d));
+    assert!(t.iter().any(|(w, _)| w == "running") && !t.iter().any(|(w, _)| w == "API error"), "cleared: {t:?}");
     // A stop: ember goes to the stopped ones.
     status(&mut d, "ember", "stopping…");
     let r = rows(&l.draw(&d));

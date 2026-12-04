@@ -184,6 +184,9 @@ pub fn screen_data_of(mut d: serde_json::Map<String, serde_json::Value>, app: &A
     let mut d = serde_json::Value::Object(d);
     // Each sandbox's tier, the sidebar's order (scope.rs `tier`, the one rule).
     d["app"]["tiers"] = crate::scope::tiers_json(&d);
+    // Each sandbox whose main session stopped on an API error (scope.rs `stops_json`).
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    d["app"]["stops"] = crate::scope::stops_json(&d, now);
     d
 }
 

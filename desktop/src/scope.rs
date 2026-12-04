@@ -226,6 +226,70 @@ pub fn tiers_json(data: &J) -> J {
     tiers(data).into_iter().map(|(n, t)| (n, J::from(t))).collect::<serde_json::Map<_, _>>().into()
 }
 
+/// Why a sandbox's main session stopped on an API error (its `stopped`,
+/// `crates/core/src/limits.rs`), as the sandbox list says it, by name
+/// (`data.app.stops`): `word` in place of "running" ("usage limit"), `left`
+/// the reset in the model's place ("in 2 h 05"), `help` the whole sentence,
+/// the error's code and its short reason. The kinds are a closed list: the
+/// words are this app's; the reason is the agent's text, shown as text only.
+/// `now_ms`: the reset is said from now.
+pub fn stops_json(data: &J, now_ms: u64) -> J {
+    let mut out = serde_json::Map::new();
+    let mut seen: std::collections::HashMap<String, u64> = Default::default();
+    for s in data["sessions"].as_array().into_iter().flatten() {
+        let (Some(name), Some(stop)) = (s["sandbox"].as_str(), s.get("stopped").filter(|v| v.is_object())) else { continue };
+        if !s["thread"].is_null() || s["kind"] == "background" || s["ended"] == true || s["state"] == "exited" {
+            continue;
+        }
+        let at = s["event_ms"].as_u64().unwrap_or(0);
+        if seen.get(name).is_some_and(|was| *was > at) {
+            continue;
+        }
+        let Some(v) = stop_view(stop, now_ms) else { continue };
+        seen.insert(name.to_string(), at);
+        out.insert(name.to_string(), v);
+    }
+    J::Object(out)
+}
+
+fn stop_view(stop: &J, now_ms: u64) -> Option<J> {
+    let (word, label) = match stop["kind"].as_str()? {
+        "usage_limit" => ("usage limit", "Stopped: usage limit"),
+        "rate_limit" => ("rate limited", "Stopped: rate limited"),
+        "api_error" => ("API error", "Stopped: API error"),
+        "resuming" => ("limit reset", "Usage limit reset: continuing"),
+        "limit_reset" => ("limit reset", "Usage limit reset: press Enter to continue"),
+        _ => return None,
+    };
+    let limit = stop["kind"] == "usage_limit";
+    // The reading's reset, from now; else Claude Code's own words for it.
+    let mins = stop["resets_ms"].as_u64().filter(|_| limit).filter(|ms| *ms > now_ms).map(|ms| (ms - now_ms).div_ceil(60_000));
+    let left = mins.map(|m| match m {
+        m if m < 60 => format!("in {m} min"),
+        m if m < 48 * 60 => format!("in {} h {:02}", m / 60, m % 60),
+        m => format!("in {} d", m / (24 * 60)),
+    });
+    let text = |k: &str, n: usize| stop[k].as_str().map(|t| t.chars().filter(|c| !c.is_control()).take(n).collect::<String>()).filter(|t| !t.trim().is_empty());
+    let reset = match (&left, text("resets_text", 40).filter(|_| limit)) {
+        (Some(l), _) => format!(", resets {l}"),
+        (None, Some(t)) => format!(", resets {t}"),
+        (None, None) => String::new(),
+    };
+    let mut help = format!("{label}{reset}");
+    if let Some(e) = stop["error"].as_str().filter(|e| !e.is_empty() && e.len() <= 40 && e.chars().all(|c| c.is_ascii_lowercase() || c == '_')) {
+        help.push_str(&format!(" ({e})"));
+    }
+    if let Some(d) = text("detail", 200) {
+        help.push('\n');
+        help.push_str(&d);
+    }
+    let mut v = serde_json::json!({ "word": word, "help": help });
+    if let Some(l) = left {
+        v["left"] = l.into();
+    }
+    Some(v)
+}
+
 /// The sidebar's block of a sandbox: "Chats", a workspace with more than one
 /// sandbox (its folder's last part), or none (ungrouped: a workspace of one
 /// is not a group, as in the web UI). `sbs`: every sandbox the core knows.

@@ -126,13 +126,49 @@ sandbox's token.
 | a subagent's `PreToolUse` / `PostToolUse` (`agent_id` set) | unchanged, except that it ends an `attention` with no question pending |
 | `Stop` | `idle` (with Claude's reply) |
 | `Stop` listing background work of the session's own | `working`, with `background` set (and Claude's reply) |
+| `StopFailure` (hook v7: an API error ended the turn, fired instead of `Stop`) | `idle`, with `stopped` set |
+| `Notification`: `quota_auto_resume_fired` / `quota_auto_resume_stale`, after a stop | unchanged; `stopped` becomes `resuming` / `limit_reset` |
 | `SessionEnd` | `exited` |
+
+`stopped` says why the session's last turn ended on an API error, until its
+next turn, tool call, `Stop` or start (`crates/core/src/limits.rs`):
+
+```json
+"stopped": { "kind": "usage_limit", "label": "Stopped: usage limit", "error": "rate_limit",
+             "resets_ms": 1765000000000, "resets_text": "2pm (Europe/Zurich)",
+             "detail": "You've hit your 5-hour limit · resets 2pm (Europe/Zurich)", "since_ms": 1764990000000 }
+```
+
+- `kind`, a closed list: `usage_limit`, `rate_limit` (a 429 with no evidence
+  of a usage limit: most likely a short burst), `api_error` (any other
+  error), `resuming` (Claude Code said the limit reset and goes on by itself),
+  `limit_reset` (it reset, and Claude Code waits for Enter). `label` is the
+  kind in words.
+- `error`: Claude Code's `StopFailure` `error`, one of its 13 values
+  (`authentication_failed`, `rate_limit`, `overloaded`, `server_error`, ...),
+  else `unknown`.
+- A `rate_limit` is a usage limit only on evidence: Claude Code's own limit
+  line ("You've hit your ...", "You've reached your ...", "You're out of
+  usage credits", ...) or the account's usage reading at 100% for a window
+  that has not reset yet. `resets_ms` comes from that reading (the later
+  window when both are full); `resets_text` is the reset in Claude Code's
+  words, from its line.
+- `detail`: Claude Code's error line, else the API's message, one line, at
+  most 160 characters. It is the agent's side's text: every client shows it
+  as escaped text only, and the phone never gets it (nor `resets_text`).
+
+The web UI says it on the sandbox's row ("Stopped: usage limit, resets
+14:00" in its local time) and its session row, with a still red strip; the
+desktop's sandbox list says "usage limit", the reset ("in 2 h 05") in the
+model's place and the rest in the tooltip; the phone's home row says
+"Stopped: usage limit, resets in 2 h 5 min".
 
 `attention` ("wants you") means the session cannot go on without the
 person: a permission prompt, a question, an elicitation, a dialog. Claude
 Code sends `Notification` for news too (a teammate or background agent
 finished, an elicitation answered, a push the model sent, a usage limit
-reset, a login), with the type saying which; those change nothing, and a
+reset, a login), with the type saying which; those change nothing (a
+usage limit's reset only rewords a `stopped` already there), and a
 type the daemon does not know is read as news. A `Notification` with no
 type comes from a Claude Code older than `notification_type`, or from one of
 today's dialogs that names none ("Claude needs your permission", a plan to
