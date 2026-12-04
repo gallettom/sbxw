@@ -866,7 +866,7 @@ fn the_configure_panels_keep_their_content_inside() {
 /// panel is on that sandbox; from the rail entry, on the last one used; the
 /// view is dropped when the panel closes.
 #[test]
-fn the_configure_panels_open_on_the_sandbox_they_are_opened_for() {
+fn the_configure_panels_and_folders_open_on_the_sandbox_they_are_opened_for() {
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/setup/full.json");
     let mut a = App::new(Args { fixture: Some(fixture.into()), ..Args::default() });
     let run = |a: &mut App, v: J| {
@@ -892,6 +892,16 @@ fn the_configure_panels_open_on_the_sandbox_they_are_opened_for() {
         assert_eq!(a.screen_data()["app"]["kept"][feat]["sandbox"], "docs", "{feat}: kept for the rail");
         run(&mut a, serde_json::json!({ "kind": "intent", "name": "close_panel", "args": { "screen": feat } }));
     }
+    // Folders… replaces the Manage dialog with the sandbox's Folders dialog.
+    run(&mut a, serde_json::json!({ "kind": "intent", "name": "open_modal", "args": { "screen": "sandbox-actions", "arg": "docs" } }));
+    let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+    h.load("sandbox-actions", include_str!("../../screens/sandbox-actions.luau")).unwrap();
+    h.render(&a.screen_data()).unwrap();
+    let asks = h.act("folders", &J::Null, &J::Null).unwrap();
+    run(&mut a, asks);
+    assert_eq!(a.feats.modal.as_ref().map(|(s, arg)| (s.as_str(), arg.clone())), Some(("folders", J::String("docs".into()))), "folders: a dialog");
+    assert_eq!((a.screen_data()["folders"]["sandbox"].as_str(), a.screen_data()["folders"]["loading"].as_bool()), (Some("docs"), Some(true)), "folders: read for docs");
+    run(&mut a, serde_json::json!({ "kind": "intent", "name": "close_modal", "args": {} }));
     // The pane menu's entries run the same intents.
     let data = a.screen_data();
     for id in ["mcp-view", "skills-view", "kits-view"] {

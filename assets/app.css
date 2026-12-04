@@ -3161,6 +3161,12 @@
   .repo-mode button.on[data-mode="ro"] { background: var(--c-green-tint); color: var(--c-green); }
   .repo-mode button:disabled { cursor: not-allowed; }
 
+  /* ── Folders of a sandbox (its pane menu's Folders dialog) ── */
+  .folders-line { display: flex; align-items: center; gap: var(--sp-1); }
+  .folders-line .port-input { flex: 1; min-width: 0; }
+  .folders-inside { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text-dim); font-size: var(--fs-xs); }
+  .folders-warn { color: var(--c-amber-strong); }
+
   /* ── Restricted sub-folders (carves) of a new sandbox ── */
   .carve-adds { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-1); min-width: 0; }
   .carve-adds:empty { display: none; }

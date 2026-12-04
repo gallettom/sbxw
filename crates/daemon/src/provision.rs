@@ -490,7 +490,7 @@ impl App {
                 r.chat = req.chat;
                 // Reused, the sandbox keeps the mounts it was created with.
                 if !existed {
-                    let mount = |p: &String, readonly| MountRecord { path: p.into(), readonly };
+                    let mount = |p: &String, readonly| MountRecord { path: p.into(), readonly, target: None, added: false };
                     r.mounts = req.ro.iter().map(|p| mount(p, true)).chain(req.rw.iter().map(|p| mount(p, false))).collect();
                 }
             })
@@ -1401,7 +1401,7 @@ impl App {
     }
 
     /// `~/.sbxw` on `sb`'s host.
-    async fn root_on(&self, sb: &SandboxRef) -> Result<PathBuf> {
+    pub(crate) async fn root_on(&self, sb: &SandboxRef) -> Result<PathBuf> {
         match sb.is_local() {
             true => Ok(self.store.paths.root.clone()),
             false => self.ready_remote(sb).await?.root().await,

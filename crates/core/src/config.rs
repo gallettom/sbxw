@@ -308,6 +308,44 @@ impl Workspace {
         }
         s
     }
+
+    /// The target inside the sandbox when it is not the host path.
+    fn other_target(&self) -> Option<&str> {
+        self.target.as_deref().filter(|t| *t != self.path)
+    }
+
+    /// The argument `sbx mount` takes for it (sbx 0.54),
+    /// `HOST[:CTR_TARGET[:ro]]`, read-write being sbx's default. Unlike
+    /// [`Self::spec`], a read-only folder at its own path names its target,
+    /// `HOST:HOST:ro`: `sbx mount` reads `HOST:ro` as a mount at `ro`.
+    pub fn mount_spec(&self) -> String {
+        match (self.other_target(), self.readonly) {
+            (None, false) => self.path.clone(),
+            (None, true) => format!("{0}:{0}:ro", self.path),
+            (Some(t), false) => format!("{}:{t}", self.path),
+            (Some(t), true) => format!("{}:{t}:ro", self.path),
+        }
+    }
+
+    /// What `sbx umount` takes to undo [`Self::mount_spec`]: the same host
+    /// path and target, `HOST[:CTR_TARGET]`, without the mode (umount takes
+    /// none, and a mount made with a target is undone only by that target).
+    pub fn umount_spec(&self) -> String {
+        match (self.other_target(), self.readonly) {
+            (None, false) => self.path.clone(),
+            (None, true) => format!("{0}:{0}", self.path),
+            (Some(t), _) => format!("{}:{t}", self.path),
+        }
+    }
+}
+
+/// A folder's path inside the sandbox, as `workspaces` and `sbx mount` take
+/// it: absolute.
+pub fn check_target(t: &str) -> Result<(), String> {
+    if !t.starts_with('/') {
+        return Err("TARGET must be an absolute path inside the sandbox".into());
+    }
+    Ok(())
 }
 
 /// `PATH[:TARGET][:ro]`. A path holding `:` cannot be told from its target,
@@ -327,9 +365,7 @@ pub fn parse_workspace(raw: &str) -> Result<Workspace, String> {
         return Err("the host path is empty".into());
     }
     if let Some(t) = &target {
-        if !t.starts_with('/') {
-            return Err("TARGET must be an absolute path inside the sandbox".into());
-        }
+        check_target(t)?;
     }
     Ok(Workspace { path, target, readonly })
 }
@@ -870,13 +906,30 @@ mod tests {
         assert!(crate::consent::grants(&Config::default()).iter().all(|g| !g.starts_with("template")));
     }
 
+    /// A folder spelled for `sbx create` (`PATH[:TARGET][:ro]`), for `sbx
+    /// mount` (`HOST[:CTR_TARGET[:ro]]`, where a read-only folder at its own
+    /// path must name its target) and for `sbx umount` (the same host and
+    /// target, no mode).
     #[test]
-    fn workspaces_are_path_target_and_ro() {
+    fn workspaces_are_path_target_and_ro_for_create_mount_and_umount() {
         assert_eq!(parse_workspace("../docs").unwrap(), Workspace { path: "../docs".into(), target: None, readonly: false });
         let w = parse_workspace("/data:/workspace/data:ro").unwrap();
         assert_eq!((w.target.as_deref(), w.readonly), (Some("/workspace/data"), true));
         assert_eq!(w.spec(), "/data:/workspace/data:ro");
         assert_eq!(parse_workspace("/a:ro").unwrap().spec(), "/a:ro");
+        let ws = |path: &str, target: Option<&str>, readonly| Workspace { path: path.into(), target: target.map(String::from), readonly };
+        for (w, mount, umount) in [
+            (ws("/data", None, false), "/data", "/data"),
+            (ws("/data", None, true), "/data:/data:ro", "/data:/data"),
+            (ws("/data", Some("/data"), true), "/data:/data:ro", "/data:/data"),
+            (ws("/data", Some("/data"), false), "/data", "/data"),
+            (ws("/proj/docs", Some("/workspace/docs"), false), "/proj/docs:/workspace/docs", "/proj/docs:/workspace/docs"),
+            (ws("/proj/docs", Some("/workspace/docs"), true), "/proj/docs:/workspace/docs:ro", "/proj/docs:/workspace/docs"),
+        ] {
+            assert_eq!((w.mount_spec().as_str(), w.umount_spec().as_str()), (mount, umount), "{w:?}");
+        }
+        assert_eq!(ws("/data", None, true).spec(), "/data:ro", "creation keeps its own grammar");
+        assert!(check_target("/workspace/data").is_ok() && check_target("data").is_err());
         assert!(parse_workspace("/a:rel").is_err(), "a target is absolute");
         assert!(parse_workspace("/a:/b:/c").is_err());
         let bad: Config = toml::from_str("memory = \"lots\"").unwrap();

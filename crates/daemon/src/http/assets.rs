@@ -49,6 +49,7 @@ const STATIC: &[(&str, &str, &str)] = &[
     js!("codemap.js"),
     js!("ssh.js"),
     js!("envfile.js"),
+    js!("folders.js"),
     js!("help.js"),
     js!("skills.js"),
     js!("templates.js"),

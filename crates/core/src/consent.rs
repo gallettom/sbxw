@@ -36,20 +36,14 @@ pub fn grants(cfg: &Config) -> Vec<String> {
 
     for w in &cfg.workspaces {
         out.insert(match crate::config::parse_workspace(w) {
-            Ok(ws) => {
-                let mode = if ws.readonly { "read-only" } else { "read-write" };
-                match &ws.target {
-                    Some(t) => format!("mount ({mode}): {} at {t}", ws.path),
-                    None => format!("mount ({mode}): {}", ws.path),
-                }
-            }
+            Ok(ws) => mount_line(&ws),
             // `validate` refuses these; shown raw rather than dropped.
             Err(_) => format!("mount: {w}"),
         });
     }
     out.extend(carve_lines(cfg));
     for (target, host) in &cfg.kit_mounts {
-        out.insert(format!("mount (read-write): {host} at {target}"));
+        out.insert(mount_line(&crate::config::Workspace { path: host.clone(), target: Some(target.clone()), readonly: false }));
     }
     for f in &cfg.env_files {
         out.insert(format!("env file: {f}"));
@@ -91,6 +85,17 @@ pub fn grants(cfg: &Config) -> Vec<String> {
         out.insert(format!("kit cache kept {} days (default {})", cfg.cache_ttl_days, d.cache_ttl_days));
     }
     out.into_iter().collect()
+}
+
+/// How a host folder mounted in a sandbox is said, wherever it is: a grant
+/// of `sbxw.toml` (`mount (read-only): /data at /workspace/data`), or a
+/// folder the person adds to a sandbox that exists (its Folders dialog).
+pub fn mount_line(ws: &crate::config::Workspace) -> String {
+    let mode = if ws.readonly { "read-only" } else { "read-write" };
+    match &ws.target {
+        Some(t) => format!("mount ({mode}): {} at {t}", ws.path),
+        None => format!("mount ({mode}): {}", ws.path),
+    }
 }
 
 /// The grants of the keys the daemon reads when it starts: its listeners, the

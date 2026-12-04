@@ -1,0 +1,57 @@
+{
+ "about": "GET /api/sandboxes/:name/folders (crates/daemon/src/http/ui.rs, folders): the Folders dialog of a running sandbox with two folders added, one at a path of its own inside; `folders_answers` is the stand-in's per sandbox",
+ "daemon": {
+  "sandboxes": [
+   {
+    "name": "web-app",
+    "agent": "claude",
+    "status": "running",
+    "workspace": "/proj/web"
+   },
+   {
+    "name": "docs",
+    "agent": "claude",
+    "status": "stopped",
+    "workspace": "/proj/docs"
+   }
+  ],
+  "folders": {
+   "sandbox": "web-app",
+   "loading": false,
+   "running": true,
+   "local": true,
+   "folders": [
+    { "path": "/proj/web", "readonly": false, "origin": "workspace", "line": "mount (read-write): /proj/web" },
+    { "path": "/proj/docs", "readonly": true, "origin": "created", "line": "mount (read-only): /proj/docs" },
+    { "path": "/data", "readonly": true, "origin": "added", "line": "mount (read-only): /data" },
+    { "path": "/proj/assets", "target": "/workspace/assets", "readonly": false, "origin": "added", "line": "mount (read-write): /proj/assets at /workspace/assets" }
+   ]
+  },
+  "folders_answers": {
+   "web-app": {
+    "ok": true,
+    "running": true,
+    "local": true,
+    "folders": [
+     { "path": "/proj/web", "readonly": false, "origin": "workspace", "line": "mount (read-write): /proj/web" },
+     { "path": "/proj/docs", "readonly": true, "origin": "created", "line": "mount (read-only): /proj/docs" }
+    ]
+   },
+   "docs": {
+    "ok": true,
+    "running": false,
+    "local": true,
+    "cannot_add": "'docs' is not running: start it, then add the folder. sbx adds a folder to a running sandbox only",
+    "folders": [
+     { "path": "/proj/docs", "readonly": false, "origin": "workspace", "line": "mount (read-write): /proj/docs" }
+    ]
+   }
+  }
+ },
+ "app": {
+  "modal": [
+   "folders",
+   "web-app"
+  ]
+ }
+}

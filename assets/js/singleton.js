@@ -46,6 +46,8 @@ const SBXW_APP_SCRIPTS = [
   '/js/codemap.js',
   '/js/ssh.js',
   '/js/envfile.js',
+  // The pane menu's Folders dialog; panes.js opens it only on a click.
+  '/js/folders.js',
   '/js/help.js',
   '/js/skills.js',
   '/js/templates.js',

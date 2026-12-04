@@ -15,9 +15,10 @@ safety boundary. This page lists what that boundary is and where it has edges.
 
 ## What a sandbox can reach
 
-- **Files:** only the workspace folder (and any extra mounts you add). Use
-  `--ro` or a **RO** repo for anything the agent should not modify. The sandbox
-  is a microVM with its own filesystem, network and Docker daemon.
+- **Files:** only the workspace folder (and any extra mounts you add, at
+  creation or later from the sandbox's **Folders** dialog). Use `--ro` or a
+  **RO** folder for anything the agent should not modify. The sandbox is a
+  microVM with its own filesystem, network and Docker daemon.
 - **Files inside a mounted folder can be held back** with a
   [carve](configuration.md#carving-a-folder-out). A **strict** carve never
   puts the folder in the VM: the parent is mounted as separate folders around
@@ -227,6 +228,14 @@ page instead of the chat.
   notice says it was pasted, or why not; a second paste while one uploads is
   refused. Files dragged onto a pane still go through their upload dialog,
   with its own "Do not ask again".
+- **A host folder added to a sandbox** (its **Folders** dialog, web UI and
+  desktop app): your own click in sbxw's UI only, no dialog after it, since
+  the click is the decision. The folder is read-only unless you switch it to
+  RW, and checked as the create dialog's folders are. No agent tool, relay
+  request, Jarvis proposal or phone action adds or removes a folder: the
+  routes are on the UI's own port, behind its sign-in, and in the desktop
+  app the intents run only from your press on that dialog (their risk is
+  Press). See [Folders of a sandbox](web-ui.md#folders-of-a-sandbox).
 - **Words written in Sessions' composer** (desktop app): masked by your
   anonymise rules, then typed into the session at once, with no dialog, from
   your own Send press or Return in the composer. The core accepts this send
@@ -1193,7 +1202,8 @@ What is not asked about:
 - **Duplicate and Recreate** reuse the sandbox's recorded config, which was
   approved when the sandbox was brought up. A sandbox recorded by an older
   sbxw has no recorded config and runs with the daemon's.
-- **Folders and ports you pick in the create dialog** are your own choice.
+- **Folders and ports you pick in the create dialog** are your own choice,
+  and so is a folder added later from the sandbox's Folders dialog.
 - **Everything else the file sets** still takes effect at the next bring-up,
   as before: the daemon records the parsed config in the sandbox's record
   under `~/.sbxw/state`, and every later terminal attach, thread, port

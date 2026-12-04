@@ -24,6 +24,7 @@ A paired phone has its own reduced page, over your tailnet: see
 - [The Project panel: files and code map](#the-project-panel)
 - [Ports and network policy](#ports-and-network-policy)
 - [Environment file and SSH cards](#environment-file-and-ssh-cards)
+- [Folders of a sandbox](#folders-of-a-sandbox)
 - [The sidebar footer](#the-sidebar-footer)
 - [Screenshots from the browser side panel](#screenshots-from-the-browser-side-panel)
 - [Keyboard shortcuts](#keyboard-shortcuts)
@@ -377,7 +378,7 @@ things about the **session** in the pane.
 | **Project** | Opens the [Project panel](#the-project-panel): files and code map |
 | **⑂ Thread** | Opens another Claude session in its own git worktree. See [Threads](threads-and-lead.md) |
 | **★ Lead mode** | Turns the main session into a planner. Reads Off, Waiting (for an idle agent), Starting (until the session confirms), On, or No lead (a plan under way that no session leads); a click while Waiting or Starting cancels. See [The lead](threads-and-lead.md#the-lead) |
-| **⋯** | A menu: **SSH** (connection details for SSH clients), **Environment file** (export the sandbox as `sbxenv.yaml`), both [below](#environment-file-and-ssh-cards), and **Reconnect** (reopen the WebSocket) |
+| **⋯** | A menu: **SSH** (connection details for SSH clients), **Environment file** (export the sandbox as `sbxenv.yaml`), both [below](#environment-file-and-ssh-cards), **Folders** (add a host folder to the sandbox, read-only or read-write, [below](#folders-of-a-sandbox)), and **Reconnect** (reopen the WebSocket) |
 | **↻** | Rebuild the terminal widget, then reconnect. Reconnect and ↻ both replay the last 256 KB of the session |
 | **Claude ↔ Bash** | Switch between the agent and a shell. Both keep running server-side, with their scrollback |
 
@@ -790,6 +791,42 @@ ssh` (`POST /api/ssh/setup`); it shows only where `~/.ssh/config` already has
 the `*.sbx` block.
 
 Both cards close with Escape or a click outside.
+
+## Folders of a sandbox
+
+**⋯ → Folders** opens a dialog on the sandbox in the pane. It lists every
+folder the sandbox mounts, each with its mode (RW or RO): the workspace, the
+folders it was created with (the create dialog's extra folders, `sbxw.toml`'s
+`workspaces`, a kit's folder) and the ones added here since. Folders mounted
+outside sbxw, with `sbx mount` by hand, are not listed.
+
+**Add a folder** mounts one more host folder in the running sandbox, with
+`sbx mount` (sbx 0.54 or newer):
+
+| Field | What it takes |
+|---|---|
+| Host folder | Its full path, or **Choose…** for this machine's folder picker (a sandbox on this machine) |
+| Path inside the sandbox | Optional: empty mounts it at the same path as on the host. Absolute, and not the agent's home (`/home/agent`) or around it |
+| RW / RO | Read-only by default. RW says *The agent may change it*, as in the create dialog |
+
+The folder is checked as the create dialog's folders are, in the same words:
+it must be a directory, sbx cannot mount a path holding `:` or `,`, and it may
+not be the workspace, one of the sandbox's other folders, inside one or around
+one (sbx would mount only the outer one, with its mode). A stopped sandbox is
+not started for it: start it first. sbx's own refusal (a mount policy, for
+example) is shown in sbx's words.
+
+An added folder has **Remove**, which runs `sbx umount` with the host path and
+the path inside it was mounted with. It works on a stopped sandbox too (sbx
+forgets the saved mount) and for a host folder deleted since. A folder the
+sandbox was created with stays until the sandbox is created again.
+
+sbx mounts an added folder again when the sandbox restarts. A sandbox recreated
+by sbxw gets its added folders back, and the [environment file](environment-files.md)
+lists them, with the creation folders, as additional workspaces.
+
+Only your click in this dialog (or in the desktop app's own) adds or removes a
+folder: no agent, relay request, Jarvis proposal or phone action can.
 
 ## The sidebar footer
 

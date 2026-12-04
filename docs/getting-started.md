@@ -274,8 +274,11 @@ The web UI shows both versions, `sbx` and `sbxw`, at the foot of the sidebar.
 sbxw notices when sbx changes and says, once, what the upgrade costs. For sbx
 0.54: it rewrites the `*.sbx` SSH block if you have one ([SSH](ssh.md)), kits
 may ask again to confirm their permissions, and a sandbox whose saved mount now
-resolves to another folder will not start until you `sbx umount` it and mount
-it again. If HTTPS from sandboxes stalls behind a firewall or a TLS-inspecting
+resolves to another folder will not start until that mount is removed and added
+again. A folder added in sbxw: in the sandbox's menu, **Folders**, then
+**Remove** (a stopped sandbox takes it), start the sandbox and add the folder
+again ([Folders of a sandbox](web-ui.md#folders-of-a-sandbox)). Another mount:
+`sbx umount` it, then mount it again. If HTTPS from sandboxes stalls behind a firewall or a TLS-inspecting
 proxy after the upgrade, turn off post-quantum key exchange:
 `sbx settings set tls.postQuantumKeyExchange false`, then `sbx daemon restart`.
 sbxw works with sbx 0.51 to 0.54.
