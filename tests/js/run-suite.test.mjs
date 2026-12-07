@@ -92,14 +92,14 @@ test('without SBXW_TEST_TARGET the target is under the checkout', withCheckout({
   assert.equal(c.run('crates', { SBXW_TEST_TARGET: path.join(c.dir, 'tt'), CARGO_INCREMENTAL: '1' }).cargo[1].split('|')[3], '1', 'said, it stands');
 }));
 
-test('desktop runs in desktop/ with no-fail-fast, -j1 and no debug info', withCheckout({}, (c) => {
+test('desktop runs in desktop/ with no-fail-fast, -j4 and no debug info', withCheckout({}, (c) => {
   const r = c.run('desktop');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const [cwd, target, debug, , args] = r.cargo[0].split('|');
   assert.equal(fs.realpathSync(cwd), fs.realpathSync(path.join(c.dir, 'desktop')));
   assert.match(target, /\/target\/run-suite\/desktop$/);
   assert.equal(debug, '0');
-  assert.equal(args, 'test -j1 --no-fail-fast --');
+  assert.equal(args, 'test -j4 --no-fail-fast --');
 }));
 
 test('js runs the node tests and fails on a failing one', withCheckout({}, (c) => {

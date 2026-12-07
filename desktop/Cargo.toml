@@ -15,6 +15,29 @@ default-run = "sbxw"
 [[bin]]
 name = "sbxw"
 path = "src/main.rs"
+test = false
+
+# No test lives in the binaries (src/main.rs, src/bin/*.rs) and the lib's doc
+# fences are text, json or lua: `cargo test` would build and run five empty
+# harnesses. The binaries are still built for desktop/tests/* (standin).
+[[bin]]
+name = "audio-demo"
+path = "src/bin/audio-demo.rs"
+test = false
+
+[[bin]]
+name = "standin"
+path = "src/bin/standin.rs"
+test = false
+
+[[bin]]
+name = "term-demo"
+path = "src/bin/term-demo.rs"
+test = false
+
+[lib]
+path = "src/lib.rs"
+doctest = false
 
 # Its own workspace: the root workspace lists its members explicitly and never
 # builds this directory; this table stops cargo here from climbing up to it.
@@ -48,6 +71,15 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 # Native audio (src/audio.rs): microphone and speaker. See AUDIO.md in the root artifacts folder (.sbxw-artifacts/desktop/, outside git).
 cpal = "=0.18.2"
+
+# Dependencies optimized in dev and test builds; the app's own crate stays at
+# opt-level 0, so its rebuild per branch is no slower. Rune's layout and text
+# shaping and the Luau VM (C++ built by `cc`) ran at -O0 before: the desktop
+# lib tests took 315 s, 110 s with this (measured 2026-12-07,
+# desktop/docs/testing.md, "Running them"). Costs one cold rebuild of the
+# dependencies (about 6 min at -j4), then they stay in the target dir.
+[profile.dev.package."*"]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

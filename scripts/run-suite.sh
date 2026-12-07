@@ -103,7 +103,7 @@ run_one() {
       if [ "$suite" = crates ]; then
         (cd "$root" && CARGO_TARGET_DIR="$target/crates" cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw -- ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
       else
-        (cd "$root/desktop" && CARGO_TARGET_DIR="$target/desktop" CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --no-fail-fast -- ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
+        (cd "$root/desktop" && CARGO_TARGET_DIR="$target/desktop" CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --no-fail-fast -- ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
       fi
       ;;
     js)
