@@ -909,7 +909,7 @@ mod tests {
         assert_eq!(reopened.sandbox_for_token(&t).unwrap(), r("myapp"));
         // A record an sbxw before `kits_awaiting` wrote remembers no kit
         // waiting for approval, and keeps what it had.
-        std::fs::write(s.record_path(r("old")), r#"{"workspace":"/w/old","kits_refused":["abc@v0.53.0 /k"]}"#).unwrap();
+        std::fs::write(s.record_path(&r("old")), r#"{"workspace":"/w/old","kits_refused":["abc@v0.53.0 /k"]}"#).unwrap();
         let old = s.get(r("old"));
         assert_eq!(old.kits_refused, ["abc@v0.53.0 /k"], "an old record keeps its refusals");
         assert!(old.kits_awaiting.is_empty(), "an old record reads as nothing awaiting approval");
