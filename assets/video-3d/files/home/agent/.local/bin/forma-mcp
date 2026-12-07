@@ -1,0 +1,9 @@
+#!/bin/sh
+# Forma's MCP server (stdio), the pinned build sbxw's video-3d kit installs.
+F=/home/agent/.sbxw/video-3d/forma/bin/forma-mcp.mjs
+if [ ! -f "$F" ]; then
+  echo "forma is not installed yet: the video-3d kit installs it at the sandbox's start." >&2
+  echo "Run it again with: bash /home/agent/.local/bin/sbxw-install-video-3d" >&2
+  exit 127
+fi
+exec node "$F" "$@"

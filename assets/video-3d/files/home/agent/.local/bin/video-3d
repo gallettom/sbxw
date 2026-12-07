@@ -1,0 +1,3 @@
+#!/bin/sh
+# video-3d: a .glb model and a shot file in, a video out (sbxw's video-3d kit).
+exec node /home/agent/.sbxw/video-3d/render.mjs "$@"

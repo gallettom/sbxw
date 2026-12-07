@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Install what the video-3d kit runs on: Forma (the modelling engine, in
+# place of Blender), three.js (what draws the frames), a headless Chromium
+# to run it in and FFmpeg to encode the video.
+# Idempotent, and never fails the container start: a failed step is reported
+# and skipped. A restart with everything present downloads nothing.
+# No dollar-brace anywhere, as in the other kits' scripts.
+set -uo pipefail
+info() { echo "  [video-3d] $*"; }
+
+# ── Startup marker ───────────────────────────────────────────────────
+# Left when this script ends, however it ends, with the boot it ran in:
+# how sbxw knows the install is over before it saves a template (a process
+# list cannot tell "not started yet" from "finished"). Removed first, so a
+# marker from an earlier start is never read as this one's.
+SBXW_DONE="$HOME/.sbxw/startup/$(echo "$0" | tr / _).done"
+mkdir -p "$HOME/.sbxw/startup" && rm -f "$SBXW_DONE"
+trap 'cat /proc/sys/kernel/random/boot_id > "$SBXW_DONE" 2>/dev/null' EXIT
+
+BASE=/home/agent/.sbxw/video-3d
+mkdir -p "$BASE"
+
+# ── Pins. Move one to update: the next container start fetches it. ───
+# Both come from npm, by version and by the sha512 of the tarball (the
+# registry's `dist.integrity`, in hex). forma-3d is wrong-nebula/forma's own
+# package: the WebAssembly build of the commit named beside it.
+FORMA_VERSION=0.4.6   # github.com/wrong-nebula/forma @ 48d3a9879a6b3662c47b7647edee0e91d1ef3d6c
+FORMA_SHA512=01ccbe28185a8bfd0296e1a476bbcc2f23311212c4ec2a2bc31656c604a2aad9e60ed1ab26ffc292b56600ff7ade294573019a44048e0ef732e5567f563228c7
+THREE_VERSION=0.187.0
+THREE_SHA512=422bbb47e0a687c0acb59b18d6e24e4969d595fa3b66d34b57b985f0996d9372c1dc0b43bbd71166572744a90093c638cfa28ac37e73ed8ed4addee3598f1eb4
+# What the renderer's page imports from three.js, and its licence: the rest
+# of the package (20 MB of examples and other builds) is left out.
+THREE_FILES="LICENSE build/three.module.js build/three.core.js examples/jsm/loaders/GLTFLoader.js examples/jsm/utils/BufferGeometryUtils.js examples/jsm/utils/SkeletonUtils.js examples/jsm/environments/RoomEnvironment.js"
+
+# npm_fetch NAME VERSION SHA512 DEST [FILE...] — the package's tarball,
+# checked against its pin, unpacked into BASE/DEST: whole, or only the
+# files named. The directory is swapped in whole, so a failed download
+# leaves the previous install untouched.
+npm_fetch() {
+  name="$1"; version="$2"; sha="$3"; dest="$BASE/$4"; shift 4
+  have=""; read -r have 2>/dev/null < "$dest/.sbxw-rev"
+  if [ "$have" = "$version" ]; then info "$name already at $version"; return 0; fi
+  tmp="$(mktemp -d)"; tgz="$tmp/pkg.tgz"
+  if ! curl -fsSL "https://registry.npmjs.org/$name/-/$name-$version.tgz" -o "$tgz"; then
+    info "could not download $name@$version: keeping what is installed (is registry.npmjs.org allowed?)"
+    rm -rf "$tmp"; return 1
+  fi
+  if [ "$(sha512sum "$tgz" | cut -d' ' -f1)" != "$sha" ]; then
+    info "$name@$version does not match its pinned sha512: not installed"
+    rm -rf "$tmp"; return 1
+  fi
+  if ! tar -xzf "$tgz" -C "$tmp"; then
+    info "$name@$version is unreadable"; rm -rf "$tmp"; return 1
+  fi
+  rm -rf "$dest.new"
+  if [ "$#" -eq 0 ]; then
+    cp -a "$tmp/package" "$dest.new"
+  else
+    for f in "$@"; do
+      if ! { mkdir -p "$dest.new/$(dirname "$f")" && cp "$tmp/package/$f" "$dest.new/$f"; }; then
+        info "$name@$version has no $f: not installed"
+        rm -rf "$tmp" "$dest.new"; return 1
+      fi
+    done
+  fi
+  echo "$version" > "$dest.new/.sbxw-rev" \
+    && rm -rf "$dest" && mv "$dest.new" "$dest" \
+    && info "$name $version -> $dest"
+  rm -rf "$tmp"
+}
+
+# The two downloads are independent: side by side, while apt works.
+npm_fetch forma-3d "$FORMA_VERSION" "$FORMA_SHA512" forma &
+# $THREE_FILES unquoted on purpose: one word per file.
+npm_fetch three "$THREE_VERSION" "$THREE_SHA512" three $THREE_FILES &
+
+# ── Chromium, FFmpeg and a font, from apt ────────────────────────────
+# chromium-headless-shell is Debian's own build: it exists for arm64 as
+# well as amd64, it ships SwiftShader (software WebGL, there is no GPU
+# here), and the mirrors are hosts the image already uses. Not the
+# browser the person watches (agent-skills' Chromium): this one only draws
+# frames for render.mjs.
+NEED=""
+command -v chromium-headless-shell >/dev/null 2>&1 || NEED="$NEED chromium-headless-shell"
+command -v ffmpeg >/dev/null 2>&1 || NEED="$NEED ffmpeg"
+# Titles are drawn with Liberation Sans; without a font they are boxes.
+[ -d /usr/share/fonts/truetype/liberation ] || NEED="$NEED fonts-liberation"
+
+# Another kit's startup may hold apt's lock at the same moment (sbx starts
+# them side by side): wait for it rather than fail on it.
+APT_WAIT="-o DPkg::Lock::Timeout=300"
+# The package lists are refreshed only when no kit has done so in the last
+# hour (the stamp is shared with the other bundled kits), and once more if
+# the install fails on lists that turned out to be stale.
+APT_STAMP=/home/agent/.cache/sbxw-apt-updated
+apt_update() {
+  if [ "$1" != force ] && [ -n "$(find "$APT_STAMP" -mmin -60 2>/dev/null)" ]; then return 0; fi
+  sudo apt-get $APT_WAIT update -qq >/dev/null 2>&1 || return 1
+  mkdir -p "$(dirname "$APT_STAMP")" && touch "$APT_STAMP"
+}
+apt_install() {
+  apt_update fresh || return 1
+  sudo DEBIAN_FRONTEND=noninteractive apt-get $APT_WAIT install -y -qq --no-install-recommends "$@" >/dev/null 2>&1 && return 0
+  apt_update force && sudo DEBIAN_FRONTEND=noninteractive apt-get $APT_WAIT install -y -qq --no-install-recommends "$@" >/dev/null 2>&1
+}
+
+if [ -n "$NEED" ]; then
+  info "installing:$NEED"
+  # $NEED unquoted on purpose: one word per package.
+  if apt_install $NEED; then
+    info "installed:$NEED"
+  else
+    info "apt-get install failed for:$NEED (are deb.debian.org, security.debian.org and dhi.io allowed?)"
+  fi
+else
+  info "chromium-headless-shell, ffmpeg and the font are already installed"
+fi
+
+# ── The Vulkan loader, beside Chromium's binary ──────────────────────
+# Software WebGL is SwiftShader behind a Vulkan loader, and Chromium looks
+# for that loader (libvulkan.so.1) in its own directory only. Debian's
+# package ships one there; the Docker Hardened Images build, which apt
+# prefers when both repositories carry Chromium, does not, and without it
+# no page gets a WebGL context. The system's loader does the job: linked
+# in, never copied, and left alone when the package has its own.
+CHROME_DIR=/usr/lib/chromium
+if [ -x "$CHROME_DIR/chromium-headless-shell" ] && [ ! -e "$CHROME_DIR/libvulkan.so.1" ]; then
+  find_loader() { ls /usr/lib/*-linux-gnu/libvulkan.so.1 2>/dev/null | head -1; }
+  LOADER="$(find_loader)"
+  if [ -z "$LOADER" ] && apt_install libvulkan1; then LOADER="$(find_loader)"; fi
+  if [ -n "$LOADER" ] && sudo ln -s "$LOADER" "$CHROME_DIR/libvulkan.so.1"; then
+    info "vulkan loader linked beside chromium ($LOADER)"
+  else
+    info "no Vulkan loader for chromium: video-3d cannot render (video-3d doctor says so)"
+  fi
+fi
+
+wait   # the two downloads
+
+# What is there now, in the words `video-3d doctor` gives the agent.
+node "$BASE/render.mjs" doctor 2>&1 | while IFS= read -r line; do [ -n "$line" ] && info "$line"; done
+info "done."

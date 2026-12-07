@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 /// The kits that ship inside sbxw, referred to as `sbxw:<name>` in `kits`.
-pub const BUNDLED: [&str; 11] = ["codemap", "agent-skills", "md-to-pdf-tools", "retro", "k8s-tools", "git-identity", "ssh-agent", "terminal-mac", "dev-ports", "firecrawl", "rust"];
+pub const BUNDLED: [&str; 12] = ["codemap", "agent-skills", "md-to-pdf-tools", "retro", "k8s-tools", "git-identity", "ssh-agent", "terminal-mac", "dev-ports", "firecrawl", "rust", "video-3d"];
 
 /// sbxw's own kit, applied to every sandbox before the project's: Node.js,
 /// which sbx 0.51's Claude Code image lacks and every in-sandbox piece of sbxw
@@ -76,6 +76,7 @@ pub fn about(name: &str) -> &'static str {
         "retro" => "/retro: past sessions read back for what should become a script, hook, skill, rule or kit",
         "k8s-tools" => "kubectl, k3d and skaffold in ~/.local/bin",
         "rust" => "cargo, rustc, rustfmt and clippy from apt, with a C toolchain; crates.io allowed",
+        "video-3d" => "/forma and /video-3d: 3D models (Forma, in place of Blender) and videos of them, with a headless Chromium and FFmpeg",
         "git-identity" => "your host's Git user.name and user.email in the sandbox",
         "ssh-agent" => "your host's SSH agent, restricted to signing commits and the common Git hosts",
         "dev-ports" => "the agent publishes a dev server on a loopback port sbx picks, without a prompt (sbx 0.53; at creation only)",

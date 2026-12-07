@@ -1,0 +1,65 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: video-3d
+description: >
+  Videos of 3D models, without Blender: /forma models (wrong-nebula/forma, a
+  headless modelling engine pinned by npm version and sha512, in place of
+  Blender), and /video-3d turns the model and a shot file (camera, moving
+  parts, titles, sound) into an MP4, WebM or GIF, drawn by three.js in a
+  headless Chromium with software WebGL and encoded by FFmpeg. Opt-in.
+  Installed at the first start (idempotent, safe to re-run on every container
+  start; nothing is downloaded again until a pin moves).
+
+# npm serves the two pinned tarballs (forma-3d, three); the apt mirrors serve
+# chromium-headless-shell, ffmpeg and a font. sbx composes this list into the
+# sandbox policy when the kit is applied, so sbxw.toml needs no network_allow
+# entry for it. A render itself uses no network: the page it draws is served
+# on a loopback port and may load nothing else.
+
+# Everything the kit ships is image content: files/ is copied into the
+# agent's home at build, owned by the agent.
+build: |
+  FROM scratch
+  COPY --chown=1000:1000 files/home/agent/ /home/agent/
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # apt: Chromium's headless shell, FFmpeg, the font.
+          - deb.debian.org
+          - security.debian.org
+          - dhi.io
+          # npm: forma-3d and three, each checked against its sha512.
+          - registry.npmjs.org
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      # Every boot, alongside the agent: the script is idempotent.
+      startup:
+        - command: ["bash", "/home/agent/.local/bin/sbxw-install-video-3d"]
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config:
+      content: |
+          ## 3D models and videos of them
+
+          This sandbox makes 3D models and videos of them without Blender
+          (which is not installed):
+
+          - `forma` models: a script in, a `.glb` (or `.step`, `.stl`,
+            `.3mf`, `.obj`) out, with preview renders. /forma has the
+            language; `forma spec` prints the short reference.
+          - `video-3d` films: a `.glb` and a shot file (JSON: camera,
+            moving parts, titles, sound) in, an `.mp4`, `.webm` or `.gif`
+            out. /video-3d has the whole method and the shot file's
+            reference: read it before the first shot.
+
+          `video-3d sheet shot.json` shows frames from across a shot in one
+          picture: look at it before the long render. `video-3d doctor`
+          says what is installed. The install runs at the sandbox's first
+          start: if `forma` or `video-3d` reports something missing, wait
+          for `~/.local/bin/sbxw-install-video-3d` to finish, or run it.
+          Rendering is software only (no GPU): about 0.1 to 0.3 s per frame
+          at 1280 x 720.

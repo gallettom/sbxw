@@ -122,6 +122,7 @@ path, since sbx doesn't know `sbxw:` names.
 | `sbxw:firecrawl` | ✓ | Firecrawl Local, the agents' tool for reading the web: MCP server `firecrawl` (public addresses only, Firecrawl Cloud off), built once into the kit cache |
 | `sbxw:k8s-tools` | | `kubectl`, `k3d` and `skaffold` in `~/.local/bin` |
 | `sbxw:rust` | | `cargo`, `rustc`, `rustfmt` and clippy from apt, with a C toolchain and `pkg-config`; crates.io allowed |
+| `sbxw:video-3d` | | `/forma` and `/video-3d`: 3D models with Forma (in place of Blender) and videos of them (MP4, WebM, GIF), with a headless Chromium and FFmpeg |
 | `sbxw:git-identity` | | Your host's Git `user.name` and `user.email` in the sandbox |
 | `sbxw:ssh-agent` | | Your host's SSH agent, restricted to signing commits and the common Git hosts |
 | `sbxw:dev-ports` | | The agent publishes a dev server on a loopback port sbx picks, without a prompt (sbx 0.53) |
@@ -301,6 +302,30 @@ and `dhi.io` for apt, `index.crates.io`, `static.crates.io` and `crates.io`
 for Cargo. A dependency fetched from a git repository needs that host in
 `network_allow` as well. Opt-in: with it, the agent can download and build
 any crate published on crates.io.
+
+### `sbxw:video-3d`
+
+Videos of 3D models, without Blender. Two commands:
+
+| Command | Source | What it does |
+|---|---|---|
+| `/forma` | [wrong-nebula/forma](https://github.com/wrong-nebula/forma) | Models: a short script in, a watertight `.glb` out (also `.step`, `.stl`, `.3mf`, `.obj`), with preview renders. Takes Blender's place |
+| `/video-3d` | sbxw | Films: the `.glb` and a shot file (camera path, moving parts, titles, sound) in, an `.mp4`, `.webm` or `.gif` out |
+
+At the sandbox's first start the kit installs Forma and three.js from npm,
+each pinned to a version and the sha512 of its tarball, and
+`chromium-headless-shell`, `ffmpeg` and a font from apt. Frames are drawn by
+three.js in that headless Chromium with software WebGL (a sandbox has no GPU:
+count 0.1 to 0.3 s per frame at 1280 x 720) and encoded by FFmpeg. The
+Chromium only draws frames: it opens one loopback page that may load nothing
+else, and it is not the browser you watch in the Browser panel.
+
+The kit allows the hosts the install takes: `deb.debian.org`,
+`security.debian.org` and `dhi.io` for apt, `registry.npmjs.org` for the two
+tarballs. A render uses no network. Opt-in, and not a caching kit. Forma is
+GPL-3.0-or-later and three.js is MIT; sbxw ships neither (they are downloaded
+into the sandbox). See
+[`assets/video-3d/README.md`](../assets/video-3d/README.md).
 
 ### `sbxw:git-identity` and `sbxw:ssh-agent`
 
