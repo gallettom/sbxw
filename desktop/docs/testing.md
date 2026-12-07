@@ -186,10 +186,28 @@ other docs, scripts or CI: call the script.
 
 | Suite | What it runs | Notes |
 |---|---|---|
-| `crates` | `cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw` | includes the web matcher's shared cases (`the_web_matcher_passes_the_shared_cases`, needs `node`) |
+| `crates` | `CARGO_PROFILE_DEV_DEBUG=0 cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw` | includes the web matcher's shared cases (`the_web_matcher_passes_the_shared_cases`, needs `node`) |
 | `js` | `node --test tests/js/*.test.mjs` | the web UI, the relay and hook scripts, the scripts themselves |
-| `desktop` | in `desktop/`: `CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --no-fail-fast` | the lib tests, then `desktop/tests/*` (real stand-in process, pump, memory). `--no-fail-fast`: without it one failing lib test makes cargo skip `desktop/tests/*` |
+| `desktop` | in `desktop/`: `CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --no-fail-fast` | the lib tests, then `desktop/tests/*` (real stand-in process, pump, memory). `--no-fail-fast`: without it one failing lib test makes cargo skip `desktop/tests/*` |
 | `all` | the three, one after the other | none is skipped because another failed |
+
+**Why these settings** (measured 2026-12-07 in the sandbox, 10 cores, 11 GB,
+one other build beside most runs; times vary by about 15 % with the load):
+
+| Setting | Before | After | Why |
+|---|---|---|---|
+| `[profile.dev.package."*"] opt-level = 3` in `desktop/Cargo.toml` | desktop tests 342 s (lib 315 s) | 76 to 124 s (lib 64 to 110 s) | Rune's layout and text shaping and the Luau VM ran at -O0; the app's own crate stays at opt-level 0, so its rebuild per branch is no slower. opt-level 2 was tried: tests 67 to 84 s, the same within the noise, and its cold build longer (438 s against 390 s), so 3 |
+| desktop build `-j4` (was `-j1`) | app build 124 s, peak 0.80 GB | 74 s, peak 1.25 GB | `-j2` 88 s, 1.09 GB; `-j8` 82 s, 2.0 GB, and under 4 GB left free with another build beside it. `-j4` is the fastest that leaves over 4 GB free on 11 GB while a thread builds beside it. Nothing recorded why it was `-j1` |
+| `test = false` on the four `[[bin]]`, `doctest = false` on the lib | app build at `-j4` 46 to 59 s (`-j1` 124 s) | 40 to 41 s (`-j1` 84 s) | the binaries hold no test and the lib's doc fences are text, json or lua: five harnesses that ran 0 tests. The binaries are still built for `desktop/tests/*` |
+| `CARGO_PROFILE_DEV_DEBUG=0` for the crates | crates suite 103 to 107 s (build 61 to 64 s), target 2.0 GB | 88 to 91 s (build 47 s), 0.83 GB | as the desktop already did. A panic still names its file and line; a backtrace loses its line numbers |
+
+Whole desktop suite: 457 s (build 115 s at `-j1`, tests 342 s) before, 135 s
+(build 39 s, tests 96 s) after, 1042 tests passed in both. Expected battery:
+crates about 90 s, js about 8 s, desktop about 135 s, so about 4 minutes
+against 490 to 600 s. Cost: the dependencies of the desktop are rebuilt once
+at opt-level 3 (about 6.5 min cold at `-j4`) and those of the crates once
+without debug info (about 1 min), then they stay in the target directory
+until `Cargo.lock` or the toolchain changes.
 
 **Bounds of a run.** The js suite runs with `--test-timeout=60000` and is
 stopped after `RUN_SUITE_JS_LIMIT` seconds (300; it takes under 10): a suite
@@ -226,7 +244,7 @@ are always current: this page keeps none. Not run by it: Jarvis's MCP server
 (`scripts/ui-smoke.sh`, by hand, needs Playwright).
 
 To run less while working, call the runner directly with a filter, for
-example `cd desktop && CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --lib -- theme::tests`
+example `cd desktop && CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --lib -- theme::tests`
 or `node --test tests/js/markdown.test.mjs`. A thread runs only the tests of
 what it touched; the full battery runs once before a merge.
 
@@ -305,7 +323,7 @@ git grep -n -E "fn [a-z0-9_]*branch[a-z0-9_]*\(" -- crates desktop   # test name
 git grep -n -l "files_open" -- crates desktop tests                   # what calls an intent or function
 git grep -n -E "^\s*test\('[^']*lead" -- tests/js                     # JS test names
 CARGO_TARGET_DIR=$PWD/target cargo test -p sbxw-core -- --list 2>/dev/null | grep lead_context
-CARGO_TARGET_DIR=$PWD/target/desktop CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --manifest-path desktop/Cargo.toml --lib -- --list 2>/dev/null | grep statusbar::git
+CARGO_TARGET_DIR=$PWD/target/desktop CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --manifest-path desktop/Cargo.toml --lib -- --list 2>/dev/null | grep statusbar::git
 ```
 
 The two `--list` commands build the tests first (a minute or more cold).

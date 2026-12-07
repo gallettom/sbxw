@@ -3,15 +3,30 @@
 #
 #   scripts/run-suite.sh crates|js|desktop|all
 #
-#   crates   cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw
+#   crates   CARGO_PROFILE_DEV_DEBUG=0 cargo test -p sbxw-core -p sbxw-daemon
+#            -p sbxw-sbx -p sbxw
 #   js       node --test --test-reporter=spec tests/js/*.test.mjs (node 22.10 or
 #            later: an older node's output cannot be counted, or sends no
 #            summary per file, a failure); a
 #            file that reported fewer tests than it ran fails the suite
-#   desktop  (in desktop/) CARGO_PROFILE_DEV_DEBUG=0 cargo test -j1 --no-fail-fast
+#   desktop  (in desktop/) CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --no-fail-fast
 #            (--no-fail-fast: without it a failing lib test makes cargo skip
 #            desktop/tests/*, which once hid failures)
 #   all      the three, one after the other, none skipped because another failed
+#
+# Why these settings (measured 2026-12-07, 10 cores, 11 GB; details in
+# desktop/docs/testing.md, "Running them"):
+# - no debug info: the crates suite took 103 to 107 s with it (build 61 to
+#   64 s, 2.0 GB of target), 88 to 91 s without (build 47 s, 0.83 GB). A
+#   panic still names its file and line; only a backtrace loses its lines.
+# - desktop -j4: the app's build peaks at 1.25 GB at -j4 (74 s), 0.80 GB at
+#   -j1 (124 s), 2.0 GB at -j8 (82 s, under 4 GB left free beside another
+#   build). -j4 is the fastest that leaves over 4 GB free while a thread
+#   builds beside it. Nothing recorded why it was -j1 before.
+# - desktop/Cargo.toml builds the dependencies at opt-level 3 (the lib tests
+#   315 s to about 85 s) and has no test harness on the binaries nor
+#   doc-tests (all empty). The desktop suite went from 457 s (build 115 s,
+#   tests 342 s) to 135 s (build 39 s, tests 96 s).
 #
 # SBXW_TEST_TARGET: the cargo target directory (crates and desktop keep a
 # subdirectory each: two packages of one name must not share one). Unset, a
@@ -101,7 +116,7 @@ run_one() {
       local skip=()
       for name in ${names[@]+"${names[@]}"}; do skip+=(--skip "$name"); done
       if [ "$suite" = crates ]; then
-        (cd "$root" && CARGO_TARGET_DIR="$target/crates" cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw -- ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
+        (cd "$root" && CARGO_TARGET_DIR="$target/crates" CARGO_PROFILE_DEV_DEBUG=0 cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw -- ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
       else
         (cd "$root/desktop" && CARGO_TARGET_DIR="$target/desktop" CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --no-fail-fast -- ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
       fi

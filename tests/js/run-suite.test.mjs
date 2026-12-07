@@ -68,14 +68,15 @@ test('an unknown suite or no argument is a usage error', withCheckout({}, (c) =>
   assert.equal(c.run('web').status, 2);
 }));
 
-test('crates runs the four packages, in the target directory SBXW_TEST_TARGET names', withCheckout({}, (c) => {
+test('crates runs the four packages without debug info, in the target directory SBXW_TEST_TARGET names', withCheckout({}, (c) => {
   fs.mkdirSync(path.join(c.dir, 'tt'));
   const r = c.run('crates', { SBXW_TEST_TARGET: path.join(c.dir, 'tt') });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.cargo.length, 1);
-  const [cwd, target, , incremental, args] = r.cargo[0].split('|');
+  const [cwd, target, debug, incremental, args] = r.cargo[0].split('|');
   assert.equal(fs.realpathSync(cwd), fs.realpathSync(c.dir));
   assert.equal(target, path.join(c.dir, 'tt', 'crates'));
+  assert.equal(debug, '0');
   assert.equal(incremental, '0', 'the queue builds a new commit every time: no incremental data');
   assert.equal(args, 'test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw --');
   // The last line says how big the build dir is and what room is left.
