@@ -1809,7 +1809,10 @@ Files: `src/feat/setup/` (rules, stand-in, tests), `screens/setup.luau`,
 tabs too (`setup/standin.rs`, one fixture object), and `fixtures/setup/`
 serves the three panels' tests. Data, each key one route's answer as the
 daemon gives it (why a read failed: `data.app.errors[key]`, shown as a red
-line in its tab): `data.secrets` (`GET /api/secrets`: names, scopes and
+line in its tab): `data.accounts` (`GET /api/accounts`: the model accounts
+in the person's order, the global claude.ai sign-in first; for each, where
+its key is, never the key; the kinds the add form offers, greyed ones with
+their reason; whether the macOS Keychain is here), `data.secrets` (`GET /api/secrets`: names, scopes and
 kinds, never a value), `data.github_token` (`{set, gh}`),
 `data.remote_hosts`, `data.voice` (`GET /api/voice`, then each `voice`
 event). Set by its intents: `data.provision` (`{host, command}`,
@@ -1819,6 +1822,17 @@ event). Set by its intents: `data.provision` (`{host, command}`,
 or an MCP header placeholder is typed in the core's dialog, sent once and
 forgotten; a screen only sees names and whether a value is set.
 
+**Accounts** (T-37, first card of "Secrets and sign-in", `src/feat/setup/accounts.rs`):
+one row per account, in order, with its number, label, kind, where the key
+is ("stored in Keychain", "not found in the Keychain" in amber, or the
+reference text), a "may be proposed" box, ↑ and ↓, Edit and a bin. The
+global sign-in has no control and says "always first". Below, the add (or
+edit) form: label, kind (greyed kinds listed with their reason), where the
+key is kept (macOS Keychain, unavailable with its reason on a host without
+one, or a reference), the may-be-proposed box. The key itself is asked in
+the core's dialog. The card says "Choosing an account for a sandbox comes
+next.": sandboxes do not use accounts yet.
+
 | Intent | Arguments | Risk | What the core does |
 |---|---|---|---|
 | `setup_load` | `section` (`secrets`, `hosts`, `voice`) | direct | Reads that tab's data again |
@@ -1827,6 +1841,11 @@ forgotten; a screen only sees names and whether a value is set.
 | `github_token_rm` | none | approval | Removes the `github` secret |
 | `secret_custom_set` | `hosts` (comma or space separated), `env` | approval | Asks for the value in its dialog; the proxy puts it in requests to those hosts |
 | `secret_rm` | `name` | approval | Removes a global secret |
+| `account_add` | `label`, `kind` (`api_key`; `bedrock`, `vertex`, `gateway`, `second_claude_ai` are refused with their reason), `at` (`keychain`, `reference`), `reference`, `may_propose` | approval | Kept in the Keychain: asks for the key in its dialog, which the daemon hands to the Keychain on stdin. A reference: checked against the closed shapes (`op://`, an AWS Secrets Manager ARN) and stored as text |
+| `account_edit` | `id`, `label`, `may_propose`, `at`, `reference`, `new_key` | approval | Changes what is given; a new key (`new_key`, or a reference account moved to the Keychain) is asked in its dialog; a move to a reference deletes the Keychain item |
+| `account_rm` | `id` | approval | Removes the account and its Keychain item (a reference is forgotten). The claude.ai sign-in is refused |
+| `account_move` | `id`, `dir` (`up`, `down`) | press | Moves it one place in the order |
+| `account_propose` | `id`, `on` | press | Sets its may-be-proposed flag (stored only: nothing proposes yet) |
 | `host_save` | `name`, `ssh` or `host`/`user`/`port`/`key`, `agent_port`, `sbx_path`, `trust_secrets`, `editing` | approval | For a new address, reads the host key first and shows its fingerprints; adds or edits the host |
 | `host_rm` | `name` | approval | Unregisters a host (with records there: an acknowledgement, then forced) |
 | `host_test` | `name` | direct | `sbx version` over the link |

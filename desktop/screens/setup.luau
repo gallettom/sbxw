@@ -38,7 +38,9 @@ local function view(data)
   local gh = data.github_token
   local unreadable = (type(sec) == "table" and tonumber(sec.unreadable)) or 0
   d.secrets = { github = (type(gh) == "table" and gh.ok ~= false) and gh or nil, services = services, custom = custom, unreadable = unreadable }
-  d.errors.secrets = err("secrets") or err("github_token")
+  d.errors.secrets = err("secrets") or err("github_token") or err("accounts")
+  local acc = data.accounts
+  d.accounts = (type(acc) == "table" and acc.ok ~= false) and acc or nil
 
   -- SSH access to sandboxes (feat/ssh.rs): absent when the daemon has no
   -- GET /api/ssh (an older sbxw) or its answer is a failure.
@@ -116,6 +118,138 @@ local function before_054(v)
   return a == 0 and b < 54
 end
 
+-- ── Accounts (T-37) ─────────────────────────────────────────────────────
+-- The model accounts in the person's order, the global claude.ai sign-in
+-- first (sbx's own: no button). A key is never typed here: the core's
+-- dialog asks for it. Sandboxes do not use accounts yet.
+local function account_where(a)
+  local s = a.secret or {}
+  if s.at == "sbx" then return "sbx's sign-in, used by every sandbox" end
+  if s.at == "reference" then return s.reference or "a reference" end
+  if a.present == true then return "stored in Keychain" end
+  if a.present == false then return "not found in the Keychain" end
+  return "in the Keychain (not checked)"
+end
+
+-- The form being typed; a new one when the last was sent and shown done.
+local function acct_form(state, a)
+  if (type(a) == "table" and a.reset) or not state.acct then state.acct = {} end
+  return state.acct
+end
+
+local function accounts_card(state, acc)
+  if not acc then
+    return card{ key = "accounts", title("Accounts"), note("Asking the daemon for the accounts…") }
+  end
+  local all = acc.accounts or {}
+  local stored = {}
+  for _, a in ipairs(all) do if not a.global then stored[#stored + 1] = a end end
+  local kc = (acc.keychain or {}).available == true
+
+  -- A form whose account now shows as sent is done: drawn empty, and the
+  -- next keystroke starts a new one (`reset`), as the host form does.
+  local f = state.acct or {}
+  local done = false
+  if f.sent then
+    for _, a in ipairs(stored) do
+      local same_at = (f.sent_at or "keychain") == ((a.secret or {}).at or "keychain")
+      if (f.editing == nil and a.label == f.sent) or (f.editing == a.id and a.label == f.sent and same_at and not f.new_key) then done = true end
+    end
+  end
+  if done then f = {} end
+
+  local rows = {}
+  for i, a in ipairs(all) do
+    local kind = a.global and (a.provider_label or "")
+      or ((a.kind_label or a.kind or "") .. (a.provider_label and (" · " .. a.provider_label) or ""))
+    -- The label over its kind, so where the key is keeps the room.
+    local name = column{ gap = 2, w = 150,
+      text{ a.label, weight = "medium", truncate = true },
+      text{ kind, size = "caption", color = "text-muted", truncate = true },
+    }
+    if a.global then
+      rows[#rows + 1] = row{ w = "full", gap = 8, key = "account-" .. a.id,
+        text{ "1", size = "sm", color = "text-muted", w = 16 },
+        name,
+        text{ account_where(a), size = "sm", color = "text-muted", truncate = true, grow = 1 },
+        text{ "always first", size = "sm", color = "text-muted" },
+      }
+    else
+      local j = i - 1
+      local missing = (a.secret or {}).at == "keychain" and a.present == false
+      rows[#rows + 1] = row{ w = "full", gap = 8, key = "account-" .. a.id,
+        text{ tostring(i), size = "sm", color = "text-muted", w = 16 },
+        name,
+        text{ account_where(a), size = "sm", color = missing and "amber" or "text-muted", truncate = true, grow = 1, mono = (a.secret or {}).at == "reference",
+          help = account_where(a) },
+        checkbox{ "may be proposed", key = "account-propose-" .. a.id, value = a.may_propose == true, on = "acct_propose", arg = a.id },
+        button{ "↑", key = "account-up-" .. a.id, variant = "ghost", dense = true, on = "acct_move", arg = { id = a.id, dir = "up" },
+          disabled = j <= 1, help = "Move up" },
+        button{ "↓", key = "account-down-" .. a.id, variant = "ghost", dense = true, on = "acct_move", arg = { id = a.id, dir = "down" },
+          disabled = j >= #stored, help = "Move down" },
+        button{ "Edit", key = "account-edit-" .. a.id, variant = "ghost", on = "acct_edit", arg = a },
+        button{ icon = "trash", key = "account-rm-" .. a.id, variant = "ghost", color = "red", on = "acct_rm", arg = a.id, help = "Remove this account" },
+      }
+    end
+  end
+
+  local kinds, greyed = {}, {}
+  for _, k in ipairs(acc.kinds or {}) do
+    kinds[#kinds + 1] = { id = k.kind, label = k.label .. (k.enabled and "" or " (not yet)"), disabled = not k.enabled, help = k.reason }
+    if not k.enabled then
+      greyed[#greyed + 1] = text{ k.label .. ": " .. (k.reason or "not available"), size = "sm", color = "text-muted", wrap = true, key = "account-greyed-" .. k.kind }
+    end
+  end
+  local first = nil
+  for _, k in ipairs(acc.kinds or {}) do if k.enabled and not first then first = k end end
+  local kind = f.kind or (first and first.kind) or "api_key"
+  local at = f.at or (kc and "keychain" or "reference")
+  local editing = nil
+  for _, a in ipairs(stored) do if a.id == f.editing then editing = a end end
+  local was_ref = editing and (editing.secret or {}).at == "reference"
+  local propose = f.propose
+  if propose == nil then
+    if editing then propose = editing.may_propose == true else propose = first ~= nil and first.may_propose == true end
+  end
+
+  local form = {
+    text{ editing and ("Edit " .. editing.label) or "Add an account", weight = "medium", color = "text-bright", key = "account-form-title" },
+    field("Label", input{ id = "account-label", value = f.label or (editing and editing.label) or "", on = "acct_field", arg = { k = "label", reset = done }, placeholder = "Work key" }),
+    field("Kind", select{ id = "account-kind", value = editing and editing.kind or kind, on = "acct_kind", arg = { reset = done }, items = kinds, disabled = editing ~= nil }),
+    field("Key kept in", select{ id = "account-at", value = at, on = "acct_at", arg = { reset = done }, items = {
+      { id = "keychain", label = "macOS Keychain", disabled = not kc, help = not kc and (acc.keychain or {}).reason or nil },
+      { id = "reference", label = "A reference (1Password, AWS)" } } }),
+  }
+  if at == "reference" then
+    form[#form + 1] = field("Reference", input{ id = "account-ref", value = f.reference or (was_ref and editing.secret.reference) or "",
+      on = "acct_field", arg = { k = "reference", reset = done }, placeholder = "op://vault/item/field or arn:aws:secretsmanager:..." })
+  elseif editing and not was_ref then
+    form[#form + 1] = checkbox{ "Replace the key (asked in the next dialog)", key = "account-new-key", value = f.new_key == true, on = "acct_new_key", arg = { reset = done } }
+  else
+    form[#form + 1] = note("The key is asked in the next dialog, drawn by sbxw, and goes to the macOS Keychain.")
+  end
+  form[#form + 1] = checkbox{ "May be proposed when another account reaches its limit",
+    key = "account-form-propose", value = propose, on = "acct_form_propose", arg = { reset = done } }
+  form[#form + 1] = note("Off by default for an API key: it is billed per use. Stored only for now: nothing proposes a switch yet.")
+  if not kc then form[#form + 1] = note((acc.keychain or {}).reason or "The macOS Keychain is not available on this machine.", "amber") end
+  for _, g in ipairs(greyed) do form[#form + 1] = g end
+  local ready = trim(f.label or (editing and editing.label) or "") ~= "" and (at ~= "reference" or trim(f.reference or (was_ref and editing.secret.reference) or "") ~= "")
+  form.w, form.gap, form.key = "full", 8, "account-form"
+  form[#form + 1] = row{ w = "full", gap = 8, spacer{},
+    editing and button{ "Cancel edit", key = "account-cancel", variant = "ghost", on = "acct_cancel" } or false,
+    button{ editing and "Save…" or "Add…", key = "account-save", icon = editing and nil or "plus", variant = "primary", on = "acct_save", disabled = not ready,
+      arg = { at = at, kind = editing and editing.kind or kind, propose = propose, label = f.label or (editing and editing.label), reference = f.reference or (was_ref and editing.secret.reference) or nil } },
+  }
+
+  return card{ key = "accounts",
+    title("Accounts", pill(#stored > 0, #all .. " accounts", "1 account")),
+    note("The model accounts sbxw knows, in your order. The claude.ai sign-in is sbx's own and always first. An API key is kept in the macOS Keychain, or named by a 1Password or AWS Secrets Manager reference: sbxw never stores it and never shows it again."),
+    text{ "Sandboxes do not use these accounts yet. Choosing an account for a sandbox comes next.", wrap = true, size = "sm", color = "text", key = "accounts-next" },
+    list(rows),
+    column(form),
+  }
+end
+
 -- ── SSH access to sandboxes (the *.sbx hosts in ~/.ssh/config) ─────────
 local function ssh_card(s, run)
   local due = s.refresh_due == true and not run.done
@@ -154,6 +288,7 @@ local function secrets_tab(state, d)
   local gh = sec.github
   local out = { gap = 12 }
   if d.ssh then out[#out + 1] = ssh_card(d.ssh, d.ssh_run) end
+  out[#out + 1] = accounts_card(state, d.accounts)
 
   local services = {}
   for _, x in ipairs(sec.services or {}) do
@@ -451,6 +586,41 @@ return {
       if type(a) == "table" then return intent("secret_rm", { placeholder = a.placeholder }) end
       return intent("secret_rm", { name = a })
     end,
+
+    -- Accounts
+    acct_field = function(state, a, v) acct_form(state, a)[a.k] = v end,
+    acct_kind = function(state, a, v) local f = acct_form(state, a); f.kind = v; f.propose = nil end,
+    acct_at = function(state, a, v) acct_form(state, a).at = v end,
+    acct_new_key = function(state, a, on) acct_form(state, a).new_key = on end,
+    acct_form_propose = function(state, a, on) acct_form(state, a).propose = on end,
+    acct_cancel = function(state) state.acct = {} end,
+    acct_edit = function(state, a)
+      local s = a.secret or {}
+      state.acct = { editing = a.id, label = a.label, at = s.at == "reference" and "reference" or "keychain",
+        reference = s.reference, propose = a.may_propose == true }
+    end,
+    -- What the form shows (`a`, from render: the defaults it drew) is what
+    -- is sent.
+    acct_save = function(state, a)
+      local f = state.acct or {}
+      state.acct = f
+      local args = { label = trim(a.label), may_propose = a.propose == true }
+      local at = a.at or "keychain"
+      if at == "reference" then args.reference = trim(a.reference) end
+      f.sent, f.sent_at = args.label, at
+      if f.editing then
+        args.id = f.editing
+        args.at = at
+        if f.new_key then args.new_key = true end
+        return intent("account_edit", args)
+      end
+      args.kind = a.kind or "api_key"
+      args.at = at
+      return intent("account_add", args)
+    end,
+    acct_rm = function(_, id) return intent("account_rm", { id = id }) end,
+    acct_move = function(_, a) return intent("account_move", { id = a.id, dir = a.dir }) end,
+    acct_propose = function(_, id, on) return intent("account_propose", { id = id, on = on == true }) end,
 
     -- Hosts
     host_field = function(state, a, v)

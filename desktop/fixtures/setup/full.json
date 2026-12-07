@@ -38,6 +38,108 @@
         "workspace": "/Users/ana/dev/docs"
       }
     ],
+    "accounts": {
+      "ok": true,
+      "accounts": [
+        {
+          "id": "claude-ai",
+          "label": "claude.ai sign-in",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "claude_ai",
+          "kind_label": "claude.ai sign-in",
+          "global": true,
+          "secret": {
+            "at": "sbx"
+          }
+        },
+        {
+          "id": "a-00000000c0de",
+          "label": "Work key",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "api_key",
+          "kind_label": "API key",
+          "global": false,
+          "position": 0,
+          "may_propose": false,
+          "added_at": 1765000000,
+          "secret": {
+            "at": "keychain"
+          },
+          "present": true
+        },
+        {
+          "id": "a-00000000beef",
+          "label": "Team key",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "api_key",
+          "kind_label": "API key",
+          "global": false,
+          "position": 1,
+          "may_propose": true,
+          "added_at": 1765000100,
+          "secret": {
+            "at": "reference",
+            "reference": "op://vault/item/field",
+            "reference_kind": "one_password"
+          },
+          "present": null
+        }
+      ],
+      "kinds": [
+        {
+          "kind": "api_key",
+          "label": "API key",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false
+        },
+        {
+          "kind": "bedrock",
+          "label": "Amazon Bedrock",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "enabled": false,
+          "reason": "Comes in a later version of sbxw.",
+          "may_propose": false
+        },
+        {
+          "kind": "vertex",
+          "label": "Google Vertex AI",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "enabled": false,
+          "reason": "Comes in a later version of sbxw.",
+          "may_propose": false
+        },
+        {
+          "kind": "gateway",
+          "label": "Anthropic-compatible gateway",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "enabled": false,
+          "reason": "Comes in a later version of sbxw.",
+          "may_propose": false
+        },
+        {
+          "kind": "second_claude_ai",
+          "label": "Second claude.ai subscription",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "enabled": false,
+          "reason": "Not possible with sbx 0.54: its proxy uses the one claude.ai sign-in for every sandbox.",
+          "may_propose": true
+        }
+      ],
+      "keychain": {
+        "available": true,
+        "reason": null
+      }
+    },
     "secrets": {
       "ok": true,
       "secrets": [
