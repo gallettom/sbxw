@@ -1514,7 +1514,6 @@ impl App {
         self.scratches.lock().unwrap().remove(&scratch.sb);
     }
 
-    /// The sbx and sbxw versions a template is recorded against.
     /// Put `kit` in the list the sidebar's ✓ offers for `name`, for the pane
     /// that answers sbx's prompt.
     fn wait_for_kit_approval(&self, name: &SandboxRef, kit: &str) {
@@ -1525,6 +1524,7 @@ impl App {
         }
     }
 
+    /// The sbx and sbxw versions a template is recorded against.
     pub fn template_versions(&self) -> (String, &'static str) {
         (self.versions.sbx.clone().unwrap_or_else(|| "unknown".into()), env!("CARGO_PKG_VERSION"))
     }
