@@ -41,6 +41,18 @@ pub fn uvx() -> Option<PathBuf> {
     own.chain(GH_DIRS.iter().map(PathBuf::from)).map(|d| d.join("uvx")).find(|p| p.is_file())
 }
 
+/// Why sbxw cannot keep a key in the Keychain here, when it cannot.
+pub const NO_KEYCHAIN: &str = "The macOS Keychain is not available on this machine: keep the key in 1Password or AWS Secrets Manager and give its reference.";
+
+/// macOS's own `security` (the Keychain's command line), when this is a Mac
+/// that has it. Never `PATH`, as above: it is handed a key on stdin.
+pub fn security() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    Some(PathBuf::from("/usr/bin/security")).filter(|p| p.is_file())
+}
+
 /// The shell command sbx runs to read the token of `gh`'s login: its path
 /// single-quoted, so a space in it stays one word.
 pub fn gh_token_command(gh: &std::path::Path) -> String {
@@ -57,6 +69,11 @@ mod tests {
         assert!(TRUSTED_DIRS.iter().any(|d| p.starts_with(d)), "{}", p.display());
         let missing = sys_bin("no-such-helper-sbxw");
         assert_eq!(missing, PathBuf::from("/usr/bin/no-such-helper-sbxw"));
+        // The Keychain's tool: macOS's own, and none on another system.
+        match security() {
+            Some(p) => assert!(cfg!(target_os = "macos") && p == PathBuf::from("/usr/bin/security")),
+            None => assert!(!cfg!(target_os = "macos") || !std::path::Path::new("/usr/bin/security").is_file()),
+        }
     }
 
     #[test]

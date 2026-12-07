@@ -1,0 +1,49 @@
+{
+  "about": "Shapes of an account's fields, checked by the daemon (crates/core/src/accounts.rs), the web Setup card (assets/js/accounts.js) and the desktop (desktop/src/feat/setup/accounts.rs). A reference reaches sbx's command line later (--ref), so its shapes are a closed list. No real value here.",
+  "references": {
+    "ok": [
+      "op://vault/item/field",
+      "op://Private/Example API/credential",
+      "op://vault/item/section/field",
+      "op://v-1/it_em.2/fi-eld",
+      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:example/anthropic-AbCdEf",
+      "arn:aws-us-gov:secretsmanager:us-gov-west-1:123456789012:secret:example",
+      "arn:aws-cn:secretsmanager:cn-north-1:123456789012:secret:a+b=c.d@e_f-g"
+    ],
+    "refused": [
+      "",
+      "op://",
+      "op://vault/item",
+      "op://vault/item/a/b/c",
+      "op://vault//field",
+      "op://vault/ item/field",
+      "op://vault/item /field",
+      "op://vault/../field",
+      "op://vault/item/field?attribute=otp",
+      "op://vault/item/fi$eld",
+      "op://vault/item/fi;eld",
+      "--op://vault/item/field",
+      "OP://vault/item/field",
+      "op:/vault/item/field",
+      "arn:aws:secretsmanager:eu-west-1:12345678901:secret:example",
+      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:",
+      "arn:aws:secretsmanager:EU-WEST-1:123456789012:secret:example",
+      "arn:aws:secretsmanager:eu-west:123456789012:secret:example",
+      "arn:aws:s3:eu-west-1:123456789012:secret:example",
+      "arn:other:secretsmanager:eu-west-1:123456789012:secret:example",
+      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:has space",
+      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:a`b",
+      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:a\nb",
+      "https://example.com/secret",
+      "-r"
+    ]
+  },
+  "labels": {
+    "ok": ["Work key", "Team (billing)", "Été 2026", "a", "Key #2: team/b & c, d.e'f+g@h_i-j"],
+    "refused": ["", "   ", "line\nbreak", "tab\there", "<b>bold</b>", "a;b", "quote \"x\"", "back\\slash", "dollar $x", "0123456789012345678901234567890123456789X"]
+  },
+  "keys": {
+    "ok": ["sk-ant-api03-not-a-real-key", "abcdefgh", "A_b-c.d+e/f=g~h"],
+    "refused": ["", "short", "has space-in-it", "quote\"inside", "new\nline", "back\\slash", "semi;colon", "dollar$sign", "hash#mark"]
+  }
+}

@@ -1,5 +1,6 @@
 //! The daemon's services, as `impl App` blocks — one file per concern.
 
+pub mod accounts;
 pub mod agents;
 pub mod awake;
 pub mod board;

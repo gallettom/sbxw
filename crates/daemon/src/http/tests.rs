@@ -108,6 +108,14 @@ async fn a_sandbox_cannot_claim_another_identity_or_reach_human_decisions() {
     )
     .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+    // Model accounts (T-37) are the person's clicks in Setup: the agent port
+    // (relay and Jarvis included) has no route to list or change one.
+    for (method, path) in [("GET", "/api/accounts"), ("POST", "/api/accounts/add"), ("POST", "/api/accounts/a-0123456789ab/edit"), ("POST", "/api/accounts/a-0123456789ab/rm")] {
+        let body = json!({ "label": "x", "kind": "api_key", "at": "reference", "reference": "op://vault/item/field" });
+        let req = Request::builder().method(method).uri(path).header("content-type", "application/json").header("authorization", format!("Bearer {alpha}"));
+        assert_eq!(call(agent_router(app.clone()), json_req(req, body)).await.0, StatusCode::NOT_FOUND, "{method} {path} on the agent port");
+    }
+    assert!(app.store.accounts().unwrap().is_empty());
 }
 
 #[tokio::test]

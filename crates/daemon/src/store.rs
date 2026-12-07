@@ -147,6 +147,10 @@ impl Paths {
     fn templates_of(&self, host: &HostName) -> PathBuf {
         self.host_state(host).join("templates.json")
     }
+    /// The model accounts of Setup (T-37). Never a secret's value.
+    pub fn accounts(&self) -> PathBuf {
+        self.state().join("accounts.json")
+    }
     fn favourites(&self) -> PathBuf {
         self.state().join("favourites.json")
     }
@@ -637,6 +641,34 @@ impl Store {
         write_atomic(&self.paths.templates_of(host), &serde_json::to_vec_pretty(list)?)
     }
 
+    /// The stored model accounts, in the person's order. The global
+    /// claude.ai sign-in is not among them. A file that does not read is an
+    /// error, not an empty list: writing over it would lose the records and
+    /// leave their Keychain items behind.
+    pub fn accounts(&self) -> Result<Vec<sbxw_core::accounts::Account>> {
+        let path = self.paths.accounts();
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let mut list: Vec<sbxw_core::accounts::Account> =
+            serde_json::from_str(&raw).with_context(|| format!("{} does not read as a list of accounts; fix or move it", path.display()))?;
+        sbxw_core::accounts::sort(&mut list);
+        Ok(list)
+    }
+
+    /// Change the accounts under the store's lock: renumbered (0, 1, 2… in
+    /// their order) and written atomically, only when `f` succeeds.
+    pub fn update_accounts<R>(&self, f: impl FnOnce(&mut Vec<sbxw_core::accounts::Account>) -> Result<R>) -> Result<R> {
+        let _guard = self.lock.lock().unwrap();
+        let mut list = self.accounts()?;
+        let r = f(&mut list)?;
+        sbxw_core::accounts::renumber(&mut list);
+        write_atomic(&self.paths.accounts(), &serde_json::to_vec_pretty(&list)?)?;
+        Ok(r)
+    }
+
     pub fn favourites(&self) -> Vec<String> {
         read_json(&self.paths.favourites())
     }
@@ -1011,6 +1043,41 @@ mod tests {
         assert!(d.path().join(".sbxw/state/templates.json").exists());
         assert!(d.path().join(".sbxw/state/hosts/buildbox/templates.json").exists());
         assert!(s.templates_of(&HostName::parse("other").unwrap()).is_empty());
+
+        // The model accounts (T-37) live beside templates.json, in the
+        // person's order, written whole and private; a file that does not
+        // read is refused rather than taken as empty.
+        use sbxw_core::accounts::{Account, AccountId, Kind, Provider, Reference, SecretAt};
+        let acct = |label: &str, position| Account {
+            id: AccountId::new(),
+            label: label.into(),
+            provider: Provider::Anthropic,
+            kind: Kind::ApiKey,
+            position,
+            may_propose: false,
+            added_at: 1,
+            secret: SecretAt::Reference { reference: Reference::parse("op://vault/item/field").unwrap() },
+        };
+        assert!(s.accounts().unwrap().is_empty(), "no file: no account");
+        s.update_accounts(|l| {
+            l.extend([acct("second", 7), acct("first", 3)]);
+            Ok(())
+        })
+        .unwrap();
+        let file = d.path().join(".sbxw/state/accounts.json");
+        let got = s.accounts().unwrap();
+        assert_eq!(got.iter().map(|a| (a.label.as_str(), a.position)).collect::<Vec<_>>(), [("first", 0), ("second", 1)]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(s.update_accounts(|_| -> Result<()> { anyhow::bail!("refused") }).is_err());
+        assert_eq!(s.accounts().unwrap().len(), 2, "a refused change writes nothing");
+        std::fs::write(&file, "{ not json").unwrap();
+        assert!(format!("{:#}", s.accounts().unwrap_err()).contains("accounts.json does not read"));
+        assert!(s.update_accounts(|l| { l.clear(); Ok(()) }).is_err(), "a broken file is never written over");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
     }
 
     #[test]
