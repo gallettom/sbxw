@@ -68,14 +68,15 @@ test('an unknown suite or no argument is a usage error', withCheckout({}, (c) =>
   assert.equal(c.run('web').status, 2);
 }));
 
-test('crates runs the four packages, in the target directory SBXW_TEST_TARGET names', withCheckout({}, (c) => {
+test('crates runs the four packages without debug info, in the target directory SBXW_TEST_TARGET names', withCheckout({}, (c) => {
   fs.mkdirSync(path.join(c.dir, 'tt'));
   const r = c.run('crates', { SBXW_TEST_TARGET: path.join(c.dir, 'tt') });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.cargo.length, 1);
-  const [cwd, target, , incremental, args] = r.cargo[0].split('|');
+  const [cwd, target, debug, incremental, args] = r.cargo[0].split('|');
   assert.equal(fs.realpathSync(cwd), fs.realpathSync(c.dir));
   assert.equal(target, path.join(c.dir, 'tt', 'crates'));
+  assert.equal(debug, '0');
   assert.equal(incremental, '0', 'the queue builds a new commit every time: no incremental data');
   assert.equal(args, 'test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw --');
   // The last line says how big the build dir is and what room is left.
@@ -92,14 +93,14 @@ test('without SBXW_TEST_TARGET the target is under the checkout', withCheckout({
   assert.equal(c.run('crates', { SBXW_TEST_TARGET: path.join(c.dir, 'tt'), CARGO_INCREMENTAL: '1' }).cargo[1].split('|')[3], '1', 'said, it stands');
 }));
 
-test('desktop runs in desktop/ with no-fail-fast, -j1 and no debug info', withCheckout({}, (c) => {
+test('desktop runs in desktop/ with no-fail-fast, -j4 and no debug info', withCheckout({}, (c) => {
   const r = c.run('desktop');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const [cwd, target, debug, , args] = r.cargo[0].split('|');
   assert.equal(fs.realpathSync(cwd), fs.realpathSync(path.join(c.dir, 'desktop')));
   assert.match(target, /\/target\/run-suite\/desktop$/);
   assert.equal(debug, '0');
-  assert.equal(args, 'test -j1 --no-fail-fast --');
+  assert.equal(args, 'test -j4 --no-fail-fast --');
 }));
 
 test('js runs the node tests and fails on a failing one', withCheckout({}, (c) => {
