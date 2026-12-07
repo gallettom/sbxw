@@ -6,6 +6,7 @@
 //! for what `sbx` prints. No processes, no sockets — the daemon and the CLI
 //! bring the world; this crate says what to do with it.
 
+pub mod accounts;
 pub mod agents;
 pub mod anonymise;
 pub mod approvals;

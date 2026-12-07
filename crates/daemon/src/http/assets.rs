@@ -57,6 +57,7 @@ const STATIC: &[(&str, &str, &str)] = &[
     js!("mcp.js"),
     js!("hosts.js"),
     js!("mac.js"),
+    js!("accounts.js"),
     js!("github.js"),
     js!("approvals.js"),
     js!("setup.js"),

@@ -44,6 +44,10 @@ fn every_approval_intent_answers_one_confirm_or_prepare() {
         ("host_save", json!({ "name": "gpu", "host": "10.0.0.9" })),
         ("voice_install", json!({})),
         ("voice_rm", json!({})),
+        ("account_add", json!({ "label": "New key", "kind": "api_key", "at": "keychain" })),
+        ("account_add", json!({ "label": "Ref key", "kind": "api_key", "at": "reference", "reference": "op://vault/item/field" })),
+        ("account_edit", json!({ "id": "a-00000000c0de", "new_key": true })),
+        ("account_rm", json!({ "id": "a-00000000c0de" })),
     ];
     for (name, args) in cases {
         let spec = INTENTS.iter().find(|s| s.name == name).unwrap();
@@ -52,6 +56,16 @@ fn every_approval_intent_answers_one_confirm_or_prepare() {
         assert_eq!(v.len(), 1, "{name}: {v:?}");
         assert!(matches!(v[0], Action::Confirm(_) | Action::Prepare(_)), "{name}: {v:?}");
     }
+    // Moving an account and its may-be-proposed switch hold no secret: the
+    // person's own press on Setup, no dialog.
+    for name in ["account_move", "account_propose"] {
+        assert_eq!(INTENTS.iter().find(|s| s.name == name).unwrap().risk, Risk::Press, "{name}");
+    }
+    let v = run(&data, "account_move", json!({ "id": "a-00000000beef", "dir": "up" })).unwrap();
+    assert!(matches!(&v[0], Action::Call(c) if c.path == "/api/accounts/a-00000000beef/edit" && c.body == json!({ "position": 0 })), "{v:?}");
+    assert!(run(&data, "account_move", json!({ "id": "a-00000000c0de", "dir": "up" })).unwrap().is_empty(), "the first goes no higher");
+    let v = run(&data, "account_propose", json!({ "id": "a-00000000c0de", "on": true })).unwrap();
+    assert!(matches!(&v[0], Action::Call(c) if c.body == json!({ "may_propose": true })), "{v:?}");
 }
 
 #[test]
@@ -81,6 +95,22 @@ fn a_secret_is_asked_by_the_core_and_never_in_the_request_built_from_the_screen(
     assert!(e.contains("unknown argument 'token'"), "{e}");
     let e = crate::intent::parse(&json!({ "kind": "intent", "name": "secret_custom_set", "args": { "hosts": "a.b", "env": "X", "value": "v" } })).unwrap_err();
     assert!(e.contains("unknown argument 'value'"), "{e}");
+
+    // An account's API key (T-37): asked by the core, sent once, never an argument.
+    let c = one_confirm(run(&data, "account_add", json!({ "label": "New key", "kind": "api_key", "at": "keychain" })));
+    assert_eq!((c.secrets.len(), c.secrets[0].field.as_str()), (1, "key"));
+    assert_eq!(c.call.path, "/api/accounts/add");
+    assert_eq!(c.call.body, json!({ "label": "New key", "kind": "api_key", "at": "keychain", "may_propose": false }), "no key in the body before Confirm; an API key is not proposed by default");
+    assert!(c.lines.iter().any(|l| l.contains("comes next")), "{:?}", c.lines);
+    let c = one_confirm(run(&data, "account_edit", json!({ "id": "a-00000000c0de", "new_key": true })));
+    assert_eq!(c.secrets[0].field, "key");
+    assert_eq!(c.call.body, json!({}));
+    let c = one_confirm(run(&data, "account_add", json!({ "label": "Ref key", "kind": "api_key", "at": "reference", "reference": "op://vault/item/field" })));
+    assert!(c.secrets.is_empty(), "a reference asks for no key");
+    for args in [json!({ "label": "x", "kind": "api_key", "at": "keychain", "key": "sk-ant-api03-not-a-real-key" }), json!({ "label": "x", "kind": "api_key", "at": "keychain", "value": "v" })] {
+        let e = crate::intent::parse(&json!({ "kind": "intent", "name": "account_add", "args": args })).unwrap_err();
+        assert!(e.contains("unknown argument"), "{e}");
+    }
 }
 
 #[test]
@@ -100,6 +130,40 @@ fn custom_secret_rules_are_the_daemons() {
     assert!(run(&data, "secret_rm", json!({ "placeholder": "sbx-cs-Sc0pSc0pSc0pSc0p" })).unwrap_err().contains("one sandbox"));
     assert!(run(&data, "secret_rm", json!({ "placeholder": "sbx-cs-gone" })).unwrap_err().contains("no longer lists"));
     assert_eq!(one_confirm(run(&data, "secret_rm", json!({ "name": "github" }))).call.body, json!({ "name": "github" }));
+
+    // Accounts (T-37): the daemon's shapes, on the table it is tested on too.
+    let cases: J = serde_json::from_str(include_str!("../../../../tests/js/account-cases.json")).unwrap();
+    let strs = |g: &str, w: &str| cases[g][w].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    for r in strs("references", "ok") {
+        assert!(accounts::reference_ok(&r), "{r}");
+    }
+    for r in strs("references", "refused") {
+        assert!(!accounts::reference_ok(&r), "{r:?}");
+        if !r.trim().is_empty() {
+            let e = run(&data, "account_add", json!({ "label": "x", "kind": "api_key", "at": "reference", "reference": r })).unwrap_err();
+            assert_eq!(e, accounts::REF_WORDS);
+        }
+    }
+    for l in strs("labels", "ok") {
+        assert!(accounts::label_ok(&l), "{l}");
+    }
+    for l in strs("labels", "refused") {
+        assert!(!accounts::label_ok(&l), "{l:?}");
+    }
+    let core = include_str!("../../../../crates/core/src/accounts.rs");
+    assert!(core.contains(&accounts::REF_WORDS.replace("not a reference sbxw takes: give ", "")), "the daemon's words for a reference");
+    // The global sign-in stays; a greyed kind says why; no Keychain, no storage A.
+    for name in ["account_rm", "account_edit"] {
+        assert!(run(&data, name, json!({ "id": "claude-ai" })).unwrap_err().contains("cannot be edited or removed"), "{name}");
+    }
+    assert!(run(&data, "account_add", json!({ "label": "x", "kind": "second_claude_ai", "at": "reference", "reference": "op://vault/item/field" })).unwrap_err().contains("sbx 0.54"));
+    let mut no_kc = data.clone();
+    no_kc["accounts"]["keychain"] = json!({ "available": false, "reason": "The macOS Keychain is not available on this machine: keep the key in 1Password or AWS Secrets Manager and give its reference." });
+    assert!(run(&no_kc, "account_add", json!({ "label": "x", "kind": "api_key", "at": "keychain" })).unwrap_err().contains("Keychain is not available"));
+    assert!(run(&no_kc, "account_add", json!({ "label": "x", "kind": "api_key", "at": "reference", "reference": "op://vault/item/field" })).is_ok());
+    let c = one_confirm(run(&data, "account_rm", json!({ "id": "a-00000000c0de" })));
+    assert!(c.danger && c.lines.iter().any(|l| l.contains("deleted from the macOS Keychain")), "{:?}", c.lines);
+    assert_eq!(c.call.path, "/api/accounts/a-00000000c0de/rm");
 }
 
 #[test]
@@ -178,7 +242,7 @@ fn setup_no_longer_has_the_tabs_that_moved() {
 fn calls_go_where_the_web_ui_sends_them() {
     let data = fixture("full");
     let v = run(&data, "setup_load", json!({ "section": "secrets" })).unwrap();
-    assert_eq!(v, vec![Action::Refresh("secrets"), Action::Refresh("github_token"), Action::Remember { key: "tab".into(), value: J::String("secrets".into()) }], "the tab is kept for next time");
+    assert_eq!(v, vec![Action::Refresh("accounts"), Action::Refresh("secrets"), Action::Refresh("github_token"), Action::Remember { key: "tab".into(), value: J::String("secrets".into()) }], "the tab is kept for next time");
     let v = run(&data, "host_provision", json!({ "name": "build-box" })).unwrap();
     assert!(matches!(&v[0], Action::Set { value, .. } if value["command"] == "/usr/local/bin/sbxw host provision build-box"));
 }
@@ -204,8 +268,12 @@ fn the_standin_never_keeps_a_secret_value() {
     assert_eq!(code, 200);
     let (code, _, _) = standin(&mut data, "POST", "/api/mcp", json!({ "spec": { "name": "n", "kind": "remote", "url": "https://x" }, "replace": null, "secrets": { "TOKEN": "tok-THIRDSECRET" } }));
     assert_eq!(code, 200);
+    let (code, _, _) = standin(&mut data, "POST", "/api/accounts/add", json!({ "label": "Fourth", "kind": "api_key", "at": "keychain", "key": "sk-ant-api03-FOURTHSECRET" }));
+    assert_eq!(code, 200);
+    let (code, _, _) = standin(&mut data, "POST", "/api/accounts/a-00000000c0de/edit", json!({ "at": "keychain", "key": "sk-ant-api03-FIFTHSECRET" }));
+    assert_eq!(code, 200);
     let all = data.to_string();
-    for v in [token, "sk-OTHERSECRET", "tok-THIRDSECRET"] {
+    for v in [token, "sk-OTHERSECRET", "tok-THIRDSECRET", "FOURTHSECRET", "FIFTHSECRET"] {
         assert!(!all.contains(v), "the stand-in kept {v}");
     }
     assert_eq!(data["github_token"]["set"], true);
@@ -269,6 +337,12 @@ fn every_fixture_renders_every_tab_without_a_value() {
 fn the_tabs_show_what_the_daemon_said() {
     let s = render_tab("full", "secrets").join("\n");
     assert!(s.contains("anthropic") && s.contains("OPENAI_KEY") && s.contains("token set"), "{s}");
+    // Accounts: in order, where each key is, never a key; what comes next.
+    let (a, b, c) = (s.find("claude.ai sign-in").unwrap(), s.find("Work key").unwrap(), s.find("Team key").unwrap());
+    assert!(a < b && b < c, "the global sign-in first, then the person's order");
+    assert!(s.contains("stored in Keychain") && s.contains("op://vault/item/field") && s.contains("always first"), "{s}");
+    assert!(s.contains("Choosing an account for a sandbox comes next."), "{s}");
+    assert!(s.contains("Not possible with sbx 0.54"), "a greyed kind says why: {s}");
     let h = render_tab("full", "hosts").join("\n");
     assert!(h.contains("build-box") && h.contains("trusted with secrets"), "{h}");
     let v = render_tab("voice-downloading", "voice").join("\n");

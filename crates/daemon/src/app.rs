@@ -251,6 +251,9 @@ pub struct App {
     /// The last bring-ups' timelines, as in `state/timings.json` (see
     /// `svc::timings`).
     pub(crate) timings: Mutex<crate::svc::timings::Book>,
+    /// The model accounts' Keychain and their one change at a time (see
+    /// `svc::accounts`). The records are on disk, read at each request.
+    pub(crate) accounts: crate::svc::accounts::Runtime,
 }
 
 pub struct AppBuilder {
@@ -349,6 +352,7 @@ impl AppBuilder {
             inbox_wake: tokio::sync::Notify::new(),
             inbox_running: std::sync::atomic::AtomicBool::new(false),
             timings: Mutex::new(timings),
+            accounts: crate::svc::accounts::Runtime::new(),
         })
     }
 }

@@ -87,6 +87,12 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/secrets", get(secrets_list))
         .route("/api/secrets/custom", post(custom_secret_set))
         .route("/api/secrets/rm", post(secret_rm))
+        // Model accounts (T-37): the person's own clicks in Setup. No agent,
+        // relay, Jarvis or phone route lists or changes an account.
+        .route("/api/accounts", get(accounts_list))
+        .route("/api/accounts/add", post(account_add))
+        .route("/api/accounts/:id/edit", post(account_edit))
+        .route("/api/accounts/:id/rm", post(account_rm))
         .route("/api/template/status", get(template_status))
         .route("/api/kit-mounts", get(kit_mounts))
         .route("/api/templates", get(templates_list))
@@ -1010,6 +1016,45 @@ async fn custom_secret_set(State(app): S, Json(b): Json<CustomSecretBody>) -> Ap
         }
         return Err(e.into());
     }
+    Ok(ok())
+}
+
+// ── Model accounts (T-37) ────────────────────────────────────────────────
+
+fn account_error(e: crate::svc::accounts::AccountError) -> ApiError {
+    use crate::svc::accounts::AccountError;
+    match e {
+        AccountError::Refused(m) => ApiError::bad(m),
+        AccountError::Failed(e) => ApiError::from(e),
+    }
+}
+
+/// A form read from the raw body: a field of the wrong type is refused in
+/// fixed words, so serde's message (which may quote a value) never answers.
+fn account_form<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
+    serde_json::from_slice(body).map_err(|_| ApiError::bad("the account form does not read: label, kind, at, key or reference, may_propose, position"))
+}
+
+async fn accounts_list(State(app): S) -> ApiResult {
+    Ok(ok_with(app.accounts_list().await?))
+}
+
+async fn account_add(State(app): S, body: Bytes) -> ApiResult {
+    let f = account_form(&body)?;
+    drop(body);
+    let a = app.account_add(f).await.map_err(account_error)?;
+    Ok(ok_with(json!({ "account": a })))
+}
+
+async fn account_edit(State(app): S, Path(id): Path<String>, body: Bytes) -> ApiResult {
+    let f = account_form(&body)?;
+    drop(body);
+    let a = app.account_edit(&id, f).await.map_err(account_error)?;
+    Ok(ok_with(json!({ "account": a })))
+}
+
+async fn account_rm(State(app): S, Path(id): Path<String>) -> ApiResult {
+    app.account_remove(&id).await.map_err(account_error)?;
     Ok(ok())
 }
 
@@ -2411,6 +2456,94 @@ mod tests {
         let e = secret_rm(State(app), rm("sbx-cs-unknown")).await.unwrap_err();
         assert!(e.message.contains("no longer lists"), "{}", e.message);
         assert_eq!(fake.log().iter().filter(|l| l.starts_with("secret rm")).count(), 1, "only the listed global one: {:?}", fake.log());
+    }
+
+    /// Rule (the person's, T-37): an account's key is only ever in the
+    /// Keychain (or named by a reference). It never appears in a list
+    /// answer, the stored file, an error, or argv of the fake `security`;
+    /// a bad reference is refused; the global sign-in stays; a host with no
+    /// Keychain refuses storage A in a plain sentence.
+    #[tokio::test]
+    async fn an_account_key_lives_only_in_the_keychain_and_the_list_says_where() {
+        use crate::svc::accounts::{fake::FakeSecurity, Keychain};
+        const KEY: &str = "sk-ant-api03-not-a-real-key";
+        let (dir, app) = crate::testing::app();
+        let body = |v: Value| Bytes::from(v.to_string());
+        let list = |app: Arc<App>| async move { accounts_list(State(app)).await.unwrap().0 };
+
+        // No Keychain on this host (as on Linux): A is refused, B is offered.
+        let l = list(app.clone()).await;
+        assert_eq!(l["keychain"]["available"], false, "{l}");
+        assert_eq!(l["accounts"][0]["id"], "claude-ai", "the global sign-in is first");
+        assert_eq!(l["accounts"].as_array().unwrap().len(), 1);
+        let greyed: Vec<&Value> = l["kinds"].as_array().unwrap().iter().filter(|k| k["enabled"] == false).collect();
+        assert_eq!(greyed.len(), 4, "Bedrock, Vertex, gateway, second subscription: {l}");
+        assert!(greyed.iter().all(|k| k["reason"].as_str().is_some_and(|r| !r.is_empty())));
+        let e = account_add(State(app.clone()), body(json!({ "label": "Work", "kind": "api_key", "key": KEY }))).await.unwrap_err();
+        assert_eq!(e.message, sbxw_core::sysbin::NO_KEYCHAIN);
+
+        // B: a reference, stored as text; a bad shape is refused.
+        for bad in ["op://vault/item", "arn:aws:secretsmanager:eu-west-1:1:secret:x", "--ref", "op://vault/item/field;rm"] {
+            let e = account_add(State(app.clone()), body(json!({ "label": "Ref", "kind": "api_key", "at": "reference", "reference": bad }))).await.unwrap_err();
+            assert!(e.message.starts_with("not a reference sbxw takes"), "{bad}: {}", e.message);
+        }
+        // No `at`: a reference given is a reference.
+        let r = account_add(State(app.clone()), body(json!({ "label": "Team", "kind": "api_key", "reference": "op://vault/item/field" }))).await.unwrap().0;
+        assert_eq!(r["account"]["secret"], json!({ "at": "reference", "reference": "op://vault/item/field", "reference_kind": "one_password" }));
+        assert_eq!(r["account"]["may_propose"], false, "an API key is not proposed by default");
+        let e = account_add(State(app.clone()), body(json!({ "label": "x", "kind": "second_claude_ai", "at": "reference", "reference": "op://vault/item/field" }))).await.unwrap_err();
+        assert!(e.message.contains("sbx 0.54"), "{}", e.message);
+
+        // A: the fake Keychain.
+        let fake = FakeSecurity::new(dir.path());
+        *app.accounts.keychain.lock().unwrap() = Keychain::at(Some(fake.bin()));
+        let e = account_add(State(app.clone()), body(json!({ "label": "Bad", "kind": "api_key", "key": "sk ant with spaces" }))).await.unwrap_err();
+        assert!(!e.message.contains("with spaces"), "a refusal quotes the key: {}", e.message);
+        let e = account_add(State(app.clone()), body(json!({ "label": "Bad", "kind": "api_key", "key": KEY, "may_propose": KEY }))).await.unwrap_err();
+        assert!(!e.message.contains(KEY), "a form of the wrong type quotes the key: {}", e.message);
+        let a = account_add(State(app.clone()), body(json!({ "label": "Work", "kind": "api_key", "key": KEY }))).await.unwrap().0;
+        let id = a["account"]["id"].as_str().unwrap().to_string();
+        assert_eq!(a["account"]["secret"], json!({ "at": "keychain" }));
+        assert_eq!(a["account"]["present"], true);
+        assert_eq!(a["account"]["position"], 1, "added last");
+        let e = account_add(State(app.clone()), body(json!({ "label": "work", "kind": "api_key", "key": KEY }))).await.unwrap_err();
+        assert!(e.message.contains("already called"), "{}", e.message);
+        let l = list(app.clone()).await;
+        assert_eq!(l["keychain"]["available"], true);
+        assert_eq!(l["accounts"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap()).collect::<Vec<_>>(), ["claude.ai sign-in", "Team", "Work"]);
+        assert_eq!(l["accounts"][2]["present"], true);
+        let key = app.accounts.keychain.lock().unwrap().clone().read(&sbxw_core::accounts::AccountId::parse(&id).unwrap()).await.unwrap().unwrap();
+        assert_eq!(key.expose(), KEY, "the daemon can read it back for itself");
+
+        // Edit: reorder, label, flag; a new key replaces the item.
+        let e = account_edit(State(app.clone()), Path(id.clone()), body(json!({ "position": 0, "label": "Work key", "may_propose": true, "key": "sk-ant-api03-a-second-fake" }))).await.unwrap().0;
+        assert_eq!((e["account"]["position"].as_u64(), e["account"]["label"].as_str(), e["account"]["may_propose"].as_bool()), (Some(0), Some("Work key"), Some(true)));
+        assert_eq!(fake.items().len(), 1, "replaced, not added");
+        let l = list(app.clone()).await;
+        assert_eq!(l["accounts"][1]["label"], "Work key", "moved up");
+
+        // Nothing of a key in any answer, the file, or argv.
+        let file = std::fs::read_to_string(app.store.paths.accounts()).unwrap();
+        for (what, text) in [("list", l.to_string()), ("accounts.json", file), ("argv", fake.argv())] {
+            assert!(!text.contains("not-a-real-key") && !text.contains("a-second-fake"), "a key in {what}: {text}");
+        }
+        assert!(fake.stdin().contains(KEY), "the key went to security on stdin");
+
+        // The global sign-in cannot be edited or removed.
+        for e in [account_rm(State(app.clone()), Path("claude-ai".into())).await.unwrap_err(), account_edit(State(app.clone()), Path("claude-ai".into()), body(json!({ "label": "x" }))).await.unwrap_err()] {
+            assert!(e.message.contains("cannot be edited or removed"), "{}", e.message);
+        }
+
+        // To a reference: the Keychain item goes. Removing the other works.
+        let _ = account_edit(State(app.clone()), Path(id.clone()), body(json!({ "at": "reference", "reference": "arn:aws:secretsmanager:eu-west-1:123456789012:secret:example" }))).await.unwrap();
+        assert!(fake.items().is_empty(), "the old item went with the change");
+        let _ = account_edit(State(app.clone()), Path(id.clone()), body(json!({ "key": KEY }))).await.unwrap();
+        assert_eq!(fake.items().len(), 1);
+        let _ = account_rm(State(app.clone()), Path(id.clone())).await.unwrap();
+        assert!(fake.items().is_empty(), "removing an account removes its Keychain item");
+        let e = account_rm(State(app.clone()), Path(id)).await.unwrap_err();
+        assert!(e.message.contains("no account has this id"), "{}", e.message);
+        assert_eq!(list(app).await["accounts"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

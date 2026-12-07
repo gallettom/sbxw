@@ -17,12 +17,15 @@
 //! core's own dialog ([`crate::feat::Secret`]), put in the request body on
 //! Confirm and dropped. Nothing here stores, logs or returns one.
 //!
+//! **Accounts.** The model accounts' card (T-37): see [`accounts`].
+//!
 //! **Approvals.** Everything that changes what sandboxes get, or what sbx
 //! holds, is an intent of risk `Approval`: its dialog is built here from the
 //! daemon's data and the intent's checked arguments, and drawn by the core.
 //! The web UI asks a `confirm()` for the same things; here the question is
 //! out of reach of the screen.
 
+pub mod accounts;
 pub mod standin;
 
 use crate::feat::{Action, Asked, Call, Confirm, Ctx, Data, Extra, Feature, Place, Prepare, ScreenDecl, Slot};
@@ -45,6 +48,7 @@ pub const FEATURE: Feature = Feature {
 /// The routes read for the screen, each under its own key. `voice` also
 /// follows the bus (`voice` events carry the same status).
 const DATA: &[Data] = &[
+    Data::new("accounts", "/api/accounts"),
     Data::new("secrets", "/api/secrets"),
     Data::new("github_token", "/api/github-token"),
     Data::new("remote_hosts", "/api/remote-hosts"),
@@ -54,7 +58,7 @@ const DATA: &[Data] = &[
 /// The keys a tab reads, for `setup_load`.
 fn section_keys(section: &str) -> &'static [&'static str] {
     match section {
-        "secrets" => &["secrets", "github_token"],
+        "secrets" => &["accounts", "secrets", "github_token"],
         "hosts" => &["remote_hosts"],
         "voice" => &["voice"],
         _ => &[],
@@ -87,6 +91,32 @@ pub const INTENTS: &[Spec] = &[
         &[("name", Arg::Str, false), ("placeholder", Arg::Str, false)],
         "Removes a global secret sbx lists: a service by `name`, a custom secret by its `placeholder` (what sandboxes see, never the value).",
     ),
+    // Model accounts (T-37): `accounts.rs`.
+    a(
+        "account_add",
+        "Add a model account",
+        &[("label", Arg::Str, true), ("kind", Arg::OneOf(accounts::KINDS), true), ("at", Arg::OneOf(accounts::AT), true), ("reference", Arg::Str, false), ("may_propose", Arg::Bool, false)],
+        "Adds a model account: `label`, `kind` (only `api_key` today), its key kept `at` the macOS Keychain (the core's dialog asks for the key) or named by a `reference` (1Password `op://`, an AWS Secrets Manager ARN). Sandboxes do not use accounts yet.",
+    ),
+    a(
+        "account_edit",
+        "Change a model account",
+        &[("id", Arg::Str, true), ("label", Arg::Str, false), ("may_propose", Arg::Bool, false), ("at", Arg::OneOf(accounts::AT), false), ("reference", Arg::Str, false), ("new_key", Arg::Bool, false)],
+        "Changes account `id`: its `label`, `may_propose`, a new `reference` (`at` reference), or a new key in the Keychain (`new_key`: the core's dialog asks for it). Moving to a reference deletes its Keychain item.",
+    ),
+    a("account_rm", "Remove a model account", &[("id", Arg::Str, true)], "Removes account `id`, and its key from the macOS Keychain (a reference is only forgotten). The claude.ai sign-in cannot be removed."),
+    Spec {
+        name: "account_move",
+        risk: Risk::Press,
+        args: &[("id", Arg::Str, true), ("dir", Arg::OneOf(accounts::DIRS), true)],
+        doc: "Moves account `id` one place `up` or `down` in the person's order: only from the person's own press on Setup.",
+    },
+    Spec {
+        name: "account_propose",
+        risk: Risk::Press,
+        args: &[("id", Arg::Str, true), ("on", Arg::Bool, true)],
+        doc: "Sets whether sbxw may propose switching to account `id` (stored only: nothing proposes yet): only from the person's own press on Setup.",
+    },
     a(
         "host_save",
         "Add or change a remote host",
@@ -256,6 +286,9 @@ pub fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
                     .danger(),
             )
         }
+
+        // ── Accounts ────────────────────────────────────────────────────
+        "account_add" | "account_edit" | "account_rm" | "account_move" | "account_propose" => accounts::act(ctx, q),
 
         // ── Hosts ───────────────────────────────────────────────────────
         "host_save" => host_save(ctx, q),

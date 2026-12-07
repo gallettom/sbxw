@@ -5,7 +5,7 @@
 //! checked, then only its name, or "set", is recorded. A test reads the
 //! whole data object after a set to prove it.
 //!
-//! Fixture keys (each one route's answer): `secrets`, `github_token`, `kits`,
+//! Fixture keys (each one route's answer): `accounts`, `secrets`, `github_token`, `kits`,
 //! `my_skills`, `mcp`, `remote_hosts`, `voice`, plus `sandbox_skills_of`
 //! (sandbox name → `GET /api/sandboxes/:name/skills`) and `mcp_inspect_of`
 //! (server → its inspect text), `mcp_mode_of` (sandbox →
@@ -84,7 +84,7 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
     let path = path.split('?').next().unwrap_or(path);
     let segs: Vec<String> = path.trim_start_matches('/').split('/').map(decode).collect();
     let s: Vec<&str> = segs.iter().map(String::as_str).collect();
-    let mine = matches!(s.as_slice(), ["api", "secrets", ..] | ["api", "github-token", ..] | ["api", "kits"] | ["api", "my-skills", ..] | ["api", "mcp", ..] | ["api", "remote-hosts", ..] | ["api", "voice", ..])
+    let mine = matches!(s.as_slice(), ["api", "accounts", ..] | ["api", "secrets", ..] | ["api", "github-token", ..] | ["api", "kits"] | ["api", "my-skills", ..] | ["api", "mcp", ..] | ["api", "remote-hosts", ..] | ["api", "voice", ..])
         || matches!(s.as_slice(), ["api", "sandboxes", _, "skills", ..] | ["api", "sandboxes", _, "mcp", ..]);
     if !mine {
         return None;
@@ -92,6 +92,7 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
     let get = method.eq_ignore_ascii_case("GET");
     let d = &mut *st.data;
     match (get, s.as_slice()) {
+        (true, ["api", "accounts"]) => served(&d["accounts"]),
         (true, ["api", "secrets"]) => served(&d["secrets"]),
         (true, ["api", "github-token"]) => served(&d["github_token"]),
         (true, ["api", "kits"]) => served(&d["kits"]),
@@ -169,6 +170,76 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             if name == "github" {
                 d["github_token"]["set"] = json!(false);
             }
+            ok()
+        }
+
+        // ── Accounts (T-37): where a key is, never the key ──────────────
+        (false, ["api", "accounts", "add"]) => {
+            let label = body["label"].as_str().unwrap_or("").trim().to_string();
+            if !super::accounts::label_ok(&label) {
+                return bad("a label is 1 to 40 letters, digits, spaces and - _ . , ' ( ) & + @ # / :");
+            }
+            let secret = match body["at"].as_str().unwrap_or("keychain") {
+                "reference" => {
+                    let r = body["reference"].as_str().unwrap_or("").trim().to_string();
+                    if !super::accounts::reference_ok(&r) {
+                        return bad(super::accounts::REF_WORDS);
+                    }
+                    json!({ "at": "reference", "reference": r, "reference_kind": if r.starts_with("op://") { "one_password" } else { "aws_secrets_manager" } })
+                }
+                _ => {
+                    if d["accounts"]["keychain"]["available"] != true {
+                        return bad("The macOS Keychain is not available on this machine: keep the key in 1Password or AWS Secrets Manager and give its reference.");
+                    }
+                    if body["key"].as_str().unwrap_or("").trim().len() < 8 {
+                        return bad("an API key is 8 to 512 letters, digits and - _ . + / = ~ (paste it again)");
+                    }
+                    eprintln!("standin: account key stored in the Keychain (not kept)");
+                    json!({ "at": "keychain" })
+                }
+            };
+            let list = arr(d, "accounts", "accounts");
+            let n = list.iter().filter(|a| a["global"] != true).count();
+            let id = format!("a-{:012x}", 0x5ade + n);
+            let a = json!({ "id": id, "label": label, "provider": "anthropic", "provider_label": "Anthropic", "kind": body["kind"].clone(), "kind_label": "API key", "global": false,
+                "position": n, "may_propose": body["may_propose"] == true, "added_at": 1_765_000_000u64, "secret": secret.clone(), "present": if secret["at"] == "keychain" { json!(true) } else { J::Null } });
+            list.push(a.clone());
+            Some((200, json!({ "ok": true, "account": a })))
+        }
+        (false, ["api", "accounts", id, "edit"]) => {
+            let list = arr(d, "accounts", "accounts");
+            let Some(i) = list.iter().position(|a| a["id"] == *id && a["global"] != true) else {
+                return bad("no account has this id: it was removed, or the list is out of date");
+            };
+            let mut a = list.remove(i);
+            if let Some(l) = body["label"].as_str() {
+                a["label"] = json!(l.trim());
+            }
+            if let Some(m) = body["may_propose"].as_bool() {
+                a["may_propose"] = json!(m);
+            }
+            match body["at"].as_str() {
+                Some("reference") => a["secret"] = json!({ "at": "reference", "reference": body["reference"].clone() }),
+                Some("keychain") => {
+                    a["secret"] = json!({ "at": "keychain" });
+                    a["present"] = json!(true);
+                }
+                _ => {}
+            }
+            let stored = list.iter().filter(|x| x["global"] != true).count();
+            let at = body["position"].as_u64().map(|p| (p as usize).min(stored)).unwrap_or(i.saturating_sub(1).min(stored));
+            // Index 0 is the global sign-in.
+            list.insert(at + 1, a.clone());
+            for (p, x) in list.iter_mut().filter(|x| x["global"] != true).enumerate() {
+                x["position"] = json!(p);
+            }
+            Some((200, json!({ "ok": true, "account": a })))
+        }
+        (false, ["api", "accounts", id, "rm"]) => {
+            if *id == "claude-ai" {
+                return bad("the claude.ai sign-in is sbx's own: it cannot be edited or removed here");
+            }
+            arr(d, "accounts", "accounts").retain(|a| a["id"] != *id);
             ok()
         }
 

@@ -22,15 +22,18 @@ function openGithubModal() {
   showNote(githubError, '');
   githubToken.value = '';
   secretValue.value = '';
+  accountsForget();
   modalOpen(githubOverlay);
+  loadAccounts();
   loadGithub();
   loadCustomSecrets();
   githubToken.focus();
 }
 function closeGithubModal() {
-  if ((githubToken.value || secretValue.value) && !confirm('Discard the secret you typed?')) return;
+  if ((githubToken.value || secretValue.value || accountsDirty()) && !confirm('Discard the secret you typed?')) return;
   githubToken.value = '';
   secretValue.value = '';
+  accountsForget();
   githubOverlay.close();
 }
 

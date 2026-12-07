@@ -1483,6 +1483,49 @@
         <button class="modal-close" id="github-modal-close" aria-label="Close">✕</button>
       </div>
       <div class="modal-body sec-body">
+        <!-- Model accounts (T-37): listed in the person's order, the global
+             claude.ai sign-in first. A key goes to the macOS Keychain or is
+             named by a reference; it is never shown again. (/js/accounts.js) -->
+        <div class="mac-card" id="accounts-card">
+          <div class="mac-card-head">
+            <span class="mac-card-title">Accounts</span>
+            <span class="mac-pills" id="accounts-count"></span>
+          </div>
+          <p class="mac-card-note">The model accounts sbxw knows, in your order. The claude.ai sign-in is sbx's own and
+            always first. An API key is kept in the macOS Keychain, or named by a 1Password or AWS Secrets Manager
+            reference: sbxw never stores it and never shows it again.</p>
+          <p class="mac-card-note acct-next">Sandboxes do not use these accounts yet. Choosing an account for a sandbox comes next.</p>
+          <div class="sec-list" id="accounts-list"></div>
+          <div class="acct-form">
+            <span class="field-label" id="account-form-title">Add an account</span>
+            <div class="sec-grid acct-grid">
+              <label class="sec-field"><span>Label</span>
+                <input id="account-label" class="field-input" spellcheck="false" autocomplete="off" maxlength="40" placeholder="Work key"></label>
+              <label class="sec-field"><span>Kind</span>
+                <select id="account-kind" class="field-input"></select></label>
+              <label class="sec-field"><span>Key kept in</span>
+                <select id="account-at" class="field-input">
+                  <option value="keychain">macOS Keychain</option>
+                  <option value="reference">A reference (1Password, AWS)</option>
+                </select></label>
+            </div>
+            <label class="sec-field" id="account-key-field"><span id="account-key-label">API key</span>
+              <input id="account-key" class="field-input" type="password" spellcheck="false" autocomplete="off"
+                     placeholder="Paste the key: it goes to the macOS Keychain"></label>
+            <label class="sec-field hidden" id="account-ref-field"><span>Reference</span>
+              <input id="account-ref" class="field-input" spellcheck="false" autocomplete="off"
+                     placeholder="op://vault/item/field or arn:aws:secretsmanager:region:account:secret:name"></label>
+            <label class="acct-check"><input type="checkbox" id="account-propose">
+              <span>sbxw may propose switching to it when another account reaches its limit (an API key is billed per use)</span></label>
+            <p class="mac-card-note hidden" id="account-keychain-note"></p>
+            <ul class="acct-greyed" id="account-greyed"></ul>
+            <div class="mac-actions">
+              <button class="mac-btn hidden" id="account-cancel">Cancel edit</button>
+              <span class="mac-actions-end"><button class="mac-btn" id="account-save">Add</button></span>
+            </div>
+          </div>
+        </div>
+
         <div class="mac-card">
           <div class="mac-card-head">
             <span class="mac-card-title">GitHub</span>

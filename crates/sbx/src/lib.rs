@@ -972,6 +972,21 @@ pub fn secret_args(service: &str, sandbox: Option<&SandboxName>) -> Vec<String> 
     a
 }
 
+/// `sbx secret set --sandbox N SERVICE --ref REF`: a secret sbx reads from
+/// 1Password or AWS Secrets Manager itself, for one sandbox. For an account
+/// whose key is a reference (T-37, increment I2b will call it).
+///
+/// UNVERIFIED: sbx 0.54's help lists `--ref` and `--sandbox`, but nobody has
+/// run them together yet. Check on the host before relying on it:
+/// `sbx secret set --sandbox <name> anthropic --ref op://vault/item/field`.
+/// The reference is one argv word, never through a shell, and only one of
+/// the closed shapes `Reference::parse` takes.
+pub fn secret_ref_args(service: &str, sandbox: &SandboxName, reference: &sbxw_core::accounts::Reference) -> Vec<String> {
+    let mut a = secret_args(service, Some(sandbox));
+    a.extend(["--ref".into(), reference.as_str().into()]);
+    a
+}
+
 /// Snapshot a sandbox into a local template. No `--description`: sbx 0.49
 /// takes it only with `--cloud` and refuses a local save that carries it.
 pub fn template_save_args(name: &SandboxName, tag: &str) -> Vec<String> {
@@ -2259,6 +2274,8 @@ mod tests {
         assert_eq!(policy_rule_args("deny", Some(&sb("n")), "x.com", &HttpMatch::default()).join(" "), "policy deny network --sandbox n x.com");
         assert_eq!(policy_rm_args("r-1", None).join(" "), "policy rm network --id r-1 --force");
         assert_eq!(secret_args("anthropic", None).join(" "), "secret set anthropic");
+        let r = sbxw_core::accounts::Reference::parse("op://vault/item/field").unwrap();
+        assert_eq!(secret_ref_args("anthropic", &sb("n"), &r), ["secret", "set", "--sandbox", "n", "anthropic", "--ref", "op://vault/item/field"]);
         assert_eq!(template_save_args(&sb("n"), "me/base:1").join(" "), "template save n me/base:1");
         assert_eq!(prune_args(Some("168h"), false).join(" "), "prune --force --filter until=168h");
         assert_eq!(env_create_args(&["/d".into()], &sb("n"), &["p=1".into()]).join(" "), "env create /d --name n --env-arg p=1");
