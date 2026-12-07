@@ -55,6 +55,8 @@ const SBXW_APP_SCRIPTS = [
   '/js/mcp.js',
   '/js/hosts.js',
   '/js/mac.js',
+  // Before github.js: the Secrets tab opens and closes it.
+  '/js/accounts.js',
   '/js/github.js',
   '/js/approvals.js',
   // After the four dialogs it joins into one: it calls their open and close.

@@ -568,6 +568,18 @@
   .sec-field > span { font-size: var(--fs-xs); color: var(--c-text-dim); }
   .sec-field .field-input { margin: 0; min-width: 0; }
   @media (max-width: 640px) { .sec-grid { grid-template-columns: 1fr; } }
+  /* Setup → Secrets → Accounts (accounts.js): the order, the add/edit form. */
+  .acct-next { color: var(--c-text); }
+  .acct-form { display: flex; flex-direction: column; gap: var(--sp-2); }
+  .acct-form .hidden { display: none; }
+  .acct-grid { grid-template-columns: 2fr 1.4fr 1.6fr; }
+  .acct-check { display: flex; gap: var(--sp-2); align-items: flex-start; font-size: var(--fs-sm); color: var(--c-text-muted); cursor: pointer; }
+  .acct-greyed { margin: 0; padding-left: var(--sp-4); font-size: var(--fs-sm); color: var(--c-text-dim); line-height: 1.5; }
+  .acct-greyed:empty { display: none; }
+  .acct-pos { width: 1.5em; text-align: right; font-size: var(--fs-sm); color: var(--c-text-dim); font-variant-numeric: tabular-nums; }
+  .acct-move { padding: var(--sp-half) var(--sp-1); font-size: var(--fs-sm); line-height: 1; }
+  .acct-missing { color: var(--c-amber); }
+  @media (max-width: 640px) { .acct-grid { grid-template-columns: 1fr; } .sec-item { flex-wrap: wrap; } }
   .mac-banner { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); font-size: var(--fs-sm); }
   .mac-banner-busy  { color: var(--c-blue); background: var(--c-blue-tint); }
   .mac-banner-error { color: var(--c-red); background: var(--c-red-tint); border: 1px solid var(--c-red-border); }
