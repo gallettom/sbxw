@@ -851,6 +851,11 @@ impl App {
             let sbx_version = self.template_versions().0;
             let refusal = |kit: &str| format!("{}@{sbx_version} {kit}", templates::fingerprint(&[kits::content_text(kit)]));
             let mut refused: Vec<String> = Vec::new();
+            // Kits waiting for the person's approval, remembered the same way:
+            // sbx's prompt needs a terminal, so asking it again without one
+            // only costs the composition. The pane behind ✓ answers it.
+            let mut awaiting: Vec<String> = Vec::new();
+            let mut asked = false;
             let pending: Vec<&String> = kits_here.iter().skip(1).filter(|k| !recorded.contains(k)).collect();
             // `sbx inspect` only when sbxw's own record does not settle it.
             let present = match pending.is_empty() {
@@ -881,8 +886,18 @@ impl App {
                     ));
                     continue;
                 }
+                if record.kits_awaiting.contains(&refusal(kit)) {
+                    awaiting.push(refusal(kit));
+                    self.wait_for_kit_approval(name, kit);
+                    run.warn(format!(
+                        "{} (sbx was not asked again: neither the kit nor sbx changed since it asked)",
+                        approval_warning(name, n, kit)
+                    ));
+                    continue;
+                }
                 run.info(format!("applying kit {kit} (this recreates the container; state is kept)"));
                 let since = utc_rfc3339(unix_now());
+                asked = true;
                 let added = self.sbx_for(name).await?.kit_add(n, kit).await;
                 if let Err(e) = &added {
                     self.report_denied(&run, name, progress::KITS, Some(kit), e, &since).await;
@@ -895,17 +910,9 @@ impl App {
                     // sbx asks a person to approve the network rules the kit
                     // adds, and has no flag to: hand them the command.
                     Err(e) if kits::add_needs_approval(&sbxw_sbx::sbx_said(&e)) => {
-                        {
-                            let mut waiting = self.kit_approvals.lock().unwrap();
-                            let list = waiting.entry(name.clone()).or_default();
-                            if !list.contains(kit) {
-                                list.push(kit.clone());
-                            }
-                        }
-                        run.warn(format!(
-                            "kit '{kit}' asks for network access '{name}' was not granted, and sbx wants you to approve it: \
-                             press ✓ on '{name}' in the sidebar to answer in a pane, or run `sbx kit add {n} {kit}` in a terminal.\n{e:#}"
-                        ))
+                        awaiting.push(refusal(kit));
+                        self.wait_for_kit_approval(name, kit);
+                        run.warn(format!("{}\n{e:#}", approval_warning(name, n, kit)))
                     }
                     Err(e) if kits::add_needs_recreate(&sbxw_sbx::sbx_said(&e)) => {
                         refused.push(refusal(kit));
@@ -920,10 +927,21 @@ impl App {
             }
             // Only the refusals that still stand: a kit dropped from `kits`,
             // edited, or met by another sbx is forgotten.
-            if refused != record.kits_refused {
-                let _ = self.store.update(name, |r| r.kits_refused = refused);
+            if refused != record.kits_refused || awaiting != record.kits_awaiting {
+                let _ = self.store.update(name, |r| {
+                    r.kits_refused = refused;
+                    r.kits_awaiting = awaiting;
+                });
             }
             clock.end(kits_add);
+            // The summary must not claim a `kit add` none ran.
+            if !asked {
+                clock.set(|t| {
+                    if let Some(s) = t.steps.get_mut(kits_add) {
+                        s.name = step::KITS_CHECK.into();
+                    }
+                });
+            }
         }
 
         if let Some(key) = req.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty() && !remote) {
@@ -1496,6 +1514,16 @@ impl App {
         self.scratches.lock().unwrap().remove(&scratch.sb);
     }
 
+    /// Put `kit` in the list the sidebar's ✓ offers for `name`, for the pane
+    /// that answers sbx's prompt.
+    fn wait_for_kit_approval(&self, name: &SandboxRef, kit: &str) {
+        let mut waiting = self.kit_approvals.lock().unwrap();
+        let list = waiting.entry(name.clone()).or_default();
+        if !list.iter().any(|k| k == kit) {
+            list.push(kit.to_string());
+        }
+    }
+
     /// The sbx and sbxw versions a template is recorded against.
     pub fn template_versions(&self) -> (String, &'static str) {
         (self.versions.sbx.clone().unwrap_or_else(|| "unknown".into()), env!("CARGO_PKG_VERSION"))
@@ -1985,6 +2013,15 @@ fn sorted(v: &[String]) -> Vec<String> {
     let mut v = v.to_vec();
     v.sort();
     v
+}
+
+/// What a kit waiting for the person's approval tells them, whether sbx
+/// was asked this time or not.
+fn approval_warning(name: &SandboxRef, n: &str, kit: &str) -> String {
+    format!(
+        "kit '{kit}' asks for network access '{name}' was not granted, and sbx wants you to approve it: \
+         press ✓ on '{name}' in the sidebar to answer in a pane, or run `sbx kit add {n} {kit}` in a terminal."
+    )
 }
 
 async fn canon_string(host: &Host, p: &Path) -> String {
@@ -2652,24 +2689,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_kit_waiting_for_approval_is_recorded_for_a_pane_to_answer() {
-        let (dir, app, fake) = app_with(|a: &[String]| match a.first().map(String::as_str) {
+    async fn a_kit_waiting_for_approval_is_asked_once_and_left_to_the_pane() {
+        // What `sbx inspect` lists, changed as the person approves a kit.
+        let listed: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let seen = listed.clone();
+        let (dir, app, fake) = app_with(move |a: &[String]| match a.first().map(String::as_str) {
             Some("ls") => crate::testing::ls(&[("myapp", "running")]),
             Some("kit") => Output::fail(1, "warning: this change requests permissions beyond what this sandbox was granted\n  + network.runtime.allow: dl.k8s.io\n\n  error: stdin is not a terminal; run this command in a terminal to answer the prompt"),
-            Some("inspect") => Output::ok(r#"{"name":"myapp","kits":[],"created_version":"v0.51.0"}"#),
+            Some("inspect") => Output::ok(&serde_json::json!({"name": "myapp", "kits": *seen.lock().unwrap(), "created_version": "v0.51.0"}).to_string()),
             _ => sbx_answer(a),
         });
         let ws = dir.path().join("myapp");
         std::fs::create_dir_all(&ws).unwrap();
+        let local = dir.path().join("kit");
+        std::fs::create_dir_all(&local).unwrap();
+        let spec = "# syntax=docker/sandbox-kit:3\nschemaVersion: \"3\"\nkind: mixin\n";
+        std::fs::write(local.join("spec.yaml"), spec).unwrap();
+        let local = local.to_string_lossy().into_owned();
         let myapp = SandboxRef::parse("myapp").unwrap();
         app.store.update(&myapp, |r| r.workspace = Some(ws.clone())).unwrap();
-        let req = BringUp {
+        let req = || BringUp {
             name: myapp.clone(),
-            workspace: ws,
+            workspace: ws.clone(),
             ro: vec![],
             rw: vec![],
             carve: vec![],
-            config: Config { kits: vec!["sbxw:k8s-tools".into()], network_allow: vec![], network_deny: vec![], ..Config::default() },
+            config: Config { kits: vec!["sbxw:k8s-tools".into(), local.clone()], network_allow: vec![], network_deny: vec![], ..Config::default() },
             extra_ports: vec![],
             chat: false,
             api_key: None,
@@ -2679,13 +2724,65 @@ mod tests {
             git: None,
             consent: Consent::Checked(vec![]),
         };
-        let w = app.provision(req, None).await.unwrap();
-        assert!(w.iter().any(|w| w.contains("press ✓")), "{w:?}");
-        let waiting = app.kit_approvals.lock().unwrap().get(&myapp).cloned().unwrap_or_default();
-        assert_eq!(waiting.len(), 1);
-        assert!(waiting[0].ends_with("/kits/k8s-tools"), "{waiting:?}");
-        assert_eq!(app.sandboxes().await.iter().find(|s| s.name == "myapp").unwrap().kits_waiting, 1);
-        assert!(fake.log().iter().any(|c| c.starts_with("kit add myapp")));
+        let adds = || fake.log().iter().filter(|c| c.starts_with("kit add myapp")).cloned().collect::<Vec<_>>();
+        let waiting = || app.kit_approvals.lock().unwrap().get(&myapp).cloned().unwrap_or_default();
+        let kits_step = || app.timelines()[0].steps.iter().map(|s| s.name.clone()).find(|n| n.starts_with("kits_")).unwrap();
+        let hints = |w: &[String]| w.iter().filter(|w| w.contains("press ✓ on 'myapp'")).count();
+
+        // First bring-up: sbx is asked for each kit, both are remembered.
+        let w = app.provision(req(), None).await.unwrap();
+        assert_eq!(hints(&w), 2, "first: {w:?}");
+        assert!(w.iter().any(|w| w.contains("stdin is not a terminal")), "first: sbx's words are shown: {w:?}");
+        assert_eq!(adds().len(), 2, "first: one `kit add` per kit");
+        let first = waiting();
+        assert_eq!(first.len(), 2, "first: both offered to the pane");
+        assert!(first[0].ends_with("/kits/k8s-tools"), "{first:?}");
+        assert_eq!(app.sandboxes().await.iter().find(|s| s.name == "myapp").unwrap().kits_waiting, 2);
+        assert_eq!(app.store.get(&myapp).kits_awaiting.len(), 2, "first: remembered in the record");
+        assert_eq!(kits_step(), step::KITS_ADD, "first: a `kit add` ran");
+
+        // Second bring-up, as after a daemon restart (the pane's list is in
+        // memory): no `kit add`, the same hint, the pane offered again.
+        app.kit_approvals.lock().unwrap().clear();
+        let w = app.provision(req(), None).await.unwrap();
+        assert_eq!(adds().len(), 2, "second: sbx is not asked again: {:?}", fake.log());
+        assert_eq!(hints(&w), 2, "second: the same hint: {w:?}");
+        assert!(!w.iter().any(|w| w.contains("stdin is not a terminal")), "second: no sbx output, none was asked: {w:?}");
+        assert_eq!(waiting(), first, "second: the pane is offered the same kits");
+        assert_eq!(kits_step(), step::KITS_CHECK, "second: the timing line names no kits add");
+
+        // An edited kit is another question; the other one is not asked.
+        std::fs::write(dir.path().join("kit/spec.yaml"), format!("{spec}description: changed\n")).unwrap();
+        app.provision(req(), None).await.unwrap();
+        let a = adds();
+        assert_eq!(a.len(), 3, "edited kit: asked again, alone: {a:?}");
+        assert!(a[2].contains(&local), "edited kit: {a:?}");
+        assert_eq!(app.store.get(&myapp).kits_awaiting.len(), 2, "edited kit: one entry per kit, the current one");
+
+        // Another sbx is another question for every kit.
+        app.store
+            .update(&myapp, |r| r.kits_awaiting.iter_mut().for_each(|e| *e = e.replacen('@', "@v0.0.1-older ", 1)))
+            .unwrap();
+        app.provision(req(), None).await.unwrap();
+        assert_eq!(adds().len(), 5, "another sbx: both asked again");
+
+        // The person approved the local kit in the pane: sbx lists it, it is
+        // recorded as applied and no longer remembered as waiting.
+        listed.lock().unwrap().push(local.clone());
+        let w = app.provision(req(), None).await.unwrap();
+        assert_eq!(adds().len(), 5, "approved: nothing asked, the other still waits: {:?}", fake.log());
+        assert_eq!(hints(&w), 1, "approved: one kit still waits: {w:?}");
+        let rec = app.store.get(&myapp);
+        assert!(rec.kits.contains(&local), "approved: recorded as applied: {:?}", rec.kits);
+        assert_eq!(rec.kits_awaiting.len(), 1, "approved: forgotten as waiting");
+        assert!(!rec.kits_awaiting[0].ends_with(&local), "{:?}", rec.kits_awaiting);
+
+        // A kit dropped from the config is forgotten.
+        let mut r = req();
+        r.config.kits.truncate(0);
+        r.config.kits.push(local.clone());
+        app.provision(r, None).await.unwrap();
+        assert!(app.store.get(&myapp).kits_awaiting.is_empty(), "dropped kit: forgotten");
     }
 
     fn kit_bring_up(dir: &std::path::Path, app: &Arc<App>) -> BringUp {

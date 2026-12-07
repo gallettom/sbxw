@@ -63,6 +63,9 @@ pub mod step {
     pub const POLICY_ALLOW: &str = "policy_allow";
     pub const POLICY_DENY: &str = "policy_deny";
     pub const KITS_ADD: &str = "kits_add";
+    /// The kits step when no `sbx kit add` ran: every kit was there, or
+    /// waits for a recreate or for the person's approval.
+    pub const KITS_CHECK: &str = "kits_check";
     pub const SECRET: &str = "secret";
     pub const ALIASES: &str = "aliases";
     pub const TEMPLATE_SAVE: &str = "template_save";
