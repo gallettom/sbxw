@@ -345,8 +345,8 @@ impl App {
         let kind = Kind::parse(&f.kind)?;
         kind.addable().map_err(|why| refused(format!("{}: {why}", kind.label())))?;
         let keychain = self.keychain();
-        let at = f.at.as_deref().or(Some("keychain"));
-        let Some(t) = target(at, f.key.as_deref(), f.reference.as_deref(), &keychain)? else {
+        // No `at`: inferred from what was given (a key: the Keychain).
+        let Some(t) = target(f.at.as_deref(), f.key.as_deref(), f.reference.as_deref(), &keychain)? else {
             return Err(refused("say where the key lives: the Keychain or a reference"));
         };
         drop(f.key);

@@ -2487,7 +2487,8 @@ mod tests {
             let e = account_add(State(app.clone()), body(json!({ "label": "Ref", "kind": "api_key", "at": "reference", "reference": bad }))).await.unwrap_err();
             assert!(e.message.starts_with("not a reference sbxw takes"), "{bad}: {}", e.message);
         }
-        let r = account_add(State(app.clone()), body(json!({ "label": "Team", "kind": "api_key", "at": "reference", "reference": "op://vault/item/field" }))).await.unwrap().0;
+        // No `at`: a reference given is a reference.
+        let r = account_add(State(app.clone()), body(json!({ "label": "Team", "kind": "api_key", "reference": "op://vault/item/field" }))).await.unwrap().0;
         assert_eq!(r["account"]["secret"], json!({ "at": "reference", "reference": "op://vault/item/field", "reference_kind": "one_password" }));
         assert_eq!(r["account"]["may_propose"], false, "an API key is not proposed by default");
         let e = account_add(State(app.clone()), body(json!({ "label": "x", "kind": "second_claude_ai", "at": "reference", "reference": "op://vault/item/field" }))).await.unwrap_err();
