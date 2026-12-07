@@ -99,7 +99,12 @@ async function applyViewport(cdp, sid, vp, v) {
 
 // ── Chromium ────────────────────────────────────────────────────────────────
 
+// apt's Chromium, which the agent-skills kit installs. A sandbox made before
+// the kit took it from apt has Playwright's build instead: still found, after.
 function findChromium() {
+  for (const bin of ['/usr/bin/chromium', '/usr/lib/chromium/chromium']) {
+    if (fs.existsSync(bin)) return { bin, extra: ['--headless=new'] };
+  }
   const root = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(HOME, '.cache', 'ms-playwright');
   let dirs = [];
   try { dirs = fs.readdirSync(root).sort().reverse(); } catch (_) { /* none */ }

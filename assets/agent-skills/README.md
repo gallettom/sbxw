@@ -64,7 +64,7 @@ for the current session.
 | `~/.sbxw/agent-skills/*/.sbxw-rev` | the commit each was installed from |
 | `~/.claude/commands/archify.md`, `brag.md`, `brag-slim.md`, `i-have-adhd.md`, `handoff.md`, `grill-me.md`, `grilling.md`, `frontend-design.md`, `modern-web-guidance.md`, `chrome-extensions.md` | the commands: each points the agent at the pinned `SKILL.md` and says what is specific to a sandbox |
 | `~/.sbxw/agent-skills/install.sh` | the installer, run at every container start |
-| `~/.cache/ms-playwright/chromium-*` + `~/.local/bin/chromium` | headless Chromium, and a wrapper that adds `--no-sandbox` |
+| `chromium` (apt) + `~/.local/bin/chromium` | headless Chromium, and a wrapper that adds `--no-sandbox` |
 | `ffmpeg` (apt) | /brag's poster frame and final mux |
 | a fenced block in `/etc/sandbox-persistent.sh` | `DISABLE_TELEMETRY=1`, and `ARCHIFY_CHROME` and `HYPERFRAMES_BROWSER_PATH` pointing at the Chromium wrapper |
 
@@ -129,18 +129,34 @@ And `play.googleapis.com` is not in the kit's network allow list. Checked on
 1.0.0: without the opt-out a `search` spawns the watchdog; with it, nothing is
 spawned or connected. Recheck when moving the pin.
 
-## Why Playwright's Chromium
+## Why apt's Chromium
 
-Archify's `finalize` ends with a browser gate (four viewports, both themes), and
-Hyperframes renders /brag's video in a browser. Chrome for Testing — what
-Hyperframes would download by itself — has no linux-arm64 build, which is what a
-sandbox on an Apple Silicon host runs; Ubuntu's `chromium` is a snap, which does
-not run in a container. Playwright publishes Chromium for both architectures, so
-the kit installs that (`npx playwright@1.63.0 install chromium`), adds the shared
-libraries `ldd` says are missing, and checks that it actually starts headless
-before pointing anything at it. That launch is done once per binary
+Archify's `finalize` ends with a browser gate (four viewports, both themes),
+Hyperframes renders /brag's video in a browser, and the same Chromium is the
+sandbox's shared browser. The kit installs apt's `chromium` package: Debian's,
+or the Docker Hardened Images build apt prefers when both repositories carry
+it. The mirrors are hosts the image already uses, there are arm64 builds as
+well as amd64 (a sandbox on an Apple Silicon host is arm64), and apt brings
+the libraries Chromium links against and its security updates. It is not
+pinned: the version is apt's.
+
+Until December 2026 the kit installed Playwright's build
+(`npx playwright install chromium`). Playwright now serves Chrome for Testing,
+and that download goes through `storage.googleapis.com`: a host far too wide
+to allow for one file, and without it the install failed. A sandbox made
+before the change keeps the Playwright build it has; nothing downloads one
+any more. Ubuntu's `chromium` is a snap, which does not run in a container,
+but sbx's image is Debian.
+
+The Docker Hardened Images build ships no Vulkan loader beside its binary,
+the only place Chromium looks for one, so no page would get a WebGL context
+(software rendering, there is no GPU). The installer links the system's
+`libvulkan.so.1` into `/usr/lib/chromium` when the package has none.
+
+The installer checks that Chromium actually starts headless before pointing
+anything at it. That launch is done once per binary
 (`~/.sbxw/agent-skills/.chromium-ok` names the one that last started): a later
-start that finds the same binary, its wrapper and every library skips it.
+start that finds the same binary and its wrapper skips it.
 
 Chrome's own sandbox needs user namespaces the container does not give a
 non-root user, hence the wrapper with `--no-sandbox`. Without a working browser
@@ -178,8 +194,7 @@ applies the policy before the kit runs). `github.com`, `codeload.github.com` and
 ```toml
 network_allow = [
   # ...defaults...
-  "cdn.playwright.dev", "playwright.download.prss.microsoft.com",   # Chromium
-  "deb.debian.org", "security.debian.org",                         # ffmpeg, Chromium's libraries
+  "deb.debian.org", "security.debian.org", "dhi.io",   # Chromium, ffmpeg
 ]
 ```
 

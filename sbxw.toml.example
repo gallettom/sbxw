@@ -143,10 +143,9 @@ network_allow = [
   # "storage.googleapis.com",              # skaffold
   # Uncomment for skaffold image builds / k3d cluster:
   # "quay.io", "*.quay.io",
-  # Uncomment for the agent-skills kit (archify + brag): Chromium from the
-  # Playwright CDN, ffmpeg and Chromium's libraries from the apt mirrors.
-  # "cdn.playwright.dev", "playwright.download.prss.microsoft.com",
-  # "deb.debian.org", "security.debian.org",
+  # Uncomment for the agent-skills kit (archify + brag): Chromium and ffmpeg
+  # from the apt mirrors.
+  # "deb.debian.org", "security.debian.org", "dhi.io",
   # "archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com",
 ]
 

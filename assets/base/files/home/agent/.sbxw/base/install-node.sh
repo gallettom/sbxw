@@ -44,7 +44,7 @@ for pkg in nodejs-24 nodejs; do
   fi
 done
 
-# npm/npx: the agent-skills kit installs Playwright with npx.
+# npm/npx: the agent-skills kit's skills run tools with npx (hyperframes).
 have npm || apt-get install -y -qq --no-install-recommends npm >/dev/null 2>&1 || true
 
 if have node; then

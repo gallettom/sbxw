@@ -167,7 +167,8 @@ its sha512):
 | `/frontend-design` | [anthropics/skills](https://github.com/anthropics/skills) | Guidance for distinctive UI design |
 | `/modern-web-guidance`, `/chrome-extensions` | [GoogleChrome/modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance) | Current web platform practice (HTML, CSS, client-side JS, accessibility, performance), searched offline before writing web code; Manifest V3 extensions. **Telemetry removed** |
 
-Plus Playwright's headless Chromium (which has linux-arm64 builds) and FFmpeg.
+Plus a headless Chromium and FFmpeg, both from apt (Chromium no longer comes
+from Playwright, whose download goes through `storage.googleapis.com`).
 Skills land in `~/.sbxw/agent-skills/` with thin user-level commands pointing at
 them, never in the shared skill store. See
 [`assets/agent-skills/README.md`](../assets/agent-skills/README.md).
@@ -416,7 +417,7 @@ accepted, and only at creation.
 ## The kit cache
 
 `agent-skills`, `md-to-pdf-tools`, `k8s-tools` and `firecrawl` spend their
-startup downloading: apt packages, a Playwright Chromium, skill tarballs,
+startup downloading: apt packages (Chromium among them), skill tarballs,
 Python wheels, binaries (firecrawl's is built, by the filler only). With `cache = true` (the default), sbxw mounts `~/.sbxw/cache` into
 every new sandbox and sets `SBXW_CACHE`. The kits copy from it and fall back to
 the network.
@@ -437,7 +438,7 @@ the network.
 - **apt expires** after `cache_ttl_days` (default 7): the next sandbox drops
   apt's lists and packages and downloads them again.
 - **What a kit pins is kept** across that refresh: skill tarballs (by commit),
-  Chromium (by Playwright version), wheels, the k8s binaries (checked against
+  wheels, the k8s binaries (checked against
   their hash on every copy). They are downloaded once, not once a week.
 - **Everything goes** once the cache is four times `cache_ttl_days` old (28
   days by default), which bounds how long anything written there survives.

@@ -17,10 +17,11 @@ description: >
   diagram with the archify installed here. Idempotent: safe to re-run on every
   container start; nothing is downloaded again until a pin moves.
 
-# codeload.github.com serves the two pinned tarballs; the Playwright CDN serves
-# Chromium (it has linux-arm64 builds, which Chrome for Testing does not);
-# npm serves the Playwright installer and, at /brag time, `npx hyperframes`;
-# the Debian mirrors serve ffmpeg and Chromium's shared libraries.
+# codeload.github.com serves the pinned tarballs; npm serves
+# modern-web-guidance and, at /brag time, `npx hyperframes`; the apt mirrors
+# serve Chromium and ffmpeg. Chromium is apt's package, not Playwright's
+# build: that download goes through storage.googleapis.com, a host too wide
+# to allow for one file.
 # sbx composes this list into the sandbox policy when the kit is applied, so
 # sbxw.toml needs no network_allow entry for it (docs/kits-and-skills.md).
 
@@ -39,10 +40,9 @@ capabilities:
           - github.com
           - codeload.github.com
           - registry.npmjs.org
-          - cdn.playwright.dev
-          - playwright.download.prss.microsoft.com
           - deb.debian.org
           - security.debian.org
+          - dhi.io
   - type: com.docker.sandbox/lifecycle@1
     config:
       # Every boot, alongside the agent: each script is idempotent.

@@ -17,6 +17,7 @@ trap 'cat /proc/sys/kernel/random/boot_id > "$SBXW_DONE" 2>/dev/null' EXIT
 
 BASE=/home/agent/.sbxw/agent-skills
 BIN=/home/agent/.local/bin
+# A Playwright build from before the kit took Chromium from apt, if any.
 PW_BROWSERS=/home/agent/.cache/ms-playwright
 ENV_FILE=/etc/sandbox-persistent.sh
 mkdir -p "$BASE" "$BIN"
@@ -24,7 +25,7 @@ mkdir -p "$BASE" "$BIN"
 # ── The sbxw host cache ──────────────────────────────────────────────
 # sbxw mounts ~/.sbxw/cache into the sandboxes it creates and
 # names it in SBXW_CACHE: what was downloaded once (apt packages and
-# lists, Chromium, the skill tarballs) is copied from there instead of fetched again.
+# lists, Chromium among them, the skill tarballs) is copied from there instead of fetched again.
 # Only the sandbox sbxw's daemon fills it from (its own, which nobody
 # works in) sees it writable, with SBXW_CACHE_FILL=1. printenv, not the
 # variable: set -u, and no dollar-brace defaults in kit content.
@@ -33,7 +34,7 @@ SBXW_CACHE="$(printenv SBXW_CACHE)"
 if [ -n "$SBXW_CACHE" ] && [ -d "$SBXW_CACHE" ]; then
   CACHE="$SBXW_CACHE/$(dpkg --print-architecture 2>/dev/null)-$(. /etc/os-release 2>/dev/null; echo "$VERSION_CODENAME")"
   if [ "$(printenv SBXW_CACHE_FILL)" = 1 ]; then
-    FILL=1; mkdir -p "$CACHE/apt/partial" "$CACHE/apt-lists" "$CACHE/tarballs" "$CACHE/ms-playwright"
+    FILL=1; mkdir -p "$CACHE/apt/partial" "$CACHE/apt-lists" "$CACHE/tarballs"
   fi
   [ -d "$CACHE" ] || CACHE=""
 fi
@@ -49,7 +50,6 @@ POCOCK_REPO=mattpocock/skills
 POCOCK_REV=49dd158d1076134a641b33efb035946536778336    # main, 2026-10-09
 ANTHROPIC_REPO=anthropics/skills
 ANTHROPIC_REV=dbd4588f9e1033efb41dad4bef2f7947c8993d44 # main, 2026-10-09
-PLAYWRIGHT=1.63.0
 # modern-web-guidance is pinned by npm version and the tarball's sha512:
 # its CLI (search, retrieve) ships only on npm, not in the git repository.
 MWG_VERSION=1.0.0
@@ -181,116 +181,67 @@ apt_install() {
   apt_update force && sudo DEBIAN_FRONTEND=noninteractive apt-get $APT_WAIT install $opt -y -qq --no-install-recommends "$@" >/dev/null 2>&1
 }
 
-# ── Headless Chromium, for archify's browser gate and Hyperframes ────
-# Playwright's build, because it exists for linux-arm64 as well as x64.
-# Downloaded in the background while apt installs ffmpeg and the
-# libraries Chromium links against.
+# ── Headless Chromium, for the shared browser, archify's browser gate
+#    and Hyperframes ────────────────────────────────────────────────
+# apt's own package: Debian's, or the Docker Hardened Images build apt
+# prefers when both repositories carry it. The mirrors are hosts the image
+# already uses, there are arm64 builds as well as amd64, and apt brings the
+# libraries Chromium links against and its security updates.
+# Not Playwright's build, as before: Playwright now serves Chrome for
+# Testing, and that download goes through storage.googleapis.com, a host
+# far too wide to allow for one file. A sandbox made before the change
+# keeps the Playwright build it has (found after apt's, never fetched
+# again); with neither, apt installs one.
 find_chrome() {
+  if [ -x /usr/bin/chromium ]; then echo /usr/bin/chromium; return; fi
   ls -d "$PW_BROWSERS"/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1
 }
 CHROME="$(find_chrome)"
-# The filling sandbox leaves this beside the build it downloaded. A refill
-# keeps what the kits pin, so a filler that finds its own Playwright version
-# stamped copies the build like the others instead of downloading it again;
-# one that does not (the pin moved) empties the directory first.
-PW_STAMP="$CACHE/ms-playwright/.playwright-$PLAYWRIGHT"
-if [ -n "$FILL" ] && [ ! -f "$PW_STAMP" ]; then
-  rm -rf "$CACHE/ms-playwright" && mkdir -p "$CACHE/ms-playwright"
-fi
-# Only a complete build is copied: the filler is still downloading and
-# unpacking into this directory when the next sandboxes start, and half a
-# Chromium copied now would be found "installed" at every later start. The
-# stamp is written once the whole install is over; a cache filled before the
-# stamp existed is judged on Playwright's own end-of-install marker.
-cache_chrome_complete() {
-  [ -n "$CACHE" ] || return 1
-  [ -f "$PW_STAMP" ] && return 0
-  ls "$CACHE"/ms-playwright/chromium-*/INSTALLATION_COMPLETE >/dev/null 2>&1
-}
-if [ -z "$CHROME" ] && cache_chrome_complete; then
-  mkdir -p "$PW_BROWSERS" && cp -a "$CACHE/ms-playwright/." "$PW_BROWSERS/" && info "chromium copied from the sbxw cache"
-  CHROME="$(find_chrome)"
-fi
-# The filling sandbox installs into the cache, then copies like the others.
-PW_INSTALL="$PW_BROWSERS"; [ -n "$FILL" ] && PW_INSTALL="$CACHE/ms-playwright"
-CHROME_PID=""
+
+# ── Chromium and FFmpeg (for /brag's poster frame and final mux), in a
+#    single apt call ────────────────────────────────────────────────
+PKGS=""
 if [ -n "$CHROME" ]; then
   info "chromium already installed"
 else
-  info "installing chromium (playwright@$PLAYWRIGHT)…"
-  (
-    if PLAYWRIGHT_BROWSERS_PATH="$PW_INSTALL" npx -y "playwright@$PLAYWRIGHT" install chromium >/dev/null 2>&1; then
-      [ -n "$FILL" ] && touch "$PW_STAMP"
-    else
-      info "chromium download failed (are registry.npmjs.org and cdn.playwright.dev allowed?)"
-    fi
-  ) &
-  CHROME_PID=$!
+  info "installing chromium…"
+  # Two fonts with it: pages are drawn with Liberation, and emoji are boxes
+  # without a colour emoji font.
+  PKGS="chromium fonts-liberation fonts-noto-color-emoji"
 fi
-
-# Chromium's shared libraries, read off the binary rather than guessed
-# from package names. While the binary is still downloading, the libraries it
-# is known to link are looked up in the linker cache instead, so the
-# install can share ffmpeg's apt call; the binary is checked again
-# once it lands.
-chrome_libs_missing() {
-  # Matched with `case`, not `| grep -q`: under pipefail, grep quitting
-  # at the first match can fail the pipeline with SIGPIPE.
-  if [ -n "$CHROME" ]; then
-    case "$(ldd "$CHROME" 2>/dev/null)" in *"not found"*) return 0 ;; esac
-    return 1
-  fi
-  ldcache="$(ldconfig -p 2>/dev/null)"
-  for so in libnss3.so libnspr4.so libatk-1.0.so.0 libatk-bridge-2.0.so.0 libcups.so.2 \
-            libdrm.so.2 libxkbcommon.so.0 libXcomposite.so.1 libXdamage.so.1 libXfixes.so.3 \
-            libXrandr.so.2 libgbm.so.1 libpango-1.0.so.0 libcairo.so.2 libasound.so.2; do
-    case "$ldcache" in *"$so"*) ;; *) return 0 ;; esac
-  done
-  return 1
-}
-# Chromium's library packages on Debian 13 (sbx 0.51's image), those the
-# repositories carry, in one apt-cache call (needs fresh lists: call after
-# apt_update).
-chrome_lib_pkgs() {
-  apt-cache show libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 \
-           libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
-           libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64 libxshmfence1 \
-           fonts-liberation fonts-noto-color-emoji 2>/dev/null \
-    | sed -n 's/^Package: //p' | sort -u | tr '\n' ' '
-}
-
-# ── FFmpeg (for /brag's poster frame and final mux) + those libraries,
-#    in a single apt call ────────────────────────────────────────────
-NEED_FFMPEG=""
 if command -v ffmpeg >/dev/null 2>&1; then
   info "ffmpeg already installed"
 else
-  NEED_FFMPEG=1
+  info "installing ffmpeg…"
+  PKGS="$PKGS ffmpeg"
 fi
-NEED_LIBS=""
-chrome_libs_missing && NEED_LIBS=1
-if [ -n "$NEED_FFMPEG$NEED_LIBS" ]; then
-  PKGS=""
-  [ -n "$NEED_FFMPEG" ] && info "installing ffmpeg…" && PKGS="ffmpeg"
-  if [ -n "$NEED_LIBS" ] && apt_update fresh; then
-    info "installing chromium's shared libraries…"
-    PKGS="$PKGS $(chrome_lib_pkgs)"
-  fi
+if [ -n "$PKGS" ]; then
+  # $PKGS unquoted on purpose: one word per package.
   if apt_install $PKGS; then
-    [ -n "$NEED_FFMPEG" ] && info "ffmpeg installed"
+    info "installed:$PKGS"
   else
-    info "apt install failed for:$PKGS"
+    info "apt install failed for:$PKGS (are deb.debian.org, security.debian.org and dhi.io allowed?)"
   fi
   command -v ffmpeg >/dev/null 2>&1 || info "ffmpeg is not installed — /brag will say so when it needs it"
+  CHROME="$(find_chrome)"
 fi
 
-if [ -n "$CHROME_PID" ]; then
-  wait "$CHROME_PID"
-  [ -n "$FILL" ] && mkdir -p "$PW_BROWSERS" && cp -a "$CACHE/ms-playwright/." "$PW_BROWSERS/"
-  CHROME="$(find_chrome)"
-  # The guess above can miss: whatever the binary itself still lacks.
-  if [ -n "$CHROME" ] && chrome_libs_missing; then
-    apt_install $(chrome_lib_pkgs) || info "some of chromium's libraries failed to install"
+# ── The Vulkan loader, beside apt's Chromium ─────────────────────────
+# A page's WebGL is SwiftShader (no GPU here) behind a Vulkan loader, and
+# Chromium looks for that loader (libvulkan.so.1) in its own directory
+# only. Debian's package ships one there; the Docker Hardened Images build
+# does not, and without it no page gets a WebGL context. The system's
+# loader does the job: linked in, never copied, and left alone when the
+# package has its own. (The video-3d kit makes the same link.)
+CHROME_DIR=/usr/lib/chromium
+if [ -x "$CHROME_DIR/chromium" ] && [ ! -e "$CHROME_DIR/libvulkan.so.1" ]; then
+  find_loader() { ls /usr/lib/*-linux-gnu/libvulkan.so.1 2>/dev/null | head -1; }
+  LOADER="$(find_loader)"
+  if [ -z "$LOADER" ] && apt_install libvulkan1; then LOADER="$(find_loader)"; fi
+  if [ -n "$LOADER" ] && sudo ln -s "$LOADER" "$CHROME_DIR/libvulkan.so.1"; then
+    info "vulkan loader linked beside chromium ($LOADER)"
+  else
+    info "no Vulkan loader for chromium: pages get no WebGL"
   fi
 fi
 
@@ -298,10 +249,10 @@ fi
 # namespaces the container does not grant to a non-root user.
 # A launch costs most of a second, so it is done once per binary: the
 # stamp names the binary that last started, and a restart that finds
-# the same one, its wrapper in place and no library missing skips it.
+# the same one and its wrapper in place skips it.
 CHROME_OK="$BASE/.chromium-ok"
 have_ok=""; read -r have_ok 2>/dev/null < "$CHROME_OK"
-if [ -n "$CHROME" ] && [ "$have_ok" = "$CHROME" ] && [ -x "$BIN/chromium" ] && ! chrome_libs_missing; then
+if [ -n "$CHROME" ] && [ "$have_ok" = "$CHROME" ] && [ -x "$BIN/chromium" ]; then
   info "chromium already set up -> $BIN/chromium"
   HAVE_CHROME=1
 elif [ -n "$CHROME" ] && "$CHROME" --headless=new --no-sandbox --disable-gpu --dump-dom about:blank >/dev/null 2>&1; then
@@ -312,13 +263,12 @@ elif [ -n "$CHROME" ] && "$CHROME" --headless=new --no-sandbox --disable-gpu --d
   HAVE_CHROME=1
 else
   [ -n "$CHROME" ] && info "chromium is installed but does not start — archify's browser gate will report skipped"
-  # With every library there, the build itself is what is broken (a copy or
-  # a download cut short): removed, so the next start fetches it again
-  # instead of finding it "installed" for ever.
-  if [ -n "$CHROME" ] && ! chrome_libs_missing; then
+  # A Playwright build from before that no longer starts is removed, so the
+  # next start installs apt's instead of finding this one for ever.
+  case "$CHROME" in "$PW_BROWSERS"/*)
     rm -rf "$PW_BROWSERS"/chromium-* "$PW_BROWSERS"/chromium_headless_shell-*
-    info "the broken chromium build is removed — the next start downloads it again"
-  fi
+    info "the old Playwright chromium is removed — the next start installs apt's" ;;
+  esac
   rm -f "$BIN/chromium" "$CHROME_OK"
   HAVE_CHROME=""
 fi

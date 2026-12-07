@@ -1,7 +1,7 @@
 //! The shared kit cache: what the heavy bundled kits download once.
 //!
 //! agent-skills, md-to-pdf-tools and k8s-tools spend their startup fetching
-//! apt packages, a Chromium build, skill tarballs, Python wheels and
+//! apt packages (Chromium among them), skill tarballs, Python wheels and
 //! binaries. With `cache` on, `~/.sbxw/cache` is mounted into every new
 //! sandbox and the kits copy from it (`SBXW_CACHE`), falling back to the
 //! network for anything missing. sbxw's base kit does not: its Node.js
@@ -18,8 +18,8 @@
 //! write, every later one would copy and run.
 //!
 //! What a refill drops depends on what goes stale. apt's lists and packages
-//! do, so they go after `cache_ttl_days`. What a kit pins (a tarball by
-//! commit, Chromium by Playwright version, wheels, binaries by hash) does
+//! do (Chromium is one of the packages), so they go after `cache_ttl_days`.
+//! What a kit pins (a tarball by commit, wheels, binaries by hash) does
 //! not, so it is kept and the refill costs no download; everything goes once
 //! the cache is [`KEEP_PINNED`] times older than that, which bounds how long
 //! anything a filler wrote survives (a second line of defence now that the
