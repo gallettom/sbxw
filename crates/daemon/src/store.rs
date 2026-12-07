@@ -288,6 +288,12 @@ pub struct SandboxRecord {
     /// not tried again until the kit or sbx changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kits_refused: Vec<String>,
+    /// Kits sbx would add only once the person approves the permissions they
+    /// ask for, in the same form as `kits_refused`: not handed to `sbx kit add`
+    /// again (the answer needs a terminal) until the kit or sbx changes, or
+    /// the kit shows in the sandbox because the person approved it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kits_awaiting: Vec<String>,
     /// The sbx that created it, as `sbx inspect` says (`v0.51.0`); `""` when
     /// inspect said nothing, i.e. an sbx older than 0.51 made it. Asked once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -610,6 +616,7 @@ impl Store {
                 .collect(),
             kits: vec![],
             kits_refused: vec![],
+            kits_awaiting: vec![],
             carve: None,
             remote_control: false,
             chrome: false,
@@ -898,8 +905,14 @@ mod tests {
         assert_eq!(s.token(r("myapp")).unwrap(), t, "minted once");
         assert_eq!(s.sandbox_for_token(&t).unwrap(), r("myapp"));
         assert!(s.sandbox_for_token("sbxw_nope").is_none());
-        let reopened = Store::open(s.paths);
+        let reopened = Store::open(s.paths.clone());
         assert_eq!(reopened.sandbox_for_token(&t).unwrap(), r("myapp"));
+        // A record an sbxw before `kits_awaiting` wrote remembers no kit
+        // waiting for approval, and keeps what it had.
+        std::fs::write(s.record_path(r("old")), r#"{"workspace":"/w/old","kits_refused":["abc@v0.53.0 /k"]}"#).unwrap();
+        let old = s.get(r("old"));
+        assert_eq!(old.kits_refused, ["abc@v0.53.0 /k"], "an old record keeps its refusals");
+        assert!(old.kits_awaiting.is_empty(), "an old record reads as nothing awaiting approval");
     }
 
     #[test]
