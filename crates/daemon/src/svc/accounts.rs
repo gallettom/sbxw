@@ -90,13 +90,14 @@ impl Keychain {
         let line = format!("add-generic-password -U -s {KEYCHAIN_SERVICE} -a {} -w {}\n", id.as_str(), key.expose());
         let out = self.run(&["-i"], Some(line.as_bytes())).await?;
         drop(line);
-        // `security -i` may exit 0 after a command failed: the item being
-        // there afterwards is the answer.
+        // `security -i` may exit 0 after a command failed, and an item
+        // already there (a key being replaced) would still be found: the
+        // item holding THIS key afterwards is the only answer.
         let said = key.scrub(String::from_utf8_lossy(&out.stderr).trim());
-        match self.present(id).await {
-            Ok(true) => Ok(()),
-            Ok(false) if said.is_empty() => bail!("the Keychain did not keep the key"),
-            Ok(false) => bail!("the Keychain did not keep the key: {said}"),
+        match self.read(id).await {
+            Ok(Some(kept)) if kept == *key => Ok(()),
+            Ok(_) if said.is_empty() => bail!("the Keychain did not keep the key"),
+            Ok(_) => bail!("the Keychain did not keep the key: {said}"),
             Err(e) => Err(e.context("the key was handed to the Keychain, but reading the item back failed")),
         }
     }
@@ -115,7 +116,6 @@ impl Keychain {
     /// The account's key, for the daemon's own use (increment I2b hands it to
     /// `sbx secret set --sandbox` on stdin). `None` when there is no item.
     /// No route calls this: there is no way to read a key back from sbxw.
-    #[allow(dead_code)] // I2b's: tested here, called from provisioning later.
     pub async fn read(&self, id: &AccountId) -> Result<Option<ApiKey>> {
         let out = self.run(&["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", id.as_str(), "-w"], None).await?;
         match out.status.code() {
@@ -499,7 +499,10 @@ done
 item="$dir/items/$s.$a"
 mkdir -p "$dir/items"
 case "$cmd" in
-  add-generic-password) printf '%s' "$w" > "$item"; exit 0 ;;
+  add-generic-password)
+    # As `security -i` may: the command fails, the exit status is 0.
+    if [ -f "$dir/fail-add" ]; then echo "security: SecKeychainItemModifyContent: User interaction is not allowed." >&2; exit 0; fi
+    printf '%s' "$w" > "$item"; exit 0 ;;
   find-generic-password)
     [ -f "$item" ] || { echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44; }
     if [ -n "$wflag" ]; then cat "$item"; echo; else echo "keychain: \"login.keychain-db\""; fi
@@ -576,6 +579,15 @@ mod tests {
         assert!(fake.stdin().contains(&format!("add-generic-password -U -s {KEYCHAIN_SERVICE} -a {id} -w sk-ant-api03-not-a-real-key")), "{}", fake.stdin());
         // The presence check never asks for the value.
         assert!(fake.argv().lines().any(|l| l == format!("find-generic-password -s {KEYCHAIN_SERVICE} -a {id}")));
+        // A replacement that fails while the old item stays is a failure,
+        // not "stored" because an item is found.
+        std::fs::write(fake.dir.join("fail-add"), "").unwrap();
+        let third = ApiKey::parse("sk-ant-api03-a-third-fake-one").unwrap();
+        let e = format!("{:#}", kc.store(&id, &third).await.unwrap_err());
+        assert!(e.starts_with("the Keychain did not keep the key: security:") && e.contains("User interaction is not allowed"), "{e}");
+        assert!(!e.contains("third-fake"), "{e}");
+        assert_eq!(kc.read(&id).await.unwrap().unwrap(), other, "the old key is still the item");
+        std::fs::remove_file(fake.dir.join("fail-add")).unwrap();
         kc.remove(&id).await.unwrap();
         assert!(fake.items().is_empty());
         kc.remove(&id).await.unwrap();

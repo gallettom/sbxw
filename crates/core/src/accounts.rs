@@ -222,8 +222,9 @@ pub fn label(raw: &str) -> Result<String, AccountError> {
 
 /// An API key as the person typed it, on its way to the Keychain. Never
 /// stored by sbxw, never serialized, never printed (`Debug` says only that
-/// it is a key). The alphabet is closed (letters, digits, `- _ . + / = ~`):
-/// it goes into a line `security -i` reads, which must stay one word.
+/// it is a key). The alphabet is closed (letters, digits, `- _ . + / = ~`,
+/// the first a letter or a digit): it goes into a line `security -i` reads,
+/// where it must stay one word and never read as an option.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(String);
 
@@ -233,10 +234,14 @@ impl ApiKey {
 
     pub fn parse(raw: &str) -> Result<Self, AccountError> {
         let t = raw.trim();
-        let ok = (Self::MIN..=Self::MAX).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.+/=~".contains(&b));
+        // A first character that is not a letter or digit could be read as
+        // an option (`-w -x`) in the line `security -i` reads.
+        let ok = (Self::MIN..=Self::MAX).contains(&t.len())
+            && t.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+            && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.+/=~".contains(&b));
         if !ok {
             // The words never quote what was typed.
-            return Err(err(format!("an API key is {} to {} letters, digits and - _ . + / = ~ (paste it again)", Self::MIN, Self::MAX)));
+            return Err(err(format!("an API key is {} to {} letters, digits and - _ . + / = ~, starting with a letter or a digit (paste it again)", Self::MIN, Self::MAX)));
         }
         Ok(ApiKey(t.to_string()))
     }

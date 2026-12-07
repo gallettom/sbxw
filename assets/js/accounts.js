@@ -23,7 +23,7 @@ function accountLabelOk(raw) {
 
 function accountKeyOk(raw) {
   const t = String(raw ?? '').trim();
-  return t.length >= 8 && t.length <= 512 && /^[A-Za-z0-9\-_.+/=~]+$/.test(t);
+  return t.length >= 8 && t.length <= 512 && /^[A-Za-z0-9][A-Za-z0-9\-_.+/=~]*$/.test(t);
 }
 
 function accountRefOk(raw) {
@@ -192,7 +192,7 @@ function accountBody() {
     const key = accountKey.value.trim();
     const needed = !accountEditing || wasRef;
     if (key || needed) {
-      if (!accountKeyOk(key)) return { error: 'An API key is 8 to 512 letters, digits and - _ . + / = ~ (paste it again).' };
+      if (!accountKeyOk(key)) return { error: 'An API key is 8 to 512 letters, digits and - _ . + / = ~, starting with a letter or a digit (paste it again).' };
       Object.assign(body, { at: 'keychain', key });
     }
   }

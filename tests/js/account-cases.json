@@ -44,6 +44,6 @@
   },
   "keys": {
     "ok": ["sk-ant-api03-not-a-real-key", "abcdefgh", "A_b-c.d+e/f=g~h"],
-    "refused": ["", "short", "has space-in-it", "quote\"inside", "new\nline", "back\\slash", "semi;colon", "dollar$sign", "hash#mark"]
+    "refused": ["", "short", "-w-starts-with-a-dash", "_starts-with-a-mark", "=starts-with-a-mark", "has space-in-it", "quote\"inside", "new\nline", "back\\slash", "semi;colon", "dollar$sign", "hash#mark"]
   }
 }
