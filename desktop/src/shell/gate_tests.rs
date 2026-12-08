@@ -642,11 +642,14 @@ fn dictation_reaches_the_focused_terminal_only_while_the_gate_is_open() {
 /// Sessions (the base view) has no head band: both columns start at the
 /// panel's padding under its top edge, and nothing is drawn for a head row
 /// or a close cross. Another overlay (Files) keeps its head with title and
-/// close. The same with Leads only on.
+/// close. The same with Leads only on, and with the sidebar shown (the
+/// conversation alone, at the same padding).
 #[test]
 fn sessions_has_no_head_band_and_files_keeps_its_head() {
-    for lead in [false, true] {
+    for (lead, sidebar) in [(false, false), (true, false), (false, true)] {
         let (mut rt, _rx) = window_on("monitor/basic");
+        settle(&mut rt, 2);
+        rt.update(|s, _| s.set_sidebar(sidebar));
         settle(&mut rt, 2);
         tap(&mut rt, "top-view-gui");
         settle(&mut rt, 5);
@@ -658,7 +661,8 @@ fn sessions_has_no_head_band_and_files_keeps_its_head() {
         let over = rt.presented("overlay-monitor").unwrap().0;
         assert!(rt.presented("overlay-head-monitor").is_none(), "lead {lead}: a head row over Sessions");
         assert!(rt.presented("overlay-close").is_none(), "lead {lead}: a close cross over Sessions");
-        let list = rt.presented("monitor-list-col").unwrap().0;
+        let list = rt.presented(if sidebar { "monitor-detail" } else { "monitor-list-col" }).unwrap().0;
+        assert_eq!(rt.presented("monitor-list-col").is_some(), !sidebar, "sidebar {sidebar}: the list column");
         let pad = list[1] - over[1];
         assert!((11.0..=14.0).contains(&pad), "lead {lead}: the list starts {pad} under the panel's top");
         if let Some((d, _)) = rt.presented("monitor-detail") {

@@ -195,6 +195,19 @@ fn each_state_says_what_it_is() {
     d["app"]["overlay"]["w"] = 600.into();
     let n = host().render(&d).unwrap();
     assert!(find(&n, "monitor-detail").is_none() && find(&n, "monitor-list").is_some());
+    // The layouts by the sidebar and the width (docs/screens.md, "monitor"):
+    // shown, the conversation alone from ALONE_MIN, the list under it;
+    // hidden, the list beside the conversation from 760, else alone.
+    for (shown, w, list, detail) in [(true, 2000, false, true), (true, 1000, false, true), (true, 440, false, true), (true, 439, true, false), (false, 1000, true, true), (false, 759, true, false)] {
+        d["app"]["sidebar"] = json!({ "shown": shown, "w": 264 });
+        d["app"]["overlay"]["w"] = w.into();
+        let n = host().render(&d).unwrap();
+        assert_eq!(find(&n, "monitor-list-col").is_some(), list, "sidebar {shown} at {w}: the list");
+        assert_eq!(find(&n, "monitor-detail").is_some(), detail, "sidebar {shown} at {w}: the conversation");
+        assert_eq!(find(&n, "monitor-alone").is_some(), shown && !list, "sidebar {shown} at {w}: alone");
+        assert_eq!(super::alone(&Ctx { data: &d }), shown && !list, "the Rust's rule is the screen's at {w}");
+    }
+    d["app"]["sidebar"] = J::Null;
 }
 
 #[test]
@@ -214,6 +227,40 @@ fn the_keys_move_the_selection_and_enter_reaches_the_list() {
     d["app"]["selected"] = "billing-api".into();
     let v = view(&run(&d, "monitor_open", json!({})).unwrap());
     assert_eq!(v["sel"], "billing-api::retry-queue");
+    // The sidebar is the list (GUI, shown, room for the conversation): the
+    // keyboard goes to the sidebar's line of the session shown, Up, Down and
+    // Enter only put it there; a row's press shows its sandbox's most urgent one.
+    d["app"]["sidebar"] = json!({ "shown": true, "w": 264 });
+    d["app"]["extras"] = json!({ "rows": { "billing-api": [{ "id": "main" }, { "id": "retry-queue" }] } });
+    let focus = |acts: &[Action]| acts.iter().find_map(|a| if let Action::Focus(f) = a { Some(f.clone()) } else { None });
+    *STATE().lock().unwrap() = Model::default();
+    let out = run(&d, "monitor_open", json!({})).unwrap();
+    assert_eq!(focus(&out).as_deref(), Some("extra-row-billing-api-retry-queue"), "the view opens on the sidebar's line");
+    for k in ["up", "down", "enter"] {
+        assert_eq!(run(&d, "monitor_key", json!({ "key": k })).unwrap(), [Action::Focus("extra-row-billing-api-retry-queue".into())], "{k}");
+    }
+    let side = |acts: &[Action]| acts.iter().find_map(|a| if let Action::Set { key, value } = a { (key == SIDE).then(|| value.clone()) } else { None });
+    let out = run(&d, "monitor_select", json!({ "sandbox": "docs-site" })).unwrap();
+    assert_eq!(view(&out)["sel"], "docs-site:s-docs-main", "a row's press: its sandbox's session");
+    let sd = side(&out).expect("the sidebar's part changed with it");
+    assert_eq!(sd["shown"], json!({ "key": "docs-site:s-docs-main", "sandbox": "docs-site", "id": "main" }));
+    assert_eq!(focus(&run(&d, "monitor_key", json!({ "key": "down" })).unwrap()).as_deref(), Some("row-docs-site"), "one session: its sandbox's row");
+    assert!(side(&run(&d, "monitor_more", json!({})).unwrap()).is_none(), "handed over only when it changed");
+    let n = run(&d, "monitor_select", json!({ "sandbox": "old-prototype" })).unwrap();
+    assert!(matches!(n.as_slice(), [Action::Notice { text, .. }] if text == "old-prototype has no session to show"), "{n:?}");
+    // N: the next that needs you, the keyboard on its line.
+    let out = run(&d, "monitor_key", json!({ "key": "type", "text": "n" })).unwrap();
+    assert_eq!(view(&out)["sel"], "shop-web::checkout-copy");
+    assert_eq!(focus(&out).as_deref(), Some("row-shop-web"), "no line drawn for it here: its row");
+    let out = run(&d, "monitor_next", json!({})).unwrap();
+    assert_eq!((view(&out)["sel"].clone(), focus(&out)), (json!("shop-web:s-shop-main"), Some("row-shop-web".to_string())), "the sidebar's Needs you");
+    // Leads only on, a sandbox that leads no team: said, nothing selected.
+    d["app"]["leads"] = json!({ "on": true, "leaders": ["shop-web"] });
+    let n = run(&d, "monitor_select", json!({ "sandbox": "docs-site" })).unwrap();
+    assert!(matches!(n.as_slice(), [Action::Notice { text, .. }] if text.starts_with("Leads only is on and docs-site leads no team")), "{n:?}");
+    assert!(run(&d, "monitor_select", json!({})).is_err(), "a key or a sandbox");
+    d["app"]["leads"] = J::Null;
+    d["app"]["sidebar"] = J::Null;
 }
 
 #[test]
@@ -425,7 +472,9 @@ fn with_a_jarvis_proposal_up_the_composer_and_the_choices_send_nothing() {
     use crate::shell::{view as shell_view, App};
     use rune::{Key, KeyEvent};
     let fx = format!("{}/fixtures/monitor/gate.json", env!("CARGO_MANIFEST_DIR"));
-    let a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    let mut a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    // The sidebar hidden: Sessions draws its own list (the case this test is about).
+    a.set_sidebar(false);
     let mut rt = rune::Runtime::new(a, shell_view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
     rt.frame(0.0);
@@ -520,7 +569,9 @@ fn the_keyboard_walks_the_list() {
     use crate::shell::{view as shell_view, App};
     use rune::{Key, KeyEvent};
     let fx = format!("{}/fixtures/monitor/basic.json", env!("CARGO_MANIFEST_DIR"));
-    let a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    let mut a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    // The sidebar hidden: Sessions draws its own list (the case this test is about).
+    a.set_sidebar(false);
     let mut rt = rune::Runtime::new(a, shell_view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
     rt.frame(0.0);
@@ -594,6 +645,42 @@ fn the_keyboard_walks_the_list() {
     rt.pointer_up(x, y);
     frames(&mut rt, 2);
     assert!(rt.state.feats.overlay.is_none() && rt.state.feats.base.is_none(), "TUI: the terminals");
+    // The sidebar shown, it is the list: the view opens with the keyboard
+    // on its line of the session shown; Up and Down move along the
+    // sidebar's rows and lines, Enter shows one, N still goes to the next.
+    rt.update(|s, _| s.set_sidebar(true));
+    frames(&mut rt, 4);
+    let (x, y) = rt.find("top-view-gui").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frames(&mut rt, 6);
+    assert!(rt.find("monitor-list-col").is_none(), "no list beside the sidebar");
+    let start = focused(&mut rt);
+    let shown = rt.state.screen_data()["monitor_side"]["shown"].clone();
+    assert!(start.starts_with("extra-row-") || start.starts_with("row-"), "the keyboard on the sidebar: {start} for {shown}");
+    let before = sel(&rt);
+    key(&mut rt, Key::Down);
+    frames(&mut rt, 2);
+    let next = focused(&mut rt);
+    assert_ne!(next, start, "Down moves along the sidebar");
+    assert_eq!(sel(&rt), before, "moving the keyboard shows nothing yet");
+    // Enter on a session line or a row: a conversation of that sandbox.
+    let target = next.clone();
+    key(&mut rt, Key::Enter);
+    frames(&mut rt, 3);
+    let after = sel(&rt);
+    if target.starts_with("extra-row-") || target.starts_with("row-") {
+        let sb = after.split(':').next().unwrap_or("").to_string();
+        assert!(target.contains(&sb), "Enter on {target} shows {after}");
+    }
+    // N with the keyboard on the sidebar: the next that needs you, the keyboard on its line or row.
+    rt.update(|_, tx| tx.focus(&format!("row-{}", "billing-api"), false));
+    frames(&mut rt, 1);
+    key(&mut rt, Key::Text("n".into()));
+    frames(&mut rt, 3);
+    assert_eq!(rt.state.screen_data()["monitor"]["detail"]["state"], "attention", "N from a sidebar row");
+    let f = focused(&mut rt);
+    assert!(f.starts_with("extra-row-shop-web-") || f == "row-shop-web", "the keyboard on its line: {f}");
 }
 
 #[test]
@@ -619,7 +706,9 @@ fn under_files_the_monitor_sends_nothing_and_comes_back_as_it_was() {
     use crate::shell::{view as shell_view, App};
     use rune::{Key, KeyEvent};
     let fx = format!("{}/fixtures/monitor/basic.json", env!("CARGO_MANIFEST_DIR"));
-    let a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    let mut a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    // The sidebar hidden: Sessions draws its own list (the case this test is about).
+    a.set_sidebar(false);
     let mut rt = rune::Runtime::new(a, shell_view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
     rt.frame(0.0);
@@ -980,6 +1069,8 @@ fn the_skip_dialog_choice_never_skips_a_monitor_send_and_the_gate_holds() {
     let f = file_in(&dir, "plan.md", b"# Plan");
     let fx = format!("{}/fixtures/monitor/gate.json", env!("CARGO_MANIFEST_DIR"));
     let mut a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    // The sidebar hidden: Sessions draws its own list (the case this test is about).
+    a.set_sidebar(false);
     a.store.set_in("uploads", "skip_drop_dialog", J::Bool(true));
     let mut rt = rune::Runtime::new(a, shell_view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
@@ -1023,6 +1114,7 @@ fn the_skip_dialog_choice_never_skips_a_monitor_send_and_the_gate_holds() {
     let fx = format!("{}/fixtures/monitor/basic.json", env!("CARGO_MANIFEST_DIR"));
     let mut a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
     a.store.set_in("uploads", "skip_drop_dialog", J::Bool(true));
+    a.set_sidebar(false);
     let mut rt = rune::Runtime::new(a, shell_view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     frames(&mut rt, 4);
@@ -1107,6 +1199,14 @@ fn one_row_per_place_and_a_new_session_takes_its_place() {
     let names: Vec<String> = d["monitor"]["rows"].as_array().unwrap().iter().filter(|r| r["sandbox"] == "lab").map(|r| r["name"].as_str().unwrap().to_string()).collect();
     assert_eq!(names.len(), 2);
     assert!(names[0] != names[1] && names.iter().all(|n| n.starts_with("main \u{b7} ")), "{names:?}");
+    // The sidebar's part: lab's main line stands for one of the two, the other
+    // is a line of its own, told apart by its name.
+    let sd = STATE().lock().unwrap().side(0);
+    assert!(sd["lines"]["lab"]["main"]["key"].as_str().unwrap().starts_with("lab:"), "{sd}");
+    let lab = sd["others"]["lab"].as_array().cloned().unwrap_or_default();
+    assert_eq!(lab.len(), 1, "{sd}");
+    assert!(lab[0]["name"].as_str().unwrap().starts_with("main \u{b7} ") && lab[0]["key"] != sd["lines"]["lab"]["main"]["key"], "{sd}");
+    assert!(sd["lines"]["studio"]["paint"].is_object() && sd["others"]["studio"].is_null(), "one line a place: {sd}");
     // The end of paint's older session (the stand-in's event) leaves paint as it is.
     let ended_old = d["session_events"][0]["session"].clone();
     assert!(on_event(&Ctx { data: &d }, "session", &ended_old).is_empty(), "an older session's end changes nothing");
@@ -1657,9 +1757,12 @@ fn rows_are_one_line_and_a_nested_thread_names_itself_alone() {
 
 /// The whole window: nothing of the list column leaves it (the divider, the
 /// scroll bar and the detail are not drawn over), at every width, in both
-/// modes; beside the detail the list is 280 pt.
+/// modes; beside the detail the list is 280 pt. With the sidebar shown and
+/// room for it (`ALONE_MIN`), no list at all: the conversation takes the
+/// pane area, and the sidebar's lines, pills, ages and "Needs you" stay in
+/// the sidebar; too narrow for that, the list as before.
 #[test]
-fn nothing_of_the_list_leaves_its_column_at_any_width_in_either_mode() {
+fn nothing_leaves_its_column_at_any_width_in_every_layout() {
     use crate::shell::{view as shell_view, App};
     let frames = |rt: &mut rune::Runtime<App>, n: usize| {
         for _ in 0..n {
@@ -1670,9 +1773,13 @@ fn nothing_of_the_list_leaves_its_column_at_any_width_in_either_mode() {
         }
     };
     let mut bad = vec![];
-    let mut checked = 0;
-    for (w, h, file) in [(1284.0, 816.0, "basic"), (1284.0, 816.0, "long-names"), (760.0, 600.0, "long-names"), (500.0, 600.0, "basic"), (420.0, 700.0, "long-names")] {
-        for leads in [false, true] {
+    let (mut checked, mut alone_seen, mut kept_seen) = (0, 0, 0);
+    for (w, h, file) in [(2000.0, 1000.0, "basic"), (1284.0, 816.0, "basic"), (1284.0, 816.0, "long-names"), (760.0, 600.0, "long-names"), (720.0, 600.0, "basic"), (500.0, 600.0, "basic"), (420.0, 700.0, "long-names")] {
+        for (leads, sidebar) in [(false, false), (true, false), (false, true), (true, true)] {
+            // The sidebar beside Sessions from the app's least window width (main.rs, 720).
+            if sidebar && w < 720.0 {
+                continue;
+            }
             let fx = format!("{}/fixtures/monitor/{file}.json", env!("CARGO_MANIFEST_DIR"));
             let a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
             let mut rt = rune::Runtime::new(a, shell_view, (w, h), rune::Env::new(true, 1.0));
@@ -1683,8 +1790,8 @@ fn nothing_of_the_list_leaves_its_column_at_any_width_in_either_mode() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             frames(&mut rt, 4);
-            if w < 700.0 {
-                rt.update(|s, _| s.toggle_sidebar());
+            if !sidebar {
+                rt.update(|s, _| s.set_sidebar(false));
             }
             let l = crate::intent::parse(&json!({ "kind": "intent", "name": "monitor_open", "args": {} })).unwrap();
             rt.update(|s, _| l.into_iter().for_each(|i| s.run_intent("test", i)));
@@ -1698,7 +1805,31 @@ fn nothing_of_the_list_leaves_its_column_at_any_width_in_either_mode() {
                 frames(&mut rt, 6);
                 assert!(rt.state.leads_on(), "{w}: Leads only on");
             }
-            let Some((col, _)) = rt.presented("monitor-list-col") else { panic!("{w} {leads}: the list") };
+            let case = format!("{file} at {w}, leads={leads}, sidebar={sidebar}");
+            let (over, _) = rt.presented("overlay-monitor").unwrap_or_else(|| panic!("{case}: Sessions drawn"));
+            if sidebar && f64::from(over[2]) >= super::ALONE_MIN {
+                alone_seen += 1;
+                assert!(rt.presented("monitor-list-col").is_none(), "{case}: a list beside the sidebar");
+                let (d, _) = rt.presented("monitor-detail").unwrap_or_else(|| panic!("{case}: the conversation"));
+                // The pane area's own 12 pt padding on each side, nothing else.
+                assert!(d[2] >= over[2] - 25.0 && d[0] >= over[0] - 0.5 && d[0] + d[2] <= over[0] + over[2] + 0.5, "{case}: the conversation {d:?} takes the pane area {over:?}");
+                let (side, _) = rt.presented("sidebar").expect("the sidebar");
+                assert!(rt.presented("sidebar-next").is_some(), "{case}: two need you, the sidebar says so");
+                for e in rt.elements() {
+                    let Some(k) = e.key.clone() else { continue };
+                    if !(k.starts_with("extra-row-") || k.starts_with("line-") || k.starts_with("side-line-") || k.starts_with("sessions-") || k == "sidebar-next") || e.exiting || e.visible[2] <= 0.5 || e.visible[3] <= 0.5 {
+                        continue;
+                    }
+                    let r = e.rect;
+                    checked += 1;
+                    if r[0] < side[0] - 0.5 || r[0] + r[2] > side[0] + side[2] + 0.5 {
+                        bad.push(format!("{case}: {k} {r:?} leaves the sidebar {side:?}"));
+                    }
+                }
+                continue;
+            }
+            kept_seen += usize::from(sidebar);
+            let Some((col, _)) = rt.presented("monitor-list-col") else { panic!("{case}: the list") };
             let side = rt.presented("monitor-detail").is_some();
             if side {
                 assert!((col[2] - 280.0).abs() < 1.0, "{w}: the list is {} wide", col[2]);
@@ -1716,12 +1847,13 @@ fn nothing_of_the_list_leaves_its_column_at_any_width_in_either_mode() {
                 let r = e.rect;
                 checked += 1;
                 if r[0] < col[0] - 0.5 || r[0] + r[2] > col[0] + col[2] + 0.5 {
-                    bad.push(format!("{file} at {w}, leads={leads}: {k} {r:?} leaves the list {col:?}"));
+                    bad.push(format!("{case}: {k} {r:?} leaves the list {col:?}"));
                 }
             }
         }
     }
     assert!(checked > 40, "{checked} checked");
+    assert!(alone_seen >= 6 && kept_seen >= 2, "both layouts with the sidebar: {alone_seen} alone, {kept_seen} kept the list");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
@@ -1752,12 +1884,11 @@ fn a_fold_opens_downwards_and_nothing_above_it_moves() {
     // at its end: the narrow case is checked at 720x700.
     for (w, h) in [(1284.0, 816.0), (720.0, 700.0)] {
         let fx = format!("{}/fixtures/monitor/basic.json", env!("CARGO_MANIFEST_DIR"));
-        let a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+        let mut a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+        // The sidebar hidden: Sessions draws its own list (the case this test is about).
+        a.set_sidebar(false);
         let mut rt = rune::Runtime::new(a, shell_view, (w, h), rune::Env::new(true, 1.0));
         quiet(&mut rt);
-        if w < 1000.0 {
-            rt.update(|s, _| s.toggle_sidebar());
-        }
         let l = crate::intent::parse(&json!({ "kind": "intent", "name": "monitor_open", "args": {} })).unwrap();
         rt.update(|s, _| l.into_iter().for_each(|i| s.run_intent("test", i)));
         quiet(&mut rt);
@@ -1829,6 +1960,11 @@ fn a_background_spare_never_takes_the_place_s_card() {
     assert_eq!(d["compose"]["why"], "This is a background session of Claude Code; it has no terminal to type into.");
     // The lead is not "told apart" as one of two main sessions.
     assert_eq!(m.detail(&lead, &json!([]))["name"], "main");
+    // In the sidebar the lead is its main line, the spare a line of its own.
+    let sd = m.side(0);
+    assert_eq!(sd["lines"]["sbxw-2"]["main"]["key"], lead.as_str());
+    assert_eq!(sd["others"]["sbxw-2"][0]["key"], spare.as_str());
+    assert!(sd["others"]["sbxw-2"][0]["name"].as_str().unwrap().starts_with("background \u{b7} "), "{sd}");
     // A background session in a thread's worktree never reaches the thread's terminal.
     let mut t = rep("job", "idle", 40, 40);
     t["kind"] = "background".into();
@@ -1951,12 +2087,11 @@ fn the_person_is_on_the_right_and_agents_on_the_left() {
         }
     };
     for (w, h) in [(1284.0, 816.0), (720.0, 700.0), (420.0, 700.0)] {
-        let a = App::new(crate::shell::Args { fixture: Some(path.to_string_lossy().into()), ..Default::default() });
+        let mut a = App::new(crate::shell::Args { fixture: Some(path.to_string_lossy().into()), ..Default::default() });
+        // The sidebar hidden: Sessions draws its own list (the case this test is about).
+        a.set_sidebar(false);
         let mut rt = rune::Runtime::new(a, shell_view, (w, h), rune::Env::new(true, 1.0));
         quiet(&mut rt);
-        if w < 1000.0 {
-            rt.update(|s, _| s.toggle_sidebar());
-        }
         let l = crate::intent::parse(&json!({ "kind": "intent", "name": "monitor_open", "args": {} })).unwrap();
         rt.update(|s, _| l.into_iter().for_each(|i| s.run_intent("test", i)));
         quiet(&mut rt);
@@ -2337,7 +2472,9 @@ fn the_composer_keys_in_the_window() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("composer.json");
     std::fs::write(&path, fx.to_string()).unwrap();
-    let a = App::new(crate::shell::Args { fixture: Some(path.to_string_lossy().into_owned()), ..Default::default() });
+    let mut a = App::new(crate::shell::Args { fixture: Some(path.to_string_lossy().into_owned()), ..Default::default() });
+    // The sidebar hidden: Sessions draws its own list (the case this test is about).
+    a.set_sidebar(false);
     let mut rt = rune::Runtime::new(a, shell_view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
     rt.frame(0.0);
@@ -2874,12 +3011,11 @@ fn previews_stay_inside_the_conversation_at_every_width() {
         }
     };
     for (w, h) in [(1284.0, 1400.0), (720.0, 1400.0), (420.0, 1400.0)] {
-        let a = App::new(crate::shell::Args { fixture: Some(fx.clone()), ..Default::default() });
+        let mut a = App::new(crate::shell::Args { fixture: Some(fx.clone()), ..Default::default() });
+        // The sidebar hidden: Sessions draws its own list (the case this test is about).
+        a.set_sidebar(false);
         let mut rt = rune::Runtime::new(a, shell_view, (w, h), rune::Env::new(true, 1.0));
         quiet(&mut rt);
-        if w < 1000.0 {
-            rt.update(|s, _| s.toggle_sidebar());
-        }
         let l = crate::intent::parse(&json!({ "kind": "intent", "name": "monitor_open", "args": {} })).unwrap();
         rt.update(|s, _| l.into_iter().for_each(|i| s.run_intent("test", i)));
         quiet(&mut rt);
@@ -3189,14 +3325,13 @@ fn the_dialog_opens_on_a_press_stays_inside_the_window_and_escape_closes_it() {
     };
     let rect = |rt: &rune::Runtime<App>, k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k) && !e.exiting).map(|e| e.rect);
     for (w, h) in [(1284.0, 816.0), (420.0, 700.0), (1284.0, 420.0), (1284.0, 1400.0)] {
-        let a = App::new(crate::shell::Args { fixture: Some(path.to_string_lossy().into()), ..Default::default() });
+        let mut a = App::new(crate::shell::Args { fixture: Some(path.to_string_lossy().into()), ..Default::default() });
+        // The sidebar hidden: Sessions draws its own list (the case this test is about).
+        a.set_sidebar(false);
         let mut rt = rune::Runtime::new(a, shell_view, (w, h), rune::Env::new(true, 1.0));
         rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
         rt.set_system_reduced_motion(true);
         quiet(&mut rt);
-        if w < 1000.0 {
-            rt.update(|s, _| s.toggle_sidebar());
-        }
         let l = crate::intent::parse(&json!({ "kind": "intent", "name": "monitor_open", "args": {} })).unwrap();
         rt.update(|s, _| l.into_iter().for_each(|i| s.run_intent("test", i)));
         quiet(&mut rt);
@@ -3418,7 +3553,9 @@ fn words_alone_go_only_from_the_person_s_press_through_the_app() {
     use crate::shell::{view as shell_view, App};
     use rune::{Key, KeyEvent};
     let fx = format!("{}/fixtures/monitor/basic.json", env!("CARGO_MANIFEST_DIR"));
-    let a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    let mut a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
+    // The sidebar hidden: Sessions draws its own list (the case this test is about).
+    a.set_sidebar(false);
     let mut rt = rune::Runtime::new(a, shell_view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
     rt.frame(0.0);
@@ -3685,7 +3822,9 @@ fn a_drag_selects_across_the_conversation_and_cmd_c_copies_it() {
     ] });
     let path = std::env::temp_dir().join(format!("sbxw-sessions-select-{}.json", std::process::id()));
     std::fs::write(&path, serde_json::to_string(&fx).unwrap()).unwrap();
-    let a = App::new(crate::shell::Args { fixture: Some(path.to_string_lossy().into()), ..Default::default() });
+    let mut a = App::new(crate::shell::Args { fixture: Some(path.to_string_lossy().into()), ..Default::default() });
+    // The sidebar hidden: Sessions draws its own list (the case this test is about).
+    a.set_sidebar(false);
     let mut rt = rune::Runtime::new(a, shell_view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     rt.on_key = Some(|s: &mut App, ev: &KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
     let clip = rune::clipboard::memory();

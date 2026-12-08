@@ -43,6 +43,21 @@
 --
 -- Keyboard: Up and Down move between rows, Enter opens the terminal, Space
 -- starts or stops.
+--
+-- GUI mode (Sessions is the base view, data.app.base == "monitor"): the list
+-- is the list of conversations. A row's press (and Enter) shows its sandbox's
+-- most urgent session (monitor_select {sandbox}), a session line's shows that
+-- session (monitor_select {key}); the row or line of the conversation shown
+-- is marked selected; each line adds its last status pill and its age; the
+-- ended ones fold into "Ended (n)" (sessions-ended-<name>); "Needs you N"
+-- (sidebar-next) under the filter goes to the next that needs you; Leads only
+-- keeps the lines of the team leaders. From data.monitor_side (the monitor
+-- feature's, model.rs `side`). In TUI mode the presses open terminals as
+-- above. The other controls (⋯, +, start, stop, remove) are the same in both.
+-- Its keys: sidebar-next, sessions-ended-<name>, line-pill-<name>-<id>,
+-- line-age-<name>-<id>, side-line-<card key> (a session no line stands for),
+-- shown-line-<name>-<id>, shown-line-<card key>, shown-row-<name> (the bar of
+-- the conversation shown).
 
 local function basename(path)
   return (path:gsub("/+$", ""):match("([^/]+)$")) or path
@@ -109,7 +124,47 @@ local function lit_of(app)
   return nil
 end
 -- Filled by render: the focused pane's (lit_of), for the rows and lines.
+-- None in GUI mode: no terminal shows there.
 local lit = nil
+
+-- Filled by render: GUI mode (Sessions is the base view), and then what the
+-- monitor feature hands the list (data.monitor_side: the session shown, the
+-- cards by line, how many need you); Leads only's leaders while it is on.
+local gui = false
+local side = nil
+local leaders = nil
+-- Filled by render: the sandboxes' group colours (data.app.groups).
+local colors_now = {}
+
+-- GUI mode: the mark of the conversation shown, the TUI's mark of the
+-- session the focused pane shows (`lit`): a bar in its sandbox's colour
+-- (else the accent), 2 pt on a line, 3 pt on a row. Key shown-line-<sb>-<id>
+-- (a session line), shown-line-<card key> (another line), shown-row-<name>.
+local function shown_bar(key, sb, w)
+  return column{ key = key, w = w, h = "full", radius = "mark", fill = colors_now[sb] or "accent" }
+end
+
+-- The card a session line stands for in GUI mode, or nil.
+local function card_of(sb, id)
+  return side and ((side.lines or {})[sb] or {})[id] or nil
+end
+
+-- The conversation shown: its sandbox, and the id of the line that stands
+-- for it (a thread's name, `main`, or a card key for the others).
+local function shown_of()
+  local s = side and side.shown
+  if type(s) ~= "table" then return nil, nil end
+  return s.sandbox, s.id
+end
+
+-- Leads only in GUI mode: this sandbox's session lines are hidden (it leads no team).
+local function led_out(name)
+  if not leaders then return false end
+  for _, l in ipairs(leaders) do
+    if l == name then return false end
+  end
+  return true
+end
 
 -- Features' extras on a row (data.app.extras.sandboxes[name]): the intent of
 -- each by "<sandbox>\n<id>", for the actions (filled by render).
@@ -303,6 +358,18 @@ local inset = 0
 local function item(sb, app, data)
   local name = sb.name
   local selected = app.selected == name
+  if gui and side and side.shown then
+    -- The conversation shown marks its row, unless one of its session lines stands for it.
+    local ssb, sid = shown_of()
+    local line = false
+    for _, e in ipairs(((app.extras or {}).rows or {})[name] or {}) do
+      if e.id == sid then line = true end
+    end
+    for _, o in ipairs(((side.others or {})[name]) or {}) do
+      if o.key == sid then line = true end
+    end
+    selected = ssb == name and not line
+  end
   local pane = in_pane(app, name)
   local running = sb.status == "running"
   local busy = sb.status ~= "running" and sb.status ~= "stopped"
@@ -475,8 +542,8 @@ local function item(sb, app, data)
     key = "row-" .. name, on = "open", arg = name, on_space = "toggle", selected = selected, hover_group = true,
     -- The row, its sessions line and block are one hover zone (sessions_block).
     hover_zone = "sb:" .. name,
-    help = name .. ": " .. st.word .. ", " .. model,
-    shortcuts = { { "Open its terminal", "Enter" }, { "Start or stop", "Space" } },
+    help = (gui and "Show its conversation. " or "") .. name .. ": " .. st.word .. ", " .. model,
+    shortcuts = { { gui and "Show its conversation" or "Open its terminal", "Enter" }, { "Start or stop", "Space" } },
     h = 52, w = "full", gap = 8, align = "stretch", radius = "sm",
     -- The focused pane's sandbox also rests on the hover tint (stronger
     -- under the pointer): said even when its edge is the amber notch.
@@ -488,6 +555,7 @@ local function item(sb, app, data)
     column{ py = 8, w = 7, align = "start",
       (st.shape == "notch" and rail(st.tone, st.shape))
       or (lit and lit.sandbox == name and column{ key = "lit-row-" .. name, w = 3, h = "full", radius = "mark", fill = lit.color })
+      or (gui and selected and side and side.shown and shown_bar("shown-row-" .. name, name, 3))
       or false },
     column{ grow = 1, gap = 0, justify = "center",
       row(line1),
@@ -614,25 +682,61 @@ local function session_line(sb, e, data, base_model)
     label = middle(path, math.max(avail, 60))
     if both then label = name .. " · " .. label end
   end
+  -- GUI mode: the card it stands for adds its last status pill (not when
+  -- the word says the same) and its age, each only where it fits whole
+  -- after about eight characters of the name; the model comes after them.
+  local card = gui and card_of(sb.name, e.id) or nil
+  local pill, age = nil, nil
+  if card then
+    local left = room - est(word) - 8 - math.min(est(label), 58)
+    local cw = card.chip and string.match(card.chip, "^%[%[(.-)%]%]$")
+    if cw and string.lower(cw) ~= word and est(cw) + 20 <= left then
+      pill = card.chip
+      left = left - est(cw) - 20
+    end
+    if card.age and est(card.age) + 8 <= left then
+      age = card.age
+      left = left - est(card.age) - 8
+    end
+    room = room - (pill and (est(cw) + 20) or 0) - (age and (est(card.age) + 8) or 0)
+  end
   if mw and est(label) + (own and 18 or 0) + est(word) + est(mw) + 16 > room then mw = nil end
   local mark = done and icon{ "check", size = 12, color = "text-muted" } or rail(tone, shape, true)
   local wants = e.tone == "amber"
-  return row{ key = key, h = 28, gap = 8, w = "full", align = "stretch", radius = "sm", hover = "hover-subtle",
-    on = e.intent and "extra" or nil, arg = e.intent and (sb.name .. "\n" .. e.id) or nil,
-    help = name .. (word ~= "" and (": " .. word) or "") .. (m and (", " .. m) or "") .. (full and (", in " .. full) or "") .. (e.count and (". Shown in pane " .. e.count) or ""),
+  local ssb, sid = shown_of()
+  local shown = gui and ssb == sb.name and sid == e.id
+  local tip = name .. (word ~= "" and (": " .. word) or "") .. (m and (", " .. m) or "") .. (full and (", in " .. full) or "") .. (e.count and (". Shown in pane " .. e.count) or "")
+  -- The press: in TUI its extra (opens or starts its terminal); in GUI its
+  -- conversation, or, with none in Sessions, its terminal in TUI.
+  local on, arg = e.intent and "extra" or nil, e.intent and (sb.name .. "\n" .. e.id) or nil
+  if card then
+    on, arg = "show", { sandbox = sb.name, key = card.key }
+    tip = "Show its conversation. " .. tip
+  elseif gui and e.intent then
+    on = "to_terminal"
+    tip = "No conversation in Sessions: opens its terminal (TUI). " .. tip
+  end
+  return row{ key = key, h = 28, gap = 8, w = "full", align = "stretch", radius = "sm", hover = shown and "elevated" or "hover-subtle",
+    selected = shown or nil, fill = shown and "elevated" or nil,
+    on = on, arg = arg,
+    help = tip,
     hover_zone = "sb:" .. sb.name,
     -- The session the focused pane shows: a 2 pt bar in its colour, in the
     -- 12 pt the line always keeps before its mark.
+    -- In GUI mode (no terminal shows), the same bar marks the conversation shown.
     column{ w = 12, py = 4, align = "start",
-      (lit and lit.sandbox == sb.name and (lit.thread or "main") == e.id)
-        and column{ key = "lit-line-" .. sb.name .. "-" .. e.id, w = 2, h = "full", radius = "mark", fill = lit.color } or false },
+      ((lit and lit.sandbox == sb.name and (lit.thread or "main") == e.id)
+        and column{ key = "lit-line-" .. sb.name .. "-" .. e.id, w = 2, h = "full", radius = "mark", fill = lit.color })
+      or (shown and shown_bar("shown-line-" .. sb.name .. "-" .. e.id, sb.name, 2)) or false },
     column{ py = done and 8 or 4, w = 12, align = done and "center" or "start", mark },
     row{ grow = 1, gap = 8,
       own and icon{ "branch", size = 12, color = "text-muted" } or false,
       text{ label, size = "body", weight = wants and "medium" or "normal", color = done and "text-muted" or (wants and "amber" or "text"), truncate = true },
       word ~= "" and text{ word, size = "caption", weight = wants and "semibold" or "normal", color = done and "text-muted" or (word_color[tone] or "text-muted") } or false,
+      pill and text{ pill, size = "caption", pills = sb.name, key = "line-pill-" .. sb.name .. "-" .. e.id } or false,
       mw and text{ mw, size = "caption", color = vendor_of(m, sb.agent) or "text-muted", truncate = true, key = "model-" .. sb.name .. "-" .. e.id } or false,
       spacer{},
+      age and text{ age, size = "caption", color = "text-muted", key = "line-age-" .. sb.name .. "-" .. e.id } or false,
       (e.count and pane_is_bash(data.app, e.count)) and icon{ "prompt", size = 12, color = "text-muted", help = "Pane " .. e.count .. " shows a shell" } or false,
       e.count and badge{ "P" .. e.count, tone = "blue", help = "Shown in pane " .. e.count .. " (" .. (data.app.platform == "macos" and "⌘" or "Ctrl+") .. e.count .. " focuses it)" } or false,
       plus and button{ icon = "plus", compact = true, tone = "green", on = "session_spare", arg = sb.name .. "\n" .. e.id,
@@ -641,10 +745,54 @@ local function session_line(sb, e, data, base_model)
   }
 end
 
+-- GUI mode: a session no line of the threads feature stands for (a
+-- background session, a second live one in the main checkout): its own
+-- line, `side-line-<key>`, that shows its conversation.
+local function other_line(sb, o)
+  local ssb, sid = shown_of()
+  local shown = ssb == sb.name and sid == o.key
+  local tone = ({ amber = "amber", blue = "blue" })[o.tone] or "muted"
+  return row{ key = "side-line-" .. o.key, h = 28, gap = 8, w = "full", align = "stretch", radius = "sm",
+    hover = shown and "elevated" or "hover-subtle", selected = shown or nil, fill = shown and "elevated" or nil,
+    on = "show", arg = { sandbox = sb.name, key = o.key }, hover_zone = "sb:" .. sb.name,
+    help = "Show its conversation. " .. (o.name or "") .. ": " .. (o.word or ""),
+    column{ w = 12, py = 4, align = "start", shown and shown_bar("shown-line-" .. o.key, sb.name, 2) or false },
+    column{ py = 4, w = 12, align = "start", rail(tone, tone == "amber" and "notch" or (tone == "blue" and "dashed" or "hollow"), true) },
+    row{ grow = 1, gap = 8,
+      text{ o.name or "", size = "body", color = tone == "amber" and "amber" or "text", truncate = true },
+      text{ o.word or "", size = "caption", color = word_color[tone] or "text-muted" },
+      spacer{},
+      o.age and text{ o.age, size = "caption", color = "text-muted" } or false,
+    },
+  }
+end
+
+-- GUI mode: a line whose session has ended (stopped, done or failed, and no
+-- live card in Sessions); folded into "Ended (n)".
+local function ended(sb, e)
+  local _, _, word = parse_row(e)
+  if word ~= "stopped" and word ~= "done" and word ~= "failed" then return false end
+  local c = card_of(sb, e.id)
+  return c == nil or c.group == "ended"
+end
+
 -- The sessions of one sandbox: the disclosure line, and the block when open.
 local function sessions_block(sb, app, data, state, into, base_model)
   local rows = ((app.extras or {}).rows or {})[sb.name] or {}
-  if #rows == 0 then return end
+  local others = (gui and not led_out(sb.name) and side and (side.others or {})[sb.name]) or {}
+  if #rows == 0 then
+    -- GUI mode, one session and others beside it: their lines, under the row.
+    for _, o in ipairs(others) do table.insert(into, other_line(sb, o)) end
+    return
+  end
+  if gui and led_out(sb.name) then
+    -- Leads only: a sandbox that leads no team keeps its sessions out of the list.
+    table.insert(into, row{ key = "sessions-" .. sb.name, h = 24, gap = 4, w = "full", hover_zone = "sb:" .. sb.name,
+      help = "Leads only shows the sessions of the team leaders: turn it off in the top bar to list these",
+      column{ w = 12 }, column{ w = 12 },
+      text{ #rows .. " sessions, not shown", size = "caption", color = "text-muted", truncate = true } })
+    return
+  end
   local waiting, done = 0, 0
   for _, e in ipairs(rows) do
     if e.tone == "amber" then waiting = waiting + 1 end
@@ -662,7 +810,8 @@ local function sessions_block(sb, app, data, state, into, base_model)
   end
   local pinned = (state.sessions or {})[sb.name]
   local open
-  if attached then open = true
+  -- GUI mode: the sandbox of the conversation shown keeps its lines open.
+  if attached or (gui and (shown_of()) == sb.name) then open = true
   elseif pinned ~= nil then open = pinned
   else open = waiting > 0 or app.selected == sb.name or app.hover_zone == ("sb:" .. sb.name) end
   local zone = "sb:" .. sb.name
@@ -671,7 +820,7 @@ local function sessions_block(sb, app, data, state, into, base_model)
     help = attached and ("Open while a session of " .. sb.name .. " is in a pane") or ((open and "Keep shut" or "Keep open") .. ": the sessions of " .. sb.name),
     column{ w = 12 },
     icon{ open and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
-    text{ #rows .. " sessions", size = "caption", color = "text-muted" },
+    text{ (#rows + #others) .. " sessions", size = "caption", color = "text-muted" },
     waiting > 0 and text{ "· " .. waiting .. (waiting == 1 and " wants you" or " want you"), size = "caption", weight = "semibold", color = "amber", truncate = true } or false,
     (not open and waiting == 0 and done > 0) and text{ "· " .. done .. " done", size = "caption", color = "text-muted" } or false,
   })
@@ -681,21 +830,42 @@ local function sessions_block(sb, app, data, state, into, base_model)
   -- loses while they fade.
   local block = { key = "sessions-block-" .. sb.name, gap = 0, w = "full", clip = true, h = 0, hover_zone = zone }
   if open then
-    local main, own = {}, {}
+    local main, own, gone = {}, {}, {}
     for _, e in ipairs(rows) do
       local is_own = parse_row(e)
-      table.insert(is_own and own or main, e)
+      if gui and ended(sb.name, e) then table.insert(gone, e)
+      else table.insert(is_own and own or main, e) end
     end
     local h = 0
-    for _, g in ipairs({ { "Shared checkout", main }, { "Own worktree", own } }) do
-      if #g[2] > 0 then
-        table.insert(block, row{ h = 20, w = "full", column{ w = 36 }, text{ g[1], size = "caption", color = "text-muted" } })
-        h = h + 20
+    -- GUI mode, the ended lines: one folded line, opened by a press, or
+    -- while the conversation shown is one of them.
+    local gone_open = false
+    if #gone > 0 then
+      local _, sid = shown_of()
+      gone_open = ((state.ended or {})[sb.name]) == true
+      if not gone_open and (shown_of()) == sb.name then
+        for _, e in ipairs(gone) do if e.id == sid then gone_open = true end end
+      end
+    end
+    for _, g in ipairs({ { "Shared checkout", main }, { "Own worktree", own }, { "Ended", gone } }) do
+      if g[1] == "Ended" and #g[2] > 0 then
+        table.insert(block, row{ key = "sessions-ended-" .. sb.name, on = "toggle_ended", arg = { name = sb.name, open = gone_open }, h = 24, gap = 4, w = "full", radius = "xs",
+          hover = "hover-subtle", hover_zone = "sb:" .. sb.name, help = (gone_open and "Hide" or "Show") .. " the ended sessions of " .. sb.name,
+          column{ w = 24 },
+          icon{ gone_open and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
+          text{ "Ended (" .. #gone .. ")", size = "caption", color = "text-muted" } })
+        h = h + 24
+      end
+      if #g[2] > 0 and (g[1] ~= "Ended" or gone_open) then
+        if g[1] ~= "Ended" then
+          table.insert(block, row{ h = 20, w = "full", column{ w = 36 }, text{ g[1], size = "caption", color = "text-muted" } })
+          h = h + 20
+        end
         -- A sandbox with very many sessions draws a page of them and
         -- "Show N more" (docs/screens.md, "Long lists": a render holds
         -- 5000 elements).
         local key = sb.name .. "/" .. g[1]
-        local shown, more = paged(g[2], { page = 40, pages = ((state.line_pages or {})[key]) or 1, key = "sessions-more-" .. sb.name .. "-" .. (g[1] == "Own worktree" and "own" or "main"), on = "more_lines", arg = key, what = "sessions" })
+        local shown, more = paged(g[2], { page = 40, pages = ((state.line_pages or {})[key]) or 1, key = "sessions-more-" .. sb.name .. "-" .. (g[1] == "Own worktree" and "own" or (g[1] == "Ended" and "ended" or "main")), on = "more_lines", arg = key, what = "sessions" })
         for _, e in ipairs(shown) do
           table.insert(block, session_line(sb, e, data, base_model))
           h = h + 28
@@ -705,6 +875,10 @@ local function sessions_block(sb, app, data, state, into, base_model)
           h = h + 72
         end
       end
+    end
+    for _, o in ipairs(others) do
+      table.insert(block, other_line(sb, o))
+      h = h + 28
     end
     block.h = h + 4
   end
@@ -806,7 +980,11 @@ return {
 
   render = function(state, data)
     local app = data.app
-    lit = lit_of(app)
+    gui = app.base == "monitor"
+    side = gui and type(data.monitor_side) == "table" and data.monitor_side or nil
+    leaders = gui and (app.leads or {}).on == true and ((app.leads or {}).leaders or {}) or nil
+    lit = (not gui) and lit_of(app) or nil
+    colors_now = app.groups or {}
     local collapsed = state.collapsed or {}
     local colors = app.groups or {}
     local shown = {}
@@ -961,6 +1139,10 @@ return {
         text{ app.connection.text, size = "caption", color = "text-bright", wrap = true, grow = 1 },
       } or false,
       input{ id = "filter", value = state.filter, placeholder = "Filter by name", on = "filter" },
+      -- GUI mode: the next session that needs you (Sessions' N), only while one does.
+      (side and (side.you or 0) > 0) and row{ w = "full", px = 4,
+        button{ "Needs you " .. side.you, key = "sidebar-next", icon = "ask", tone = "amber", dense = true, on = "next", keys = { "N" },
+          help = "Show the next session that needs you" } } or false,
       scroll{ gap = 0, column(body), empty },
     }
   end,
@@ -979,8 +1161,24 @@ return {
       state.collapsed[key] = not state.collapsed[key] or nil
     end,
     open = function(_, name)
+      -- GUI mode: its most urgent session's conversation; TUI: its terminal.
+      if gui then return { intent("select", { sandbox = name }), intent("monitor_select", { sandbox = name }) } end
       return { intent("select", { sandbox = name }), intent("open_terminal", { sandbox = name }) }
     end,
+    -- GUI mode: a session line's conversation.
+    show = function(_, a)
+      return { intent("select", { sandbox = a.sandbox }), intent("monitor_select", { key = a.key }) }
+    end,
+    -- GUI mode, a line with no conversation in Sessions: its terminal, in TUI.
+    to_terminal = function(_, key)
+      local i = extra_intents[key]
+      if i then return { intent("monitor_toggle", {}), intent(i.name, i.args) } end
+    end,
+    toggle_ended = function(state, a)
+      state.ended = state.ended or {}
+      state.ended[a.name] = not a.open
+    end,
+    next = function() return intent("monitor_next", {}) end,
     spare = function(_, name)
       return { intent("select", { sandbox = name }), intent("open_terminal", { sandbox = name, pane = "spare" }) }
     end,

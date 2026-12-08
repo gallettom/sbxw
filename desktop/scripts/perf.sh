@@ -41,6 +41,9 @@ step("select a sandbox (tap its row)", "row-chat-research")
 step("open a menu (a sandbox row's)", "extra-sandbox-chat-research", "extra-sandbox-chat-research-list")
 add(type="key", name="Escape"); add(type="mark", name="hold:200")
 # Sessions (GUI) as the base view, with an overlay over it, then back to the terminals (TUI).
+# The sidebar hidden first: Sessions then draws its own list, whose rows these steps tap
+# (with the sidebar shown, the sidebar is the list and web-app's row is below its fold).
+step("hide the sidebar", "sidebar-hide", "rail-sidebar")
 step("make the Monitor the base view", "top-view-gui", "overlay-monitor")
 # Sessions: web-app's 400-item conversation (perf-fixture.py) and its last group of steps.
 step("Sessions: the 400-item conversation", "monitor-row-web-app:s-perf", "monitor-conv-web-app:s-perf")
@@ -51,6 +54,7 @@ step("open Commits over the Monitor", "rail-commits", "commits-row-" + row)
 step("expand a commit over the Monitor", "commits-row-" + row, "commits-file-src/area0/File0.tsx")
 add(type="mark", name="perf:close Commits: back to the Monitor"); add(type="key", name="Escape"); add(type="mark", name="wait-gone:overlay-commits"); add(type="mark", name="hold:300")
 add(type="mark", name="perf:back to the terminals"); add(type="tap", key="top-view-tui"); add(type="mark", name="wait-gone:overlay-monitor"); add(type="mark", name="hold:300")
+step("show the sidebar again", "rail-sidebar", "sidebar-hide")
 step("open the Commits overlay", "rail-commits", "commits-row-" + row)
 step("expand a commit", "commits-row-" + row, "commits-file-src/area0/File0.tsx")
 step("expand its first file's diff", "commits-file-src/area0/File0.tsx", "commits-diff-src/area0/File0.tsx")

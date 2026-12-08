@@ -2302,6 +2302,129 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
         assert!(matches!(asked.as_slice(), [crate::intent::Intent::OpenTerminal { pane: crate::intent::PaneTarget::Focused, .. }]), "{asked:?}");
     }
 
+    /// GUI mode (Sessions the base view): the sidebar is the list of
+    /// conversations. A row's and a line's press show a conversation
+    /// (`monitor_select`), the one shown is marked, a line adds its status
+    /// pill and its age, the ended ones fold into "Ended (n)", the others
+    /// (a background session) get a line, "Needs you N" shows only with N >
+    /// 0, Leads only keeps the leaders' lines; TUI with the same data: the
+    /// presses open terminals as before.
+    #[test]
+    fn in_gui_mode_the_sidebar_is_the_list_of_conversations() {
+        use crate::intent::Intent;
+        use crate::test_support::find_by_key as find;
+        let dir = std::env::temp_dir().join("sbxw-no-overrides");
+        let fx = crate::fixture::Fixture::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sandboxes/basic.json")).unwrap();
+        let mut data = fx.screen_data(&crate::fixture::AppView::default());
+        let name = data["sandboxes"][0]["name"].as_str().unwrap().to_string();
+        let line = |id: &str, label: &str, tone: &str, thread: Option<&str>| {
+            let mut args = serde_json::json!({ "sandbox": name, "pane": "focused" });
+            if let Some(t) = thread {
+                args["thread"] = t.into();
+            }
+            serde_json::json!({ "id": id, "label": label, "tone": tone, "help": "", "count": null, "icon": null, "intent": { "name": "open_terminal", "args": args } })
+        };
+        data["app"]["extras"] = serde_json::json!({ "rows": { name.clone(): [
+            line("main", "✦ main", "muted", None),
+            line("t1", "⑂ t1 · working", "green", Some("t1")),
+            line("t2", "⑂ t2 · wants you", "amber", Some("t2")),
+            line("t3", "⑂ t3 · done", "blue", Some("t3")),
+            line("t4", "⑂ t4 · stopped", "muted", Some("t4")),
+            line("t5", "✦ t5", "muted", Some("t5")),
+        ] } });
+        let card = |key: &str, group: &str, age: &str| serde_json::json!({ "key": key, "group": group, "tone": "neutral", "word": group, "age": age });
+        let mut main = card("k-main", "idle", "3 min");
+        main["chip"] = "[[Passed]]".into();
+        data["monitor_side"] = serde_json::json!({
+            "shown": { "key": "k-t1", "sandbox": name, "id": "t1" }, "you": 1,
+            "lines": { name.clone(): { "main": main, "t1": card("k-t1", "working", "now"), "t2": card("k-t2", "you", "12 min"), "t4": card("k-t4", "ended", "2 d") } },
+            "others": { name.clone(): [{ "key": "k-bg", "name": "background · 1a2b", "group": "idle", "tone": "neutral", "word": "idle", "age": "1 h" }] },
+        });
+        data["app"]["sidebar"] = serde_json::json!({ "w": 300, "shown": true });
+        let press = |s: &mut ScreenState, k: &str| {
+            let n = find(s.last_good.as_ref().unwrap(), k).cloned().unwrap_or_else(|| panic!("{k} drawn"));
+            s.act(n.on.as_deref().unwrap_or_else(|| panic!("{k} pressable")), &n.arg, &J::Null).unwrap_or_default()
+        };
+        let asked = |i: &[Intent]| i.iter().map(|x| match x {
+            Intent::Feature(a) => format!("{} {}", a.name, J::Object(a.args.clone())),
+            Intent::Select { sandbox } => format!("select {}", sandbox.as_deref().unwrap_or("")),
+            Intent::OpenTerminal { thread, .. } => format!("open_terminal {}", thread.as_deref().unwrap_or("main")),
+            o => format!("{o:?}"),
+        }).collect::<Vec<_>>();
+        // TUI, the same data: the presses open terminals, nothing of Sessions is drawn.
+        let mut s = ScreenState::new("sandboxes", &dir, data.clone());
+        assert!(s.error.is_none(), "{:?}", s.error);
+        assert_eq!(asked(&press(&mut s, &format!("extra-row-{name}-t1"))), ["open_terminal t1"]);
+        assert_eq!(asked(&press(&mut s, &format!("row-{name}"))), [format!("select {name}"), "open_terminal main".into()]);
+        let n = s.last_good.clone().unwrap();
+        for k in ["sidebar-next".to_string(), format!("line-pill-{name}-main"), format!("sessions-ended-{name}"), "side-line-k-bg".into()] {
+            assert!(find(&n, &k).is_none(), "TUI: {k} drawn");
+        }
+        assert!(find(&n, &format!("row-{name}")).unwrap().shortcuts.iter().any(|(w, _)| w == "Open its terminal"));
+        // GUI.
+        data["app"]["base"] = "monitor".into();
+        let mut s = ScreenState::new("sandboxes", &dir, data.clone());
+        assert!(s.error.is_none(), "{:?}", s.error);
+        let n = s.last_good.clone().unwrap();
+        let t1 = find(&n, &format!("extra-row-{name}-t1")).unwrap();
+        assert!(t1.selected && t1.help.as_deref().unwrap_or("").starts_with("Show its conversation"), "the line shown is marked: {:?}", t1.help);
+        assert!(!find(&n, &format!("row-{name}")).unwrap().selected, "its row is not: the line stands for it");
+        assert!(!find(&n, &format!("extra-row-{name}-t2")).unwrap().selected);
+        assert!(find(&n, &format!("row-{name}")).unwrap().shortcuts.iter().any(|(w, _)| w == "Show its conversation"));
+        assert_eq!(find(&n, &format!("line-pill-{name}-main")).map(|x| x.text.clone()).as_deref(), Some("[[Passed]]"), "the status pill");
+        assert_eq!(find(&n, &format!("line-age-{name}-main")).map(|x| x.text.clone()).as_deref(), Some("3 min"), "the age");
+        assert!(find(&n, &format!("line-pill-{name}-t2")).is_none(), "no pill without one");
+        // The ended ones: folded, one line; a press opens them.
+        assert!(find(&n, &format!("extra-row-{name}-t3")).is_none() && find(&n, &format!("extra-row-{name}-t4")).is_none(), "ended: folded");
+        assert_eq!(find(&n, &format!("sessions-ended-{name}")).and_then(|x| x.children.iter().find(|c| c.text.starts_with("Ended"))).map(|x| x.text.clone()).as_deref(), Some("Ended (2)"));
+        assert!(press(&mut s, &format!("sessions-ended-{name}")).is_empty());
+        assert!(find(s.last_good.as_ref().unwrap(), &format!("extra-row-{name}-t3")).is_some(), "open on a press");
+        // The presses.
+        assert!(find(s.last_good.as_ref().unwrap(), &format!("shown-line-{name}-t1")).is_some(), "the line shown carries the bar");
+        assert_eq!(asked(&press(&mut s, &format!("extra-row-{name}-t2"))), [format!("select {name}"), r#"monitor_select {"key":"k-t2"}"#.into()]);
+        // Sessions shows t2 then (the feature's next data): the bar moves with it.
+        let mut d2 = data.clone();
+        d2["monitor_side"]["shown"] = serde_json::json!({ "key": "k-t2", "sandbox": name, "id": "t2" });
+        s.set_data(d2);
+        let n2 = s.last_good.clone().unwrap();
+        assert!(find(&n2, &format!("shown-line-{name}-t2")).is_some() && find(&n2, &format!("shown-line-{name}-t1")).is_none(), "the bar on t2 alone");
+        assert!(find(&n2, &format!("extra-row-{name}-t2")).unwrap().selected && !find(&n2, &format!("extra-row-{name}-t1")).unwrap().selected);
+        let mut d3 = data.clone();
+        d3["monitor_side"]["shown"] = serde_json::json!({ "key": "k-bg", "sandbox": name, "id": "k-bg" });
+        s.set_data(d3);
+        assert!(find(s.last_good.as_ref().unwrap(), "shown-line-k-bg").is_some(), "another line carries it too");
+        s.set_data(data.clone());
+        assert_eq!(asked(&press(&mut s, &format!("row-{name}"))), [format!("select {name}"), format!(r#"monitor_select {{"sandbox":"{name}"}}"#)]);
+        assert_eq!(asked(&press(&mut s, "side-line-k-bg")), [format!("select {name}"), r#"monitor_select {"key":"k-bg"}"#.into()]);
+        assert_eq!(asked(&press(&mut s, &format!("extra-row-{name}-t4"))), [format!("select {name}"), r#"monitor_select {"key":"k-t4"}"#.into()], "an ended card still shows");
+        // No conversation in Sessions (t3, t5): its terminal, in TUI.
+        assert_eq!(asked(&press(&mut s, &format!("extra-row-{name}-t5"))), ["monitor_toggle {}".to_string(), "open_terminal t5".into()]);
+        // Needs you, only while one does.
+        assert_eq!(find(s.last_good.as_ref().unwrap(), "sidebar-next").map(|x| x.text.clone()).as_deref(), Some("Needs you 1"));
+        assert_eq!(asked(&press(&mut s, "sidebar-next")), ["monitor_next {}"]);
+        let mut d0 = data.clone();
+        d0["monitor_side"]["you"] = 0.into();
+        s.set_data(d0);
+        assert!(find(s.last_good.as_ref().unwrap(), "sidebar-next").is_none(), "none needs you: no control");
+        // Leads only: a sandbox that leads no team lists no line; a leader keeps them.
+        for (leaders, lines) in [(serde_json::json!(["someone-else"]), false), (serde_json::json!([name]), true)] {
+            let mut dl = data.clone();
+            dl["app"]["leads"] = serde_json::json!({ "on": true, "can": true, "leaders": leaders });
+            s.set_data(dl);
+            let n = s.last_good.clone().unwrap();
+            assert_eq!(find(&n, &format!("extra-row-{name}-t1")).is_some(), lines, "Leads only, leaders {leaders}");
+            assert_eq!(find(&n, "side-line-k-bg").is_some(), lines, "Leads only, leaders {leaders}: the others too");
+            assert!(find(&n, &format!("sessions-{name}")).is_some(), "the disclosure accounts for its rows either way");
+        }
+        // One session shown with no line: its row is marked.
+        let mut d1 = data.clone();
+        d1["monitor_side"]["shown"] = serde_json::json!({ "key": "k-x", "sandbox": name, "id": "nothing-drawn" });
+        s.set_data(d1);
+        let n = s.last_good.clone().unwrap();
+        assert!(find(&n, &format!("row-{name}")).unwrap().selected, "the row of the conversation shown");
+        assert!(find(&n, &format!("shown-row-{name}")).is_some(), "and its bar");
+    }
+
     /// The model's words take their maker's colour (user, macOS: "opus 5.5
     /// orange, chatgpt models white, gemini blue"): by id or display name in
     /// any case, else the agent's name; unknown stays muted. The tooltip

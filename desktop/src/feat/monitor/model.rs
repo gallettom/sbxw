@@ -229,6 +229,11 @@ pub struct Model {
     /// the card and the words the press asked for, until the push answers.
     pub saying: BTreeMap<u64, (String, String)>,
     pub say_seq: u64,
+    /// `data.monitor_side` as last handed over ([`Model::side`]), and the
+    /// next one to hand over when it changed (the feature's entry points
+    /// add it to what they return).
+    pub side_last: J,
+    pub side_due: Option<J>,
 }
 
 /// The rail's Team leads, applied to Sessions: the core's one state
@@ -538,6 +543,56 @@ impl Model {
         })
     }
 
+    /// `data.monitor_side`: what the Sandboxes sidebar draws while it is
+    /// the list of Sessions (GUI mode, docs/screens.md "monitor"): the
+    /// session shown (`shown {key, sandbox, id}`), how many of the sessions
+    /// listed need the person (`you`), and by sandbox the cards its session
+    /// lines stand for (`lines[sandbox][id]`, `id` the line's: a thread's
+    /// name or `main`), each `{key, group, tone, word, chip, age}`; the cards
+    /// no line stands for (a background session, a second live session in
+    /// the main checkout) in `others[sandbox]`, with their `name`. Every
+    /// card, whatever Leads only keeps: the sidebar filters its own lines.
+    pub fn side(&self, now: u64) -> J {
+        let order = self.order_all();
+        let listed = self.order();
+        let mut lines: BTreeMap<String, Map<String, J>> = BTreeMap::new();
+        let mut others: BTreeMap<String, Vec<J>> = BTreeMap::new();
+        let mut ids: HashMap<String, String> = HashMap::new();
+        for k in &order {
+            let c = &self.cards[k];
+            let sb = s(&c.info, "sandbox").to_string();
+            let g = Group::of(s(&c.info, "state"));
+            let mut e = json!({ "key": k, "group": g.id(), "tone": g.tone(), "word": g.word(), "age": ago(c.info["ts"].as_u64().unwrap_or(0), now) });
+            if let Some(chip) = c.row["chip"].as_str() {
+                e["chip"] = chip.into();
+            }
+            let id = match thread_of(&c.info) {
+                _ if is_background(&c.info) => None,
+                Some(t) => Some(t.to_string()),
+                None => Some("main".to_string()),
+            };
+            let place = lines.entry(sb.clone()).or_default();
+            match id {
+                // The most urgent card of the place takes its line.
+                Some(id) if !place.contains_key(&id) => {
+                    ids.insert(k.clone(), id.clone());
+                    place.insert(id, e);
+                }
+                _ => {
+                    e["name"] = self.told_apart(k).unwrap_or_else(|| thread_of(&c.info).unwrap_or("main").to_string()).into();
+                    ids.insert(k.clone(), k.clone());
+                    others.entry(sb).or_default().push(e);
+                }
+            }
+        }
+        let shown = self.selected().and_then(|k| {
+            let c = self.cards.get(&k)?;
+            Some(json!({ "key": k, "sandbox": s(&c.info, "sandbox"), "id": ids.get(&k) }))
+        });
+        let you = listed.iter().filter(|k| Group::of(s(&self.cards[*k].info, "state")) == Group::You).count();
+        json!({ "shown": shown, "you": you, "lines": lines, "others": others })
+    }
+
     /// Two live sessions in one main checkout: each row's name says which
     /// (`main · 3f2a`, the end of its session id).
     fn told_apart(&self, key: &str) -> Option<String> {
@@ -646,6 +701,18 @@ pub fn session_key(sandbox: &str, thread: Option<&str>) -> String {
 /// The pane (from 1) that shows that session's agent, if one does.
 pub fn pane_of(panes: &J, sandbox: &str, thread: Option<&str>) -> Option<u64> {
     panes.as_array()?.iter().find(|p| p["sandbox"] == sandbox && p["mode"] == "agent" && p["thread"].as_str() == thread).and_then(|p| p["index"].as_u64())
+}
+
+/// How long ago a report came, as a Sessions row says it (`screens/monitor.luau`
+/// `ago`): `now`, `12 min`, `3 h`, `2 d`.
+pub fn ago(ts: u64, now: u64) -> String {
+    let m = now.saturating_sub(if ts == 0 { now } else { ts }) / 60_000;
+    match m {
+        0 => "now".into(),
+        1..=59 => format!("{m} min"),
+        60..=1439 => format!("{} h", m / 60),
+        _ => format!("{} d", m / 1440),
+    }
 }
 
 /// A wall-clock time in words: `12 min`, `2 h 5 min`.

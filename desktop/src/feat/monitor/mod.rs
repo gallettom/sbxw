@@ -57,6 +57,13 @@ pub const PICTURE: &str = "monitor-picture";
 pub const PICTURE_UI: &str = "monitor_picture";
 /// That dialog's source: the screen it shares with the Kanban, told it is
 /// the Monitor's.
+/// `data.monitor_side`: what the Sandboxes sidebar draws of Sessions while
+/// it is their list ([`model::Model::side`]).
+pub const SIDE: &str = "monitor_side";
+/// The least width of the pane area, in points, for the conversation alone
+/// beside the sidebar (GUI with the sidebar shown): under it, Sessions keeps
+/// its own list (`screens/monitor.luau` `ALONE_MIN`, the same number).
+pub const ALONE_MIN: f64 = 440.0;
 pub const PICTURE_SRC: &str = concat!("local FEAT = \"monitor\"\n", include_str!("../../../screens/picture.luau"));
 
 /// `escape` only reaches it while `monitor_ui.popup` is true (the core's
@@ -89,7 +96,7 @@ use crate::intent::direct as d;
 pub const INTENTS: &[Spec] = &[
     d("monitor_open", &[], "Makes Sessions the base view of the pane area (instead of the terminals): every session, who needs you first, read again from the daemon's list. An overlay over it closes."),
     d("monitor_toggle", &[], "Switches the pane area between the Terminals and Sessions."),
-    d("monitor_select", &[("key", Arg::Str, true)], "Shows that session (a row's `key`) in the middle. View state only."),
+    d("monitor_select", &[("key", Arg::Str, false), ("sandbox", Arg::Str, false)], "Shows that session (a row's `key`) in the middle; with `sandbox` instead, that sandbox's most urgent session (the sidebar's row in GUI mode). View state only."),
     d("monitor_refresh", &[], "Draws Sessions again from what the app knows (the core runs it when Leads only changes). View state only."),
     d("monitor_expand", &[("key", Arg::Str, true), ("id", Arg::Str, true)], "Unfolds or folds again one row of the shown session's conversation (a group of steps, a step's result, a long message). View state only."),
     d("monitor_earlier", &[("key", Arg::Str, true)], "Shows earlier parts of the shown session's conversation (reads the older page when needed)."),
@@ -157,7 +164,47 @@ pub fn view_action(m: &mut Model, cx: &Ctx) -> Action {
         let sb = m.cards.get(&k).and_then(|c| c.info["sandbox"].as_str()).unwrap_or("").to_string();
         v["detail"]["commands"] = cmds::view(m.cmds.as_ref(), &sb);
     }
+    // The sidebar's part (it is the list in GUI mode), handed over only when it changed.
+    let side = m.side(now);
+    if side != m.side_last {
+        m.side_last = side.clone();
+        m.side_due = Some(side);
+    }
     Action::Set { key: KEY.into(), value: v }
+}
+
+/// The sidebar's part of the view, when a view built since changed it.
+fn side_due(m: &mut Model) -> Option<Action> {
+    m.side_due.take().map(|value| Action::Set { key: SIDE.into(), value })
+}
+
+/// GUI with the sidebar shown and room for the conversation beside it: the
+/// sidebar is the list of sessions and Sessions draws no list of its own.
+pub fn alone(cx: &Ctx) -> bool {
+    let app = &cx.data["app"];
+    app["sidebar"]["shown"] == true && app["overlay"]["w"].as_f64().unwrap_or(1000.0) >= ALONE_MIN
+}
+
+/// Where the keyboard goes for the session shown: its row in Sessions'
+/// list, or, while the sidebar is the list ([`alone`]), the sidebar's line
+/// that stands for it (its session line, else its sandbox's row).
+fn focus_of(m: &Model, cx: &Ctx) -> Option<Action> {
+    let k = m.selected()?;
+    if !alone(cx) {
+        return Some(Action::Focus(format!("monitor-row-{k}")));
+    }
+    let c = m.cards.get(&k)?;
+    let sb = c.info["sandbox"].as_str().unwrap_or("");
+    let side = m.side(0);
+    let id = side["shown"]["id"].as_str().unwrap_or("");
+    let rows = cx.data["app"]["extras"]["rows"][sb].as_array().cloned().unwrap_or_default();
+    Some(Action::Focus(if rows.iter().any(|r| r["id"] == id) {
+        format!("extra-row-{sb}-{id}")
+    } else if id == k {
+        format!("side-line-{k}")
+    } else {
+        format!("row-{sb}")
+    }))
 }
 
 /// Drawn, or the base view under an overlay: its view is kept current
@@ -224,7 +271,9 @@ fn guarded(cx: &Ctx, f: impl FnOnce() -> Vec<Action>) -> Vec<Action> {
         (lapse(&mut m, cx), m.pics.zoom.is_some())
     };
     out.extend(f());
-    out.extend(zoom_end(&STATE().lock().unwrap(), cx, had));
+    let mut m = STATE().lock().unwrap();
+    out.extend(zoom_end(&m, cx, had));
+    out.extend(side_due(&mut m));
     out
 }
 
@@ -504,6 +553,7 @@ fn act(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
         out.extend(settle(&mut m, cx));
     }
     out.extend(zoom_end(&m, cx, had));
+    out.extend(side_due(&mut m));
     Ok(out)
 }
 
@@ -543,6 +593,8 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
         }
         "monitor_open" => {
             m.seed(cx.get("sessions"));
+            // The sidebar's part handed over again, whatever was handed before.
+            m.side_last = J::Null;
             // The sidebar's sandbox, its most urgent session, when nothing was picked yet.
             if m.sel.is_none() {
                 if let Some(sb) = cx.data["app"]["selected"].as_str() {
@@ -550,10 +602,9 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
                 }
             }
             let mut out = vec![view_action(&mut m, cx), Action::OpenPanel(SCREEN.into())];
-            // The keyboard to the list, on the session shown: Up, Down and Enter from there.
-            if let Some(k) = m.selected() {
-                out.push(Action::Focus(format!("monitor-row-{k}")));
-            }
+            // The keyboard to the list, on the session shown: Up, Down and
+            // Enter from there (the sidebar's line of it, while the sidebar is the list).
+            out.extend(focus_of(&m, cx));
             Ok(out)
         }
         // The Monitor is the base: back to the terminals; else it becomes the base.
@@ -563,11 +614,22 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
             act(cx, &Asked { name: "monitor_open", args: Map::new() })
         }
         "monitor_select" => {
-            let k = a.req("key");
-            if !m.order().iter().any(|o| o == k) {
+            let k = match (a.s("key"), a.s("sandbox")) {
+                (Some(k), _) => k.to_string(),
+                // A sandbox's row in the sidebar: its most urgent session, as the view opens on it.
+                (None, Some(sb)) => match m.first_of(sb) {
+                    Some(k) => k,
+                    None if m.leads.is_some() && m.cards.values().any(|c| c.info["sandbox"] == sb) => {
+                        return Ok(vec![Action::notice(format!("Leads only is on and {sb} leads no team: turn Leads only off in the top bar to show its sessions"))]);
+                    }
+                    None => return Ok(vec![Action::notice(format!("{sb} has no session to show"))]),
+                },
+                (None, None) => return Err("monitor_select: a key or a sandbox".into()),
+            };
+            if !m.order().iter().any(|o| *o == k) {
                 return Err(format!("{k} is not a session Sessions lists"));
             }
-            m.sel = Some(k.to_string());
+            m.sel = Some(k);
             Ok(vec![view_action(&mut m, cx)])
         }
         "monitor_more" => {
@@ -578,9 +640,14 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
             if !m.next_needing() {
                 return Ok(vec![Action::notice("No session needs you")]);
             }
-            Ok(vec![view_action(&mut m, cx)])
+            let v = view_action(&mut m, cx);
+            // From the sidebar's "Needs you": the keyboard on the line of the one shown.
+            Ok([Some(v), focus_of(&m, cx).filter(|_| alone(cx))].into_iter().flatten().collect())
         }
         "monitor_key" => match a.req("key") {
+            // The sidebar is the list: the keyboard goes to its line of the
+            // session shown, and its Up, Down and Enter take it from there.
+            "up" | "down" | "enter" if alone(cx) => Ok(focus_of(&m, cx).into_iter().collect()),
             "up" | "down" => {
                 m.step(if a.req("key") == "up" { -1 } else { 1 });
                 // The keyboard follows the selection (its row's focus ring).
@@ -594,8 +661,8 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
                     if !m.next_needing() {
                         return Ok(vec![Action::notice("No session needs you")]);
                     }
-                    let focus = m.selected().map(|k| Action::Focus(format!("monitor-row-{k}")));
-                    Ok([Some(view_action(&mut m, cx)), focus].into_iter().flatten().collect())
+                    let v = view_action(&mut m, cx);
+                    Ok([Some(v), focus_of(&m, cx)].into_iter().flatten().collect())
                 }
                 _ => Ok(vec![]),
             },
@@ -1086,6 +1153,7 @@ fn on_files(cx: &Ctx, inc: Incoming) -> Vec<Action> {
         out.push(Action::ForgetFiles(left));
     }
     out.push(view_action(&mut m, cx));
+    out.extend(side_due(&mut m));
     out
 }
 

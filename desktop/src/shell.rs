@@ -1562,6 +1562,13 @@ impl App {
             // Idle: nothing of the overlay's own has the keyboard, or one of its list's rows does (a row pressed).
             let row_key = format!("{name}-row-");
             let idle = tx.focused().is_none_or(|f| f.starts_with("grid") || f.starts_with("rail") || f.starts_with("overlay") || f.starts_with(&row_key));
+            // The base view shown and the keyboard on a sidebar row or session
+            // line (GUI mode, the sidebar is its list): a typed letter is the
+            // view's (Sessions' N); Up, Down and Enter stay the sidebar's.
+            let idle = idle
+                || (k == Some("type")
+                    && self.feats.base.as_deref() == Some(name.as_str())
+                    && tx.focused().is_some_and(|f| ["row-", "extra-row-", "sessions-", "side-line-"].iter().any(|p| f.starts_with(p))));
             let intent = format!("{name}_key");
             let plain = ev.mods == rune::Mods::default() || (k == Some("type") && !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo));
             if let (Some(k), true, true) = (k, idle, plain) {
