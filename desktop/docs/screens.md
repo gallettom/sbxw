@@ -1276,6 +1276,10 @@ lift's faint edge, no border). A divider between two tiles is bare until the
 pointer is on it, then a line down its middle. What floats over them (the
 palette, popovers, menus, tooltips, notices, the dragged pane's chip) is
 lifted and grows in from what it came from; at once under reduced motion.
+A pane, a docked panel, an overlay, the Jarvis panel and a dialog's scrim
+come and go with a short fade, whole the frame they open under reduced
+motion (`shell::calm`); the focused pane's border and a drop's mark always
+land at once.
 
 **A page in its own window** (`src/shell/pagewin.rs`). "Move Page to New
 Window" (the pager's "terminals per page" menu and its hidden tabs' menu,
