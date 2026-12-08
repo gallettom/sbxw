@@ -177,6 +177,10 @@ end
 -- Features' extras on a row (data.app.extras.sandboxes[name]): the intent of
 -- each by "<sandbox>\n<id>", for the actions (filled by render).
 local extra_intents = {}
+-- The threads a session line offers to close (a thread with no live
+-- session), by "<sandbox>\n<thread>": only these can raise thread_close
+-- (filled by render).
+local closable = {}
 -- Each row's status (for Space, which starts or stops it) and the create
 -- feature's "New" intent (the empty list's action), filled by render.
 local statuses = {}
@@ -608,6 +612,27 @@ local function thread_model(data, sb, thread)
   end
 end
 
+-- Whether a thread has a live session, as the threads feature decides it
+-- (model.rs `sessions`): its sandbox runs, and the daemon's list holds it
+-- open or a session report of it has not exited.
+local function thread_live(data, sb, thread)
+  if sb.status ~= "running" then return false end
+  for _, t in ipairs((((data.threads or {})[sb.name] or {}).threads) or {}) do
+    if t.name == thread and t.open == true then return true end
+  end
+  for _, s in ipairs(data.sessions or {}) do
+    if s.sandbox == sb.name and s.state ~= "exited" then
+      local th = s.thread
+      if th == nil or th == "" then
+        th = s.cwd and string.match(s.cwd, "/%.sbxw%-worktrees/([^/]+)") or nil
+        if th and string.sub(th, 1, 5) == "team-" then th = nil end
+      end
+      if th == thread then return true end
+    end
+  end
+  return false
+end
+
 -- Where a thread's own worktree is, short: relative to the sandbox's
 -- workspace when under it, else with the home folder as "~". From its
 -- session's cwd (GET /api/sessions), else sbxw's own place for it.
@@ -640,14 +665,15 @@ local function middle(t, room)
   local n = utf8.len(t) or #t
   if n <= fit then return t end
   local last = string.match(t, "([^/]+)$") or t
-  if (utf8.len(last) or #last) + 2 <= fit then return "…/" .. last end
+  local m = utf8.len(last) or #last
+  if m + 2 <= fit then return "…/" .. last end
   -- The worktree's own name whole, when only it fits (the branch glyph
-  -- before it already says it is a worktree's path).
-  if (utf8.len(last) or #last) <= fit then return last end
+  -- before it already says it is a worktree's path), or when it is short:
+  -- in a narrow sidebar "t1" beats "…/…".
+  fit = math.max(fit, 7)
+  if m <= fit then return last end
   -- Short of room (a long state word and the "+"): still one middle cut,
   -- never the whole name for `truncate` to cut again at its end.
-  fit = math.max(fit, 7)
-  local m = utf8.len(last) or #last
   local tail = math.ceil((fit - 1) * 0.5)
   return string.sub(last, 1, fit - 1 - tail) .. "…" .. string.sub(last, m - tail + 1)
 end
@@ -665,14 +691,21 @@ local function session_line(sb, e, data, base_model)
   -- a green "+" where the P chip would be opens it in a new pane. Done,
   -- failed or stopped ones get none (the line's press starts them again).
   local plus = not e.count and e.intent ~= nil and (word == "" or word == "starting" or word == "working" or word == "wants you")
-  local chip = e.count or plus
+  -- A thread with no live session (stopped; done or failed and not
+  -- running): a red × closes it (thread_close: the core reads what closing
+  -- would lose and asks in its Confirm). Never on the main session or a
+  -- live thread.
+  local close = e.id ~= "main" and not plus and not thread_live(data, sb, e.id)
+  if close then closable[sb.name .. "\n" .. e.id] = { sandbox = sb.name, thread = e.id } end
+  -- The room the P chip and the "+" or the × take, with their gaps.
+  local chips_w = (e.count and 32 or 0) + ((plus or close) and 32 or 0)
   local m = e.id ~= "main" and thread_model(data, sb.name, e.id) or nil
   local mw = m and (string.find(m, " ") and string.lower(m) or short_model(m)) or nil
   if mw == base_model then mw = nil end
   -- The name first; the model only where it fits beside the name and word.
   -- The line's text: the sidebar less its padding (24) and the card's 8 on
   -- each side (16), the lead and mark columns with their gaps (36).
-  local room = ((data.app.sidebar or {}).w or 264) - 76 - (chip and 32 or 0)
+  local room = ((data.app.sidebar or {}).w or 264) - 76 - chips_w
   -- A thread on its own worktree reads as the worktree's path (a branch
   -- glyph before it); its name too when the path does not end with it.
   local path, full = nil, nil
@@ -684,14 +717,14 @@ local function session_line(sb, e, data, base_model)
     -- The line's own room, as it is laid out: the sidebar less its
     -- paddings (24 and 16), the lead and mark columns with their gaps (36),
     -- then in the line the glyph and its gap (20), the gaps around the word
-    -- (16), and the P chip or the "+" with its gap (32); less the word and
+    -- (16), and the P chip and the "+" or the × (`chips_w`); less the word and
     -- the name before the path, as drawn (`measure`). One cut at most: the
     -- label is made to fit, so `truncate` never cuts it a second time.
-    local line_room = ((data.app.sidebar or {}).w or 264) - 112 - (chip and 32 or 0)
+    local line_room = ((data.app.sidebar or {}).w or 264) - 112 - chips_w
     local weight = e.tone == "amber" and "semibold" or "normal"
     local avail = line_room - measure(word, "caption", weight)
       - (both and (measure(name .. " ·", "body", e.tone == "amber" and "medium" or "normal") + 8) or 0)
-    label = middle(path, math.max(avail, 60))
+    label = middle(path, avail)
   end
   -- GUI mode: the card it stands for adds its last status pill (not when
   -- the word says the same) and its age, each only where it fits whole
@@ -755,6 +788,12 @@ local function session_line(sb, e, data, base_model)
       e.count and badge{ "P" .. e.count, tone = "blue", help = "Shown in pane " .. e.count .. " (" .. (data.app.platform == "macos" and "⌘" or "Ctrl+") .. e.count .. " focuses it)" } or false,
       plus and button{ icon = "plus", compact = true, tone = "green", on = "session_spare", arg = sb.name .. "\n" .. e.id,
         key = "session-add-" .. sb.name .. "-" .. e.id, tab_stop = false, reveal = not shown, help = "Open " .. name .. " in a new pane" } or false,
+      -- Shown as the "+" is, its room kept; a Tab stop, so the keyboard
+      -- reaches it (reaching it lights the line). The words are the Threads
+      -- panel's and the pane bar's.
+      close and button{ icon = "close", compact = true, tone = "red", on = "close_thread", arg = sb.name .. "\n" .. e.id,
+        key = "thread-close-" .. sb.name .. "-" .. e.id, reveal = not shown,
+        help = own and "Close this thread: stop it, remove its worktree, and its branch" or "Close this session: stop it; the main checkout stays as it is" } or false,
     },
   }
 end
@@ -995,6 +1034,7 @@ return {
   end,
 
   render = function(state, data)
+    closable = {}
     local app = data.app
     gui = app.base == "monitor"
     side = gui and type(data.monitor_side) == "table" and data.monitor_side or nil
@@ -1216,6 +1256,12 @@ return {
     extra = function(_, key)
       local i = extra_intents[key]
       if i then return intent(i.name, i.args) end
+    end,
+    -- A stopped thread's ×: only raises thread_close, for a line drawn as
+    -- closable; the core reads what closing would lose and asks first.
+    close_thread = function(_, key)
+      local c = closable[key]
+      if c then return intent("thread_close", { sandbox = c.sandbox, thread = c.thread }) end
     end,
     -- A session line's "+": the line's own open_terminal, in a new pane.
     session_spare = function(_, key)

@@ -576,7 +576,11 @@ fn fixture_renamed(to: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// A stopped row has a Remove button; no other row has one.
+/// A stopped row has a Remove button; no other row has one. Likewise a
+/// thread with no live session has a Close on its session line: its press
+/// raises `thread_close` for that sandbox and thread (the core's Confirm
+/// follows), a live thread's line and the main session's have none, and it
+/// shows as the "+" does, its room kept: nothing on the line moves.
 #[test]
 fn only_stopped_rows_have_a_remove_button() {
     let a = app();
@@ -595,6 +599,42 @@ fn only_stopped_rows_have_a_remove_button() {
         }
     }
     assert!(stopped > 0 && other > 0, "the fixture has both ({stopped}, {other})");
+
+    // web-app's threads (fixtures/threads/basic.json): old-fix stopped on its
+    // own worktree; t1, t2 and s1 (in the main checkout) live.
+    let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/threads/basic.json");
+    let a = App::new(Args { fixture: Some(fx.into()), ..Args::default() });
+    let d = a.screen_data();
+    let mut l = List::new(&d);
+    let n = l.draw(&d);
+    let close = find(&n, "thread-close-web-app-old-fix").expect("old-fix, stopped, has a Close");
+    assert_eq!(close.help.as_deref(), Some("Close this thread: stop it, remove its worktree, and its branch"), "the Threads panel's words");
+    assert!(close.reveal, "shown as the + is: on hover, keyboard focus and the line shown, its room kept");
+    for id in ["main", "t1", "t2", "s1"] {
+        assert!(find(&n, &format!("extra-row-web-app-{id}")).is_some(), "{id}'s line is drawn");
+        assert!(find(&n, &format!("thread-close-web-app-{id}")).is_none(), "{id} is live or the main session: no Close");
+    }
+    let sent: Vec<String> = l
+        .s
+        .act(close.on.as_deref().unwrap(), &close.arg, &J::Null)
+        .expect("its press runs")
+        .iter()
+        .map(|i| match i {
+            crate::intent::Intent::Feature(f) => format!("{} {}", f.name, J::Object(f.args.clone())),
+            o => format!("{o:?}"),
+        })
+        .collect();
+    assert_eq!(sent, [r#"thread_close {"sandbox":"web-app","thread":"old-fix"}"#], "only the intent: the core asks first");
+    // Hovered, the Close shows where it already had its room: the line, its
+    // name and the Close stay where they were.
+    let mut rt = rune::Runtime::new(App::new(Args { fixture: Some(fx.into()), ..Args::default() }), view, (1284.0, 816.0), rune::Env::new(true, 1.0));
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
+    let at = |rt: &rune::Runtime<App>| ["extra-row-web-app-old-fix", "thread-close-web-app-old-fix", "extra-row-web-app-t1"].map(|k| rt.presented(k).unwrap_or_else(|| panic!("{k} drawn")).0);
+    let before = at(&rt);
+    let line = before[0];
+    rt.pointer_move(line[0] + 40.0, line[1] + line[3] / 2.0);
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
+    assert_eq!(at(&rt), before, "hovering the line moves nothing on it");
 }
 
 /// One press raises the removal intent for that sandbox: the core's
