@@ -226,6 +226,10 @@ pub struct Node {
     /// Any element: drawn only while the nearest `hover_group` is hovered or
     /// focused (still pressable and reachable with Tab, which lights it).
     pub reveal: bool,
+    /// Any element: `reveal`'s opposite, drawn at rest and gone while the
+    /// nearest `hover_group` is hovered or focused (what gives way to the
+    /// actions `reveal` shows in the same room). Gone, it takes no pointer.
+    pub conceal: bool,
     /// `row`/`column`: `"list"` makes its focusable children one keyboard
     /// group (arrows move between them, Tab enters at the selected one).
     pub group: Option<String>,
@@ -324,6 +328,7 @@ impl Node {
             hover_group: false,
             hover_zone: None,
             reveal: false,
+            conceal: false,
             group: None,
             selected: false,
             on_space: None,
@@ -364,7 +369,7 @@ pub enum Positional {
 }
 
 /// Props every element takes.
-pub const COMMON: &[&str] = &["key", "help", "w", "h", "min_w", "max_w", "min_h", "max_h", "grow", "pad", "px", "py", "fill", "border", "radius", "opacity", "reveal", "pin", "lift"];
+pub const COMMON: &[&str] = &["key", "help", "w", "h", "min_w", "max_w", "min_h", "max_h", "grow", "pad", "px", "py", "fill", "border", "radius", "opacity", "reveal", "conceal", "pin", "lift"];
 const TEXT_PROPS: &[&str] = &["color", "size", "weight", "mono", "tabular", "wrap", "truncate", "pills", "selectable"];
 const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group", "frame"];
 
@@ -995,6 +1000,9 @@ fn check(n: &Node, name: &str) -> Result<(), String> {
     if needs_id && n.id.is_none() {
         return Err(format!("{name} needs an 'id'"));
     }
+    if n.reveal && n.conceal {
+        return Err(format!("{name}: 'reveal' and 'conceal' are opposites; give one"));
+    }
     if matches!(n.kind, Kind::Button | Kind::Menu | Kind::Select | Kind::Checkbox) && n.on.is_none() && !n.disabled && !n.busy {
         return Err(format!("{name} needs 'on' (the action it calls) unless disabled"));
     }
@@ -1268,6 +1276,7 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "on_list_key" => n.on_list_key = Some(string_of(v)?),
         "hover_zone" => n.hover_zone = Some(string_of(v)?).filter(|z| !z.is_empty() && z.len() <= 200),
         "reveal" => n.reveal = bool_of(v)?,
+        "conceal" => n.conceal = bool_of(v)?,
         "group" => n.group = Some(one_of(v, &["list"])?),
         "selected" => n.selected = bool_of(v)?,
         "on_space" => n.on_space = Some(string_of(v)?),
@@ -1526,7 +1535,7 @@ mod tests {
     #[test]
     fn props_are_checked() {
         let n = render(r#"row{ gap = "sm", fill = "surface", radius = "md", w = "full", key = "r", frame = "plain",
-            text{ "a", color = "text-muted", size = "sm", weight = "bold", truncate = true, tabular = true },
+            text{ "a", color = "text-muted", size = "sm", weight = "bold", truncate = true, tabular = true, conceal = true },
             false,
             button{ "Stop", on = "stop", arg = { name = "x", n = 2 }, variant = "danger", icon = "stop", help = "Stop it", large = true },
             input{ id = "q", value = "abc", placeholder = "Search", on = "typed", on_submit = "go", large = true, size = "read" },
@@ -1542,6 +1551,7 @@ mod tests {
         assert_eq!(n.children[0].style.size, Some(12.0));
         assert_eq!(n.children[0].style.weight, Some(700.0));
         assert!(n.children[0].style.tabular);
+        assert!(n.children[0].conceal && !n.children[0].reveal);
         assert_eq!(n.children[1].arg, serde_json::json!({ "name": "x", "n": 2 }));
         assert!(n.children[1].large && n.children[2].large);
         assert_eq!(n.children[2].style.size, Some(crate::theme::font_size::READ));
@@ -1561,6 +1571,7 @@ mod tests {
             ("split{ id = 'a', text'x' }", "exactly two"),
             ("row{ gap = 'huge' }", "unknown space"),
             ("row{ frame = 'glass' }", "not one of"),
+            ("text{ 'a', reveal = true, conceal = true }", "'reveal' and 'conceal' are opposites"),
             ("text{ 'a', large = true }", "text: unknown prop 'large'"),
             ("{ 1, 2 }", "not an element"),
             ("row{ 42 }", "expected an element, got integer"),

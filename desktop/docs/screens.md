@@ -147,6 +147,7 @@ Every element takes these.
 | `pin` | `{ left =, top =, right =, bottom = }` (any of them; numbers or space) | Out of the parent's flow, pinned to those edges of its padding box: a toolbar over the end of a row |
 | `lift` | `"card"`, `"raised"`, `"float"` or `"overlay"` | The theme's elevation (`theme::elevation`), drawn as soft layered shadows and a faint light hairline: `card` the hairline alone (a card or a tile on its panel, in place of a border), `float` for a card that floats over a screen (the explorer's saved toast), `overlay` as menus and dialogs. Any other word: none |
 | `reveal` | bool | Drawn only while the nearest `hover_group` above it is hovered or holds the keyboard focus. It stays pressable and reachable with Tab (reaching it lights the group). Use it for a row's secondary actions, and keep them in the row's menu too: a touch or trackpad user who never hovers reaches them there |
+| `conceal` | bool | `reveal`'s opposite: drawn at rest, gone while the nearest `hover_group` is hovered or holds the keyboard focus, with the same motion (at once as the pointer comes, a fade as it goes). Gone, it takes no pointer, so its `help` would never show: say what it says in the row's. For what rests in the room a row's revealed actions take (an agent's mark). Not with `reveal` |
 
 A key you do not set is made for you on elements that react: `<on>-<arg>`
 (`stop-docs` for `button{ on = "stop", arg = "docs" }`), or the `id` for
@@ -189,7 +190,7 @@ Children side by side. Children are centred vertically.
 | `on_space` | action name | With `on`: called with the same `arg` when Space is pressed while it has the keyboard (the sandbox list: start or stop) |
 | `wrap` | bool | `row`: its children go onto as many lines as they need (a line of chips) |
 | `on_left`, `on_right` | action name | With `on`: called with the same `arg` when Left or Right is pressed while it has the keyboard (a tree: fold, open in place; the explorer's folders) |
-| `hover_group` | bool | Its `reveal` children show while it is hovered or the keyboard focus is in it |
+| `hover_group` | bool | Its `reveal` children show, and its `conceal` children give way, while it is hovered or the keyboard focus is in it |
 | `hover_zone` | string | `row`/`column`: one hover zone with every element of this screen that names the same zone, even apart in the tree (a row and the block under it). The core tells the screen where the pointer rests in `data.app.hover_zone` ([Hover zones](#hover-zones)) |
 | `group` | `list` | Its pressable children (with `on`) are one list: Up and Down move the keyboard between them |
 | `selected` | bool | With `on`: the selected item (screen readers say so) |

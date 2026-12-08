@@ -2,7 +2,8 @@
 //! spinner, no press (pointer or keyboard), frames asked for only while one
 //! is drawn, a resting ring under Reduce Motion. And a menu beside it, for
 //! the floats' motion: whole the frame it opens under Reduce Motion, a fade
-//! and a growth otherwise, and no frame asked for once it rests.
+//! and a growth otherwise, and no frame asked for once it rests; and a
+//! hover group whose `conceal` mark gives way to the pointer and the focus.
 
 use crate::shell::{view, App, Args};
 use crate::test_support::settle;
@@ -16,7 +17,11 @@ return {
       button{ "Work", variant = "primary", on = "bump", busy = state.busy ~= false, key = "work" },
       button{ "Off", variant = "primary", on = "bump", disabled = true, key = "off" },
       button{ "Done", on = "stop", key = "stop" },
-      menu{ "More", id = "more", items = { "a", "b" }, on = "pick" } }
+      menu{ "More", id = "more", items = { "a", "b" }, on = "pick" },
+      row{ key = "grp", hover_group = true, gap = 8,
+        text{ "Label", key = "grp-label" },
+        text{ "M", key = "grp-mark", conceal = true },
+        button{ "Go", on = "bump", key = "grp-go", reveal = true } } }
   end,
   actions = { bump = function(state) state.n = (state.n or 0) + 1 end,
               stop = function(state) state.busy = false end,
@@ -65,10 +70,24 @@ use crate::test_support::press;
 
 #[test]
 fn a_busy_button_keeps_its_colours_and_a_disabled_one_is_dimmed() {
-    let rt = window(false);
+    let mut rt = window(false);
     assert!(info(&rt, "work").opacity > 0.99, "busy is not dimmed");
     assert!(info(&rt, "off").opacity < 1.0, "disabled is dimmed");
     assert_eq!(spinning(&rt), 1, "one spinner, on the busy button");
+    // A hover group's `conceal` mark: whole at rest, gone (and the revealed
+    // action shown) while the pointer is in the group or the focus is.
+    let mark = |rt: &Runtime<App>| info(rt, "grp-mark").opacity;
+    assert!(mark(&rt) > 0.99 && info(&rt, "grp-go").opacity < 0.01, "at rest: the mark, not the action");
+    let (x, y) = rt.find("grp-label").expect("the group's label is drawn");
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    assert!(mark(&rt) < 0.01 && info(&rt, "grp-go").opacity > 0.99, "hovered: the action, not the mark");
+    rt.pointer_leave();
+    settle(&mut rt);
+    assert!(mark(&rt) > 0.99, "back at rest");
+    rt.update(|_, tx| tx.focus("grp-go", true));
+    settle(&mut rt);
+    assert!(mark(&rt) < 0.01, "the focus in the group conceals it too");
 }
 
 #[test]

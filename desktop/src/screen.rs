@@ -1792,8 +1792,17 @@ impl Build<'_> {
                 el().w_full().h(4.0).radius(theme::corner::PILL).fill(c("elevated")).child(el().w_frac(v).h_full().radius(theme::corner::PILL).fill(hex(fg)))
             }
         };
-        // Shown only while the nearest hover group is hovered or focused.
-        let e = if n.reveal { e.group_opacity(0.0, 1.0) } else { e };
+        // Shown only while the nearest hover group is hovered or focused
+        // (`reveal`), or only while it is not (`conceal`). Rune hit-tests at
+        // the hovered level: a revealed node takes a press before it is
+        // drawn, a concealed one none once it gives way.
+        let e = if n.reveal {
+            e.group_opacity(0.0, 1.0)
+        } else if n.conceal {
+            e.group_opacity(1.0, 0.0)
+        } else {
+            e
+        };
         let e = match (&key, n.kind) {
             // Inputs and menus key their inner part.
             (Some(k), k2) if !matches!(k2, Kind::Input | Kind::Textarea | Kind::Menu | Kind::Select | Kind::Button | Kind::Markdown) => e.key(k.clone()),
