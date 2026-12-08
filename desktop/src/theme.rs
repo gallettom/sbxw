@@ -833,10 +833,13 @@ pub fn shadows(level: (f32, f32)) -> Vec<rune::Shadow> {
 
 /// Line widths: `HAIRLINE` a field's edge and a region's rule, `FOCUSED`
 /// the focused pane's frame, `STATE` a state's edge (a notice's left edge in
-/// its kind's colour). The focus ring is [`focus::W`].
+/// its kind's colour), `CUT` the ring of the ground that cuts a dot or a
+/// count badge out of the icon it overlaps (the rail's). The focus ring,
+/// and a target's or a selection's ring, is [`focus::W`].
 pub mod stroke {
     pub const HAIRLINE: f32 = 1.0;
     pub const FOCUSED: f32 = 1.5;
+    pub const CUT: f32 = 2.0;
     pub const STATE: f32 = 3.0;
 }
 
@@ -1530,15 +1533,18 @@ pub const FLOAT_PAIRS: &[(&str, Need)] = &[
 ];
 
 /// Labels on a pressed control: the [`press`] overlay over the control's
-/// hovered face (a press always comes with the pointer on it), and over
-/// its resting face (a keyboard press).
+/// hovered face, and over a resting face for what has no hover of its own
+/// (a row). Rune draws a press only while the pointer holds the control
+/// down (`runtime/input/hover.rs`: never for Space or Return), so with the
+/// pointer on it: a button's pressed face is always its hover's. Hence no
+/// `on-primary` on a pressed resting `primary`: in Graphite (dark ink on
+/// orange) it would read 4.33, a state that is never drawn.
 pub const PRESSED_PAIRS: &[(&str, &str, Need)] = &[
     ("text", "active-bg", Need::Text),
     ("text", "elevated", Need::Text),
     ("text-muted", "elevated", Need::Text),
     ("text-bright", "elevated", Need::Text),
     ("on-primary", "primary-hover", Need::Text),
-    ("on-primary", "primary", Need::Text),
     ("red", "red-tint", Need::Text),
     ("red-text", "red-tint", Need::Text),
     ("red", "elevated", Need::Text),

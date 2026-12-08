@@ -1491,6 +1491,22 @@ mod tests {
         assert!(h.eval("string.rep = nil").is_err());
         assert!(h.eval("theme.color.text = '#ff0000'").is_err());
         assert_eq!(h.eval("return theme.color['text-muted']").unwrap().to_string().unwrap(), "#9198a1");
+        // `measure`, the other global the core adds: Inter's widths, by the
+        // theme's names or numbers, capped in length, strict on weights.
+        let w = |src: &str| -> f64 {
+            match h.eval(&format!("return {src}")).unwrap() {
+                Value::Number(n) => n,
+                Value::Integer(i) => i as f64,
+                o => panic!("{src}: {o:?}"),
+            }
+        };
+        assert!(w("measure('WWWW')") > w("measure('iiii')"), "a proportional face");
+        assert_eq!(w("measure('abc', 'read')"), w("measure('abc', 15)"));
+        assert!(w("measure('abc', 'read')") > w("measure('abc')"));
+        assert!(w("measure('abc', 13, 'semibold')") > w("measure('abc', 13, 'normal')"));
+        assert!(w("measure('abc', 13, 400, true)") > 0.0);
+        assert_eq!(w("measure(string.rep('a', 1000))"), w(&format!("measure(string.rep('a', {MEASURE_MAX_CHARS}))")));
+        assert!(h.eval("return measure('a', 13, 'heavy')").unwrap_err().contains("unknown weight 'heavy'"));
     }
 
     #[test]
@@ -1509,11 +1525,11 @@ mod tests {
 
     #[test]
     fn props_are_checked() {
-        let n = render(r#"row{ gap = "sm", fill = "surface", radius = "md", w = "full", key = "r",
-            text{ "a", color = "text-muted", size = "sm", weight = "bold", truncate = true },
+        let n = render(r#"row{ gap = "sm", fill = "surface", radius = "md", w = "full", key = "r", frame = "plain",
+            text{ "a", color = "text-muted", size = "sm", weight = "bold", truncate = true, tabular = true },
             false,
-            button{ "Stop", on = "stop", arg = { name = "x", n = 2 }, variant = "danger", icon = "stop", help = "Stop it" },
-            input{ id = "q", value = "abc", placeholder = "Search", on = "typed", on_submit = "go" },
+            button{ "Stop", on = "stop", arg = { name = "x", n = 2 }, variant = "danger", icon = "stop", help = "Stop it", large = true },
+            input{ id = "q", value = "abc", placeholder = "Search", on = "typed", on_submit = "go", large = true, size = "read" },
             select{ id = "s", items = { "a", { id = "b", label = "Bee", icon = "check" } }, value = "b", on = "pick" },
             split{ id = "sp", ratio = 0.3, min_a = 120, min_b = 200, vertical = true, text"l", text"r" },
         }"#)
@@ -1522,9 +1538,13 @@ mod tests {
         assert_eq!(n.style.gap, Some(8.0));
         assert_eq!(n.style.radius, Some(crate::theme::corner::CARD));
         assert_eq!(n.children.len(), 5, "false is skipped");
+        assert_eq!(n.frame.as_deref(), Some("plain"));
         assert_eq!(n.children[0].style.size, Some(12.0));
         assert_eq!(n.children[0].style.weight, Some(700.0));
+        assert!(n.children[0].style.tabular);
         assert_eq!(n.children[1].arg, serde_json::json!({ "name": "x", "n": 2 }));
+        assert!(n.children[1].large && n.children[2].large);
+        assert_eq!(n.children[2].style.size, Some(crate::theme::font_size::READ));
         assert_eq!(n.children[3].items[1], Item::plain("b", "Bee", Some("check")));
         assert_eq!(n.children[4].value, serde_json::json!(0.30000001192092896));
         assert_eq!(n.children[4].split_min, [120.0, 200.0]);
@@ -1540,6 +1560,8 @@ mod tests {
             ("badge{ 'x', tone = 'pink' }", "not one of"),
             ("split{ id = 'a', text'x' }", "exactly two"),
             ("row{ gap = 'huge' }", "unknown space"),
+            ("row{ frame = 'glass' }", "not one of"),
+            ("text{ 'a', large = true }", "text: unknown prop 'large'"),
             ("{ 1, 2 }", "not an element"),
             ("row{ 42 }", "expected an element, got integer"),
         ] {
@@ -1616,12 +1638,16 @@ mod tests {
         assert!(render("markdown{ 'x', wrap = true }").unwrap_err().contains("unknown prop 'wrap'"));
     }
 
-    /// `lift` names one of the theme's three elevations; any other word draws no shadow.
+    /// `lift` names one of the theme's four elevations; any other word draws no shadow.
     #[test]
     fn lift_takes_the_themes_elevation_and_ignores_other_words() {
         let n = render("column{ lift = 'float' }").unwrap();
         assert_eq!(n.style.lift, Some(crate::theme::elevation::FLOAT));
         assert_eq!(render("column{ lift = 'overlay' }").unwrap().style.lift, Some(crate::theme::elevation::OVERLAY));
+        assert_eq!(render("column{ lift = 'raised' }").unwrap().style.lift, Some(crate::theme::elevation::RAISED));
+        // A card's lift is its hairline alone: no shadow layer, the edge.
+        assert_eq!(render("column{ lift = 'card' }").unwrap().style.lift, Some(crate::theme::elevation::CARD));
+        assert_eq!(crate::theme::shadows(crate::theme::elevation::CARD).len(), 1, "the hairline only");
         assert_eq!(render("column{ lift = 'sky' }").unwrap().style.lift, None);
         assert_eq!(render("column{}").unwrap().style.lift, None);
     }
