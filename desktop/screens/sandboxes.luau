@@ -54,6 +54,8 @@
 -- keeps the lines of the team leaders. From data.monitor_side (the monitor
 -- feature's, model.rs `side`). In TUI mode the presses open terminals as
 -- above. The other controls (⋯, +, start, stop, remove) are the same in both.
+-- Its keys: sidebar-next, sessions-ended-<name>, line-pill-<name>-<id>,
+-- line-age-<name>-<id>, side-line-<card key> (a session no line stands for).
 
 local function basename(path)
   return (path:gsub("/+$", ""):match("([^/]+)$")) or path
