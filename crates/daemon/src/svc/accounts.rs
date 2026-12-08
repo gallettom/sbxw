@@ -39,6 +39,19 @@ use std::time::Duration;
 const NOT_FOUND: i32 = 44;
 /// A locked Keychain asks the person in a dialog: time to answer it.
 const SECURITY_WAIT: Duration = Duration::from_secs(90);
+/// The longest command line handed to `security -i`, in bytes, its line end
+/// included. NOT VERIFIED on a real Mac: `security -i` is believed to read
+/// each line into a buffer of about 1024 bytes, so a longer line would be
+/// cut, storing a truncated secret and running the rest as a second command
+/// (whose error could quote a piece of the secret). A longer secret is
+/// refused before `security` runs; a reference holds it instead.
+pub const SECURITY_LINE_MAX: usize = 1000;
+/// The refusal of a secret whose line passes [`SECURITY_LINE_MAX`]: it names
+/// no part of the value.
+pub const TOO_LONG_WORDS: &str = "This secret is too long for the macOS Keychain tool: keep it by reference instead.";
+/// What a store that did not keep the secret says, whatever `security`
+/// printed: its stderr could hold a piece of the value.
+pub const NOT_KEPT_WORDS: &str = "the Keychain did not keep the secret";
 
 /// Where the Keychain is reached: macOS's own `security`, or nothing on a
 /// host that has none. Tests put a fake here.
@@ -86,23 +99,42 @@ impl Keychain {
             .context("security stopped unexpectedly")
     }
 
+    /// Whether `key`'s command line for `security -i` stays within
+    /// [`SECURITY_LINE_MAX`]. The callers refuse before [`Keychain::store`]
+    /// with [`TOO_LONG_WORDS`]; `store` checks it again.
+    pub fn fits(id: &AccountId, key: &Secret) -> bool {
+        store_line(id, key).len() <= SECURITY_LINE_MAX
+    }
+
     /// Store `key` as the account's item, replacing one already there. The
     /// key goes on stdin, inside the command `security -i` reads: never in
     /// argv. Its alphabet is closed ([`Secret::parse`]), so the line stays
-    /// one word per argument with no quoting.
+    /// one word per argument with no quoting. No error of this function
+    /// holds anything `security` printed.
     pub async fn store(&self, id: &AccountId, key: &Secret) -> Result<()> {
-        let line = format!("add-generic-password -U -s {KEYCHAIN_SERVICE} -a {} -w {}\n", id.as_str(), key.expose());
+        let line = store_line(id, key);
+        if line.len() > SECURITY_LINE_MAX {
+            bail!(TOO_LONG_WORDS);
+        }
+        // The item before, to tell a replacement that failed (the old item
+        // kept, left as it is) from a wrong item (removed below).
+        let before = self.read_raw(id).await.ok().flatten();
         let out = self.run(&["-i"], Some(line.as_bytes())).await?;
         drop(line);
+        drop(out);
         // `security -i` may exit 0 after a command failed, and an item
         // already there (a key being replaced) would still be found: the
         // item holding THIS key afterwards is the only answer.
-        let said = key.scrub(String::from_utf8_lossy(&out.stderr).trim());
         match self.read_raw(id).await {
             Ok(Some(kept)) if kept == key.expose() => Ok(()),
-            Ok(_) if said.is_empty() => bail!("the Keychain did not keep the key"),
-            Ok(_) => bail!("the Keychain did not keep the key: {said}"),
-            Err(e) => Err(e.context("the key was handed to the Keychain, but reading the item back failed")),
+            Ok(kept) => {
+                // A cut or otherwise wrong item is not left behind.
+                if kept.is_some() && kept != before {
+                    let _ = self.remove(id).await;
+                }
+                bail!(NOT_KEPT_WORDS)
+            }
+            Err(e) => Err(e.context("the secret was handed to the Keychain, but reading the item back failed")),
         }
     }
 
@@ -136,7 +168,9 @@ impl Keychain {
                 Ok(Some(raw.trim_end_matches('\n').to_string()))
             }
             Some(NOT_FOUND) => Ok(None),
-            _ => bail!("the Keychain could not be read: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            // Not its stderr: a store reads back through here, and nothing
+            // `security` printed goes into a store's error.
+            code => bail!("the Keychain could not be read (security exited with {})", code.map_or("a signal".to_string(), |c| c.to_string())),
         }
     }
 
@@ -148,6 +182,12 @@ impl Keychain {
             _ => bail!("the Keychain item could not be removed: {}", String::from_utf8_lossy(&out.stderr).trim()),
         }
     }
+}
+
+/// The command `security -i` reads to store `key`: the only place the
+/// secret is written out, handed to `security` on stdin and dropped.
+fn store_line(id: &AccountId, key: &Secret) -> String {
+    format!("add-generic-password -U -s {KEYCHAIN_SERVICE} -a {} -w {}\n", id.as_str(), key.expose())
 }
 
 /// The accounts' share of the App: the Keychain it reaches, and one change at
@@ -457,6 +497,11 @@ impl App {
             return Err(refused(format!("an account is already called {label}")));
         }
         let id = AccountId::new();
+        if let Some(Target::Keychain(key)) = &t {
+            if !Keychain::fits(&id, key) {
+                return Err(refused(TOO_LONG_WORDS));
+            }
+        }
         let secret = match t {
             Some(Target::Keychain(key)) => {
                 keychain.store(&id, &key).await?;
@@ -521,6 +566,11 @@ impl App {
         if let Some(l) = &label {
             if same_label(&list, l, Some(&id)) {
                 return Err(refused(format!("an account is already called {l}")));
+            }
+        }
+        if let Some(Target::Keychain(key)) = &t {
+            if !Keychain::fits(&id, key) {
+                return Err(refused(TOO_LONG_WORDS));
             }
         }
         let new_secret = match t {
@@ -630,6 +680,9 @@ case "$cmd" in
   add-generic-password)
     # As `security -i` may: the command fails, the exit status is 0.
     if [ -f "$dir/fail-add" ]; then echo "security: SecKeychainItemModifyContent: User interaction is not allowed." >&2; exit 0; fi
+    # As a line cut by a short buffer might: the item keeps the start, the
+    # rest is read as a command whose error quotes it.
+    if [ -f "$dir/cut-add" ]; then printf '%.16s' "$w" > "$item"; echo "security: ${w#????????????????}: unknown command" >&2; exit 0; fi
     printf '%s' "$w" > "$item"; exit 0 ;;
   find-generic-password)
     [ -f "$item" ] || { echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44; }
@@ -712,17 +765,40 @@ mod tests {
         std::fs::write(fake.dir.join("fail-add"), "").unwrap();
         let third = Secret::parse(Kind::ApiKey, "sk-ant-api03-a-third-fake-one").unwrap();
         let e = format!("{:#}", kc.store(&id, &third).await.unwrap_err());
-        assert!(e.starts_with("the Keychain did not keep the key: security:") && e.contains("User interaction is not allowed"), "{e}");
-        assert!(!e.contains("third-fake"), "{e}");
+        assert_eq!(e, NOT_KEPT_WORDS, "a fixed sentence, nothing security printed");
         assert_eq!(kc.read(&id, Kind::ApiKey).await.unwrap().unwrap(), other, "the old key is still the item");
         std::fs::remove_file(fake.dir.join("fail-add")).unwrap();
         // A long gateway token (a JWT) and a Bedrock API key take the same
         // path, and read back only as their own kind's shape.
-        let jwt = Secret::parse(Kind::Gateway, &format!("eyJhbGciOiJub25lIn0.{}.not-a-signature", "a".repeat(1500))).unwrap();
+        let jwt = Secret::parse(Kind::Gateway, &format!("eyJhbGciOiJub25lIn0.{}.not-a-signature", "a".repeat(800))).unwrap();
+        assert!(Keychain::fits(&id, &jwt));
         kc.store(&id, &jwt).await.unwrap();
         assert_eq!(kc.read(&id, Kind::Gateway).await.unwrap().unwrap(), jwt);
         let e = format!("{:#}", kc.read(&id, Kind::Bedrock).await.unwrap_err());
         assert_eq!(e, format!("the Keychain item of {id} does not hold a Bedrock API key"), "never the value");
+        // A secret whose line passes the bound never reaches security: the
+        // item stays the one before, and the refusal names none of it.
+        let long = Secret::parse(Kind::Gateway, &format!("eyJhbGciOiJub25lIn0.{}.not-a-signature", "b".repeat(1500))).unwrap();
+        assert!(!Keychain::fits(&id, &long));
+        let stdin_before = fake.stdin();
+        let e = format!("{:#}", kc.store(&id, &long).await.unwrap_err());
+        assert_eq!(e, TOO_LONG_WORDS);
+        assert_eq!(fake.stdin(), stdin_before, "nothing handed to security");
+        assert_eq!(kc.read(&id, Kind::Gateway).await.unwrap().unwrap(), jwt);
+        // A store whose item reads back cut, security quoting the rest on
+        // stderr: a fixed sentence holding none of it, and no item left.
+        std::fs::write(fake.dir.join("cut-add"), "").unwrap();
+        let fresh = AccountId::new();
+        let cut = Secret::parse(Kind::Bedrock, "ABSKnotarealbedrockkeyQmVkcm9ja0FQSUtleQ==").unwrap();
+        let e = format!("{:#}", kc.store(&fresh, &cut).await.unwrap_err());
+        assert_eq!(e, NOT_KEPT_WORDS);
+        assert!(!e.contains("bedrockkey") && !e.contains("QmVkcm9ja"), "{e}");
+        assert!(!kc.present(&fresh).await.unwrap(), "the cut item is removed");
+        // The same over an item already there: the wrong item goes too.
+        let e = format!("{:#}", kc.store(&id, &other).await.unwrap_err());
+        assert_eq!(e, NOT_KEPT_WORDS);
+        assert!(!kc.present(&id).await.unwrap(), "a cut replacement is not left behind");
+        std::fs::remove_file(fake.dir.join("cut-add")).unwrap();
         kc.store(&id, &other).await.unwrap();
         kc.remove(&id).await.unwrap();
         assert!(fake.items().is_empty());

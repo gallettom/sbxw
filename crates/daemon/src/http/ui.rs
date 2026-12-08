@@ -2512,7 +2512,8 @@ mod tests {
         assert_eq!(l["keychain"]["available"], true);
         assert_eq!(l["accounts"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap()).collect::<Vec<_>>(), ["claude.ai sign-in", "Team", "Work"]);
         assert_eq!(l["accounts"][2]["present"], true);
-        let key = app.accounts.keychain.lock().unwrap().clone().read(&sbxw_core::accounts::AccountId::parse(&id).unwrap(), sbxw_core::accounts::Kind::ApiKey).await.unwrap().unwrap();
+        let kc = app.accounts.keychain.lock().unwrap().clone();
+        let key = kc.read(&sbxw_core::accounts::AccountId::parse(&id).unwrap(), sbxw_core::accounts::Kind::ApiKey).await.unwrap().unwrap();
         assert_eq!(key.expose(), KEY, "the daemon can read it back for itself");
 
         // Edit: reorder, label, flag; a new key replaces the item.
@@ -2576,6 +2577,15 @@ mod tests {
         assert_eq!((gw["account"]["base_url"].as_str(), gw["account"]["secret"]["at"].as_str(), gw["account"]["mark"].as_str()), (Some("https://gateway.example.com"), Some("keychain"), Some("gateway")));
         assert_eq!(gw["account"]["may_propose"], false, "pay per use: not proposed by default");
         let gw_id = gw["account"]["id"].as_str().unwrap().to_string();
+        // A token whose line to `security -i` passes the bound: refused on
+        // add and on edit before security runs, the refusal naming none of it.
+        let long = format!("eyJhbGciOiJub25lIn0.{}.not-a-signature", "c".repeat(1200));
+        let (stdin_before, items_before) = (fake.stdin(), fake.items());
+        let e = add(json!({ "label": "Long", "kind": "gateway", "base_url": "https://gateway.example.com", "key": long })).await.unwrap_err();
+        assert_eq!(e.message, crate::svc::accounts::TOO_LONG_WORDS);
+        let e = account_edit(State(app.clone()), Path(gw_id.clone()), body(json!({ "key": long }))).await.unwrap_err();
+        assert_eq!(e.message, crate::svc::accounts::TOO_LONG_WORDS);
+        assert_eq!((fake.stdin(), fake.items()), (stdin_before, items_before), "nothing handed to security");
 
         // Bedrock: never AWS access keys; a Bedrock API key, or a reference.
         for bad in ["AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY"] {

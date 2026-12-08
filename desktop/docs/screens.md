@@ -1842,8 +1842,8 @@ Keychain" in amber, the reference text, or for Vertex "No secret stored:
 the token will come from gcloud on this Mac."), a "may be proposed" box, ↑
 and ↓, Edit and a bin. The global sign-in has no control and says "always
 first". Below, the add (or edit) form, drawn from the daemon's `kinds`:
-label; kind (each item named with its provider, "OpenAI: API key", with
-its mark, a line between providers; the chosen kind's mark and name beside
+label; kind (an API key named with its provider, "OpenAI: API key", any
+other kind by its own name, "Amazon Bedrock"; each item with its mark, a line between providers; the chosen kind's mark and name beside
 the control); the kind's parameters only (a gateway's base URL, Bedrock's
 AWS region, Vertex's project ID and region), each with a note saying what
 to put there and its refusal beside it in red while it does not fit (the

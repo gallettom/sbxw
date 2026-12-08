@@ -110,7 +110,7 @@ test('a row says where the key is, never what it is, with its mark; the global s
 
   const kinds = [
     { kind: 'api_key', label: 'API key', full_label: 'Anthropic: API key', provider: 'anthropic', provider_label: 'Anthropic', enabled: true },
-    { kind: 'second_claude_ai', label: 'Second claude.ai subscription', full_label: 'Anthropic: Second claude.ai subscription', provider: 'anthropic', provider_label: 'Anthropic', enabled: false, reason: 'Not possible with sbx 0.54' },
+    { kind: 'second_claude_ai', label: 'Second claude.ai subscription', full_label: 'Second claude.ai subscription', provider: 'anthropic', provider_label: 'Anthropic', enabled: false, reason: 'Not possible with sbx 0.54' },
     { kind: 'openai_api_key', label: 'API key', full_label: 'OpenAI: API key', provider: 'openai', provider_label: 'OpenAI', enabled: true },
     { kind: 'gemini_api_key', label: 'API key', full_label: 'Google Gemini: API key', provider: 'google', provider_label: 'Google Gemini', enabled: true },
   ];

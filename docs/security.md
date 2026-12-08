@@ -476,7 +476,12 @@ write; read it.
   `~/.sbxw/state/accounts.json`, a log line, an error, an HTTP answer, argv
   or the desktop app's state; each secret's alphabet is closed (letters,
   digits and a few marks, starting with a letter or a digit), so it stays one
-  word in the line `security` reads, and a refusal never quotes it. Bedrock
+  word in the line `security` reads, and a refusal never quotes it. That
+  line is kept under 1000 bytes (`SECURITY_LINE_MAX`, as `security -i` is
+  believed, not yet checked on a Mac, to cut longer lines): a longer secret
+  is refused before `security` runs, to be kept by reference instead, and a
+  store whose item does not read back as the secret removes the wrong item
+  and answers a fixed sentence, never what `security` printed. Bedrock
   takes a Bedrock API key, never AWS access keys: a value holding an access
   key id (`AKIA` or `ASIA` and 16 upper-case letters or digits) is refused,
   as such a key would have to enter the sandbox, where the agent could read

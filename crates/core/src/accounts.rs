@@ -241,10 +241,14 @@ impl Kind {
         }
     }
 
-    /// The label with its provider ("OpenAI: API key"), where kinds of
-    /// several providers are listed together.
+    /// The label in a list of every kind: an API key with its provider
+    /// ("OpenAI: API key"), the one thing telling the three apart; any
+    /// other kind its own label ("Amazon Bedrock").
     pub fn full_label(self) -> String {
-        format!("{}: {}", self.provider().label(), self.label())
+        match self {
+            Kind::ApiKey | Kind::OpenaiApiKey | Kind::GeminiApiKey => format!("{}: {}", self.provider().label(), self.label()),
+            _ => self.label().to_string(),
+        }
     }
 
     pub fn provider(self) -> Provider {
@@ -1083,6 +1087,10 @@ mod tests {
         assert_eq!(Provider::Google.kinds().collect::<Vec<_>>(), [Kind::GeminiApiKey]);
         assert_eq!(Kind::OpenaiApiKey.full_label(), "OpenAI: API key");
         assert_eq!(Kind::GeminiApiKey.full_label(), "Google Gemini: API key");
+        assert_eq!(Kind::ApiKey.full_label(), "Anthropic: API key");
+        for (k, l) in [(Kind::Bedrock, "Amazon Bedrock"), (Kind::Vertex, "Google Vertex AI"), (Kind::Gateway, "Anthropic-compatible gateway"), (Kind::SecondClaudeAi, "Second claude.ai subscription")] {
+            assert_eq!(k.full_label(), l, "no provider prefix where nothing needs telling apart");
+        }
         let marks: Vec<&str> = Kind::ALL.iter().map(|k| k.platform().mark()).collect();
         assert_eq!(marks, ["claude", "anthropic", "aws", "google-cloud", "gateway", "claude", "openai", "google-gemini"]);
         for k in [Kind::ApiKey, Kind::Bedrock, Kind::Vertex, Kind::Gateway, Kind::OpenaiApiKey, Kind::GeminiApiKey] {

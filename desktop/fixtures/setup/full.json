@@ -221,7 +221,7 @@
         {
           "kind": "bedrock",
           "label": "Amazon Bedrock",
-          "full_label": "Anthropic: Amazon Bedrock",
+          "full_label": "Amazon Bedrock",
           "provider": "anthropic",
           "provider_label": "Anthropic",
           "mark": "aws",
@@ -247,7 +247,7 @@
         {
           "kind": "vertex",
           "label": "Google Vertex AI",
-          "full_label": "Anthropic: Google Vertex AI",
+          "full_label": "Google Vertex AI",
           "provider": "anthropic",
           "provider_label": "Anthropic",
           "mark": "google-cloud",
@@ -275,7 +275,7 @@
         {
           "kind": "gateway",
           "label": "Anthropic-compatible gateway",
-          "full_label": "Anthropic: Anthropic-compatible gateway",
+          "full_label": "Anthropic-compatible gateway",
           "provider": "anthropic",
           "provider_label": "Anthropic",
           "mark": "gateway",
@@ -301,7 +301,7 @@
         {
           "kind": "second_claude_ai",
           "label": "Second claude.ai subscription",
-          "full_label": "Anthropic: Second claude.ai subscription",
+          "full_label": "Second claude.ai subscription",
           "provider": "anthropic",
           "provider_label": "Anthropic",
           "mark": "claude",
