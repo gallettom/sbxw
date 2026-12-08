@@ -845,7 +845,7 @@ pub fn tone(name: &str) -> (u32, u32) {
 /// The app's text: `size` on the type scale, `weight` 400, 500 or 600
 /// (700 is drawn 600), the theme's line height.
 pub fn body(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight.min(600.0)).lh((size * theme::LINE_HEIGHT).round())
+    TextStyle::new(size, weight.min(600.0)).lh((size * theme::LINE_HEIGHT).round()).tracking(theme::tracking(size))
 }
 
 /// The panel for screen `name`, drawn from its last good view, with its

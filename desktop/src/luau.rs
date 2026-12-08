@@ -1468,7 +1468,7 @@ mod tests {
         .unwrap();
         assert_eq!(n.kind, Kind::Row);
         assert_eq!(n.style.gap, Some(8.0));
-        assert_eq!(n.style.radius, Some(10.0));
+        assert_eq!(n.style.radius, Some(crate::theme::corner::CARD));
         assert_eq!(n.children.len(), 5, "false is skipped");
         assert_eq!(n.children[0].style.size, Some(12.0));
         assert_eq!(n.children[0].style.weight, Some(700.0));

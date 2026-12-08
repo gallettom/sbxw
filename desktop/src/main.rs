@@ -18,7 +18,6 @@
 
 use rune::{AppSpec, Cx, El, KeyEvent, Tx, Waker};
 use sbxw_desktop::shell::{self, App, Args};
-use sbxw_desktop::terminal;
 use sbxw_desktop::windows;
 
 /// The system allocator, counting only under `SBXW_DESKTOP_MEM=1`
@@ -75,8 +74,9 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some((720.0, 480.0)),
-        // The web UI's look: monospace everywhere (`--font-mono` on `body`).
-        families: (terminal::MONO_FAMILIES, terminal::MONO_FAMILIES),
+        // Inter for what a person reads, monospace for terminals and code
+        // (`SBXW_DESKTOP_PROSE=mono`: monospace everywhere, the old look).
+        families: sbxw_desktop::theme::families(),
         ..AppSpec::new("sbxw", (1280.0, 800.0), init, view)
     };
     // `on_ime`: dead keys, CJK and emoji composed by the input method reach the focused terminal.

@@ -8,8 +8,10 @@
 //!
 //! The desktop departs from the web UI's values where a pair fails WCAG AA
 //! ([`WEB_ADJUSTED`], checked by `contrast_of_every_pair_used`), and its
-//! sizes follow its own scale: a 4 pt spacing grid, type from 12 pt (nothing
-//! a person reads is smaller), radii 6 (controls), 10 (tiles), 12 (dialogs).
+//! sizes follow its own scale: a 4 pt spacing grid, Inter from 12 pt (nothing
+//! a person reads is smaller; 15 pt for reading), radii 8 (controls), 12
+//! (cards, menus), 16 (bubbles, dialogs), 20 (the composer). Chrome stays
+//! compact (28 pt controls, 24 in a pane's bar); content has room.
 
 use rune::Color;
 
@@ -127,6 +129,11 @@ pub const DARK: &[(&str, u32)] = &[
     ("bubble-agent-edge", 0x1d4729),
     ("bubble-you", 0x162333),
     ("bubble-you-edge", 0x254161),
+    // What floats over the window (menus, popovers, the palette, toasts):
+    // a step above `surface`, drawn at POPOVER_ALPHA over a backdrop blur
+    // (`popover()`). Its pairs are checked over white, the lightest ground
+    // it can sit on (a picture, the Canvas's white ground).
+    ("popover", 0x1c2129),
 ];
 
 /// Graphite: the same names on neutral dark greys (a ground near #202124,
@@ -207,6 +214,7 @@ pub const GRAPHITE: &[(&str, u32)] = &[
     ("bubble-agent-edge", 0x2e5536),
     ("bubble-you", 0x29323e),
     ("bubble-you-edge", 0x384f6a),
+    ("popover", 0x2f3033),
 ];
 
 /// Pure white and black: the ends that "move toward white or black" math
@@ -345,6 +353,51 @@ pub fn scrim() -> Color {
 /// The shadow's colour with its opacity.
 pub fn shadow() -> Color {
     c("shadow").alpha(shadow_alpha())
+}
+
+/// How opaque a float's ground is over its backdrop blur ([`popover`]): the
+/// least that keeps every pair on it ([`FLOAT_PAIRS`]) at its ratio over
+/// white, the lightest ground under a menu (a picture, the Canvas's white
+/// ground): a disabled red row is the tightest (3.02:1 in graphite).
+pub const POPOVER_ALPHA: f32 = 0.95;
+/// The blur under a float (sigma, pt): what passes behind reads as light,
+/// never as words.
+pub const POPOVER_BLUR: f32 = 16.0;
+/// A float's ground: `popover` at [`POPOVER_ALPHA`]. Draw it with
+/// `.backdrop_blur(POPOVER_BLUR)` ([`Float::float`] does both).
+pub fn popover() -> Color {
+    c("popover").alpha(POPOVER_ALPHA)
+}
+
+/// The soft edge that replaces a container's border: white at this opacity,
+/// a hairline ring outside the shape ([`lift`] draws it). Decorative: what
+/// marks a container is its lightness; the ring only keeps two surfaces of
+/// one lightness apart.
+pub const EDGE_ALPHA: f32 = 0.06;
+pub fn edge() -> Color {
+    c("white").alpha(EDGE_ALPHA)
+}
+
+/// What a press draws over any control's fill (`El::press`): black at this
+/// opacity, so a pressed control sinks a step below its hovered face. Its
+/// labels keep their ratios pressed (`contrast_of_every_pair_used`).
+pub const PRESS_ALPHA: f32 = 0.18;
+pub fn press() -> Color {
+    c("shadow").alpha(PRESS_ALPHA)
+}
+/// How far a pressed control shrinks (Rune's `press_scale`, off under
+/// reduced motion).
+pub const PRESS_SCALE: f32 = 0.97;
+
+/// [`popover`] as a method: `.float()` gives a float's ground, its blur and
+/// no border.
+pub trait Float {
+    fn float(self) -> Self;
+}
+impl Float for rune::El {
+    fn float(self) -> Self {
+        self.fill(popover()).backdrop_blur(POPOVER_BLUR)
+    }
 }
 
 /// The tones' colours for a LIGHT ground the app may still meet though no
@@ -540,52 +593,116 @@ pub const WEB_ADJUSTED: &[(&str, u32)] = &[("text-muted", 0x8b949e)];
 
 /// Corner radii, the names screens use: `mark` 2 for the 8 pt identity
 /// squares and hairline bars, `box` 4 for the small boxes inside a control
-/// (a checkbox, a keycap), 6 for controls (buttons, rows, chips), 10 for
-/// tiles, cards and menus, 12 for dialogs, `pill` for dots and chips. The
-/// core reads the same values from [`corner`].
-pub const RADII: &[(&str, f32)] = &[("mark", corner::MARK), ("box", corner::BOX), ("xs", corner::CONTROL), ("sm", corner::CONTROL), ("md", corner::TILE), ("lg", corner::DIALOG), ("pill", corner::PILL)];
+/// (a checkbox, a keycap), `xs` 6 for chips and badges, `sm` 8 for controls
+/// (buttons, fields, rows, menu rows), `md` 12 for cards, tiles, menus,
+/// popovers and toasts, `lg` 16 for bubbles, dialogs and the palette, `xl`
+/// 20 for the composer, `pill` for dots, round buttons and pills. The roles
+/// have names of their own (`control`, `card`, `menu`, `bubble`, `dialog`,
+/// `composer`). Nested shapes keep one curve: an inner radius is the outer
+/// one less the padding between them. The core reads the same values from
+/// [`corner`].
+pub const RADII: &[(&str, f32)] = &[
+    ("mark", corner::MARK),
+    ("box", corner::BOX),
+    ("xs", corner::CHIP),
+    ("sm", corner::CONTROL),
+    ("md", corner::CARD),
+    ("lg", corner::DIALOG),
+    ("xl", corner::COMPOSER),
+    ("pill", corner::PILL),
+    ("control", corner::CONTROL),
+    ("card", corner::CARD),
+    ("menu", corner::MENU),
+    ("bubble", corner::BUBBLE),
+    ("dialog", corner::DIALOG),
+    ("composer", corner::COMPOSER),
+];
 
 /// [`RADII`] for the core, by role.
 pub mod corner {
     pub const MARK: f32 = 2.0;
     pub const BOX: f32 = 4.0;
-
-    pub const CONTROL: f32 = 6.0;
-    pub const TILE: f32 = 10.0;
-    pub const DIALOG: f32 = 12.0;
+    pub const CHIP: f32 = 6.0;
+    pub const CONTROL: f32 = 8.0;
+    pub const CARD: f32 = 12.0;
+    pub const TILE: f32 = CARD;
+    pub const MENU: f32 = CARD;
+    pub const BUBBLE: f32 = 16.0;
+    pub const DIALOG: f32 = 16.0;
+    pub const COMPOSER: f32 = 20.0;
     pub const PILL: f32 = 999.0;
 }
 
-/// The type scale (pt). Nothing a person must read is under 12: `caption`
-/// 12 (second lines, labels, badges, counts), `body` 13 (macOS's own body),
-/// `title` 15 (row names, panel titles), `heading` 17 (dialog titles):
-/// steps of 1.154 and 1.133 above the body; caption to body stays 1.083,
+/// The type scale (pt), in Inter ([`families`]). Nothing a person must read
+/// is under 12: `caption` 12 (second lines, hints, badges, counts), `body`
+/// 13 (the chrome: controls, rows, menus, field labels), `read` 15 (what a
+/// person reads at length: the conversation, Markdown, a dialog's or a
+/// card's sentences, what they type to an agent), `title` 15 (names, card
+/// and panel titles, at 600), `heading` 17 (dialog titles, sections),
+/// `display` 20 (a view's own title, an empty state's headline): steps of
+/// 1.154, 1.133 and 1.176 above the body; caption to body stays 1.083,
 /// pinned by the 12 pt floor. The older names stay for screens written
-/// against them: `xxs`, `xs` and `sm` are 12, `md` 13, `lg` 15, `xl` 17.
-/// Hierarchy comes from weight (400, 500, 600) and colour, never from
-/// capitals. The core reads the same values from [`font_size`].
+/// against them: `xxs`, `xs` and `sm` are 12, `md` 13, `lg` 15, `xl` 17,
+/// `xxl` 20. Hierarchy comes from size, weight (400, 500, 600) and colour,
+/// never from capitals. The core reads the same values from [`font_size`].
 pub const TEXT_SIZES: &[(&str, f32)] = &[
     ("caption", font_size::CAPTION),
     ("body", font_size::BODY),
+    ("read", font_size::READ),
     ("title", font_size::TITLE),
     ("heading", font_size::HEADING),
+    ("display", font_size::DISPLAY),
     ("xxs", font_size::CAPTION),
     ("xs", font_size::CAPTION),
     ("sm", font_size::CAPTION),
     ("md", font_size::BODY),
     ("lg", font_size::TITLE),
     ("xl", font_size::HEADING),
+    ("xxl", font_size::DISPLAY),
 ];
 
 /// [`TEXT_SIZES`] for the core.
 pub mod font_size {
     pub const CAPTION: f32 = 12.0;
     pub const BODY: f32 = 13.0;
+    pub const READ: f32 = 15.0;
     pub const TITLE: f32 = 15.0;
     pub const HEADING: f32 = 17.0;
-    /// Every size the core may set text at (terminals and pictures aside).
-    pub const ALL: &[f32] = &[CAPTION, BODY, TITLE, HEADING];
+    pub const DISPLAY: f32 = 20.0;
+    /// Every size the core may set text at (terminals and pictures aside),
+    /// each once (`READ` is `TITLE`'s size).
+    pub const ALL: &[f32] = &[CAPTION, BODY, TITLE, HEADING, DISPLAY];
 }
+
+/// Inter's tracking at a size (pt per glyph), from its own "dynamic
+/// metrics" (`-0.0223 + 0.185 e^(-0.1745 size)` em): headings set closer, as
+/// display type is (-0.22 at 17, -0.33 at 20). Reading sizes and below keep
+/// the face's own spacing. [`crate::screen::body`] applies it.
+pub fn tracking(size: f32) -> f32 {
+    if !prose_sans() || size <= font_size::READ {
+        0.0
+    } else {
+        ((-0.0223 + 0.185 * (-0.1745 * size).exp()) * size * 100.0).round() / 100.0
+    }
+}
+
+/// The app's two faces for Rune's `AppSpec::families` (and each window's):
+/// Inter for everything a person reads (Rune embeds it, so it is there on
+/// every system; a glyph it lacks falls back to a system face), the
+/// terminal's monospace stack for terminals, code, paths, commands, ids and
+/// keys (`.mono()`, `mono = true`). `SBXW_DESKTOP_PROSE=mono` is the way
+/// back to monospace everywhere.
+pub fn families() -> (&'static str, &'static str) {
+    if prose_sans() {
+        (UI_FAMILY, crate::terminal::MONO_FAMILIES)
+    } else {
+        (crate::terminal::MONO_FAMILIES, crate::terminal::MONO_FAMILIES)
+    }
+}
+/// The UI face.
+pub const UI_FAMILY: &str = "Inter";
+/// Inter's tabular figures: numbers that line up in a column without mono.
+pub const TABULAR: &str = "'tnum' 1";
 
 /// The chrome's icon sizes (pt), one optical system: `SMALL` inline with
 /// 12 to 13 pt text (a row's chevron, a badge's mark, a file in a list),
@@ -603,15 +720,21 @@ pub mod icon {
     pub const ALL: &[f32] = &[SMALL, MEDIUM, LARGE, MARK];
 }
 
-/// Line height of wrapped text, a multiple of the size.
+/// Line height of a line of the chrome, a multiple of the size.
 pub const LINE_HEIGHT: f32 = 1.4;
+/// Line height of text that wraps (a paragraph, Markdown, a message): more
+/// air between lines that are read in a run.
+pub const LINE_HEIGHT_READ: f32 = 1.5;
 
 /// The spacing grid (4 pt): `xxs` 2 only between stacked lines of one
-/// thing, then 4, 8, 12, 16, 24.
-pub const SPACE: &[(&str, f32)] = &[("xxs", 2.0), ("xs", 4.0), ("sm", 8.0), ("md", 12.0), ("lg", 16.0), ("xl", 24.0)];
+/// thing, then 4, 8, 12, 16, 24, and 32, 40 for content's room (between a
+/// view's sections, a reading column's side margins). Roles: a card pads
+/// `lg`, a dialog `xl`, a bubble `lg` across and `md` down; sections stand
+/// `xl` to `xxl` apart.
+pub const SPACE: &[(&str, f32)] = &[("xxs", 2.0), ("xs", 4.0), ("sm", 8.0), ("md", 12.0), ("lg", 16.0), ("xl", 24.0), ("xxl", 32.0), ("xxxl", 40.0)];
 
 /// Every spacing value a built-in screen may write as a number.
-pub const GRID: &[f32] = &[0.0, 2.0, 4.0, 8.0, 12.0, 16.0, 24.0];
+pub const GRID: &[f32] = &[0.0, 2.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 40.0];
 
 /// [`SPACE`] for the core, plus the two insets inside a control that the
 /// grid has no step for, named so they stay the only ones.
@@ -622,6 +745,8 @@ pub mod spacing {
     pub const MD: f32 = 12.0;
     pub const LG: f32 = 16.0;
     pub const XL: f32 = 24.0;
+    pub const XXL: f32 = 32.0;
+    pub const XXXL: f32 = 40.0;
     /// An icon to its label inside a control (a button, a menu's face, a
     /// popover's line).
     pub const INLINE: f32 = 6.0;
@@ -631,15 +756,36 @@ pub mod spacing {
     pub const CHIP_Y: f32 = 1.0;
 }
 
-/// Elevation, as Rune's shadow `(offset y, blur)` in the theme's
-/// [`shadow`] colour: `RAISED` a switch's thumb, `FLOAT` the top bar's
-/// notice, `OVERLAY` menus, popovers, the palette and dialogs. Surfaces
-/// otherwise rise by lightness (`surface` over `bg`, `elevated` over
-/// `surface`), never by a shadow.
+/// Elevation, by its key shadow `(offset y, blur)`: `CARD` none (a card,
+/// a tile, a bubble on its panel: the hairline [`edge`] alone), `RAISED` a
+/// switch's thumb, `FLOAT` the top bar's notice and toasts, `OVERLAY`
+/// menus, popovers, the palette and dialogs. [`lift`] draws each as layers
+/// of soft shadow in the theme's [`shadow`] colour (the key one, then a
+/// wider ambient one) plus the hairline. Surfaces otherwise rise by
+/// lightness (`surface` over `bg`, `elevated` over `surface`), not by a
+/// border.
 pub mod elevation {
+    pub const CARD: (f32, f32) = (0.0, 0.0);
     pub const RAISED: (f32, f32) = (1.0, 3.0);
     pub const FLOAT: (f32, f32) = (2.0, 8.0);
     pub const OVERLAY: (f32, f32) = (8.0, 24.0);
+}
+
+/// One level's layers, outermost first: `(y, blur, share of the shadow's
+/// opacity)`. The key shadow is the level's own tuple.
+fn layers(level: (f32, f32)) -> &'static [(f32, f32, f32)] {
+    use elevation::*;
+    if level == CARD {
+        &[]
+    } else if level == RAISED {
+        &[(1.0, 3.0, 0.9), (0.0, 1.0, 0.5)]
+    } else if level == FLOAT {
+        &[(2.0, 8.0, 0.7), (8.0, 24.0, 0.35)]
+    } else if level == OVERLAY {
+        &[(8.0, 24.0, 0.8), (2.0, 6.0, 0.45), (16.0, 48.0, 0.3)]
+    } else {
+        &[]
+    }
 }
 
 /// `e` lifted to `level` ([`elevation`]).
@@ -653,21 +799,108 @@ pub trait Lift {
 }
 impl Lift for rune::El {
     fn lift(self, level: (f32, f32)) -> Self {
-        self.shadow(level.0, level.1, shadow())
+        let s = shadow();
+        let known = layers(level);
+        let mut e = self;
+        if known.is_empty() && level != elevation::CARD {
+            // A level of its own: its one shadow, as before.
+            e = e.shadow(level.0, level.1, s);
+        }
+        for &(y, blur, share) in known {
+            e = e.box_shadow(rune::Shadow { y, blur, color: s.alpha(shadow_alpha() * share), ..Default::default() });
+        }
+        // The hairline: a ring just outside the shape (a ring, so a
+        // translucent float's fill does not show it through).
+        e.box_shadow(rune::Shadow { spread: stroke::HAIRLINE, color: edge(), ..Default::default() })
     }
 }
 
+/// Line widths: `HAIRLINE` a field's edge and a region's rule, `FOCUSED`
+/// the focused pane's frame, `STATE` a state's edge (a notice's left edge in
+/// its kind's colour). The focus ring is [`focus::W`].
+pub mod stroke {
+    pub const HAIRLINE: f32 = 1.0;
+    pub const FOCUSED: f32 = 1.5;
+    pub const STATE: f32 = 3.0;
+}
 
-/// Motion: two durations (seconds), state and never decoration. `MICRO_IN`
-/// and `MICRO_OUT` a fade (menus, popovers, the palette), `SHORT`
-/// everything that moves (a fold, a switch's thumb, a picker's face, the
-/// status bar's progress). `SPIN` is the busy ring's one turn. Under the
-/// system's reduced motion every one of them lands at once.
+/// Motion (seconds): state, never decoration, and nothing moves at rest.
+/// `HOVER_OUT` a hover's fade as the pointer leaves (it lands at once as it
+/// comes); `APPEAR_IN` and `APPEAR_OUT` a float's fade and scale from
+/// [`APPEAR_SCALE`] (menus, popovers, the palette, toasts); `DIALOG_IN` and
+/// `DIALOG_OUT` a dialog's; `SHORT` a control's own change (a switch's
+/// thumb, a picker's face, the status bar's progress); `FOLD` a section or
+/// a docked panel opening; `MOVE` a shape that travels (the current tab's,
+/// a reordered row). `SPIN` is the busy ring's one turn. `MICRO_IN` and
+/// `MICRO_OUT` are the older names of a float's. Under the system's reduced
+/// motion every one of them lands at once.
 pub mod motion {
-    pub const MICRO_IN: f32 = 0.1;
-    pub const MICRO_OUT: f32 = 0.08;
+    pub const HOVER_OUT: f32 = 0.15;
+    pub const APPEAR_IN: f32 = 0.16;
+    pub const APPEAR_OUT: f32 = 0.1;
+    pub const DIALOG_IN: f32 = 0.2;
+    pub const DIALOG_OUT: f32 = 0.14;
+    pub const MICRO_IN: f32 = APPEAR_IN;
+    pub const MICRO_OUT: f32 = APPEAR_OUT;
     pub const SHORT: f32 = 0.18;
+    pub const FOLD: f32 = 0.22;
+    pub const MOVE: f32 = 0.24;
     pub const SPIN: f32 = 0.9;
+}
+
+/// Where a float grows from as it appears: a float that drops from its
+/// trigger grows from its top, one that rises (a toast, the status bar's
+/// popovers) from its bottom.
+pub const ANCHOR_TOP: rune::Vec2 = rune::Vec2 { x: 0.5, y: 0.0 };
+pub const ANCHOR_BOTTOM: rune::Vec2 = rune::Vec2 { x: 0.5, y: 1.0 };
+pub const ANCHOR_CENTRE: rune::Vec2 = rune::Vec2 { x: 0.5, y: 0.5 };
+/// The scale a float or a dialog appears from and leaves to.
+pub const APPEAR_SCALE: f32 = 0.97;
+
+/// A float's coming and going: a fade and a scale from [`APPEAR_SCALE`]
+/// about `anchor`, in over `APPEAR_IN`, out over `APPEAR_OUT`.
+pub fn appear(anchor: rune::Vec2) -> rune::Transition {
+    rune::Transition::scale_anchor(APPEAR_SCALE, anchor).springs(rune::SpringPair::new(rune::Spring::new(motion::APPEAR_IN, 0.0), rune::Spring::new(motion::APPEAR_OUT, 0.0)))
+}
+/// A dialog's: the same about its centre, a little slower.
+pub fn appear_dialog() -> rune::Transition {
+    rune::Transition::scale_anchor(APPEAR_SCALE, ANCHOR_CENTRE).springs(rune::SpringPair::new(rune::Spring::new(motion::DIALOG_IN, 0.0), rune::Spring::new(motion::DIALOG_OUT, 0.0)))
+}
+
+/// [`appear`] and [`appear_dialog`] as methods; under reduced motion no
+/// transition at all, so the node shows whole the frame it mounts and is
+/// gone the frame it leaves.
+pub trait Appear {
+    fn appear(self, anchor: rune::Vec2) -> Self;
+    fn appear_dialog(self) -> Self;
+}
+impl Appear for rune::El {
+    fn appear(self, anchor: rune::Vec2) -> Self {
+        if crate::screen::reduced_motion() { self } else { self.transition(appear(anchor)) }
+    }
+    fn appear_dialog(self) -> Self {
+        if crate::screen::reduced_motion() { self } else { self.transition(appear_dialog()) }
+    }
+}
+
+/// A press's answer, on the element that takes `on_press`: the [`press`]
+/// overlay and the [`PRESS_SCALE`] shrink (Rune turns the shrink off under
+/// reduced motion; the overlay stays, so a press still shows).
+pub trait Press {
+    fn pressable(self) -> Self;
+}
+impl Press for rune::El {
+    fn pressable(self) -> Self {
+        self.press(press()).press_scale(PRESS_SCALE)
+    }
+}
+
+/// The window's root: hover fills land at once as the pointer comes and
+/// fade over `HOVER_OUT` as it goes, for every pressable inside (anchored
+/// floats inherit it). Rows that show the keyboard's place
+/// (`focus_highlight`) never fade: Rune keeps those exact.
+pub fn reactive(root: rune::El) -> rune::El {
+    root.hover_motion_within(rune::Anim::INSTANT, rune::Curve::tween(motion::HOVER_OUT, rune::Easing::EASE_OUT))
 }
 
 /// The keyboard focus ring: 2 pt in `focus`, one offset, `OUT` (2 pt
@@ -699,9 +932,12 @@ pub mod layout {
     /// A pane's bar: 24 pt controls with 4 pt above and below.
     pub const PANE_BAR_H: f32 = 32.0;
     /// Control heights: the top bar's, a pane bar's (dense), and the least
-    /// size of anything pressable.
+    /// size of anything pressable; `LARGE_H` a control in content (a
+    /// dialog's or a form's buttons and fields, the composer's Send: a
+    /// screen's `large = true`).
     pub const CONTROL_H: f32 = 28.0;
     pub const DENSE_H: f32 = 24.0;
+    pub const LARGE_H: f32 = 32.0;
     /// The left rail (shell/rail.rs): always shown, left of the sidebar.
     pub const RAIL_W: f32 = 44.0;
     /// The pager strip above the panes (shell/pager.rs).
@@ -781,11 +1017,13 @@ pub fn to_json() -> serde_json::Value {
         "text": nums(TEXT_SIZES),
         "space": nums(SPACE),
         "line_height": LINE_HEIGHT,
+        "line_height_read": LINE_HEIGHT_READ,
         "icon": { "sm": icon::SMALL, "md": icon::MEDIUM, "lg": icon::LARGE, "mark": icon::MARK },
+        "stroke": { "hairline": stroke::HAIRLINE, "focused": stroke::FOCUSED, "state": stroke::STATE },
         "layout": {
             "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W,
             "pane_bar_h": layout::PANE_BAR_H, "traffic_lights_w": layout::TRAFFIC_LIGHTS_W,
-            "rail_w": layout::RAIL_W, "pager_h": layout::PAGER_H, "control_h": layout::CONTROL_H, "dense_h": layout::DENSE_H, "sidebar_min": layout::SIDEBAR_MIN, "sidebar_max": layout::SIDEBAR_MAX,
+            "rail_w": layout::RAIL_W, "pager_h": layout::PAGER_H, "control_h": layout::CONTROL_H, "dense_h": layout::DENSE_H, "large_h": layout::LARGE_H, "sidebar_min": layout::SIDEBAR_MIN, "sidebar_max": layout::SIDEBAR_MAX,
         },
     })
 }
@@ -811,11 +1049,12 @@ pub fn as_prose(t: rune::TextStyle) -> rune::TextStyle {
 
 /// Long prose: Jarvis's answers and Markdown in screens (Help), a wrapped
 /// `text` in a screen (explanations, descriptions), a core dialog's
-/// sentences, the empty pane's line. Terminals, code, paths, names,
-/// numbers, badges, bars, labels and tooltips stay monospace (tooltips are
-/// Rune's, in the app's one UI face).
+/// sentences, the empty pane's line: Inter with the reading line height
+/// ([`LINE_HEIGHT_READ`]). Terminals, code, paths, commands and ids are
+/// monospace (`.mono()`); everything else is Inter too ([`families`]).
 pub fn prose(size: f32, weight: f32) -> rune::TextStyle {
-    as_prose(crate::screen::body(size.max(font_size::CAPTION), weight))
+    let size = size.max(font_size::CAPTION);
+    as_prose(crate::screen::body(size, weight)).lh((size * LINE_HEIGHT_READ).round())
 }
 
 /// A sandbox's group colour, as the web UI gives it (`assets/js/sandboxes.js`,
@@ -1250,6 +1489,53 @@ pub const PAIRS: &[(&str, &str, Need)] = &[
     ("text-bright", "bg", Need::Disabled),
 ];
 
+/// What a float draws on its translucent ground ([`popover`]): a menu's
+/// labels, second lines, keycaps, toned icons, the check, a destructive
+/// row, disabled rows, the focus ring. Checked with the ground at
+/// [`POPOVER_ALPHA`] over white and over black, the two ends of what can
+/// pass behind it. (A hovered row's fill is opaque, `elevated` or
+/// `red-tint`: its pairs are in [`PAIRS`].)
+pub const FLOAT_PAIRS: &[(&str, Need)] = &[
+    ("text-bright", Need::Text),
+    ("text", Need::Text),
+    ("text-muted", Need::Text),
+    ("red-text", Need::Text),
+    ("accent", Need::Mark),
+    ("focus", Need::Mark),
+    ("text-muted", Need::Mark),
+    ("blue", Need::Mark),
+    ("green", Need::Mark),
+    ("amber", Need::Mark),
+    ("red", Need::Mark),
+    ("purple", Need::Mark),
+    ("text-bright", Need::Disabled),
+    ("text", Need::Disabled),
+    ("red-text", Need::Disabled),
+];
+
+/// Labels on a pressed control: the [`press`] overlay over the control's
+/// hovered face (a press always comes with the pointer on it), and over
+/// its resting face (a keyboard press).
+pub const PRESSED_PAIRS: &[(&str, &str, Need)] = &[
+    ("text", "active-bg", Need::Text),
+    ("text", "elevated", Need::Text),
+    ("text-muted", "elevated", Need::Text),
+    ("text-bright", "elevated", Need::Text),
+    ("on-primary", "primary-hover", Need::Text),
+    ("on-primary", "primary", Need::Text),
+    ("red", "red-tint", Need::Text),
+    ("red-text", "red-tint", Need::Text),
+    ("red", "elevated", Need::Text),
+    ("blue", "elevated", Need::Mark),
+    ("green", "elevated", Need::Mark),
+    ("purple", "purple-tint", Need::Mark),
+];
+
+/// A float's ground as drawn over `behind`.
+pub fn popover_over(behind: u32) -> u32 {
+    over(color_value("popover").unwrap(), POPOVER_ALPHA, behind)
+}
+
 /// The contrast of a [`PAIRS`] entry as drawn: a disabled label is the
 /// colour at [`DISABLED_OPACITY`] over its surface.
 pub fn pair_contrast(fg: &str, bg: &str, need: Need) -> f64 {
@@ -1350,6 +1636,32 @@ mod tests {
                     println!("| `{fg}` | `{bg}` | {need:?} | {r:.2} | {} |", need.min());
                     if r < need.min() {
                         bad.push(format!("{m:?}: {fg} on {bg} ({need:?}): {r:.2} < {}", need.min()));
+                    }
+                }
+            });
+        }
+        // A float's pairs over the two ends of what can pass behind it, and
+        // labels on a pressed face.
+        for m in MODES {
+            with_mode(m, || {
+                for behind in [WHITE, BLACK] {
+                    let ground = popover_over(behind);
+                    for &(fg, need) in FLOAT_PAIRS {
+                        let f = color_value(fg).unwrap();
+                        let f = if need == Need::Disabled { over(f, DISABLED_OPACITY, ground) } else { f };
+                        let r = contrast(f, ground);
+                        println!("| `{fg}` | popover over #{behind:06x} | {need:?} | {r:.2} | {} |", need.min());
+                        if r < need.min() {
+                            bad.push(format!("{m:?}: {fg} on the popover over #{behind:06x} ({need:?}): {r:.2} < {}", need.min()));
+                        }
+                    }
+                }
+                for &(fg, bg, need) in PRESSED_PAIRS {
+                    let ground = over(BLACK, PRESS_ALPHA, color_value(bg).unwrap());
+                    let r = contrast(color_value(fg).unwrap(), ground);
+                    println!("| `{fg}` | `{bg}` pressed | {need:?} | {r:.2} | {} |", need.min());
+                    if r < need.min() {
+                        bad.push(format!("{m:?}: {fg} on {bg} pressed ({need:?}): {r:.2} < {}", need.min()));
                     }
                 }
             });
