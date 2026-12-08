@@ -22,7 +22,7 @@
 //! text only, clipped, the whole name in the tooltip.
 
 use crate::luau::{Item, Node};
-use crate::theme::{self, c, hex};
+use crate::theme::{self, c, hex, Press};
 use rune::{col, el, row, text, text_input, Cursor, El, TextEdit};
 use serde_json::Value as J;
 use std::rc::Rc;
@@ -608,14 +608,17 @@ pub fn capsule<S: 'static>(key: &str, value: &str, ch: Option<&Choice>, empty: (
         .shrink()
         .radius(theme::radius("pill").unwrap())
         .fill(hex(lk.fill))
-        .border(if open { 2.0 } else { 1.0 }, hex(lk.border))
+        .border(if open { 2.0 } else { theme::stroke::HAIRLINE }, hex(lk.border))
         .focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus"))
         .child(face)
-        .child(icon("chevron-down", theme::icon::SMALL, lk.muted));
+        // Under the pointer the chevron lights up (the capsule's ground keeps
+        // its group's tint, which its words are checked on).
+        .hover_group()
+        .child(icon("chevron-down", theme::icon::SMALL, lk.muted).group_color(hex(lk.text)));
     if disabled {
         return t.opacity(theme::DISABLED_OPACITY).disabled(true);
     }
-    t = t.cursor(Cursor::Pointer).on_press(toggle);
+    t = t.pressable().cursor(Cursor::Pointer).on_press(toggle);
     t
 }
 
@@ -630,8 +633,8 @@ pub fn narrow_chip<S: 'static>(key: &str, sp: &Spec, clear: Option<Box<dyn Fn(&m
     if let Some(f) = clear {
         r = r.child(
             el().key(format!("{key}-narrow-clear")).role("button").label(format!("Clear {name}")).help(format!("Back to the whole sandbox, not only {name}"))
-                .w(theme::layout::DENSE_H).h(theme::layout::DENSE_H).items_center().justify_center().radius(theme::radius("xs").unwrap())
-                .hover(c("elevated")).focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus")).cursor(Cursor::Pointer).on_press(move |s: &mut S| f(s))
+                .w(theme::layout::DENSE_H).h(theme::layout::DENSE_H).items_center().justify_center().radius(theme::corner::CHIP)
+                .hover(c("elevated")).pressable().focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus")).cursor(Cursor::Pointer).on_press(move |s: &mut S| f(s))
                 .child(icon("close", theme::icon::SMALL, muted)),
         );
     }
@@ -644,9 +647,11 @@ pub fn list_width(list: &[Choice], sp: &Spec) -> f32 {
 }
 
 fn list_width_of(list: &[Choice]) -> f32 {
-    let longest = list.iter().map(|c| c.id.chars().count().max(c.group.as_deref().map_or(0, |g| g.chars().count()))).max().unwrap_or(0) as f32;
-    // name at 13 pt (0.6 em a character), mark, state, agent, sessions, check.
-    longest * 13.0 * 0.6 + 8.0 + 3.0 + 8.0 + 8.0 + 64.0 + 56.0 + 28.0 + 20.0 + 16.0 + 40.0
+    // The longest name as drawn (the current row's is semibold), a group's
+    // heading too; then the mark, state, agent, sessions and check.
+    let name = crate::screen::body(crate::theme::font_size::BODY, 600.0);
+    let longest = list.iter().map(|c| crate::screen::text_w(&c.id, name).max(c.group.as_deref().map_or(0.0, |g| crate::screen::text_w(g, name)))).fold(0.0, f32::max);
+    longest + 8.0 + 3.0 + 8.0 + 8.0 + 64.0 + 56.0 + 28.0 + 20.0 + 16.0 + 40.0
 }
 
 /// What the open list needs from the screen: its keys, the filter's edit
@@ -724,7 +729,7 @@ pub fn list<S: 'static>(cx: ListCtx<S>, choices: &[Choice]) -> El {
                 }
                 _ => false,
             });
-        l = l.child(el().w_full().h(theme::layout::CONTROL_H).px(8.0).items_center().fill(c("bg")).border(1.0, c("control-border")).radius(theme::radius("sm").unwrap()).focus_within_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus")).child(input));
+        l = l.child(el().w_full().h(theme::layout::CONTROL_H).px(8.0).items_center().fill(c("bg")).border(theme::stroke::HAIRLINE, c("control-border")).radius(theme::corner::MENU - crate::screen::MENU_PAD).hover(c("hover-subtle")).focus_within_flat().focus_within_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus")).child(input));
     }
     // The rows scroll inside the panel (it never grows past LIST_MAX_H or the
     // window): `shrink` and `min_h(0)` let the viewport be shorter than its
@@ -791,7 +796,7 @@ fn heading(key: &str, group: &Option<String>, color: Option<u32>) -> El {
         Some(g) => sq.fill(hex(g)),
         None => sq.border(1.0, c("text-muted")),
     };
-    row().key(format!("{key}-group-{name}")).w_full().h(HEAD_H).px(8.0).gap(crate::theme::spacing::INLINE).items_center().radius(theme::radius("xs").unwrap()).fill(hex(tint)).help(name.clone())
+    row().key(format!("{key}-group-{name}")).w_full().h(HEAD_H).px(8.0).gap(crate::theme::spacing::INLINE).items_center().radius(theme::corner::MENU - crate::screen::MENU_PAD).fill(hex(tint)).help(name.clone())
         .child(sq)
         .child(text(name).font(crate::screen::body(crate::theme::font_size::CAPTION, 600.0)).color(hex(label)).truncate().min_w(0.0))
 }
@@ -810,13 +815,13 @@ fn chip(sp: &Spec, ch: &Choice, key: &str) -> Option<El> {
             text(format!("no {}", sp.noun)).key(k).font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0)).color(c("text-muted")).help(format!("No {} any more: shown because it is the current one", sp.noun))
         });
     }
-    Some(el().key(k).px(crate::theme::spacing::CHIP_X).py(crate::theme::spacing::CHIP_Y).radius(theme::radius("xs").unwrap()).fill(c("elevated")).help(tip).child(text(n.to_string()).font(crate::screen::body(crate::theme::font_size::CAPTION, 500.0)).color(c("text"))))
+    Some(el().key(k).px(crate::theme::spacing::CHIP_X).py(crate::theme::spacing::CHIP_Y).radius(theme::corner::CHIP).fill(c("elevated")).help(tip).child(text(n.to_string()).font(crate::screen::body(crate::theme::font_size::CAPTION, 500.0).features(theme::TABULAR)).color(c("text"))))
 }
 
 fn choice_row<S: 'static>(cx: &ListCtx<S>, ch: &Choice, key: &str, prev: Option<String>, next: Option<String>, focus_me: bool) -> El {
     let current = ch.id == cx.value;
     let muted = theme::color_value("text-muted").unwrap();
-    let mut r = row().key(key.to_string()).w_full().h(ROW_H).px(8.0).gap(8.0).items_center().radius(theme::radius("xs").unwrap()).role("menuitem").focusable(true);
+    let mut r = row().key(key.to_string()).w_full().h(ROW_H).px(8.0).gap(8.0).items_center().radius(theme::corner::MENU - crate::screen::MENU_PAD).role("menuitem").focusable(true);
     if ch.all() {
         r = r.label(cx.all_label.clone()).help("Every sandbox: no filter")
             .child(icon("grid", theme::icon::MEDIUM, muted))
@@ -859,7 +864,7 @@ fn choice_row<S: 'static>(cx: &ListCtx<S>, ch: &Choice, key: &str, prev: Option<
     }
     let (pick, id, me) = (cx.pick.clone(), ch.id.clone(), key.to_string());
     let (pick2, id2) = (cx.pick.clone(), ch.id.clone());
-    r.hover(c("elevated")).focus_highlight(c("elevated")).focus_ring(crate::theme::focus::W, crate::theme::focus::IN, c("focus")).cursor(Cursor::Pointer)
+    r.hover(c("elevated")).focus_highlight(c("elevated")).press(theme::press()).focus_ring(crate::theme::focus::W, crate::theme::focus::IN, c("focus")).cursor(Cursor::Pointer)
         .on_press(move |s: &mut S| pick(s, &id))
         .on_key(move |s: &mut S, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
             if tx.focused() != Some(me.as_str()) || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo {

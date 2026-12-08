@@ -674,6 +674,14 @@ pub mod font_size {
     pub const ALL: &[f32] = &[CAPTION, BODY, TITLE, HEADING, DISPLAY];
 }
 
+/// The size `n` steps above `size` on the type scale ([`font_size::ALL`]),
+/// the largest at most: a Markdown heading over its text's size.
+pub fn step_up(size: f32, n: usize) -> f32 {
+    let all = font_size::ALL;
+    let i = all.iter().position(|s| *s >= size).unwrap_or(all.len() - 1);
+    all[(i + n).min(all.len() - 1)]
+}
+
 /// Inter's tracking at a size (pt per glyph), from its own "dynamic
 /// metrics" (`-0.0223 + 0.185 e^(-0.1745 size)` em): headings set closer, as
 /// display type is (-0.22 at 17, -0.33 at 20). Reading sizes and below keep
@@ -799,20 +807,28 @@ pub trait Lift {
 }
 impl Lift for rune::El {
     fn lift(self, level: (f32, f32)) -> Self {
-        let s = shadow();
-        let known = layers(level);
-        let mut e = self;
-        if known.is_empty() && level != elevation::CARD {
-            // A level of its own: its one shadow, as before.
-            e = e.shadow(level.0, level.1, s);
-        }
-        for &(y, blur, share) in known {
-            e = e.box_shadow(rune::Shadow { y, blur, color: s.alpha(shadow_alpha() * share), ..Default::default() });
-        }
-        // The hairline: a ring just outside the shape (a ring, so a
-        // translucent float's fill does not show it through).
-        e.box_shadow(rune::Shadow { spread: stroke::HAIRLINE, color: edge(), ..Default::default() })
+        shadows(level).into_iter().fold(self, |e, s| e.box_shadow(s))
     }
+}
+
+/// A level's shadows as Rune draws them, outermost first, the hairline ring
+/// last: for what takes a list of shadows rather than an element (a
+/// tooltip's `HelpLook::shadows`).
+pub fn shadows(level: (f32, f32)) -> Vec<rune::Shadow> {
+    let s = shadow();
+    let known = layers(level);
+    let mut out = vec![];
+    if known.is_empty() && level != elevation::CARD {
+        // A level of its own: its one shadow, as before.
+        out.push(rune::Shadow { y: level.0, blur: level.1, color: s, ..Default::default() });
+    }
+    for &(y, blur, share) in known {
+        out.push(rune::Shadow { y, blur, color: s.alpha(shadow_alpha() * share), ..Default::default() });
+    }
+    // The hairline: a ring just outside the shape (a ring, so a translucent
+    // float's fill does not show it through).
+    out.push(rune::Shadow { spread: stroke::HAIRLINE, color: edge(), ..Default::default() });
+    out
 }
 
 /// Line widths: `HAIRLINE` a field's edge and a region's rule, `FOCUSED`
