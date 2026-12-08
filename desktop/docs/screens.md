@@ -3121,10 +3121,14 @@ session lines are the conversations.
   open terminals as before. The row's ⋯ menu, +, start, stop, remove and
   Space are the same in both modes.
 - The conversation shown is marked: its session line (`selected`, the
-  selected row's fill), or its sandbox's row when no line stands for it (a
-  sandbox with one session). Its sandbox's sessions stay open. The focused
-  pane's marks (`lit-row-`, `lit-line-`) are not drawn in GUI mode (no
-  terminal shows).
+  selected row's fill, and the TUI's mark of the session the focused pane
+  shows: a 2 pt bar in the sandbox's colour, else the accent, in the 12 pt
+  before its mark: `shown-line-<sandbox>-<id>`, `shown-line-<card key>` on
+  another line), or its sandbox's row when no line stands for it (a sandbox
+  with one session: the fill and a 3 pt bar, `shown-row-<name>`, unless the
+  amber notch of "wants you" holds that edge). Its sandbox's sessions stay
+  open. The focused pane's marks (`lit-row-`, `lit-line-`) are not drawn in
+  GUI mode (no terminal shows).
 - A line adds what a Sessions row says and the line does not: the last
   status pill of an idle reply (`line-pill-<sandbox>-<id>`, `[[Passed]]`;
   not when the line's word says it) and its age (`line-age-<sandbox>-<id>`,

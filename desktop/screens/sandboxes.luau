@@ -55,7 +55,9 @@
 -- feature's, model.rs `side`). In TUI mode the presses open terminals as
 -- above. The other controls (⋯, +, start, stop, remove) are the same in both.
 -- Its keys: sidebar-next, sessions-ended-<name>, line-pill-<name>-<id>,
--- line-age-<name>-<id>, side-line-<card key> (a session no line stands for).
+-- line-age-<name>-<id>, side-line-<card key> (a session no line stands for),
+-- shown-line-<name>-<id>, shown-line-<card key>, shown-row-<name> (the bar of
+-- the conversation shown).
 
 local function basename(path)
   return (path:gsub("/+$", ""):match("([^/]+)$")) or path
@@ -131,6 +133,16 @@ local lit = nil
 local gui = false
 local side = nil
 local leaders = nil
+-- Filled by render: the sandboxes' group colours (data.app.groups).
+local colors_now = {}
+
+-- GUI mode: the mark of the conversation shown, the TUI's mark of the
+-- session the focused pane shows (`lit`): a bar in its sandbox's colour
+-- (else the accent), 2 pt on a line, 3 pt on a row. Key shown-line-<sb>-<id>
+-- (a session line), shown-line-<card key> (another line), shown-row-<name>.
+local function shown_bar(key, sb, w)
+  return column{ key = key, w = w, h = "full", radius = "mark", fill = colors_now[sb] or "accent" }
+end
 
 -- The card a session line stands for in GUI mode, or nil.
 local function card_of(sb, id)
@@ -543,6 +555,7 @@ local function item(sb, app, data)
     column{ py = 8, w = 7, align = "start",
       (st.shape == "notch" and rail(st.tone, st.shape))
       or (lit and lit.sandbox == name and column{ key = "lit-row-" .. name, w = 3, h = "full", radius = "mark", fill = lit.color })
+      or (gui and selected and side and side.shown and shown_bar("shown-row-" .. name, name, 3))
       or false },
     column{ grow = 1, gap = 0, justify = "center",
       row(line1),
@@ -710,9 +723,11 @@ local function session_line(sb, e, data, base_model)
     hover_zone = "sb:" .. sb.name,
     -- The session the focused pane shows: a 2 pt bar in its colour, in the
     -- 12 pt the line always keeps before its mark.
+    -- In GUI mode (no terminal shows), the same bar marks the conversation shown.
     column{ w = 12, py = 4, align = "start",
-      (lit and lit.sandbox == sb.name and (lit.thread or "main") == e.id)
-        and column{ key = "lit-line-" .. sb.name .. "-" .. e.id, w = 2, h = "full", radius = "mark", fill = lit.color } or false },
+      ((lit and lit.sandbox == sb.name and (lit.thread or "main") == e.id)
+        and column{ key = "lit-line-" .. sb.name .. "-" .. e.id, w = 2, h = "full", radius = "mark", fill = lit.color })
+      or (shown and shown_bar("shown-line-" .. sb.name .. "-" .. e.id, sb.name, 2)) or false },
     column{ py = done and 8 or 4, w = 12, align = done and "center" or "start", mark },
     row{ grow = 1, gap = 8,
       own and icon{ "branch", size = 12, color = "text-muted" } or false,
@@ -741,7 +756,7 @@ local function other_line(sb, o)
     hover = shown and "elevated" or "hover-subtle", selected = shown or nil, fill = shown and "elevated" or nil,
     on = "show", arg = { sandbox = sb.name, key = o.key }, hover_zone = "sb:" .. sb.name,
     help = "Show its conversation. " .. (o.name or "") .. ": " .. (o.word or ""),
-    column{ w = 12 },
+    column{ w = 12, py = 4, align = "start", shown and shown_bar("shown-line-" .. o.key, sb.name, 2) or false },
     column{ py = 4, w = 12, align = "start", rail(tone, tone == "amber" and "notch" or (tone == "blue" and "dashed" or "hollow"), true) },
     row{ grow = 1, gap = 8,
       text{ o.name or "", size = "body", color = tone == "amber" and "amber" or "text", truncate = true },
@@ -969,6 +984,7 @@ return {
     side = gui and type(data.monitor_side) == "table" and data.monitor_side or nil
     leaders = gui and (app.leads or {}).on == true and ((app.leads or {}).leaders or {}) or nil
     lit = (not gui) and lit_of(app) or nil
+    colors_now = app.groups or {}
     local collapsed = state.collapsed or {}
     local colors = app.groups or {}
     local shown = {}

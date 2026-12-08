@@ -2380,7 +2380,20 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
         assert!(press(&mut s, &format!("sessions-ended-{name}")).is_empty());
         assert!(find(s.last_good.as_ref().unwrap(), &format!("extra-row-{name}-t3")).is_some(), "open on a press");
         // The presses.
+        assert!(find(s.last_good.as_ref().unwrap(), &format!("shown-line-{name}-t1")).is_some(), "the line shown carries the bar");
         assert_eq!(asked(&press(&mut s, &format!("extra-row-{name}-t2"))), [format!("select {name}"), r#"monitor_select {"key":"k-t2"}"#.into()]);
+        // Sessions shows t2 then (the feature's next data): the bar moves with it.
+        let mut d2 = data.clone();
+        d2["monitor_side"]["shown"] = serde_json::json!({ "key": "k-t2", "sandbox": name, "id": "t2" });
+        s.set_data(d2);
+        let n2 = s.last_good.clone().unwrap();
+        assert!(find(&n2, &format!("shown-line-{name}-t2")).is_some() && find(&n2, &format!("shown-line-{name}-t1")).is_none(), "the bar on t2 alone");
+        assert!(find(&n2, &format!("extra-row-{name}-t2")).unwrap().selected && !find(&n2, &format!("extra-row-{name}-t1")).unwrap().selected);
+        let mut d3 = data.clone();
+        d3["monitor_side"]["shown"] = serde_json::json!({ "key": "k-bg", "sandbox": name, "id": "k-bg" });
+        s.set_data(d3);
+        assert!(find(s.last_good.as_ref().unwrap(), "shown-line-k-bg").is_some(), "another line carries it too");
+        s.set_data(data.clone());
         assert_eq!(asked(&press(&mut s, &format!("row-{name}"))), [format!("select {name}"), format!(r#"monitor_select {{"sandbox":"{name}"}}"#)]);
         assert_eq!(asked(&press(&mut s, "side-line-k-bg")), [format!("select {name}"), r#"monitor_select {"key":"k-bg"}"#.into()]);
         assert_eq!(asked(&press(&mut s, &format!("extra-row-{name}-t4"))), [format!("select {name}"), r#"monitor_select {"key":"k-t4"}"#.into()], "an ended card still shows");
@@ -2407,7 +2420,9 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
         let mut d1 = data.clone();
         d1["monitor_side"]["shown"] = serde_json::json!({ "key": "k-x", "sandbox": name, "id": "nothing-drawn" });
         s.set_data(d1);
-        assert!(find(s.last_good.as_ref().unwrap(), &format!("row-{name}")).unwrap().selected, "the row of the conversation shown");
+        let n = s.last_good.clone().unwrap();
+        assert!(find(&n, &format!("row-{name}")).unwrap().selected, "the row of the conversation shown");
+        assert!(find(&n, &format!("shown-row-{name}")).is_some(), "and its bar");
     }
 
     /// The model's words take their maker's colour (user, macOS: "opus 5.5
