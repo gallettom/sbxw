@@ -99,7 +99,7 @@ end
 
 local function field(label, child)
   return row{ w = "full", gap = 8,
-    text{ label, size = "sm", color = "text-muted", w = 96 },
+    text{ label, size = "sm", color = "text-muted", w = 96, wrap = true },
     column{ grow = 1, child },
   }
 end
@@ -219,6 +219,13 @@ local function acct_form(state, a)
   return state.acct
 end
 
+-- A secret's label inside a sentence: "Gateway token" is a common noun,
+-- "API key" and "Bedrock API key" keep their capitals.
+local function mid(label)
+  if label:match("^%u%l+ %l") then return label:sub(1, 1):lower() .. label:sub(2) end
+  return label
+end
+
 local function accounts_card(state, acc)
   if not acc then
     return card{ key = "accounts", title("Accounts"), note("Asking the daemon for the accounts…") }
@@ -247,7 +254,7 @@ local function accounts_card(state, acc)
     -- The label over its kind, so where the key is keeps the room.
     local name = column{ gap = 2, w = 150,
       text{ a.label, weight = "medium", truncate = true },
-      text{ kind, size = "caption", color = "text-muted", truncate = true },
+      text{ kind, size = "caption", color = "text-muted", wrap = true },
     }
     local m = mark(a.mark, "account-mark-" .. a.id)
     if a.global then
@@ -310,9 +317,12 @@ local function accounts_card(state, acc)
     text{ editing and ("Edit " .. editing.label) or "Add an account", weight = "medium", color = "text-bright", key = "account-form-title" },
     field("Label", input{ id = "account-label", value = f.label or (editing and editing.label) or "", on = "acct_field", arg = { k = "label", reset = done }, placeholder = "Work key" }),
     field("Kind", row{ w = "full", gap = 8,
-      select{ id = "account-kind", value = kind, on = "acct_kind", arg = { reset = done }, items = kinds, disabled = editing ~= nil, grow = 1 },
-      mark(krow.mark, "account-kind-mark"),
-      krow.mark_label and text{ krow.mark_label, size = "sm", color = "text-muted", key = "account-kind-mark-label" } or false,
+      select{ id = "account-kind", value = kind, on = "acct_kind", arg = { reset = done }, items = kinds, disabled = editing ~= nil },
+      -- The mark and its provider's name move to the next line together.
+      row{ gap = 8, align = "center",
+        mark(krow.mark, "account-kind-mark"),
+        krow.mark_label and text{ krow.mark_label, size = "sm", color = "text-muted", key = "account-kind-mark-label" } or false,
+      },
     }),
   }
   -- The kind's parameters, each with what to put there and its refusal.
@@ -338,9 +348,9 @@ local function accounts_card(state, acc)
       form[#form + 1] = field("Reference", input{ id = "account-ref", value = f.reference or (was_ref and editing.secret.reference) or "",
         on = "acct_field", arg = { k = "reference", reset = done }, placeholder = "op://vault/item/field or arn:aws:secretsmanager:..." })
     elseif editing and not was_ref then
-      form[#form + 1] = checkbox{ "Replace the " .. string.lower(secret.label) .. " (asked in the next dialog)", key = "account-new-key", value = f.new_key == true, on = "acct_new_key", arg = { reset = done } }
+      form[#form + 1] = checkbox{ "Replace the " .. mid(secret.label) .. " (asked in the next dialog)", key = "account-new-key", value = f.new_key == true, on = "acct_new_key", arg = { reset = done } }
     else
-      form[#form + 1] = note("The " .. (secret.label == "API key" and "API key" or string.lower(secret.label)) .. " is asked in the next dialog, drawn by sbxw, and goes to the macOS Keychain.")
+      form[#form + 1] = note("The " .. mid(secret.label) .. " is asked in the next dialog, drawn by sbxw, and goes to the macOS Keychain.")
     end
     if secret.note then form[#form + 1] = text{ secret.note, size = "caption", color = "text-muted", wrap = true, key = "account-secret-note" } end
   else
@@ -348,7 +358,7 @@ local function accounts_card(state, acc)
   end
   form[#form + 1] = checkbox{ "May be proposed when another account reaches its limit",
     key = "account-form-propose", value = propose, on = "acct_form_propose", arg = { reset = done } }
-  form[#form + 1] = note("Off by default for an API key, Bedrock, Vertex and a gateway: they are billed per use. Stored only for now: nothing proposes a switch yet.")
+  form[#form + 1] = note("Off by default: every kind here is billed per use. Stored only for now: nothing proposes a switch yet.")
   if not kc and secret then form[#form + 1] = note((acc.keychain or {}).reason or "The macOS Keychain is not available on this machine.", "amber") end
   for _, g in ipairs(greyed) do form[#form + 1] = g end
   local ready = trim(f.label or (editing and editing.label) or "") ~= "" and (at ~= "reference" or trim(f.reference or (was_ref and editing.secret.reference) or "") ~= "") and ready_params
