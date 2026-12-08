@@ -23,6 +23,7 @@
 //! | `Stop` listing background work of its own | working, [`Background`] set, until a turn or [`BACKGROUND_MAX_MS`] |
 //! | `SessionEnd` | exited, dropped |
 
+use crate::anonymise::Rules;
 use crate::limits::{StopKind, Stopped};
 use crate::usage::Usage;
 use serde::Serialize;
@@ -176,6 +177,14 @@ pub struct SessionInfo {
     /// Boxed, like `background`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<Box<Stopped>>,
+    /// The label Claude Code shows for this session in `/resume`: the title
+    /// the person gave it (`/rename`), else the one Claude Code generated.
+    /// One line, at most [`TITLE_MAX`] characters, masked with the person's
+    /// anonymise rules. Conversation text, kept in memory only and shown as
+    /// data, never read as anything else. Absent when unknown (no title
+    /// entry read yet, a hook older than v8, another agent or a shell).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// What a record is, when it is not an ordinary session ([`SessionInfo::kind`]).
@@ -340,6 +349,17 @@ struct Status {
     event_ms: u64,
     /// Why its last turn ended on an API error, until the next one.
     stopped: Option<Stopped>,
+    /// The session's titles, each cleaned, masked and bounded ([`clean_title`]):
+    /// the generated one and the person's. [`Status::title`] picks.
+    title_ai: Option<String>,
+    title_custom: Option<String>,
+}
+
+impl Status {
+    /// What `/resume` lists: the person's own title wins over the generated one.
+    fn title(&self) -> Option<&String> {
+        self.title_custom.as_ref().or(self.title_ai.as_ref())
+    }
 }
 
 /// What a hook event says about where its session came from.
@@ -544,6 +564,43 @@ pub fn version_shaped(name: &str) -> bool {
 /// "claude"`): `claude` and the versioned binaries.
 fn claude_like(name: &str) -> bool {
     name == "claude" || version_shaped(name)
+}
+
+/// The longest title a session reports, in characters ([`SessionInfo::title`]).
+pub const TITLE_MAX: usize = 120;
+
+/// More than any title is: what [`clean_title`] looks at, so a huge text costs
+/// nothing.
+const TITLE_RAW_MAX: usize = 2000;
+
+/// One line: every run of white space (line breaks, tabs and the line and
+/// paragraph separators too) becomes one space; other control characters and
+/// invisible and bidirectional ones ([`crate::invisible::is_invisible`]) go.
+fn one_line(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else if !c.is_control() && !crate::invisible::is_invisible(c) {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// A session's title as it is kept: one line, masked with the person's rules
+/// (as history texts are, on ingest), then cut at [`TITLE_MAX`] characters on a
+/// character boundary, so the bound holds for what is shown and no unmasked
+/// text can be left behind by the cut. `None` when nothing is left.
+pub fn clean_title(raw: &str, rules: &Rules) -> Option<String> {
+    let raw: String = raw.chars().take(TITLE_RAW_MAX).collect();
+    // Cleaned again after the mask: an alias is the person's own text.
+    let masked = one_line(&crate::anonymise::mask(&one_line(&raw), rules).text);
+    let cut: String = masked.chars().take(TITLE_MAX).collect();
+    let cut = cut.trim_end();
+    (!cut.is_empty()).then(|| cut.to_string())
 }
 
 /// Trim to one line and at most `max` chars.
@@ -932,6 +989,8 @@ const ENDED_MAX: usize = 64;
 struct Early {
     model: Option<ModelReport>,
     cost: Option<CostReport>,
+    title_ai: Option<String>,
+    title_custom: Option<String>,
 }
 
 /// Bound on [`AgentBook::early`]: a session that never sends a hook event
@@ -1106,6 +1165,12 @@ impl AgentBook {
         }
         if let Some(c) = early.cost {
             st.cost.get_or_insert(c);
+        }
+        if let Some(t) = early.title_ai {
+            st.title_ai.get_or_insert(t);
+        }
+        if let Some(t) = early.title_custom {
+            st.title_custom.get_or_insert(t);
         }
         if let Some(mut m) = event.model() {
             // A bare id (`SessionStart`) keeps the name the status line gave it.
@@ -1417,6 +1482,47 @@ impl AgentBook {
         }
     }
 
+    /// The titles a session's transcript carries (`ai-title`, `custom-title`),
+    /// each when the hook found a new one (v8). Conversation text: cleaned,
+    /// masked with `rules` and bounded ([`clean_title`]); a title that comes to
+    /// nothing is ignored. The person's own title wins over the generated one.
+    /// Returns the payloads to broadcast when what the session shows changed,
+    /// none when it did not. A session not seen yet keeps them for later.
+    pub fn report_title(&mut self, key: &AgentKey, ai: Option<&str>, custom: Option<&str>, rules: &Rules, has_pty: bool, now: u64) -> Vec<SessionInfo> {
+        if key.session_id.is_empty() {
+            return Vec::new();
+        }
+        let ai = ai.and_then(|t| clean_title(t, rules));
+        let custom = custom.and_then(|t| clean_title(t, rules));
+        if ai.is_none() && custom.is_none() {
+            return Vec::new();
+        }
+        let Some(st) = self.statuses.get_mut(key) else {
+            if self.early.len() >= EARLY_MAX && !self.early.contains_key(key) {
+                self.early.pop_first();
+            }
+            let e = self.early.entry(key.clone()).or_default();
+            if ai.is_some() {
+                e.title_ai = ai;
+            }
+            if custom.is_some() {
+                e.title_custom = custom;
+            }
+            return Vec::new();
+        };
+        let before = st.title().cloned();
+        if ai.is_some() {
+            st.title_ai = ai;
+        }
+        if custom.is_some() {
+            st.title_custom = custom;
+        }
+        if st.title().cloned() == before {
+            return Vec::new();
+        }
+        self.emit(&key.sandbox, has_pty, now)
+    }
+
     /// How many options each step of `key`'s pending prompt offers.
     pub fn prompt_sizes(&self, key: &AgentKey) -> Vec<u32> {
         self.statuses
@@ -1555,6 +1661,7 @@ fn build(key: &AgentKey, st: &Status, why: Result<(), Unanswerable>, now: u64) -
         event_ms: st.event_ms,
         unanswerable: why.err().filter(|_| st.thread.is_none()).map(Box::new),
         stopped: st.stopped.clone().map(Box::new),
+        title: st.title().cloned(),
     }
 }
 
@@ -2274,6 +2381,104 @@ mod tests {
                 assert!(ModelReport::new(None, Some("Opus")).is_none());
                 let junk = json!({"hook_event_name": "Stop", "session_id": "s", "model": 3});
                 assert_eq!(book.apply("n", &ev(&junk), SessionOrigin::Tty, true, 2)[0].model, None);
+            }),
+        ]);
+    }
+
+    /// The session's title (what `/resume` lists): the person's wins over the
+    /// generated one, one masked line of at most `TITLE_MAX` characters, absent
+    /// (omitted on the wire) when nothing names one, gone with the record.
+    /// Every title here is invented.
+    #[test]
+    fn the_title_is_one_masked_bounded_line_the_persons_wins_and_ends_with_the_session() {
+        let key = || AgentKey { sandbox: "n".into(), session_id: "s1".into() };
+        let start = |book: &mut AgentBook, now| book.apply("n", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "s1"})), SessionOrigin::Tty, true, now);
+        let rules = Rules::default();
+        crate::cases::all(&[
+            ("absent_until_a_title_is_read", &|| {
+                let mut book = AgentBook::new();
+                let out = start(&mut book, 1);
+                assert_eq!(out[0].title, None);
+                assert!(serde_json::to_value(&out[0]).unwrap().get("title").is_none(), "omitted, not null");
+                assert!(book.report_title(&key(), None, None, &rules, true, 2).is_empty());
+                assert!(book.report_title(&key(), Some(" \u{200b}\n "), Some(""), &rules, true, 3).is_empty(), "nothing left of it: no title");
+                assert_eq!(book.snapshot(|_| true, 4)[0].title, None);
+            }),
+            ("the_persons_title_wins_whatever_the_order_and_the_last_of_a_kind_wins", &|| {
+                let mut book = AgentBook::new();
+                start(&mut book, 1);
+                let out = book.report_title(&key(), Some("Fix the export's totals row"), None, &rules, true, 2);
+                assert_eq!(out[0].title.as_deref(), Some("Fix the export's totals row"));
+                assert!(book.report_title(&key(), Some("Fix the export's totals row"), None, &rules, true, 3).is_empty(), "the same again: nothing to broadcast");
+                let out = book.report_title(&key(), Some("Fix the totals"), None, &rules, true, 4);
+                assert_eq!(out[0].title.as_deref(), Some("Fix the totals"));
+                let out = book.report_title(&key(), None, Some("Totals row"), &rules, true, 5);
+                assert_eq!(out[0].title.as_deref(), Some("Totals row"));
+                // A generated title after the person's changes nothing shown.
+                assert!(book.report_title(&key(), Some("Another generated one"), None, &rules, true, 6).is_empty());
+                assert_eq!(book.snapshot(|_| true, 7)[0].title.as_deref(), Some("Totals row"));
+                // Another event of the session keeps it.
+                let out = book.apply("n", &ev(&json!({"hook_event_name": "Stop", "session_id": "s1"})), SessionOrigin::Tty, true, 8);
+                assert_eq!(out[0].title.as_deref(), Some("Totals row"));
+                // The person renames it again.
+                assert_eq!(book.report_title(&key(), None, Some("Totals, rounded"), &rules, true, 9)[0].title.as_deref(), Some("Totals, rounded"));
+            }),
+            ("a_title_read_before_the_session_is_known_is_kept_for_it", &|| {
+                let mut book = AgentBook::new();
+                assert!(book.report_title(&key(), Some("Generated"), Some("Chosen"), &rules, true, 1).is_empty());
+                assert_eq!(start(&mut book, 2)[0].title.as_deref(), Some("Chosen"));
+                // Bounded like the early models; a session with no id has none.
+                for i in 0..(EARLY_MAX + 10) {
+                    book.report_title(&AgentKey { sandbox: "n".into(), session_id: format!("e{i:03}") }, Some("t"), None, &rules, true, 3);
+                }
+                assert_eq!(book.early.len(), EARLY_MAX);
+                assert!(book.report_title(&AgentKey { sandbox: "n".into(), session_id: String::new() }, Some("t"), None, &rules, true, 4).is_empty());
+            }),
+            ("one_line_without_control_or_invisible_characters", &|| {
+                let mut book = AgentBook::new();
+                start(&mut book, 1);
+                let raw = "Fix the\nexport's\t\u{2028}totals\u{0} \u{202e}row\u{200b}  now\r\n";
+                let out = book.report_title(&key(), Some(raw), None, &rules, true, 2);
+                assert_eq!(out[0].title.as_deref(), Some("Fix the export's totals row now"));
+            }),
+            ("bounded_at_120_characters_on_a_character_boundary", &|| {
+                let mut book = AgentBook::new();
+                start(&mut book, 1);
+                let long = "é🙂".repeat(100);
+                let title = book.report_title(&key(), Some(&long), None, &rules, true, 2).remove(0).title.unwrap();
+                assert_eq!(title.chars().count(), TITLE_MAX);
+                assert!(long.starts_with(&title), "cut, never changed");
+                let exact = "a".repeat(TITLE_MAX);
+                assert_eq!(book.report_title(&key(), Some(&exact), None, &rules, true, 3).remove(0).title.unwrap(), exact);
+                // A huge text costs a bounded read, and the cut is trimmed.
+                let huge = format!("{} {}", "b".repeat(TITLE_MAX - 1), "c".repeat(100_000));
+                assert_eq!(book.report_title(&key(), Some(&huge), None, &rules, true, 4).remove(0).title.unwrap(), "b".repeat(TITLE_MAX - 1));
+            }),
+            ("masked_with_the_persons_rules_before_it_is_cut", &|| {
+                let rules = Rules::parse("[replace]\n\"Jeanne Martin\" = \"Client A\"\n").unwrap();
+                let mut book = AgentBook::new();
+                start(&mut book, 1);
+                let out = book.report_title(&key(), Some("Reply to jeanne martin (anna@example.org)"), None, &rules, true, 2);
+                assert_eq!(out[0].title.as_deref(), Some("Reply to Client A ([email])"));
+                // Cut after the mask: what is shown never holds the address.
+                let text = format!("{} anna@example.org", "x".repeat(TITLE_MAX - 3));
+                let title = book.report_title(&key(), Some(&text), None, &rules, true, 3).remove(0).title.unwrap();
+                assert_eq!(title.chars().count(), TITLE_MAX);
+                assert!(!title.contains("anna") && !title.contains('@'), "{title}");
+            }),
+            ("gone_with_the_session_and_with_its_sandbox", &|| {
+                let mut book = AgentBook::new();
+                start(&mut book, 1);
+                book.report_title(&key(), Some("Fix the export's totals row"), None, &rules, true, 2);
+                let end = json!({"hook_event_name": "SessionEnd", "session_id": "s1", "reason": "other"});
+                let out = book.apply("n", &ev(&end), SessionOrigin::Tty, true, 3);
+                assert!(out.iter().any(|i| i.ended), "its last payload goes out");
+                assert!(book.snapshot(|_| true, 4).is_empty(), "the record, title included, is gone");
+                assert_eq!(start(&mut book, 5)[0].title, None, "a new run of the id starts with none");
+                book.report_title(&key(), Some("Another title"), None, &rules, true, 6);
+                let gone = book.reconcile(&["other".into()], 7);
+                assert_eq!(gone[0].title.as_deref(), Some("Another title"), "the last payload still names it");
+                assert!(book.snapshot(|_| true, 8).is_empty());
             }),
         ]);
     }

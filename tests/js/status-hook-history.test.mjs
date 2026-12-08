@@ -2,7 +2,7 @@
 // BEGIN history and END history markers), against scripted transcripts in a
 // temporary directory: one that grows, one truncated, unknown entries, a
 // bounded read that catches up, a backfill from the tail, an oversized line.
-// Every text is invented.
+// Every text is invented. The title cases are at the end.
 // Run: node --test tests/js/*.test.mjs
 import { test } from 'node:test';
 import { growth } from './growth.mjs';
@@ -395,4 +395,108 @@ test('a malformed queued command is skipped without an error', () => {
   assert.deepEqual(items.map((i) => i.t), ['user', 'image', 'user']);
   assert.equal(items[0].text, 'blocks too');
   assert.ok(items[2].text.length < 100000, 'clipped like every prompt');
+});
+
+// The session's title (hook v8): the transcript repeats `ai-title` and
+// `custom-title` entries; the hook posts each kind's last one, only when it
+// differs from what the daemon was last told (the daemon decides which shows:
+// the person's wins). The state file holds a digest of each, never the text.
+const aiTitle = (t) => line({ type: 'ai-title', aiTitle: t });
+const customTitle = (t) => line({ type: 'custom-title', customTitle: t });
+
+test('the last title of each kind is read, wherever the read starts, and none is none', () => {
+  const api = load();
+  const t = transcript();
+  writeFileSync(t.path, user('Fix the totals') + said({ type: 'text', text: 'On it.' }));
+  let piece = api.readTail(t.path, {}, SID);
+  assert.equal(piece.ai_title, undefined, 'no title entries: none');
+  assert.equal(piece.custom_title, undefined);
+  let st = accept(api, piece);
+
+  // Repeated entries: the last of a kind wins. The person's comes first here
+  // and the generated one after it: both are reported, the daemon picks.
+  appendFileSync(t.path, customTitle('Totals row') + aiTitle("Fix the export's totals") + user('more') + aiTitle("Fix the export's totals row") + aiTitle('  '));
+  piece = api.readTail(t.path, st, SID);
+  assert.equal(piece.ai_title, "Fix the export's totals row", 'a blank title entry says nothing');
+  assert.equal(piece.custom_title, 'Totals row');
+  assert.deepEqual(piece.items.map((i) => i.t), ['user'], 'title entries are no history items');
+  st = accept(api, piece);
+
+  // A read from an offset in the middle of the file sees only what follows it.
+  appendFileSync(t.path, said({ type: 'text', text: 'Done.' }) + customTitle('Totals row, rounded'));
+  piece = api.readTail(t.path, st, SID);
+  assert.equal(piece.from, st.off);
+  assert.equal(piece.custom_title, 'Totals row, rounded');
+  assert.equal(piece.ai_title, undefined, 'a kind not in this read is not repeated');
+
+  // A first read from the tail (a backfill, a restart) ends on the right one.
+  let body = '';
+  for (let n = 0; n < 60; n++) body += user('m' + n) + (n % 3 === 0 ? aiTitle('Title ' + n) : '');
+  writeFileSync(t.path, body + customTitle('Chosen') + user('last'));
+  piece = api.readTail(t.path, {}, SID, { backfill: 1800 });
+  assert.equal(piece.reset, true);
+  assert.equal(piece.ai_title, 'Title 57');
+  assert.equal(piece.custom_title, 'Chosen');
+
+  // Wrong shapes are skipped, a long one is bounded.
+  writeFileSync(t.path, line({ type: 'ai-title', aiTitle: 7 }) + line({ type: 'custom-title' }) + line({ type: 'ai-title', aiTitle: 'x'.repeat(5000) }));
+  piece = api.readTail(t.path, {}, SID);
+  assert.equal(piece.ai_title.length, 400);
+  assert.equal(piece.custom_title, undefined);
+});
+
+test('a title is posted when it changed, not again when it did not, and again after a daemon restart', async () => {
+  const api = load();
+  const t = transcript();
+  const dir = tempDir('sbxw-hook-state-');
+  const d = fakeDaemon();
+  const titles = () => d.posts.map((p) => [p.ai_title, p.custom_title]);
+  writeFileSync(t.path, user('a') + aiTitle("Fix the export's totals row"));
+  await api.sync(t.path, SID, dir, d.post);
+  assert.deepEqual(titles(), [["Fix the export's totals row", undefined]]);
+
+  // The same entry written again, with new items: not posted again. A
+  // caught-up event posts its empty piece with no title either.
+  appendFileSync(t.path, user('b') + aiTitle("Fix the export's totals row"));
+  await api.sync(t.path, SID, dir, d.post);
+  await api.sync(t.path, SID, dir, d.post);
+  assert.deepEqual(titles().slice(1), [[undefined, undefined], [undefined, undefined]]);
+
+  // A new generated one, then the person's: each posted once, in its own field.
+  appendFileSync(t.path, aiTitle('Fix the totals') + customTitle('Totals row'));
+  await api.sync(t.path, SID, dir, d.post);
+  assert.deepEqual(titles().at(-1), ['Fix the totals', 'Totals row']);
+  appendFileSync(t.path, customTitle('Totals row') + user('c'));
+  await api.sync(t.path, SID, dir, d.post);
+  assert.deepEqual(titles().at(-1), [undefined, undefined]);
+
+  // The state file keeps digests, never a title.
+  const kept = readFileSync(join(dir, SID + '.json'), 'utf8');
+  assert.ok(!kept.includes('Totals') && !kept.includes('export'), kept);
+  assert.match(JSON.parse(kept).tai, /^[0-9a-f]{16}$/);
+
+  // The daemon restarts and knows nothing: the backfill tells it the titles again.
+  d.restart();
+  await api.sync(t.path, SID, dir, d.post);
+  const after = d.posts.filter((p) => p.reset);
+  assert.deepEqual(after.map((p) => [p.ai_title, p.custom_title]).at(-1), ['Fix the totals', 'Totals row']);
+  // A post the daemon refused (not 200) is not counted as told: sent again.
+  appendFileSync(t.path, customTitle('Totals, rounded'));
+  const before = d.posts.length;
+  await api.sync(t.path, SID, dir, (body, then) => then(500, {}));
+  await api.sync(t.path, SID, dir, d.post);
+  assert.equal(d.posts.length, before + 1);
+  assert.equal(d.posts.at(-1).custom_title, 'Totals, rounded');
+});
+
+test('a title the piece did not take (its budget ended before the line) comes with the piece that does', () => {
+  const api = load();
+  const t = transcript();
+  writeFileSync(t.path, user('a') + user('b') + aiTitle('Early one') + user('c') + customTitle('Late one'));
+  const first = api.readTail(t.path, {}, SID, { items: 2 });
+  assert.deepEqual(first.items.map((i) => i.text), ['a', 'b']);
+  assert.equal(first.ai_title, 'Early one', 'a title line sits between the items it follows: taken with them');
+  const second = api.readTail(t.path, accept(api, first), SID, { items: 2 });
+  assert.equal(second.custom_title, 'Late one');
+  assert.equal(second.ai_title, undefined);
 });

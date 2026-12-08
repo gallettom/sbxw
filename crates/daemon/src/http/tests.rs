@@ -987,9 +987,45 @@ async fn a_sessions_history_is_its_own_sandboxs_bounded_masked_and_ui_only() {
     call(agent_router(app.clone()), agent("/api/hook/history", &shop, after)).await;
     assert!(!std::iter::from_fn(|| bus.try_recv().ok()).any(|e| matches!(e, crate::bus::Event::History(_))));
 
+    // The session's title (hook v8, with the transcript post): on the
+    // session of `GET /api/sessions` as `title`, one masked bounded line, the
+    // person's own over the generated one; absent for a session without. A
+    // post that is out of step does not set it, and one with no title (an
+    // older hook) is accepted as ever.
+    let titled = |v: &Value, id: &str| v.as_array().unwrap().iter().find(|s| s["session_id"] == id).cloned().unwrap().get("title").cloned();
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    assert_eq!(titled(&v, "s1"), None, "no title read yet: omitted");
+    let mut bus = app.bus.subscribe();
+    let rejected = json!({"session_id": "s1", "from": 100, "to": 400, "items": [], "ai_title": "Rejected"});
+    assert_eq!(call(agent_router(app.clone()), agent("/api/hook/history", &shop, rejected)).await.0, StatusCode::CONFLICT);
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    assert_eq!(titled(&v, "s1"), None, "an out-of-step post sets nothing");
+    let generated = json!({"session_id": "s1", "from": 360, "to": 370, "items": [], "ai_title": format!("Deploy with {fake}\nfor anna@example.org {}", "x".repeat(200))});
+    assert_eq!(call(agent_router(app.clone()), agent("/api/hook/history", &shop, generated)).await.0, StatusCode::OK);
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    let t = titled(&v, "s1").unwrap();
+    let t = t.as_str().unwrap();
+    assert!(t.starts_with("Deploy with [secret] for [email] xxx") && t.chars().count() == 120, "{t}");
+    assert!(!v.to_string().contains(fake) && !v.to_string().contains("anna@"), "masked");
+    match std::iter::from_fn(|| bus.try_recv().ok()).find_map(|e| match e {
+        crate::bus::Event::Session(i) => Some(i),
+        _ => None,
+    }) {
+        Some(i) => assert_eq!(i.title.as_deref(), Some(t)),
+        None => panic!("the new title is broadcast with the session"),
+    }
+    let own = json!({"session_id": "s1", "from": 370, "to": 380, "items": [], "custom_title": "Fix the export's totals row"});
+    call(agent_router(app.clone()), agent("/api/hook/history", &shop, own)).await;
+    let later = json!({"session_id": "s1", "from": 380, "to": 390, "items": [], "ai_title": "Generated after"});
+    call(agent_router(app.clone()), agent("/api/hook/history", &shop, later)).await;
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    assert_eq!(titled(&v, "s1"), Some(json!("Fix the export's totals row")), "the person's wins, whatever the order");
+
     // An old hook: events only, and the route says so.
     let old = json!({"hook_event_name": "UserPromptSubmit", "session_id": "o1", "hook_version": 2, "prompt": "hello"});
     call(agent_router(app.clone()), agent("/api/hook", &other, old)).await;
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    assert_eq!(titled(&v, "o1"), None, "a session whose hook reports none has none");
     let (_, v) = call(signed_in(app.clone()), get("/api/sessions/other/o1/history")).await;
     assert_eq!(v["page"]["partial"], true);
     assert!(v["page"]["partial_reason"].as_str().unwrap().starts_with("old_hook"));

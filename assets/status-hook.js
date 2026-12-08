@@ -61,7 +61,9 @@ function done() {
 // v7: `StopFailure` (an API error, a usage limit among them, ended the turn),
 // its `error`, `error_details` and `last_assistant_message` cut (see
 // `stopFailureFields`).
-const HOOK_VERSION = 7;
+// v8: the session's title, as the transcript's `ai-title` and `custom-title`
+// entries give it, posted with the transcript (see `titleEntry`).
+const HOOK_VERSION = 8;
 
 // Which sshd-set variables are in this session's environment.
 //
@@ -219,8 +221,9 @@ function sessionKind(env) {
 // call stopped, at most READ_MAX bytes per event, complete lines only. What
 // is posted is summarised: texts clipped, a tool's few telling input fields,
 // a result's status, size and head. Never thinking, images, whole results.
-// The daemon masks and stores it in memory; the offset file below holds
-// offsets only, never text. Any error: nothing is posted, the hook goes on.
+// The daemon masks and stores it in memory; the state file below holds
+// offsets and short digests of the titles told (to tell a changed title from
+// a repeated one), never text. Any error: nothing is posted, the hook goes on.
 const HISTORY_DIR = "/tmp/sbxw-history";
 const READ_MAX = 256 * 1024; // new transcript bytes read per event
 const BACKFILL_MAX = 2 * 1024 * 1024; // a first read starts this far from the end
@@ -231,10 +234,44 @@ const TEXT_MAX = 16 * 1024;
 const HEAD_MAX = 2000;
 const FIELD_MAX = 500;
 const COMMAND_MAX = 1000;
+const TITLE_MAX = 400; // a title is cut to 120 characters by the daemon; this is only a bound
 
 function clipText(s, n) {
   s = typeof s === "string" ? s : "";
   return s.length > n ? s.slice(0, n) : s;
+}
+
+// The title Claude Code gives a session (what /resume lists), as the
+// transcript writes it, over and over, as one entry of either kind:
+// `{"type":"ai-title","aiTitle":"…"}` (generated) or
+// `{"type":"custom-title","customTitle":"…"}` (the person's, /rename).
+// `{kind: "ai" | "custom", text}`, or null for any other entry or an empty
+// title. Text from the conversation: posted to the daemon, which masks and
+// bounds it; never logged here, never written to a file.
+function titleEntry(e) {
+  if (!e || typeof e !== "object") return null;
+  const kind = e.type === "ai-title" ? "ai" : e.type === "custom-title" ? "custom" : "";
+  if (!kind) return null;
+  const v = kind === "ai" ? e.aiTitle : e.customTitle;
+  const text = typeof v === "string" ? clipText(v.trim(), TITLE_MAX) : "";
+  return text ? { kind, text } : null;
+}
+
+// A short digest of a title, to tell "changed" from "same as last time"
+// across events (each event is a new process). Not the text; one-way.
+function titleSig(text) {
+  return require("crypto").createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+// The titles of `piece` the daemon has not been told yet: its last title of
+// each kind, when its digest differs from the one kept after the last
+// accepted post (`st.tai`, `st.tcu`). The daemon picks which kind shows
+// (the person's wins), so both kinds are reported as they are.
+function titlesToPost(piece, st) {
+  const out = {};
+  if (typeof piece.ai_title === "string" && titleSig(piece.ai_title) !== st.tai) out.ai_title = piece.ai_title;
+  if (typeof piece.custom_title === "string" && titleSig(piece.custom_title) !== st.tcu) out.custom_title = piece.custom_title;
+  return out;
 }
 
 function validSession(sid) {
@@ -267,7 +304,7 @@ function saveState(dir, sid, st) {
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const clean = {};
-    for (const k of ["off", "ino", "reset", "align"]) if (st[k] !== undefined) clean[k] = st[k];
+    for (const k of ["off", "ino", "reset", "align", "tai", "tcu"]) if (st[k] !== undefined) clean[k] = st[k];
     fs.writeFileSync(statePath(dir, sid), JSON.stringify(clean), { mode: 0o600 });
   } catch (_) {}
 }
@@ -440,6 +477,8 @@ function readTail(tp, st, sid, limits) {
     }
     const items = [];
     let prior = null;
+    let aiTitle;
+    let customTitle;
     let to = off + start;
     let bytes = 0;
     let p = start;
@@ -458,8 +497,14 @@ function readTail(tp, st, sid, limits) {
       items.push(...got.slice(0, L.items));
       bytes += size;
       to = off + p;
+      // Only a line this piece takes: the last title of each kind wins.
+      const title = titleEntry(entry);
+      if (title) {
+        if (title.kind === "ai") aiTitle = title.text;
+        else customTitle = title.text;
+      }
     }
-    return { from, to, reset, items, ino: stat.ino, prior, size: stat.size };
+    return { from, to, reset, items, ino: stat.ino, prior, size: stat.size, ai_title: aiTitle, custom_title: customTitle };
   } catch (_) {
     return null;
   } finally {
@@ -480,12 +525,22 @@ function readable(p) {
   }
 }
 
-// What to keep after the daemon answered a post: its status and `next`.
-function stateAfter(status, body, piece) {
+// What to keep after the daemon answered a post: its status and `next`, and
+// the digests of the titles it now has (`sent` is what the post carried, `st`
+// the state before it). A daemon that lost everything (`409 {next: 0}`) has
+// no title either: the digests go, and the backfill reports them again.
+function stateAfter(status, body, piece, st, sent) {
   const next = body && typeof body.next === "number" ? body.next : null;
-  if (status === 200 && next !== null) return { off: next, ino: piece.ino, align: piece.align ? true : undefined };
+  if (status === 200 && next !== null) {
+    const out = { off: next, ino: piece.ino, align: piece.align ? true : undefined };
+    const old = st || {};
+    const s2 = sent || {};
+    out.tai = typeof s2.ai_title === "string" ? titleSig(s2.ai_title) : old.tai;
+    out.tcu = typeof s2.custom_title === "string" ? titleSig(s2.custom_title) : old.tcu;
+    return out;
+  }
   if (status === 409 && next === 0) return { reset: true };
-  if (status === 409 && next !== null) return { off: next, ino: piece.ino };
+  if (status === 409 && next !== null) return { off: next, ino: piece.ino, tai: (st || {}).tai, tcu: (st || {}).tcu };
   return null; // unchanged: tried again at the next event
 }
 
@@ -524,11 +579,15 @@ function syncHistory(tp, sid, dir, post, opts, done) {
     if (!piece || (posts > 0 && !(piece.to > piece.from || piece.reset))) return finish();
     const body = { session_id: sid, from: piece.from, to: piece.to, reset: !!piece.reset, items: piece.items };
     if (piece.prior) body.prior_session = piece.prior;
+    // The title, only when it differs from what the daemon was last told.
+    // An older daemon ignores the fields.
+    const titles = titlesToPost(piece, st);
+    Object.assign(body, titles);
     posts += 1;
     post(body, (s, parsed) => {
       if (finished) return; // too late: the same piece goes again next time
       status = s;
-      const next = stateAfter(s, parsed, piece);
+      const next = stateAfter(s, parsed, piece, st, titles);
       if (!next) return finish();
       saveState(dir, sid, next);
       st = next;

@@ -89,6 +89,23 @@ impl App {
                 self.send(Event::Session(info));
             }
         }
+        // The session's title, when the (v8) hook found a new one: kept on
+        // the session's record, masked like the history's texts. Only with an
+        // accepted post, which is also when the hook counts it told. Data for
+        // a UI to show; its length is all that is ever logged.
+        if matches!(res, Posted::Accepted { .. }) {
+            let title = |k: &str| post.get(k).and_then(Value::as_str);
+            let (ai, custom) = (title("ai_title"), title("custom_title"));
+            if ai.is_some() || custom.is_some() {
+                let key = sbxw_core::agents::AgentKey { sandbox: sb.clone(), session_id: session_id.to_string() };
+                let has_pty = self.sessions.is_live(&sbxw_core::session::SessionKey::agent(sandbox));
+                let infos = self.agents.lock().unwrap().report_title(&key, ai, custom, &rules, has_pty, now_ms());
+                tracing::debug!("history: sandbox={sb} title of {}+{} chars", ai.map_or(0, str::len), custom.map_or(0, str::len));
+                for info in infos {
+                    self.send(Event::Session(info));
+                }
+            }
+        }
         match &res {
             Posted::Accepted { nudge, .. } => {
                 tracing::debug!("history: sandbox={sb} items={n} held={total}B in {sessions} sessions");

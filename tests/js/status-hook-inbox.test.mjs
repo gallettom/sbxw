@@ -81,7 +81,7 @@ for (const name of ['PostToolUse', 'UserPromptSubmit', 'SessionStart', 'Stop']) 
     const want = answerFor(name);
     delete want.sbxw_inbox;
     assert.deepEqual(printed, want);
-    assert.equal(d.hooks[0].hook_version, 7);
+    assert.equal(d.hooks[0].hook_version, 8);
     assert.equal(d.hooks[0].sbxw_attach, 'ab12', 'v6: the attach that started the agent');
     assert.deepEqual(d.acks.map((a) => a.body), [{ session_id: 's-1', ids: ['m-1', 'm-2'] }]);
     assert.equal(d.acks[0].auth, 'Bearer sbxw_testtoken');
@@ -132,7 +132,7 @@ test('an answer with nothing to print is not printed and the inbox part alone is
   assert.equal(failed.out, '');
   assert.equal(d.acks.length, 0);
   const sent = d.hooks.find((h) => h.hook_event_name === 'StopFailure');
-  assert.equal(sent.hook_version, 7);
+  assert.equal(sent.hook_version, 8);
   assert.equal(sent.error, 'rate_limit');
   assert.equal(sent.error_details.length, 300);
   assert.equal(sent.last_assistant_message, "You've hit your 5-hour limit · resets 2pm");
