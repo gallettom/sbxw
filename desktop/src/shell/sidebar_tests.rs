@@ -320,12 +320,15 @@ fn several_sessions_get_a_tinted_card_and_one_the_plain_one() {
     }
     assert_eq!(fill(&n, "sb-atlas-api"), None);
     // The row's text does not move when the block comes or goes: the same
-    // room either way (the stack's 4 pt sides are always there).
+    // room either way (the stack's 8 pt sides are always there).
     let px = |n: &Node, k: &str| find(n, k).unwrap().style.px;
     assert_eq!(px(&n, "sb-ivy"), px(&n, "sb-ember"));
     assert_eq!(px(&n, "sb-atlas-web"), px(&n, "sb-atlas-api"));
-    // In a group the bar's slot is there for every sandbox, drawn or not.
-    assert_eq!(find(&n, "sb-row-atlas-api").unwrap().children.len(), 2);
+    // In a group the bar's slot is there for every sandbox, drawn or not,
+    // and the same 2 pt on the right: a group's rows have a card's edges.
+    let r = find(&n, "sb-row-atlas-api").unwrap();
+    assert_eq!(r.children.len(), 3);
+    assert_eq!((r.children[0].style.w, r.children[2].style.w), (Some(crate::luau::Size::Pt(2.0)), Some(crate::luau::Size::Pt(2.0))));
     // Down to one session: the block goes.
     let rows_of = d["app"]["extras"]["rows"]["ivy"].as_array().unwrap()[..1].to_vec();
     d["app"]["extras"]["rows"]["ivy"] = J::Array(rows_of);
