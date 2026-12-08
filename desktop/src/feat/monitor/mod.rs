@@ -593,6 +593,8 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
         }
         "monitor_open" => {
             m.seed(cx.get("sessions"));
+            // The sidebar's part handed over again, whatever was handed before.
+            m.side_last = J::Null;
             // The sidebar's sandbox, its most urgent session, when nothing was picked yet.
             if m.sel.is_none() {
                 if let Some(sb) = cx.data["app"]["selected"].as_str() {

@@ -1319,7 +1319,9 @@ A sandbox's extras are looked for only when its row is drawn (a row key
 `row-<name>`, or its name as a text), so a filter does not bring them back.
 A sandbox's session rows are accounted for by its sessions disclosure (an
 element keyed `sessions-<name>`, the built-in list's "4 sessions" line),
-whether the block is open or shut.
+whether the block is open or shut. In GUI mode the built-in list is the list
+of Sessions' conversations (its presses, marks and lines: "monitor
+(Sessions)", "The sidebar as the list").
 
 At every start the app writes what it has built in to
 `~/.sbxw/desktop/builtin/` (`screens/<name>.luau`, this document as
@@ -3089,6 +3091,75 @@ along the rows, Enter shows one, N goes to the next session that needs you;
 Escape does not leave it (a base view). With nothing of the view focused, Up and Down move the
 selection and Enter gives the keyboard to the list.
 
+**The layouts** (by the sidebar and the pane area's width, `data.app.overlay.w`):
+
+| Sidebar | Pane area | Sessions draws |
+|---|---|---|
+| shown | 440 pt and up (`ALONE_MIN`, in `monitor.luau` and `mod.rs`) | the conversation alone, the whole width (`monitor-alone`: the header, the conversation, the composer); the sidebar is the list (below) |
+| shown | under 440 pt (a narrow window, Jarvis open beside) | the list alone, as with the sidebar hidden under 760 pt |
+| hidden | 760 pt and up (`overlay_wide`) | the list (280 pt, `monitor-list-col`) beside the conversation |
+| hidden | under 760 pt | the list alone; a row pressed opens its session with `monitor-back` |
+
+Measured (`nothing_leaves_its_column_at_any_width_in_every_layout`): with
+the sidebar shown the pane area is 1660 pt in a 2000 pt window, 944 pt at
+1284 and 456 pt at 760 (the conversation alone in all three); at the app's
+least window, 720 pt, it is 428 pt: Sessions keeps its list. Hidden, the pane
+area is the window less 68 pt (the rail and the gutters), so the list sits
+beside the conversation from a window of about 830 pt.
+
+**The sidebar as the list** (GUI mode: `data.app.base == "monitor"`,
+`screens/sandboxes.luau`). Nothing is listed twice: the sidebar's rows and
+session lines are the conversations.
+
+- A sandbox's row pressed (or Enter on it) selects the sandbox as in TUI and
+  shows its most urgent session (`monitor_select {sandbox}`, `first_of`); a
+  session line (`extra-row-<sandbox>-<id>`) shows that session
+  (`monitor_select {key}`). A line whose session Sessions does not list (a
+  thread stopped before sbxw last started) opens its terminal in TUI as its
+  TUI press does (`monitor_toggle`, then its own intent). Their help says
+  "Show its conversation"; the row's Enter hint too. In TUI the same presses
+  open terminals as before. The row's ⋯ menu, +, start, stop, remove and
+  Space are the same in both modes.
+- The conversation shown is marked: its session line (`selected`, the
+  selected row's fill), or its sandbox's row when no line stands for it (a
+  sandbox with one session). Its sandbox's sessions stay open. The focused
+  pane's marks (`lit-row-`, `lit-line-`) are not drawn in GUI mode (no
+  terminal shows).
+- A line adds what a Sessions row says and the line does not: the last
+  status pill of an idle reply (`line-pill-<sandbox>-<id>`, `[[Passed]]`;
+  not when the line's word says it) and its age (`line-age-<sandbox>-<id>`,
+  "12 min"), each only where it fits whole after about eight characters of
+  the name, before the model. The line's mark and word stay its state.
+- A session no line stands for (a background session, a second live
+  session in the main checkout) gets a line of its own,
+  `side-line-<card key>`, named as its Sessions row is (`background ·
+  1a2b`, `main · 3f2a`), after the sandbox's lines.
+- Ended lines (stopped, done or failed, and no live session in Sessions)
+  fold into one line, `sessions-ended-<sandbox>` "Ended (n)": shut at first,
+  opened by a press (kept by sandbox until the screen reloads), open while
+  the conversation shown is one of them.
+- "Needs you N" (`sidebar-next`, amber, the N hint) under the filter, only
+  while N > 0 (the sessions listed that need the person): `monitor_next`,
+  the keyboard then on that session's line. A sandbox with a session that
+  wants the person keeps its sessions open, as in TUI. The order of the
+  sandboxes stays the sidebar's tiers.
+- Leads only on: a sandbox that leads no team lists no session line (its
+  disclosure says "N sessions, not shown"); a leader keeps its main session
+  and its threads. No leader at all: Sessions says "No team leader is
+  running" (`monitor-leads-empty`) in the pane area.
+- Keys: the view opens with the keyboard on the sidebar's line of the
+  session shown (its row when it has no line); Up and Down move along the
+  sidebar's rows and lines (its `group = "list"`), Enter shows one. With
+  nothing focused, Up, Down or Enter put the keyboard there. N works with
+  the keyboard on a sidebar row or line too (the core hands a typed letter
+  to `monitor_key` while Sessions is the base view).
+- Its data, `data.monitor_side` (a key of its own, handed over only when it
+  changed, so the conversation's reads never draw the sidebar again):
+  `shown {key, sandbox, id}` (`id` the line's: a thread's name, `main`, or
+  the card key of one of the others), `you`, `lines[sandbox][id]` and
+  `others[sandbox]` (each `{key, group, tone, word, chip, age}`, the others
+  with `name`), every card whatever Leads only keeps (`model.rs` `side`).
+
 **The conversation** (`detail.conv`, `conv.rs`), from the daemon's
 history (`GET /api/sessions/:sandbox/:session_id/history`, newest page of
 100 first; docs/session-history.md), in the scroll `monitor-conv-<key>`
@@ -3168,8 +3239,8 @@ a `Set` renders only drawn screens). Also read: `data.relay_ui.picks` and
 | `monitor_expand` | `key` (the session shown), `id` | direct | Unfolds or folds a row of its conversation: a group of steps, a step's output, a long message |
 | `monitor_earlier` | `key` | direct | 60 more rows, then the page before (`GET ...history?before=`) |
 | `monitor_retry` | `key` | direct | Reads its newest page again after a failed read |
-| `monitor_select`, `monitor_next`, `monitor_more` | `key` / none / none | direct | View state: a session shown, the next that needs you, the next page |
-| `monitor_key` | `key` (`up`, `down`, `enter`, `type`), `text` | direct | The view's keys when none of its rows has the keyboard; N (`type`) from anywhere in it |
+| `monitor_select`, `monitor_next`, `monitor_more` | `key` or `sandbox` / none / none | direct | View state: a session shown (by its key, or a sandbox's most urgent one: the sidebar's row in GUI mode; none, or one Leads only hides, is said in a notice), the next that needs you, the next page |
+| `monitor_key` | `key` (`up`, `down`, `enter`, `type`), `text` | direct | The view's keys when none of its rows has the keyboard; N (`type`) from anywhere in it, and from the sidebar's rows while it is the base. The sidebar as the list: Up, Down and Enter give the keyboard to the sidebar's line of the session shown |
 | `monitor_terminal`, `monitor_commits`, `monitor_files`, `monitor_worktrees` | `key` | direct | `thread_open` or `open_terminal` (spare pane; the pane that shows it, when one does), `commits_show` on its branch, `files_open` at its worktree, `worktrees_show` scoped to its sandbox (a thread: filtered to it) |
 | `monitor_pick` | `key`, `step`, `option` | direct | The relay's `agent_pick`, only for a session the daemon lists as waiting and answerable |
 | `monitor_attach` | `key` (the session shown) | direct | The core's file dialog (`Action::PickFiles`, from a press only); the file comes back through `on_files` and waits as a chip of that session |
