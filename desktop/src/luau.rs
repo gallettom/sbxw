@@ -114,6 +114,9 @@ pub struct Style {
     pub size: Option<f32>,
     pub weight: Option<f32>,
     pub mono: bool,
+    /// `tabular` (`text`): figures of one width (Inter's `tnum`), so numbers
+    /// line up in a column without the monospace face.
+    pub tabular: bool,
     pub wrap: bool,
     pub truncate: bool,
     /// `selectable` (`text`, `markdown`): the person can select it and copy it
@@ -131,7 +134,8 @@ pub struct Style {
     /// Out of the parent's flow, pinned to some of its edges (left, top, right, bottom).
     pub pin: Option<[Option<f32>; 4]>,
     /// `lift`: a shadow from the theme's elevation (`theme::elevation`):
-    /// `raised`, `float` or `overlay`. Any other value: none.
+    /// `card` (the hairline edge alone), `raised`, `float` or `overlay`.
+    /// Any other value: none.
     pub lift: Option<(f32, f32)>,
 }
 
@@ -249,6 +253,15 @@ pub struct Node {
     pub tone: Option<String>,
     /// `button`: one text line tall (20 pt drawn, a 24 pt target).
     pub compact: bool,
+    /// `button`, `input`, `menu`, `select`: a control in content (32 pt: a
+    /// dialog's or a form's buttons and fields, the composer's Send).
+    pub large: bool,
+    /// `row`/`column`: `"compose"` frames a chat input and what sits beside
+    /// it (its Send, its attachments) as one field: the composer's ground,
+    /// edge and corner, the focus ring on the frame while the field inside
+    /// has the keyboard; the compose field inside draws bare. `"plain"` the
+    /// same for a plain field (a search box with its button).
+    pub frame: Option<String>,
     /// `badge`: a round bubble (a count alone).
     pub pill: bool,
     /// `column`: its children fold open and shut smoothly (a growth stack
@@ -322,6 +335,8 @@ impl Node {
             keys: vec![],
             tone: None,
             compact: false,
+            large: false,
+            frame: None,
             pill: false,
             folds: false,
             shortcuts: vec![],
@@ -350,8 +365,8 @@ pub enum Positional {
 
 /// Props every element takes.
 pub const COMMON: &[&str] = &["key", "help", "w", "h", "min_w", "max_w", "min_h", "max_h", "grow", "pad", "px", "py", "fill", "border", "radius", "opacity", "reveal", "pin", "lift"];
-const TEXT_PROPS: &[&str] = &["color", "size", "weight", "mono", "wrap", "truncate", "pills", "selectable"];
-const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group"];
+const TEXT_PROPS: &[&str] = &["color", "size", "weight", "mono", "tabular", "wrap", "truncate", "pills", "selectable"];
+const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group", "frame"];
 
 /// The frozen element set: name, kind, positional entries, props beyond [`COMMON`].
 pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
@@ -360,20 +375,20 @@ pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
     ("column", Kind::Column, Positional::Children, BOX_PROPS),
     ("list", Kind::List, Positional::Children, &["gap"]),
     ("scroll", Kind::Scroll, Positional::Children, &["gap", "stick_bottom", "fade"]),
-    ("button", Kind::Button, Positional::Text, &["on", "arg", "variant", "icon", "disabled", "busy", "color", "dense", "keys", "tab_stop", "hover", "tone", "compact"]),
-    ("input", Kind::Input, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "secure", "disabled", "tone"]),
+    ("button", Kind::Button, Positional::Text, &["on", "arg", "variant", "icon", "disabled", "busy", "color", "dense", "keys", "tab_stop", "hover", "tone", "compact", "large"]),
+    ("input", Kind::Input, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "secure", "disabled", "tone", "large", "size"]),
     ("icon", Kind::Icon, Positional::Text, &["color", "size"]),
     ("badge", Kind::Badge, Positional::Text, &["tone", "pill"]),
     ("dot", Kind::Dot, Positional::None, &["tone"]),
     ("split", Kind::Split, Positional::Two, &["id", "vertical", "ratio", "min_a", "min_b"]),
     ("spacer", Kind::Spacer, Positional::None, &[]),
     ("divider", Kind::Divider, Positional::None, &["vertical", "color"]),
-    ("menu", Kind::Menu, Positional::Text, &["id", "items", "on", "arg", "icon", "variant", "disabled", "dense", "keys", "tab_stop", "tone"]),
-    ("select", Kind::Select, Positional::None, &["id", "items", "value", "on", "arg", "placeholder", "disabled", "scope", "switch"]),
+    ("menu", Kind::Menu, Positional::Text, &["id", "items", "on", "arg", "icon", "variant", "disabled", "dense", "keys", "tab_stop", "tone", "large"]),
+    ("select", Kind::Select, Positional::None, &["id", "items", "value", "on", "arg", "placeholder", "disabled", "scope", "switch", "large"]),
     ("checkbox", Kind::Checkbox, Positional::Text, &["value", "on", "arg", "disabled"]),
     ("progress", Kind::Progress, Positional::None, &["value", "tone"]),
     ("markdown", Kind::Markdown, Positional::Text, &["color", "size", "on", "arg", "pills", "selectable"]),
-    ("textarea", Kind::Textarea, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "disabled", "rows", "tone", "enter", "on_list_key"]),
+    ("textarea", Kind::Textarea, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "disabled", "rows", "tone", "enter", "on_list_key", "size"]),
     ("image", Kind::Image, Positional::None, &["fit"]),
     ("surface", Kind::Surface, Positional::None, &["id"]),
     ("canvas", Kind::Canvas, Positional::None, &["id"]),
@@ -382,6 +397,8 @@ pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
 /// Tones of `input` and `textarea`: `compose` is where a person writes to
 /// an agent (its own ground, and dictation goes there); `plain` the rest.
 pub const FIELD_TONES: &[&str] = &["plain", "compose"];
+/// Frames of a `row` or `column` around a field (`frame`): the field's tones.
+pub const FRAMES: &[&str] = FIELD_TONES;
 
 /// Tones of `badge`, `dot` and `progress`.
 pub const TONES: &[&str] = &["neutral", "blue", "green", "amber", "red", "purple"];
@@ -410,6 +427,9 @@ impl Default for Limits {
         Self { memory_bytes: 16 << 20, interrupts: 200_000, wall: if cfg!(test) { Duration::from_secs(120) } else { Duration::from_secs(1) }, nodes: 5_000 }
     }
 }
+
+/// The most characters `measure` shapes (a sidebar row's name is far shorter).
+pub const MEASURE_MAX_CHARS: usize = 400;
 
 /// Element constructors, defined in Luau so a screen reads like markup. Each
 /// tags its table with a `kind`; the core checks the rest.
@@ -531,6 +551,34 @@ impl LuauHost {
                 readonly(t);
             }
             g.raw_set("theme", theme)?;
+            // `measure(text, size, weight, mono)`: the width in points `text`
+            // takes on one line as the core draws it (Inter, or the monospace
+            // face with `mono`); `size` and `weight` take numbers or the
+            // theme's names, as the `text` element's props do (13 and 400 by
+            // default). For a screen that decides what fits beside a name.
+            let measure = lua.create_function(|_, (t, size, weight, mono): (String, Option<Value>, Option<Value>, Option<bool>)| {
+                let size = match &size {
+                    Some(v @ (Value::String(_) | Value::Number(_) | Value::Integer(_))) => num_or(v, crate::theme::text_size).map_err(mlua::Error::runtime)?,
+                    _ => crate::theme::font_size::BODY,
+                };
+                let weight = match &weight {
+                    Some(Value::String(w)) => match w.to_string_lossy().as_str() {
+                        "normal" => 400.0,
+                        "medium" => 500.0,
+                        "semibold" | "bold" => 600.0,
+                        o => return Err(mlua::Error::runtime(format!("measure: unknown weight '{o}' (normal, medium, semibold, bold or a number)"))),
+                    },
+                    Some(v @ (Value::Number(_) | Value::Integer(_))) => num_of(v).map_err(mlua::Error::runtime)?,
+                    _ => 400.0,
+                };
+                // A long text costs its shaping: past this many characters
+                // the width is the first ones' (a line is never that long).
+                let t: String = t.chars().take(MEASURE_MAX_CHARS).collect();
+                let style = crate::screen::body(size.max(crate::theme::font_size::CAPTION), weight);
+                let style = if mono == Some(true) { style.mono() } else { style };
+                Ok(rune::text::measure(&t, &[], style, None).0 as f64)
+            })?;
+            g.raw_set("measure", measure)?;
         }
         lua.load(PRELUDE).set_name("=prelude").exec()?;
         lua.sandbox(true)?;
@@ -1092,6 +1140,7 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "opacity" => st.opacity = Some(num_of(v)?.clamp(0.0, 1.0)),
         "lift" => {
             st.lift = match string_of(v)?.as_str() {
+                "card" => Some(crate::theme::elevation::CARD),
                 "raised" => Some(crate::theme::elevation::RAISED),
                 "float" => Some(crate::theme::elevation::FLOAT),
                 "overlay" => Some(crate::theme::elevation::OVERLAY),
@@ -1128,6 +1177,7 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
             })
         }
         "mono" => st.mono = bool_of(v)?,
+        "tabular" => st.tabular = bool_of(v)?,
         "wrap" => st.wrap = bool_of(v)?,
         "truncate" => st.truncate = bool_of(v)?,
         "selectable" => st.selectable = Some(bool_of(v)?),
@@ -1174,6 +1224,8 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "tone" if matches!(n.kind, Kind::Input | Kind::Textarea) => n.tone = Some(one_of(v, FIELD_TONES)?),
         "tone" => n.variant = Some(one_of(v, TONES)?),
         "compact" => n.compact = bool_of(v)?,
+        "large" => n.large = bool_of(v)?,
+        "frame" => n.frame = Some(one_of(v, FRAMES)?),
         "pill" => n.pill = bool_of(v)?,
         "folds" => n.folds = bool_of(v)?,
         "shortcuts" => {
