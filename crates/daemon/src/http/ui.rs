@@ -1032,7 +1032,7 @@ fn account_error(e: crate::svc::accounts::AccountError) -> ApiError {
 /// A form read from the raw body: a field of the wrong type is refused in
 /// fixed words, so serde's message (which may quote a value) never answers.
 fn account_form<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
-    serde_json::from_slice(body).map_err(|_| ApiError::bad("the account form does not read: label, kind, at, key or reference, may_propose, position"))
+    serde_json::from_slice(body).map_err(|_| ApiError::bad("the account form does not read: label, kind, at, key or reference, base_url, region, project, may_propose, position"))
 }
 
 async fn accounts_list(State(app): S) -> ApiResult {
@@ -2477,7 +2477,7 @@ mod tests {
         assert_eq!(l["accounts"][0]["id"], "claude-ai", "the global sign-in is first");
         assert_eq!(l["accounts"].as_array().unwrap().len(), 1);
         let greyed: Vec<&Value> = l["kinds"].as_array().unwrap().iter().filter(|k| k["enabled"] == false).collect();
-        assert_eq!(greyed.len(), 4, "Bedrock, Vertex, gateway, second subscription: {l}");
+        assert_eq!(greyed.iter().map(|k| k["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["second_claude_ai"], "{l}");
         assert!(greyed.iter().all(|k| k["reason"].as_str().is_some_and(|r| !r.is_empty())));
         let e = account_add(State(app.clone()), body(json!({ "label": "Work", "kind": "api_key", "key": KEY }))).await.unwrap_err();
         assert_eq!(e.message, sbxw_core::sysbin::NO_KEYCHAIN);
@@ -2512,7 +2512,8 @@ mod tests {
         assert_eq!(l["keychain"]["available"], true);
         assert_eq!(l["accounts"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap()).collect::<Vec<_>>(), ["claude.ai sign-in", "Team", "Work"]);
         assert_eq!(l["accounts"][2]["present"], true);
-        let key = app.accounts.keychain.lock().unwrap().clone().read(&sbxw_core::accounts::AccountId::parse(&id).unwrap()).await.unwrap().unwrap();
+        let kc = app.accounts.keychain.lock().unwrap().clone();
+        let key = kc.read(&sbxw_core::accounts::AccountId::parse(&id).unwrap(), sbxw_core::accounts::Kind::ApiKey).await.unwrap().unwrap();
         assert_eq!(key.expose(), KEY, "the daemon can read it back for itself");
 
         // Edit: reorder, label, flag; a new key replaces the item.
@@ -2543,7 +2544,115 @@ mod tests {
         assert!(fake.items().is_empty(), "removing an account removes its Keychain item");
         let e = account_rm(State(app.clone()), Path(id)).await.unwrap_err();
         assert!(e.message.contains("no account has this id"), "{}", e.message);
-        assert_eq!(list(app).await["accounts"].as_array().unwrap().len(), 2);
+        assert_eq!(list(app.clone()).await["accounts"].as_array().unwrap().len(), 2);
+
+        // The other kinds (gateway, Bedrock, Vertex, OpenAI, Gemini): what
+        // the form needs to draw each, from the list alone.
+        let l = list(app.clone()).await;
+        let kind = |k: &str| l["kinds"].as_array().unwrap().iter().find(|x| x["kind"] == k).cloned().unwrap_or_else(|| panic!("{k}: {l}"));
+        let fields = |k: &str| kind(k)["fields"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(fields("gateway"), ["base_url"]);
+        assert_eq!(fields("bedrock"), ["region"]);
+        assert_eq!(fields("vertex"), ["project", "region"]);
+        assert!(fields("api_key").is_empty() && fields("openai_api_key").is_empty() && fields("gemini_api_key").is_empty());
+        for (k, secret, mark) in [("api_key", "API key", "anthropic"), ("gateway", "Gateway token", "gateway"), ("bedrock", "Bedrock API key", "aws"), ("openai_api_key", "API key", "openai"), ("gemini_api_key", "API key", "google-gemini")] {
+            assert_eq!((kind(k)["secret"]["label"].as_str(), kind(k)["mark"].as_str(), kind(k)["enabled"].as_bool(), kind(k)["may_propose"].as_bool()), (Some(secret), Some(mark), Some(true), Some(false)), "{k}");
+        }
+        assert_eq!((kind("vertex")["secret"].clone(), kind("vertex")["no_secret"].as_str(), kind("vertex")["mark"].as_str()), (Value::Null, Some(sbxw_core::accounts::GCLOUD_WORDS), Some("google-cloud")));
+        assert!(kind("second_claude_ai")["no_secret"].is_null(), "only Vertex says gcloud");
+        assert_eq!((kind("openai_api_key")["full_label"].as_str(), kind("gemini_api_key")["full_label"].as_str()), (Some("OpenAI: API key"), Some("Google Gemini: API key")));
+        assert!(kind("gateway")["fields"][0]["note"].as_str().unwrap().contains("host.docker.internal"));
+        assert_eq!(l["accounts"][0]["mark"], "claude", "the claude.ai sign-in");
+
+        const TOKEN: &str = "not-a-real-gateway-token";
+        const BEDROCK: &str = "ABSKbm90LWEtcmVhbC1rZXk=";
+        let add = |v: Value| account_add(State(app.clone()), body(v));
+        let e = add(json!({ "label": "Gateway", "kind": "gateway", "key": TOKEN })).await.unwrap_err();
+        assert_eq!(e.message, "Anthropic-compatible gateway: give its Base URL");
+        let e = add(json!({ "label": "Gateway", "kind": "gateway", "base_url": "http://gateway.example.com", "key": TOKEN })).await.unwrap_err();
+        assert!(e.message.starts_with("a base URL is https://"), "{}", e.message);
+        let e = add(json!({ "label": "Gateway", "kind": "gateway", "base_url": "https://gateway.example.com", "region": "eu-west-1", "key": TOKEN })).await.unwrap_err();
+        assert_eq!(e.message, "Anthropic-compatible gateway takes no AWS region");
+        let gw = add(json!({ "label": "Gateway", "kind": "gateway", "base_url": "https://gateway.example.com", "key": TOKEN, "region": "" })).await.unwrap().0;
+        assert_eq!((gw["account"]["base_url"].as_str(), gw["account"]["secret"]["at"].as_str(), gw["account"]["mark"].as_str()), (Some("https://gateway.example.com"), Some("keychain"), Some("gateway")));
+        assert_eq!(gw["account"]["may_propose"], false, "pay per use: not proposed by default");
+        let gw_id = gw["account"]["id"].as_str().unwrap().to_string();
+        // A token whose line to `security -i` passes the bound: refused on
+        // add and on edit before security runs, the refusal naming none of it.
+        let long = format!("eyJhbGciOiJub25lIn0.{}.not-a-signature", "c".repeat(1200));
+        let (stdin_before, items_before) = (fake.stdin(), fake.items());
+        let e = add(json!({ "label": "Long", "kind": "gateway", "base_url": "https://gateway.example.com", "key": long })).await.unwrap_err();
+        assert_eq!(e.message, crate::svc::accounts::TOO_LONG_WORDS);
+        let e = account_edit(State(app.clone()), Path(gw_id.clone()), body(json!({ "key": long }))).await.unwrap_err();
+        assert_eq!(e.message, crate::svc::accounts::TOO_LONG_WORDS);
+        assert_eq!((fake.stdin(), fake.items()), (stdin_before, items_before), "nothing handed to security");
+
+        // Bedrock: never AWS access keys; a Bedrock API key, or a reference.
+        for bad in ["AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY"] {
+            let e = add(json!({ "label": "Bedrock", "kind": "bedrock", "region": "eu-west-1", "key": bad })).await.unwrap_err();
+            assert_eq!(e.message, sbxw_core::accounts::ACCESS_KEY_WORDS);
+        }
+        let e = add(json!({ "label": "Bedrock", "kind": "bedrock", "region": "europe-west1", "key": BEDROCK })).await.unwrap_err();
+        assert!(e.message.starts_with("an AWS region is"), "{}", e.message);
+        let br = add(json!({ "label": "Bedrock", "kind": "bedrock", "region": "eu-west-1", "key": BEDROCK })).await.unwrap().0;
+        assert_eq!(br["account"]["region"], "eu-west-1");
+        let br_id = br["account"]["id"].as_str().unwrap().to_string();
+        let items = fake.items().len();
+
+        // Vertex: no secret at all, nothing in the Keychain.
+        let e = add(json!({ "label": "Vertex", "kind": "vertex", "project": "example-project", "region": "global", "key": TOKEN })).await.unwrap_err();
+        assert!(e.message.contains("keeps no secret in sbxw") && !e.message.contains(TOKEN), "{}", e.message);
+        let e = add(json!({ "label": "Vertex", "kind": "vertex", "project": "example-project", "region": "global", "at": "reference", "reference": "op://vault/item/field" })).await.unwrap_err();
+        assert!(e.message.contains("gcloud on this Mac"), "{}", e.message);
+        let e = add(json!({ "label": "Vertex", "kind": "vertex", "project": "Example", "region": "global" })).await.unwrap_err();
+        assert!(e.message.starts_with("a Google Cloud project ID is"), "{}", e.message);
+        let vx = add(json!({ "label": "Vertex", "kind": "vertex", "project": "example-project", "region": "europe-west1", "at": "gcloud" })).await.unwrap().0;
+        assert_eq!(vx["account"]["secret"], json!({ "at": "gcloud", "words": sbxw_core::accounts::GCLOUD_WORDS }));
+        assert_eq!((vx["account"]["project"].as_str(), vx["account"]["region"].as_str(), vx["account"]["present"].clone()), (Some("example-project"), Some("europe-west1"), Value::Null));
+        assert_eq!(fake.items().len(), items, "Vertex stores nothing in the Keychain");
+        let vx_id = vx["account"]["id"].as_str().unwrap().to_string();
+
+        // Other providers: an API key each, their own kind.
+        let oa = add(json!({ "label": "OpenAI", "kind": "openai_api_key", "key": "sk-proj-not-a-real-key" })).await.unwrap().0;
+        assert_eq!((oa["account"]["provider"].as_str(), oa["account"]["provider_label"].as_str(), oa["account"]["mark"].as_str()), (Some("openai"), Some("OpenAI"), Some("openai")));
+        let ge = add(json!({ "label": "Gemini", "kind": "gemini_api_key", "at": "reference", "reference": "op://vault/item/field" })).await.unwrap().0;
+        assert_eq!((ge["account"]["provider"].as_str(), ge["account"]["mark"].as_str()), (Some("google"), Some("google-gemini")));
+        let e = add(json!({ "label": "x", "kind": "openai_api_key", "key": "sk-proj-not-a-real-key", "base_url": "https://gateway.example.com" })).await.unwrap_err();
+        assert_eq!(e.message, "API key takes no Base URL");
+
+        // Edit: the parameters, checked as the kind's; the kind never changes.
+        let edit = |id: &str, v: Value| account_edit(State(app.clone()), Path(id.to_string()), body(v));
+        let e = edit(&gw_id, json!({ "base_url": "https://gateway.example.com:8443/v1", "key": "sk-ant-api03-replaced-token", "kind": "api_key" })).await.unwrap().0;
+        assert_eq!((e["account"]["base_url"].as_str(), e["account"]["kind"].as_str()), (Some("https://gateway.example.com:8443/v1"), Some("gateway")));
+        assert!(edit(&gw_id, json!({ "project": "example-project" })).await.unwrap_err().message.contains("takes no Project ID"));
+        let e = edit(&br_id, json!({ "region": "us-gov-west-1", "at": "reference", "reference": "op://vault/item/field" })).await.unwrap().0;
+        assert_eq!((e["account"]["region"].as_str(), e["account"]["secret"]["at"].as_str()), (Some("us-gov-west-1"), Some("reference")));
+        assert_eq!(edit(&br_id, json!({ "key": "ASIAIOSFODNN7EXAMPLE" })).await.unwrap_err().message, sbxw_core::accounts::ACCESS_KEY_WORDS);
+        let e = edit(&vx_id, json!({ "region": "us-east5", "project": "another-project", "label": "Vertex EU" })).await.unwrap().0;
+        assert_eq!((e["account"]["region"].as_str(), e["account"]["project"].as_str()), (Some("us-east5"), Some("another-project")));
+        assert!(edit(&vx_id, json!({ "region": "eu-west-1" })).await.unwrap_err().message.starts_with("a Vertex AI region is"));
+        assert!(edit(&vx_id, json!({ "at": "keychain", "key": TOKEN })).await.unwrap_err().message.contains("keeps no secret"));
+
+        // Nothing of a secret anywhere but security's stdin.
+        let l = list(app.clone()).await;
+        let file = std::fs::read_to_string(app.store.paths.accounts()).unwrap();
+        for (what, text) in [("list", l.to_string()), ("accounts.json", file.clone()), ("argv", fake.argv())] {
+            for v in [TOKEN, BEDROCK, "sk-proj-not-a-real-key", "replaced-token", "EXAMPLE"] {
+                assert!(!text.contains(v), "{v} in {what}: {text}");
+            }
+        }
+        assert!(fake.stdin().contains(TOKEN) && fake.stdin().contains(BEDROCK), "the secrets went to security on stdin");
+        assert_eq!(l["accounts"].as_array().unwrap().iter().map(|a| a["mark"].as_str().unwrap()).collect::<Vec<_>>(), ["claude", "anthropic", "gateway", "aws", "google-cloud", "openai", "google-gemini"]);
+        assert!(l["accounts"][2].get("region").is_none(), "a gateway row has no region: {}", l["accounts"][2]);
+
+        // A file of the sbxw before these kinds reads back unchanged.
+        let old = r#"[{"id":"a-0123456789ab","label":"Old key","provider":"anthropic","kind":"api_key","position":0,"may_propose":false,"added_at":10,"secret":{"at":"reference","reference":"op://vault/item/field"}}]"#;
+        std::fs::write(app.store.paths.accounts(), old).unwrap();
+        let l = list(app.clone()).await;
+        assert_eq!((l["accounts"][1]["label"].as_str(), l["accounts"][1]["mark"].as_str()), (Some("Old key"), Some("anthropic")), "{l}");
+        let _ = edit("a-0123456789ab", json!({ "may_propose": false })).await.unwrap();
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(app.store.paths.accounts()).unwrap()).unwrap();
+        assert_eq!(back, serde_json::from_str::<Value>(old).unwrap(), "written back as it was");
     }
 
     #[tokio::test]

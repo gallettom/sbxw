@@ -1070,6 +1070,9 @@ mod tests {
             may_propose: false,
             added_at: 1,
             secret: SecretAt::Reference { reference: Reference::parse("op://vault/item/field").unwrap() },
+            base_url: None,
+            region: None,
+            project: None,
         };
         assert!(s.accounts().unwrap().is_empty(), "no file: no account");
         s.update_accounts(|l| {

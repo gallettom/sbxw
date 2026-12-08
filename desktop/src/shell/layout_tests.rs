@@ -627,6 +627,12 @@ fn modal_cases(group: &str) -> Vec<(std::path::PathBuf, J)> {
                     list.push((root.join(f), serde_json::json!({ "kind": "intent", "name": "open_modal", "args": { "screen": "setup", "arg": tab } })));
                 }
             }
+            // The Accounts form on each kind that draws other fields
+            // (`acts`: the screen's own actions, run once it is open).
+            for kind in ["gateway", "bedrock", "vertex", "openai_api_key", "gemini_api_key"] {
+                let open = serde_json::json!({ "kind": "intent", "name": "open_modal", "args": { "screen": "setup", "arg": "secrets" } });
+                list.push((root.join("setup/full.json"), serde_json::json!({ "intent": open, "acts": [["setup", "acct_kind", kind]] })));
+            }
         }
         "create" => {
             for f in ["create/workspace-full.json", "create/workspace-errors.json", "create/chat.json"] {
@@ -654,12 +660,20 @@ fn check_modal_cases(group: &str) -> (usize, Vec<String>) {
     let mut bad = vec![];
     let mut checked = 0;
     for (path, open) in &list {
+        let (open, acts) = match open.get("acts") {
+            Some(acts) => (&open["intent"], acts.as_array().cloned().unwrap_or_default()),
+            None => (open, vec![]),
+        };
         for (w, h) in [(420.0, 700.0), (1284.0, 816.0)] {
             let mut a = App::new(Args { fixture: Some(path.to_string_lossy().to_string().into()), ..Args::default() });
             if !open.is_null() {
                 for i in crate::intent::parse(open).unwrap() {
                     a.run_intent("test", i);
                 }
+            }
+            for act in &acts {
+                let s = a.screens.iter_mut().find(|s| s.name == act[0]).unwrap_or_else(|| panic!("no screen {}", act[0]));
+                assert!(s.act(act[1].as_str().unwrap(), &J::Null, &act[2]).is_some(), "{act}");
             }
             let mut rt = rune::Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
             rt.set_system_reduced_motion(true);
@@ -674,7 +688,7 @@ fn check_modal_cases(group: &str) -> (usize, Vec<String>) {
                     break;
                 }
             }
-            let case = format!("{} at {w}", path.file_name().unwrap().to_string_lossy());
+            let case = format!("{}{} at {w}", path.file_name().unwrap().to_string_lossy(), acts.iter().map(|a| format!(" ({})", a[2])).collect::<String>());
             let Some((m, _)) = rt.presented("modal") else {
                 bad.push(format!("{case}: no modal drawn"));
                 continue;
@@ -695,7 +709,7 @@ fn check_modal_cases(group: &str) -> (usize, Vec<String>) {
                 // Sideways: inside the card. Down: only above its top (a
                 // long screen scrolls inside the card).
                 if r[0] < m[0] - 0.5 || r[0] + r[2] > m[0] + m[2] + 0.5 || r[1] < m[1] - 0.5 {
-                    bad.push(format!("{} at {w}: {name}: {k} at {r:?}, modal {m:?}", path.file_name().unwrap().to_string_lossy()));
+                    bad.push(format!("{case}: {name}: {k} at {r:?}, modal {m:?}"));
                 }
             }
             if crate::screen::sized_by_content(&node) {

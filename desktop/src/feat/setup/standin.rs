@@ -179,7 +179,20 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             if !super::accounts::label_ok(&label) {
                 return bad("a label is 1 to 40 letters, digits, spaces and - _ . , ' ( ) & + @ # / :");
             }
+            let kind = body["kind"].as_str().unwrap_or("api_key").to_string();
+            let row = d["accounts"]["kinds"].as_array().and_then(|ks| ks.iter().find(|k| k["kind"] == kind.as_str())).cloned().unwrap_or(J::Null);
+            for f in row["fields"].as_array().cloned().unwrap_or_default() {
+                let name = f["name"].as_str().unwrap_or("");
+                let v = body[name].as_str().unwrap_or("").trim();
+                if v.is_empty() {
+                    return bad(format!("{}: give its {}", row["label"].as_str().unwrap_or(&kind), f["label"].as_str().unwrap_or(name)));
+                }
+                if let Some(e) = super::accounts::param_error(&kind, name, v) {
+                    return bad(e);
+                }
+            }
             let secret = match body["at"].as_str().unwrap_or("keychain") {
+                _ if row["secret"].is_null() && !row.is_null() => json!({ "at": "gcloud", "words": "No secret stored: the token will come from gcloud on this Mac." }),
                 "reference" => {
                     let r = body["reference"].as_str().unwrap_or("").trim().to_string();
                     if !super::accounts::reference_ok(&r) {
@@ -201,8 +214,14 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             let list = arr(d, "accounts", "accounts");
             let n = list.iter().filter(|a| a["global"] != true).count();
             let id = format!("a-{:012x}", 0x5ade + n);
-            let a = json!({ "id": id, "label": label, "provider": "anthropic", "provider_label": "Anthropic", "kind": body["kind"].clone(), "kind_label": "API key", "global": false,
-                "position": n, "may_propose": body["may_propose"] == true, "added_at": 1_765_000_000u64, "secret": secret.clone(), "present": if secret["at"] == "keychain" { json!(true) } else { J::Null } });
+            let mut a = json!({ "id": id, "label": label, "provider": row.get("provider").cloned().unwrap_or(json!("anthropic")), "provider_label": row.get("provider_label").cloned().unwrap_or(json!("Anthropic")),
+                "kind": kind, "kind_label": row.get("label").cloned().unwrap_or(json!("API key")), "mark": row["mark"].clone(), "mark_label": row["mark_label"].clone(), "global": false,
+                "position": n, "may_propose": body["may_propose"] == true, "added_at": 1_765_000_000u64, "secret": secret.clone(), "secret_label": row["secret"]["label"].clone(),
+                "present": if secret["at"] == "keychain" { json!(true) } else { J::Null } });
+            for f in row["fields"].as_array().cloned().unwrap_or_default() {
+                let name = f["name"].as_str().unwrap_or("").to_string();
+                a[&name] = json!(body[&name].as_str().unwrap_or("").trim());
+            }
             list.push(a.clone());
             Some((200, json!({ "ok": true, "account": a })))
         }
@@ -211,12 +230,24 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             let Some(i) = list.iter().position(|a| a["id"] == *id && a["global"] != true) else {
                 return bad("no account has this id: it was removed, or the list is out of date");
             };
+            for name in super::accounts::PARAMS {
+                if let Some(v) = body[*name].as_str() {
+                    if let Some(e) = super::accounts::param_error(list[i]["kind"].as_str().unwrap_or(""), name, v) {
+                        return bad(e);
+                    }
+                }
+            }
             let mut a = list.remove(i);
             if let Some(l) = body["label"].as_str() {
                 a["label"] = json!(l.trim());
             }
             if let Some(m) = body["may_propose"].as_bool() {
                 a["may_propose"] = json!(m);
+            }
+            for name in super::accounts::PARAMS {
+                if let Some(v) = body[*name].as_str() {
+                    a[*name] = json!(v.trim());
+                }
             }
             match body["at"].as_str() {
                 Some("reference") => a["secret"] = json!({ "at": "reference", "reference": body["reference"].clone() }),

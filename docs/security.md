@@ -467,6 +467,30 @@ write; read it.
   removes one (`sbx secret rm --placeholder`). The output of that removal
   repeats sbx's table with its `SECRET` column, so sbxw never logs or shows it:
   only sbx's error, on a failure.
+- A model account (Setup, Accounts; T-37) is stored only: no sandbox uses one
+  yet. Its secret (an Anthropic, OpenAI or Gemini API key, a Bedrock API key,
+  a gateway's token) goes from the form to the daemon once and to the macOS
+  login Keychain on the stdin of `/usr/bin/security -i` (service
+  `sbxw-account`, account the account's id), or is named by a 1Password or
+  AWS Secrets Manager reference typed as text. It never reaches
+  `~/.sbxw/state/accounts.json`, a log line, an error, an HTTP answer, argv
+  or the desktop app's state; each secret's alphabet is closed (letters,
+  digits and a few marks, starting with a letter or a digit), so it stays one
+  word in the line `security` reads, and a refusal never quotes it. That
+  line is kept under 1000 bytes (`SECURITY_LINE_MAX`, as `security -i` is
+  believed, not yet checked on a Mac, to cut longer lines): a longer secret
+  is refused before `security` runs, to be kept by reference instead, and a
+  store whose item does not read back as the secret removes the wrong item
+  and answers a fixed sentence, never what `security` printed. Bedrock
+  takes a Bedrock API key, never AWS access keys: a value holding an access
+  key id (`AKIA` or `ASIA` and 16 upper-case letters or digits) is refused,
+  as such a key would have to enter the sandbox, where the agent could read
+  it. A Google Vertex AI account keeps no secret in sbxw: the token will come
+  from gcloud on the Mac when a sandbox uses it. The parameters that are not
+  secret (a gateway's base URL, a region, a Google Cloud project ID) are
+  closed shapes: a base URL is `https://` only, a lower-case host, no user,
+  query or fragment, with one plain-http exception for a gateway on the Mac
+  (`http://host.docker.internal`). The routes are on the UI listener only.
 
 ## Host changes
 

@@ -48,6 +48,12 @@ fn every_approval_intent_answers_one_confirm_or_prepare() {
         ("account_add", json!({ "label": "Ref key", "kind": "api_key", "at": "reference", "reference": "op://vault/item/field" })),
         ("account_edit", json!({ "id": "a-00000000c0de", "new_key": true })),
         ("account_rm", json!({ "id": "a-00000000c0de" })),
+        ("account_add", json!({ "label": "Gw", "kind": "gateway", "at": "keychain", "base_url": "https://gateway.example.com" })),
+        ("account_add", json!({ "label": "Br", "kind": "bedrock", "at": "reference", "reference": "op://vault/item/field", "region": "eu-west-1" })),
+        ("account_add", json!({ "label": "Vx", "kind": "vertex", "at": "gcloud", "project": "example-project", "region": "global" })),
+        ("account_add", json!({ "label": "Oa", "kind": "openai_api_key", "at": "keychain" })),
+        ("account_add", json!({ "label": "Ge", "kind": "gemini_api_key", "at": "keychain" })),
+        ("account_edit", json!({ "id": "a-00000000face", "region": "us-east5" })),
     ];
     for (name, args) in cases {
         let spec = INTENTS.iter().find(|s| s.name == name).unwrap();
@@ -111,6 +117,23 @@ fn a_secret_is_asked_by_the_core_and_never_in_the_request_built_from_the_screen(
         let e = crate::intent::parse(&json!({ "kind": "intent", "name": "account_add", "args": args })).unwrap_err();
         assert!(e.contains("unknown argument"), "{e}");
     }
+    // The other kinds: the secret's label is the daemon's, the parameters
+    // go in the body, Vertex asks for nothing.
+    let c = one_confirm(run(&data, "account_add", json!({ "label": "Br", "kind": "bedrock", "at": "keychain", "region": "eu-west-1" })));
+    assert_eq!((c.secrets.len(), c.secrets[0].label.as_str(), c.secrets[0].field.as_str()), (1, "Bedrock API key", "key"));
+    assert_eq!(c.call.body, json!({ "label": "Br", "kind": "bedrock", "at": "keychain", "may_propose": false, "region": "eu-west-1" }));
+    assert!(c.lines.iter().any(|l| l == "AWS region: eu-west-1."), "{:?}", c.lines);
+    let c = one_confirm(run(&data, "account_add", json!({ "label": "Gw", "kind": "gateway", "at": "keychain", "base_url": "https://gateway.example.com" })));
+    assert_eq!((c.secrets[0].label.as_str(), c.call.body["base_url"].as_str()), ("Gateway token", Some("https://gateway.example.com")));
+    let c = one_confirm(run(&data, "account_add", json!({ "label": "Vx", "kind": "vertex", "at": "keychain", "project": "example-project", "region": "europe-west1" })));
+    assert!(c.secrets.is_empty(), "Vertex asks for no secret");
+    assert_eq!(c.call.body, json!({ "label": "Vx", "kind": "vertex", "at": "gcloud", "may_propose": false, "project": "example-project", "region": "europe-west1" }));
+    assert!(c.lines.iter().any(|l| l == "No secret stored: the token will come from gcloud on this Mac."), "{:?}", c.lines);
+    let c = one_confirm(run(&data, "account_add", json!({ "label": "Oa", "kind": "openai_api_key", "at": "keychain" })));
+    assert_eq!((c.secrets[0].label.as_str(), c.call.body["kind"].as_str()), ("API key", Some("openai_api_key")));
+    let c = one_confirm(run(&data, "account_edit", json!({ "id": "a-0000000bed00", "new_key": true, "at": "keychain" })));
+    assert_eq!(c.secrets[0].label, "New Bedrock API key");
+    assert!(run(&data, "account_edit", json!({ "id": "a-00000000face", "new_key": true })).unwrap_err().contains("nothing to change"), "Vertex has no secret to replace");
 }
 
 #[test]
@@ -152,6 +175,21 @@ fn custom_secret_rules_are_the_daemons() {
     }
     let core = include_str!("../../../../crates/core/src/accounts.rs");
     assert!(core.contains(&accounts::REF_WORDS.replace("not a reference sbxw takes: give ", "")), "the daemon's words for a reference");
+    // The parameters' shapes, on the same table; each refusal is the core's sentence.
+    for (group, kind, name) in [("base_urls", "gateway", "base_url"), ("aws_regions", "bedrock", "region"), ("vertex_regions", "vertex", "region"), ("projects", "vertex", "project")] {
+        for v in strs(group, "ok") {
+            assert_eq!(accounts::param_error(kind, name, &v), None, "{group}: {v}");
+        }
+        for v in strs(group, "refused") {
+            let e = accounts::param_error(kind, name, &v).unwrap_or_else(|| panic!("{group}: {v:?}"));
+            assert!(core.contains(e), "{group}: not the core's words: {e}");
+        }
+    }
+    // A parameter the kind does not take, or one missing, is refused before the dialog.
+    assert!(run(&data, "account_add", json!({ "label": "x", "kind": "gateway", "at": "keychain" })).unwrap_err().contains("give its Base URL"));
+    assert!(run(&data, "account_add", json!({ "label": "x", "kind": "api_key", "at": "keychain", "region": "eu-west-1" })).unwrap_err().contains("takes no region"));
+    assert!(run(&data, "account_add", json!({ "label": "x", "kind": "bedrock", "at": "keychain", "region": "europe-west1" })).unwrap_err().starts_with("an AWS region is"));
+    assert!(run(&data, "account_edit", json!({ "id": "a-00000000ca7e", "base_url": "http://gateway.example.com" })).unwrap_err().starts_with("a base URL is"));
     // The global sign-in stays; a greyed kind says why; no Keychain, no storage A.
     for name in ["account_rm", "account_edit"] {
         assert!(run(&data, name, json!({ "id": "claude-ai" })).unwrap_err().contains("cannot be edited or removed"), "{name}");
@@ -343,6 +381,72 @@ fn the_tabs_show_what_the_daemon_said() {
     assert!(s.contains("stored in Keychain") && s.contains("op://vault/item/field") && s.contains("always first"), "{s}");
     assert!(s.contains("Choosing an account for a sandbox comes next."), "{s}");
     assert!(s.contains("Not possible with sbx 0.54"), "a greyed kind says why: {s}");
+    // One account of each kind: its mark before the label, its parameters,
+    // Vertex's sentence; only the greyed kind is listed greyed.
+    for (id, what) in [("a-00000000ca7e", "https://gateway.example.com · stored in Keychain"), ("a-0000000bed00", "eu-west-1 · op://vault/item/field"), ("a-00000000face", "example-project · europe-west1 · No secret stored: the token will come from gcloud on this Mac."), ("a-000000000a1a", "stored in Keychain"), ("a-00000000feed", "stored in Keychain")] {
+        assert!(s.contains(&format!("account-mark-{id}")) && s.contains(what), "{id}: {what}: {s}");
+    }
+    assert!(s.contains("account-mark-claude-ai"), "the global sign-in's mark");
+    let greyed: Vec<&str> = s.lines().filter(|l| l.starts_with("account-greyed-")).collect();
+    assert_eq!(greyed, ["account-greyed-second_claude_ai"]);
+
+    // The form on each kind draws its fields and only those, a note under
+    // each and the refusal beside it, the kind's mark beside its control.
+    let src = include_str!("../../../screens/setup.luau");
+    let fx = crate::fixture::Fixture::load(&crate::fixture::dir().join("setup/full.json")).unwrap();
+    let data = fx.screen_data(&crate::fixture::AppView::default());
+    let cases: J = serde_json::from_str(include_str!("../../../../tests/js/account-cases.json")).unwrap();
+    for (kind, fields, secret, mark) in [
+        ("api_key", vec![], Some("API key kept in"), "anthropic"),
+        ("gateway", vec!["base_url"], Some("Gateway token kept in"), "gateway"),
+        ("bedrock", vec!["region"], Some("Bedrock API key kept in"), "aws"),
+        ("vertex", vec!["project", "region"], None, "google-cloud"),
+        ("openai_api_key", vec![], Some("API key kept in"), "openai"),
+        ("gemini_api_key", vec![], Some("API key kept in"), "google-gemini"),
+    ] {
+        let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+        h.load("setup", src).unwrap();
+        h.act("tab", &json!("secrets"), &J::Null).unwrap();
+        h.act("acct_kind", &J::Null, &json!(kind)).unwrap();
+        let tree = h.render(&data).unwrap();
+        let mut t = Vec::new();
+        texts(&tree, &mut t);
+        for p in accounts::PARAMS {
+            assert_eq!(t.iter().any(|x| x == &format!("account-param-{p}")), fields.contains(p), "{kind}: {p}");
+            assert_eq!(t.iter().any(|x| x == &format!("account-param-{p}-note")), fields.contains(p), "{kind}: the note of {p}");
+        }
+        use crate::test_support::find_by_key_of as find_of;
+        assert_eq!(find_of(&tree, "account-at").is_some(), secret.is_some(), "{kind}: where the secret is kept");
+        if let Some(s) = secret {
+            assert!(t.iter().any(|x| x == s), "{kind}: {s}: {t:?}");
+        } else {
+            assert!(t.iter().any(|x| x == "No secret stored: the token will come from gcloud on this Mac."), "{kind}");
+        }
+        use crate::test_support::find_by_key as find;
+        assert_eq!(find(&tree, "account-kind-mark").map(|n| n.text.clone()), Some(format!("mark-{mark}")), "{kind}: the mark beside the control");
+        let items = &find_of(&tree, "account-kind").unwrap().items;
+        assert!(items.iter().any(|i| i.label == "OpenAI: API key" && i.icon.as_deref() == Some("mark-openai")), "{kind}: {items:?}");
+        // The shared table, beside each field: a refused value is said, an ok one is not.
+        for p in &fields {
+            let group = match (*p, kind) {
+                ("base_url", _) => "base_urls",
+                ("region", "bedrock") => "aws_regions",
+                ("region", _) => "vertex_regions",
+                _ => "projects",
+            };
+            for (which, said) in [("ok", false), ("refused", true)] {
+                for v in cases[group][which].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).filter(|v| !v.trim().is_empty()) {
+                    h.act("acct_field", &json!({ "k": p }), &json!(v)).unwrap();
+                    let tree = h.render(&data).unwrap();
+                    assert_eq!(find(&tree, &format!("account-param-{p}-error")).is_some(), said, "{kind}: {group} {which}: {v:?}");
+                    let save = find(&tree, "account-save").unwrap().disabled;
+                    if said {
+                        assert!(save, "{kind}: {v:?}: Add waits for a value that fits");
+                    }
+                }
+            }
+        }
+    }
     let h = render_tab("full", "hosts").join("\n");
     assert!(h.contains("build-box") && h.contains("trusted with secrets"), "{h}");
     let v = render_tab("voice-downloading", "voice").join("\n");

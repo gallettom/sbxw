@@ -1492,8 +1492,9 @@
             <span class="mac-pills" id="accounts-count"></span>
           </div>
           <p class="mac-card-note">The model accounts sbxw knows, in your order. The claude.ai sign-in is sbx's own and
-            always first. An API key is kept in the macOS Keychain, or named by a 1Password or AWS Secrets Manager
-            reference: sbxw never stores it and never shows it again.</p>
+            always first. An account's secret (an API key, a Bedrock API key, a gateway's token) is kept in the macOS
+            Keychain, or named by a 1Password or AWS Secrets Manager reference: sbxw never stores it and never shows it
+            again. A Google Vertex AI account keeps no secret here: the token will come from gcloud on this Mac.</p>
           <p class="mac-card-note acct-next">Sandboxes do not use these accounts yet. Choosing an account for a sandbox comes next.</p>
           <div class="sec-list" id="accounts-list"></div>
           <div class="acct-form">
@@ -1502,21 +1503,26 @@
               <label class="sec-field"><span>Label</span>
                 <input id="account-label" class="field-input" spellcheck="false" autocomplete="off" maxlength="40" placeholder="Work key"></label>
               <label class="sec-field"><span>Kind</span>
-                <select id="account-kind" class="field-input"></select></label>
-              <label class="sec-field"><span>Key kept in</span>
+                <select id="account-kind" class="field-input"></select>
+                <span class="acct-kind-mark" id="account-kind-mark"></span></label>
+              <label class="sec-field" id="account-at-field"><span>Secret kept in</span>
                 <select id="account-at" class="field-input">
                   <option value="keychain">macOS Keychain</option>
                   <option value="reference">A reference (1Password, AWS)</option>
                 </select></label>
             </div>
+            <div class="sec-grid acct-params hidden" id="account-params"></div>
             <label class="sec-field" id="account-key-field"><span id="account-key-label">API key</span>
               <input id="account-key" class="field-input" type="password" spellcheck="false" autocomplete="off"
-                     placeholder="Paste the key: it goes to the macOS Keychain"></label>
+                     placeholder="Paste it: it goes to the macOS Keychain">
+              <span class="acct-note" id="account-key-note"></span>
+              <span class="acct-field-error hidden" id="account-key-error" role="alert"></span></label>
             <label class="sec-field hidden" id="account-ref-field"><span>Reference</span>
               <input id="account-ref" class="field-input" spellcheck="false" autocomplete="off"
                      placeholder="op://vault/item/field or arn:aws:secretsmanager:region:account:secret:name"></label>
+            <p class="mac-card-note acct-no-secret hidden" id="account-no-secret"></p>
             <label class="acct-check"><input type="checkbox" id="account-propose">
-              <span>sbxw may propose switching to it when another account reaches its limit (an API key is billed per use)</span></label>
+              <span>sbxw may propose switching to it when another account reaches its limit (off by default: every kind here is billed per use)</span></label>
             <p class="mac-card-note hidden" id="account-keychain-note"></p>
             <ul class="acct-greyed" id="account-greyed"></ul>
             <div class="mac-actions">
