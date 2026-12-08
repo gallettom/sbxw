@@ -1,8 +1,10 @@
 //! The app's own state across runs: `~/.sbxw/desktop/state.json` (or
 //! `$SBXW_DESKTOP_STATE`). One JSON object, written whole on each change
-//! (to a temporary file, then renamed). Headless runs without
-//! `$SBXW_DESKTOP_STATE` keep it in memory only, so a demo never touches the
-//! person's file.
+//! (to a temporary file, then renamed). Headless runs, the lib's tests and an
+//! app on a fixture keep it in memory only unless `$SBXW_DESKTOP_STATE` names
+//! a file, so a demo or a test never touches the person's file: an
+//! integration test links the lib built without `cfg(test)`, and its app,
+//! always on a fixture, would otherwise write the layout it opens with.
 //!
 //! Keys (each owned by one part of the core; features never write here
 //! directly, they ask through [`crate::feat::Action::Remember`]):
@@ -39,11 +41,12 @@ pub struct Store {
 }
 
 impl Store {
-    /// The state file for this run (see the module's doc).
-    pub fn open() -> Store {
+    /// The state file for this run (see the module's doc); `fixture`: the
+    /// app runs on one.
+    pub fn open(fixture: bool) -> Store {
         let path = match std::env::var_os("SBXW_DESKTOP_STATE").filter(|p| !p.is_empty()) {
             Some(p) => Some(PathBuf::from(p)),
-            None if super::headless() || cfg!(test) => None,
+            None if fixture || super::headless() || cfg!(test) => None,
             None => Some(crate::builtin::default_dir().with_file_name("state.json")),
         };
         Store::at(path)
@@ -52,6 +55,11 @@ impl Store {
     /// In memory only (tests).
     pub fn memory() -> Store {
         Store { path: None, v: Map::new() }
+    }
+
+    /// The file it reads and writes; none in memory.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
     }
 
     pub fn at(path: Option<PathBuf>) -> Store {

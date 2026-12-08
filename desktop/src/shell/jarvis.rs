@@ -103,21 +103,26 @@ pub fn reserved_for(code: &str) -> &'static [Key] {
     Box::leak(keys.into_boxed_slice())
 }
 
-/// The panel's width and whether it is open, kept between runs (not in headless runs).
-fn prefs_path() -> std::path::PathBuf {
-    if let Some(p) = std::env::var_os("SBXW_DESKTOP_PREFS").filter(|p| !p.is_empty()) {
-        return p.into();
+/// The panel's width and whether it is open, kept between runs:
+/// `$SBXW_DESKTOP_PREFS`, else `~/.sbxw/desktop/window.json`. None in a
+/// headless run or the lib's tests, and none for an app on a fixture unless
+/// `$SBXW_DESKTOP_PREFS` names a file: never the person's file from a test
+/// (tests side by side would read what another wrote, and an open Jarvis
+/// panel narrows every view), nor from a demo. An integration test links
+/// the lib built without `cfg(test)`: its fixture is what keeps it out.
+fn prefs_path(fixture: bool) -> Option<std::path::PathBuf> {
+    if headless() || cfg!(test) {
+        return None;
     }
-    crate::builtin::default_dir().with_file_name("window.json")
+    if let Some(p) = std::env::var_os("SBXW_DESKTOP_PREFS").filter(|p| !p.is_empty()) {
+        return Some(p.into());
+    }
+    (!fixture).then(|| crate::builtin::default_dir().with_file_name("window.json"))
 }
 
-pub fn load_prefs(j: &mut jarvis::Jarvis) {
-    // Never the person's file from a test: tests side by side would read
-    // what another wrote (an open Jarvis panel narrows every view).
-    if headless() || cfg!(test) {
-        return;
-    }
-    if let Ok(v) = std::fs::read_to_string(prefs_path()).map(|t| serde_json::from_str::<J>(&t).unwrap_or_default()) {
+pub fn load_prefs(j: &mut jarvis::Jarvis, fixture: bool) {
+    let Some(p) = prefs_path(fixture) else { return };
+    if let Ok(v) = std::fs::read_to_string(p).map(|t| serde_json::from_str::<J>(&t).unwrap_or_default()) {
         if let Some(w) = v["jarvis_width"].as_f64() {
             j.width = (w as f32).clamp(jarvis::MIN_W, jarvis::MAX_W);
         }
@@ -127,11 +132,9 @@ pub fn load_prefs(j: &mut jarvis::Jarvis) {
     }
 }
 
-fn save_prefs(j: &jarvis::Jarvis) {
-    if headless() || cfg!(test) {
-        return;
-    }
-    let p = prefs_path();
+fn save_prefs(s: &App) {
+    let Some(p) = s.prefs_file() else { return };
+    let j = &s.jarvis;
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -139,6 +142,13 @@ fn save_prefs(j: &jarvis::Jarvis) {
     let body = serde_json::json!({ "jarvis_width": j.width, "jarvis_open": j.open }).to_string();
     if std::fs::write(&tmp, body).is_ok() {
         let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+impl App {
+    /// The file Jarvis's panel prefs are read from and written to in this run, or none.
+    pub fn prefs_file(&self) -> Option<std::path::PathBuf> {
+        prefs_path(matches!(self.target, super::Target::Fixture(_)))
     }
 }
 
@@ -845,7 +855,7 @@ impl App {
     pub(super) fn toggle_panel(&mut self, open: Option<bool>) {
         self.jarvis.open = open.unwrap_or(!self.jarvis.open);
         self.render_shown();
-        save_prefs(&self.jarvis);
+        save_prefs(self);
         if self.jarvis.open && self.jarvis.status == "unknown" {
             self.jarvis_job(|d| JEvent::Status(d.jarvis_status().map_err(|e| client::reason(&e))));
         }
@@ -923,7 +933,7 @@ impl App {
                 let most = (s.window.0 - s.sidebar_w() - 320.0).clamp(jarvis::MIN_W, jarvis::MAX_W);
                 s.jarvis.width = (s.wiring.drag_from - d.dx).clamp(jarvis::MIN_W, most);
                 if matches!(d.phase, rune::Phase::Up) {
-                    save_prefs(&s.jarvis);
+                    save_prefs(s);
                 }
             });
         crate::shell::calm(col())

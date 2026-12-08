@@ -489,7 +489,7 @@ impl App {
             window: (1280.0, 800.0),
             feats: features::Feats::default(),
             use_seq: 0,
-            store: store::Store::open(),
+            store: store::Store::open(a.fixture.is_some()),
             bar_w: HashMap::new(),
             top_w: 0.0,
             bar_menu: None,
@@ -505,7 +505,7 @@ impl App {
             held_focus: None,
             status: Default::default(),
         };
-        jarvis::load_prefs(&mut app.jarvis);
+        jarvis::load_prefs(&mut app.jarvis, a.fixture.is_some());
         // The theme: this run's `$SBXW_DESKTOP_THEME` (scripts' `THEME=light`),
         // else the person's last choice, else the default (Dark; an older
         // file's "light" or "system" too).
