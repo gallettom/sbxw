@@ -1836,7 +1836,7 @@ forgotten; a screen only sees names and whether a value is set.
 
 **Accounts** (T-37, first card of "Secrets and sign-in", `src/feat/setup/accounts.rs`):
 one row per account, in order, with its number, its platform's mark
-(`mark-*`, 16 pt, its kind's name written beside it), label, kind, its
+(`mark-*`, 20 pt, its kind's name written beside it), label, kind, its
 parameters and where its secret is ("stored in Keychain", "not found in the
 Keychain" in amber, the reference text, or for Vertex "No secret stored:
 the token will come from gcloud on this Mac."), a "may be proposed" box, ↑

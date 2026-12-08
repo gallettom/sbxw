@@ -132,7 +132,7 @@ end
 local MARK_COLOR = { anthropic = "vendor-anthropic", openai = "vendor-openai" }
 local function mark(id, key)
   if not id or id == "" then return false end
-  return icon{ "mark-" .. id, size = 16, color = MARK_COLOR[id] or "text-bright", key = key }
+  return icon{ "mark-" .. id, size = 20, color = MARK_COLOR[id] or "text-bright", key = key }
 end
 
 local function account_where(a)

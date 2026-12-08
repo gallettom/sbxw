@@ -1818,6 +1818,11 @@ mod tests {
             // Unit tests at the end of a file are fixtures too.
             let body = src.split("#[cfg(test)]").next().unwrap();
             for (n, line) in body.lines().enumerate() {
+                // The provider marks' bodies: their owners' artwork, copied
+                // unchanged with its colours (the comment above them in icons.rs).
+                if rel == "src/icons.rs" && line.trim_start().starts_with("MARK_") {
+                    continue;
+                }
                 let code = line.split("//").next().unwrap();
                 let code = if rel.ends_with(".luau") { line.split("--").next().unwrap() } else { code };
                 if literal_colour(code) {
