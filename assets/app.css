@@ -572,7 +572,7 @@
   .acct-next { color: var(--c-text); }
   .acct-form { display: flex; flex-direction: column; gap: var(--sp-2); }
   .acct-form .hidden { display: none; }
-  .acct-grid { grid-template-columns: 2fr 1.4fr 1.6fr; }
+  .acct-grid { grid-template-columns: 1.5fr 1.7fr 1.4fr; }
   .acct-check { display: flex; gap: var(--sp-2); align-items: flex-start; font-size: var(--fs-sm); color: var(--c-text-muted); cursor: pointer; }
   .acct-greyed { margin: 0; padding-left: var(--sp-4); font-size: var(--fs-sm); color: var(--c-text-dim); line-height: 1.5; }
   .acct-greyed:empty { display: none; }
@@ -585,7 +585,7 @@
   .acct-params { grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); align-items: start; }
   .acct-note { font-size: var(--fs-xs); color: var(--c-text-dim); line-height: 1.4; }
   .acct-note:empty { display: none; }
-  .acct-field-error { font-size: var(--fs-xs); color: var(--c-red); line-height: 1.4; }
+  .sec-field > .acct-field-error { font-size: var(--fs-xs); color: var(--c-red); line-height: 1.4; }
   .acct-field-error:empty { display: none; }
   @media (max-width: 640px) { .acct-grid { grid-template-columns: 1fr; } .sec-item { flex-wrap: wrap; } }
   .mac-banner { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); font-size: var(--fs-sm); }

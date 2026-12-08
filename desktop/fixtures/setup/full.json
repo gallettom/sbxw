@@ -51,7 +51,9 @@
           "global": true,
           "secret": {
             "at": "sbx"
-          }
+          },
+          "mark": "claude",
+          "mark_label": "Claude"
         },
         {
           "id": "a-00000000c0de",
@@ -67,7 +69,10 @@
           "secret": {
             "at": "keychain"
           },
-          "present": true
+          "present": true,
+          "mark": "anthropic",
+          "mark_label": "Anthropic",
+          "secret_label": "API key"
         },
         {
           "id": "a-00000000beef",
@@ -85,54 +90,266 @@
             "reference": "op://vault/item/field",
             "reference_kind": "one_password"
           },
-          "present": null
+          "present": null,
+          "mark": "anthropic",
+          "mark_label": "Anthropic",
+          "secret_label": "API key"
+        },
+        {
+          "id": "a-00000000ca7e",
+          "label": "Team gateway",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "gateway",
+          "kind_label": "Anthropic-compatible gateway",
+          "mark": "gateway",
+          "mark_label": "Gateway",
+          "global": false,
+          "position": 2,
+          "may_propose": false,
+          "added_at": 1765000202,
+          "secret": {
+            "at": "keychain"
+          },
+          "secret_label": "Gateway token",
+          "present": true,
+          "base_url": "https://gateway.example.com"
+        },
+        {
+          "id": "a-0000000bed00",
+          "label": "Bedrock EU",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "bedrock",
+          "kind_label": "Amazon Bedrock",
+          "mark": "aws",
+          "mark_label": "Amazon Web Services",
+          "global": false,
+          "position": 3,
+          "may_propose": false,
+          "added_at": 1765000203,
+          "secret": {
+            "at": "reference",
+            "reference": "op://vault/item/field",
+            "reference_kind": "one_password"
+          },
+          "secret_label": "Bedrock API key",
+          "present": null,
+          "region": "eu-west-1"
+        },
+        {
+          "id": "a-00000000face",
+          "label": "Vertex EU",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "vertex",
+          "kind_label": "Google Vertex AI",
+          "mark": "google-cloud",
+          "mark_label": "Google Cloud",
+          "global": false,
+          "position": 4,
+          "may_propose": false,
+          "added_at": 1765000204,
+          "secret": {
+            "at": "gcloud",
+            "words": "No secret stored: the token will come from gcloud on this Mac."
+          },
+          "secret_label": null,
+          "present": null,
+          "project": "example-project",
+          "region": "europe-west1"
+        },
+        {
+          "id": "a-000000000a1a",
+          "label": "OpenAI key",
+          "provider": "openai",
+          "provider_label": "OpenAI",
+          "kind": "openai_api_key",
+          "kind_label": "API key",
+          "mark": "openai",
+          "mark_label": "OpenAI",
+          "global": false,
+          "position": 5,
+          "may_propose": false,
+          "added_at": 1765000205,
+          "secret": {
+            "at": "keychain"
+          },
+          "secret_label": "API key",
+          "present": true
+        },
+        {
+          "id": "a-00000000feed",
+          "label": "Gemini key",
+          "provider": "google",
+          "provider_label": "Google Gemini",
+          "kind": "gemini_api_key",
+          "kind_label": "API key",
+          "mark": "google-gemini",
+          "mark_label": "Google Gemini",
+          "global": false,
+          "position": 6,
+          "may_propose": false,
+          "added_at": 1765000206,
+          "secret": {
+            "at": "keychain"
+          },
+          "secret_label": "API key",
+          "present": true
         }
       ],
       "kinds": [
         {
           "kind": "api_key",
           "label": "API key",
+          "full_label": "Anthropic: API key",
           "provider": "anthropic",
           "provider_label": "Anthropic",
+          "mark": "anthropic",
+          "mark_label": "Anthropic",
           "enabled": true,
           "reason": null,
-          "may_propose": false
+          "may_propose": false,
+          "fields": [],
+          "secret": {
+            "label": "API key",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "An Anthropic Console API key."
+          },
+          "no_secret": null
         },
         {
           "kind": "bedrock",
           "label": "Amazon Bedrock",
+          "full_label": "Anthropic: Amazon Bedrock",
           "provider": "anthropic",
           "provider_label": "Anthropic",
-          "enabled": false,
-          "reason": "Comes in a later version of sbxw.",
-          "may_propose": false
+          "mark": "aws",
+          "mark_label": "Amazon Web Services",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [
+            {
+              "name": "region",
+              "label": "AWS region",
+              "placeholder": "eu-west-1",
+              "note": "The AWS region where Bedrock serves the models, as eu-west-1 or us-gov-west-1."
+            }
+          ],
+          "secret": {
+            "label": "Bedrock API key",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "A Bedrock API key (the token AWS_BEARER_TOKEN_BEDROCK holds), never AWS access keys."
+          },
+          "no_secret": null
         },
         {
           "kind": "vertex",
           "label": "Google Vertex AI",
+          "full_label": "Anthropic: Google Vertex AI",
           "provider": "anthropic",
           "provider_label": "Anthropic",
-          "enabled": false,
-          "reason": "Comes in a later version of sbxw.",
-          "may_propose": false
+          "mark": "google-cloud",
+          "mark_label": "Google Cloud",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [
+            {
+              "name": "project",
+              "label": "Project ID",
+              "placeholder": "example-project",
+              "note": "The Google Cloud project's ID (not its name or number): 6 to 30 lower-case letters, digits and dashes."
+            },
+            {
+              "name": "region",
+              "label": "Region",
+              "placeholder": "global",
+              "note": "global, or the Google Cloud region that serves the models, as europe-west1 or us-east5."
+            }
+          ],
+          "secret": null,
+          "no_secret": "No secret stored: the token will come from gcloud on this Mac."
         },
         {
           "kind": "gateway",
           "label": "Anthropic-compatible gateway",
+          "full_label": "Anthropic: Anthropic-compatible gateway",
           "provider": "anthropic",
           "provider_label": "Anthropic",
-          "enabled": false,
-          "reason": "Comes in a later version of sbxw.",
-          "may_propose": false
+          "mark": "gateway",
+          "mark_label": "Gateway",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [
+            {
+              "name": "base_url",
+              "label": "Base URL",
+              "placeholder": "https://gateway.example.com",
+              "note": "The gateway's address: https, a host, an optional port and path. http://host.docker.internal:PORT reaches a gateway on this Mac."
+            }
+          ],
+          "secret": {
+            "label": "Gateway token",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "The token the gateway takes as a bearer token (ANTHROPIC_AUTH_TOKEN)."
+          },
+          "no_secret": null
         },
         {
           "kind": "second_claude_ai",
           "label": "Second claude.ai subscription",
+          "full_label": "Anthropic: Second claude.ai subscription",
           "provider": "anthropic",
           "provider_label": "Anthropic",
+          "mark": "claude",
+          "mark_label": "Claude",
           "enabled": false,
           "reason": "Not possible with sbx 0.54: its proxy uses the one claude.ai sign-in for every sandbox.",
-          "may_propose": true
+          "may_propose": true,
+          "fields": [],
+          "secret": null,
+          "no_secret": null
+        },
+        {
+          "kind": "openai_api_key",
+          "label": "API key",
+          "full_label": "OpenAI: API key",
+          "provider": "openai",
+          "provider_label": "OpenAI",
+          "mark": "openai",
+          "mark_label": "OpenAI",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [],
+          "secret": {
+            "label": "API key",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "An OpenAI API key, from the OpenAI platform's API keys page."
+          },
+          "no_secret": null
+        },
+        {
+          "kind": "gemini_api_key",
+          "label": "API key",
+          "full_label": "Google Gemini: API key",
+          "provider": "google",
+          "provider_label": "Google Gemini",
+          "mark": "google-gemini",
+          "mark_label": "Google Gemini",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [],
+          "secret": {
+            "label": "API key",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "A Gemini API key, from Google AI Studio."
+          },
+          "no_secret": null
         }
       ],
       "keychain": {

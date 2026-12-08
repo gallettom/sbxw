@@ -18,7 +18,7 @@ function load() {
   const b = src.indexOf('// END account rules');
   assert.ok(a >= 0 && b > a, 'markers');
   const ctx = vm.createContext({});
-  vm.runInContext(`${esc}\n${src.slice(a, b)}\nglobalThis.api = { accountLabelOk, accountKeyOk, accountRefOk, accountRow, accountWhere, ACCOUNT_REF_WORDS, accountBaseUrlOk, accountAwsRegionOk, accountVertexRegionOk, accountProjectOk, accountBedrockKeyOk, accountTokenOk, accountHasAccessKeyId, accountFieldError, accountSecretError, ACCOUNT_ACCESS_KEY_WORDS, accountMarkSvg, accountKindOptions, accountParamField };`, ctx);
+  vm.runInContext(`${esc}\n${src.slice(a, b)}\nglobalThis.api = { accountLabelOk, accountKeyOk, accountRefOk, accountRow, accountWhere, ACCOUNT_REF_WORDS, accountBaseUrlOk, accountAwsRegionOk, accountVertexRegionOk, accountProjectOk, accountBedrockKeyOk, accountTokenOk, accountHasAccessKeyId, accountFieldError, accountSecretError, ACCOUNT_ACCESS_KEY_WORDS, accountMarkSvg, accountKindOptions, accountParamField, ACCOUNT_MARKS };`, ctx);
   return ctx.api;
 }
 
@@ -102,6 +102,11 @@ test('a row says where the key is, never what it is, with its mark; the global s
   // The bodies live in accounts.js alone, with their source and licence.
   const src = read('assets/js/accounts.js');
   assert.ok(src.includes('@lobehub/icons-static-svg 1.107.0') && src.includes('trademarks of their'), 'the source note');
+  // The desktop draws the same bodies (desktop/src/icons.rs), so both UIs show the same marks.
+  const icons = read('desktop/src/icons.rs');
+  const { ACCOUNT_MARKS } = load();
+  for (const [m, body] of Object.entries(ACCOUNT_MARKS)) assert.ok(icons.includes(`"mark-${m}" 24.0 r##"${body}"##`), `${m}: not the desktop's body`);
+  assert.equal(Object.keys(ACCOUNT_MARKS).length, 6);
 
   const kinds = [
     { kind: 'api_key', label: 'API key', full_label: 'Anthropic: API key', provider: 'anthropic', provider_label: 'Anthropic', enabled: true },

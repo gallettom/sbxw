@@ -2558,6 +2558,7 @@ mod tests {
             assert_eq!((kind(k)["secret"]["label"].as_str(), kind(k)["mark"].as_str(), kind(k)["enabled"].as_bool(), kind(k)["may_propose"].as_bool()), (Some(secret), Some(mark), Some(true), Some(false)), "{k}");
         }
         assert_eq!((kind("vertex")["secret"].clone(), kind("vertex")["no_secret"].as_str(), kind("vertex")["mark"].as_str()), (Value::Null, Some(sbxw_core::accounts::GCLOUD_WORDS), Some("google-cloud")));
+        assert!(kind("second_claude_ai")["no_secret"].is_null(), "only Vertex says gcloud");
         assert_eq!((kind("openai_api_key")["full_label"].as_str(), kind("gemini_api_key")["full_label"].as_str()), (Some("OpenAI: API key"), Some("Google Gemini: API key")));
         assert!(kind("gateway")["fields"][0]["note"].as_str().unwrap().contains("host.docker.internal"));
         assert_eq!(l["accounts"][0]["mark"], "claude", "the claude.ai sign-in");

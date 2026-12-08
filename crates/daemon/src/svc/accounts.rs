@@ -383,7 +383,7 @@ fn kind_row(k: Kind) -> Value {
         "may_propose": accounts::default_may_propose(k),
         "fields": fields,
         "secret": k.secret_text().map(|t| json!({ "label": t.label, "placeholder": t.placeholder, "note": t.note })),
-        "no_secret": k.secret().is_none().then_some(accounts::GCLOUD_WORDS),
+        "no_secret": k.no_secret(),
     })
 }
 

@@ -120,15 +120,97 @@ end
 
 -- ── Accounts (T-37) ─────────────────────────────────────────────────────
 -- The model accounts in the person's order, the global claude.ai sign-in
--- first (sbx's own: no button). A key is never typed here: the core's
--- dialog asks for it. Sandboxes do not use accounts yet.
+-- first (sbx's own: no button). A secret is never typed here: the core's
+-- dialog asks for it. Sandboxes do not use accounts yet. The form draws
+-- each kind from the daemon's `kinds` (fields, notes, the secret's label,
+-- the mark); each account and kind shows its platform's mark, its name
+-- written beside it.
+
+-- A mark's colour: the vendor colour where the theme has one (a mono mark
+-- draws in it; a colour mark keeps its own colours, its `currentColor`
+-- parts in this one).
+local MARK_COLOR = { anthropic = "vendor-anthropic", openai = "vendor-openai" }
+local function mark(id, key)
+  if not id or id == "" then return false end
+  return icon{ "mark-" .. id, size = 16, color = MARK_COLOR[id] or "text-bright", key = key }
+end
+
 local function account_where(a)
   local s = a.secret or {}
-  if s.at == "sbx" then return "sbx's sign-in, used by every sandbox" end
-  if s.at == "reference" then return s.reference or "a reference" end
-  if a.present == true then return "stored in Keychain" end
-  if a.present == false then return "not found in the Keychain" end
-  return "in the Keychain (not checked)"
+  local where
+  if s.at == "sbx" then where = "sbx's sign-in, used by every sandbox"
+  elseif s.at == "gcloud" then where = s.words or "No secret stored: the token will come from gcloud on this Mac."
+  elseif s.at == "reference" then where = s.reference or "a reference"
+  elseif a.present == true then where = "stored in Keychain"
+  elseif a.present == false then where = "not found in the Keychain"
+  else where = "in the Keychain (not checked)" end
+  local parts = {}
+  for _, k in ipairs({ "base_url", "project", "region" }) do
+    if type(a[k]) == "string" and a[k] ~= "" then parts[#parts + 1] = a[k] end
+  end
+  parts[#parts + 1] = where
+  return table.concat(parts, " · ")
+end
+
+-- The parameters' shapes, the daemon's (crates/core/src/accounts.rs), so a
+-- refusal is said beside its field while typing; the shared table
+-- (tests/js/account-cases.json) checks them here too.
+local function split(t, sep)
+  local out, i = {}, 1
+  while true do
+    local j = string.find(t, sep, i, true)
+    if not j then out[#out + 1] = string.sub(t, i); return out end
+    out[#out + 1] = string.sub(t, i, j - 1)
+    i = j + 1
+  end
+end
+
+local function base_url_ok(t)
+  if #t > 200 then return false end
+  local scheme, rest = string.match(t, "^(https?)://(.*)$")
+  if not scheme then return false end
+  local hp, path = string.match(rest, "^([^/]*)(.*)$")
+  local host, port = string.match(hp, "^([^:]*):(.*)$")
+  if not host then host = hp end
+  local labels = split(host, ".")
+  if #labels < 2 then return false end
+  for _, l in ipairs(labels) do
+    if #l == 0 or #l > 63 or not string.match(l, "^[a-z0-9%-]+$") or string.sub(l, 1, 1) == "-" or string.sub(l, -1) == "-" then return false end
+  end
+  if port and not (string.match(port, "^[1-9]%d?%d?%d?%d?$") and tonumber(port) <= 65535) then return false end
+  if not string.match(path, "^[A-Za-z0-9%-%._~/]*$") then return false end
+  return scheme == "https" or host == "host.docker.internal"
+end
+
+local function aws_region_ok(t)
+  local w = split(t, "-")
+  if #t > 32 or #w < 3 or not string.match(w[1], "^[a-z][a-z]$") or not string.match(w[#w], "^%d%d?$") then return false end
+  for i = 2, #w - 1 do if not string.match(w[i], "^[a-z]+$") then return false end end
+  return true
+end
+
+local function vertex_region_ok(t)
+  return t == "global" or (#t <= 32 and string.match(t, "^[a-z][a-z]+%-[a-z]+%d%d?$") ~= nil)
+end
+
+local function project_ok(t)
+  return #t >= 6 and #t <= 30 and string.match(t, "^[a-z][a-z0-9%-]*[a-z0-9]$") ~= nil
+end
+
+-- A field's refusal (the daemon's words), or nil when it fits or is empty.
+local function param_error(kind, name, v)
+  v = trim(v)
+  if v == "" then return nil end
+  if name == "base_url" then
+    return not base_url_ok(v) and "A base URL is https://host[:port][/path] with a lower-case host (or http://host.docker.internal[:port][/path] for a gateway on this Mac): ASCII, at most 200 characters, no user, query or fragment." or nil
+  elseif name == "region" and kind == "bedrock" then
+    return not aws_region_ok(v) and "An AWS region is two letters, words and a number, as eu-west-1 or us-gov-west-1." or nil
+  elseif name == "region" then
+    return not vertex_region_ok(v) and "A Vertex AI region is global, or a Google Cloud region as europe-west1 or us-east5." or nil
+  elseif name == "project" then
+    return not project_ok(v) and "A Google Cloud project ID is 6 to 30 lower-case letters, digits and dashes, starting with a letter and not ending with a dash." or nil
+  end
+  return nil
 end
 
 -- The form being typed; a new one when the last was sent and shown done.
@@ -167,9 +249,11 @@ local function accounts_card(state, acc)
       text{ a.label, weight = "medium", truncate = true },
       text{ kind, size = "caption", color = "text-muted", truncate = true },
     }
+    local m = mark(a.mark, "account-mark-" .. a.id)
     if a.global then
       rows[#rows + 1] = row{ w = "full", gap = 8, key = "account-" .. a.id,
         text{ "1", size = "sm", color = "text-muted", w = 16 },
+        m,
         name,
         text{ account_where(a), size = "sm", color = "text-muted", truncate = true, grow = 1 },
         text{ "always first", size = "sm", color = "text-muted" },
@@ -179,6 +263,7 @@ local function accounts_card(state, acc)
       local missing = (a.secret or {}).at == "keychain" and a.present == false
       rows[#rows + 1] = row{ w = "full", gap = 8, key = "account-" .. a.id,
         text{ tostring(i), size = "sm", color = "text-muted", w = 16 },
+        m,
         name,
         text{ account_where(a), size = "sm", color = missing and "amber" or "text-muted", truncate = true, grow = 1, mono = (a.secret or {}).at == "reference",
           help = account_where(a) },
@@ -193,57 +278,91 @@ local function accounts_card(state, acc)
     end
   end
 
-  local kinds, greyed = {}, {}
+  -- The kind control: each kind named with its provider ("OpenAI: API
+  -- key") and its mark, a line between providers; greyed ones say why.
+  local kinds, greyed, last = {}, {}, nil
   for _, k in ipairs(acc.kinds or {}) do
-    kinds[#kinds + 1] = { id = k.kind, label = k.label .. (k.enabled and "" or " (not yet)"), disabled = not k.enabled, help = k.reason }
+    if last and k.provider ~= last then kinds[#kinds + 1] = { divider = true } end
+    last = k.provider
+    kinds[#kinds + 1] = { id = k.kind, label = (k.full_label or k.label) .. (k.enabled and "" or " (not yet)"), icon = k.mark and ("mark-" .. k.mark) or nil,
+      disabled = not k.enabled, help = k.reason }
     if not k.enabled then
-      greyed[#greyed + 1] = text{ k.label .. ": " .. (k.reason or "not available"), size = "sm", color = "text-muted", wrap = true, key = "account-greyed-" .. k.kind }
+      greyed[#greyed + 1] = text{ (k.full_label or k.label) .. ": " .. (k.reason or "not available"), size = "sm", color = "text-muted", wrap = true, key = "account-greyed-" .. k.kind }
     end
   end
   local first = nil
   for _, k in ipairs(acc.kinds or {}) do if k.enabled and not first then first = k end end
-  local kind = f.kind or (first and first.kind) or "api_key"
-  local at = f.at or (kc and "keychain" or "reference")
   local editing = nil
   for _, a in ipairs(stored) do if a.id == f.editing then editing = a end end
+  local kind = editing and editing.kind or f.kind or (first and first.kind) or "api_key"
+  local krow = {}
+  for _, k in ipairs(acc.kinds or {}) do if k.kind == kind then krow = k end end
+  local secret = krow.secret
+  if secret == nil and krow.kind == nil then secret = { label = "API key" } end
+  local at = secret and (f.at or (kc and "keychain" or "reference")) or "gcloud"
   local was_ref = editing and (editing.secret or {}).at == "reference"
   local propose = f.propose
   if propose == nil then
-    if editing then propose = editing.may_propose == true else propose = first ~= nil and first.may_propose == true end
+    if editing then propose = editing.may_propose == true else propose = krow.may_propose == true end
   end
 
   local form = {
     text{ editing and ("Edit " .. editing.label) or "Add an account", weight = "medium", color = "text-bright", key = "account-form-title" },
     field("Label", input{ id = "account-label", value = f.label or (editing and editing.label) or "", on = "acct_field", arg = { k = "label", reset = done }, placeholder = "Work key" }),
-    field("Kind", select{ id = "account-kind", value = editing and editing.kind or kind, on = "acct_kind", arg = { reset = done }, items = kinds, disabled = editing ~= nil }),
-    field("Key kept in", select{ id = "account-at", value = at, on = "acct_at", arg = { reset = done }, items = {
-      { id = "keychain", label = "macOS Keychain", disabled = not kc, help = not kc and (acc.keychain or {}).reason or nil },
-      { id = "reference", label = "A reference (1Password, AWS)" } } }),
+    field("Kind", row{ w = "full", gap = 8,
+      select{ id = "account-kind", value = kind, on = "acct_kind", arg = { reset = done }, items = kinds, disabled = editing ~= nil, grow = 1 },
+      mark(krow.mark, "account-kind-mark"),
+      krow.mark_label and text{ krow.mark_label, size = "sm", color = "text-muted", key = "account-kind-mark-label" } or false,
+    }),
   }
-  if at == "reference" then
-    form[#form + 1] = field("Reference", input{ id = "account-ref", value = f.reference or (was_ref and editing.secret.reference) or "",
-      on = "acct_field", arg = { k = "reference", reset = done }, placeholder = "op://vault/item/field or arn:aws:secretsmanager:..." })
-  elseif editing and not was_ref then
-    form[#form + 1] = checkbox{ "Replace the key (asked in the next dialog)", key = "account-new-key", value = f.new_key == true, on = "acct_new_key", arg = { reset = done } }
+  -- The kind's parameters, each with what to put there and its refusal.
+  local values, ready_params = {}, true
+  for _, p in ipairs(krow.fields or {}) do
+    local v = f[p.name]
+    if v == nil and editing then v = editing[p.name] end
+    v = v or ""
+    values[p.name] = v
+    local e = param_error(kind, p.name, v)
+    if trim(v) == "" or e then ready_params = false end
+    form[#form + 1] = field(p.label, column{ w = "full", gap = 4, key = "account-param-" .. p.name,
+      input{ id = "account-param-" .. p.name .. "-input", value = v, on = "acct_field", arg = { k = p.name, reset = done }, placeholder = p.placeholder },
+      text{ p.note or "", size = "caption", color = "text-muted", wrap = true, key = "account-param-" .. p.name .. "-note" },
+      e and text{ e, size = "caption", color = "red", wrap = true, key = "account-param-" .. p.name .. "-error" } or false,
+    })
+  end
+  if secret then
+    form[#form + 1] = field(secret.label .. " kept in", select{ id = "account-at", value = at, on = "acct_at", arg = { reset = done }, items = {
+      { id = "keychain", label = "macOS Keychain", disabled = not kc, help = not kc and (acc.keychain or {}).reason or nil },
+      { id = "reference", label = "A reference (1Password, AWS)" } } })
+    if at == "reference" then
+      form[#form + 1] = field("Reference", input{ id = "account-ref", value = f.reference or (was_ref and editing.secret.reference) or "",
+        on = "acct_field", arg = { k = "reference", reset = done }, placeholder = "op://vault/item/field or arn:aws:secretsmanager:..." })
+    elseif editing and not was_ref then
+      form[#form + 1] = checkbox{ "Replace the " .. string.lower(secret.label) .. " (asked in the next dialog)", key = "account-new-key", value = f.new_key == true, on = "acct_new_key", arg = { reset = done } }
+    else
+      form[#form + 1] = note("The " .. (secret.label == "API key" and "API key" or string.lower(secret.label)) .. " is asked in the next dialog, drawn by sbxw, and goes to the macOS Keychain.")
+    end
+    if secret.note then form[#form + 1] = text{ secret.note, size = "caption", color = "text-muted", wrap = true, key = "account-secret-note" } end
   else
-    form[#form + 1] = note("The key is asked in the next dialog, drawn by sbxw, and goes to the macOS Keychain.")
+    form[#form + 1] = text{ krow.no_secret or "No secret stored: the token will come from gcloud on this Mac.", size = "sm", color = "text", wrap = true, key = "account-no-secret" }
   end
   form[#form + 1] = checkbox{ "May be proposed when another account reaches its limit",
     key = "account-form-propose", value = propose, on = "acct_form_propose", arg = { reset = done } }
-  form[#form + 1] = note("Off by default for an API key: it is billed per use. Stored only for now: nothing proposes a switch yet.")
-  if not kc then form[#form + 1] = note((acc.keychain or {}).reason or "The macOS Keychain is not available on this machine.", "amber") end
+  form[#form + 1] = note("Off by default for an API key, Bedrock, Vertex and a gateway: they are billed per use. Stored only for now: nothing proposes a switch yet.")
+  if not kc and secret then form[#form + 1] = note((acc.keychain or {}).reason or "The macOS Keychain is not available on this machine.", "amber") end
   for _, g in ipairs(greyed) do form[#form + 1] = g end
-  local ready = trim(f.label or (editing and editing.label) or "") ~= "" and (at ~= "reference" or trim(f.reference or (was_ref and editing.secret.reference) or "") ~= "")
+  local ready = trim(f.label or (editing and editing.label) or "") ~= "" and (at ~= "reference" or trim(f.reference or (was_ref and editing.secret.reference) or "") ~= "") and ready_params
   form.w, form.gap, form.key = "full", 8, "account-form"
+  local save = { at = at, kind = kind, propose = propose, label = f.label or (editing and editing.label), reference = f.reference or (was_ref and editing.secret.reference) or nil }
+  for k, v in pairs(values) do save[k] = v end
   form[#form + 1] = row{ w = "full", gap = 8, spacer{},
     editing and button{ "Cancel edit", key = "account-cancel", variant = "ghost", on = "acct_cancel" } or false,
-    button{ editing and "Save…" or "Add…", key = "account-save", icon = editing and nil or "plus", variant = "primary", on = "acct_save", disabled = not ready,
-      arg = { at = at, kind = editing and editing.kind or kind, propose = propose, label = f.label or (editing and editing.label), reference = f.reference or (was_ref and editing.secret.reference) or nil } },
+    button{ editing and "Save…" or "Add…", key = "account-save", icon = editing and nil or "plus", variant = "primary", on = "acct_save", disabled = not ready, arg = save },
   }
 
   return card{ key = "accounts",
     title("Accounts", pill(#stored > 0, #all .. " accounts", "1 account")),
-    note("The model accounts sbxw knows, in your order. The claude.ai sign-in is sbx's own and always first. An API key is kept in the macOS Keychain, or named by a 1Password or AWS Secrets Manager reference: sbxw never stores it and never shows it again."),
+    note("The model accounts sbxw knows, in your order. The claude.ai sign-in is sbx's own and always first. An account's secret (an API key, a Bedrock API key, a gateway's token) is kept in the macOS Keychain, or named by a 1Password or AWS Secrets Manager reference: sbxw never stores it and never shows it again. A Google Vertex AI account keeps no secret here."),
     text{ "Sandboxes do not use these accounts yet. Choosing an account for a sandbox comes next.", wrap = true, size = "sm", color = "text", key = "accounts-next" },
     list(rows),
     column(form),
@@ -589,15 +708,18 @@ return {
 
     -- Accounts
     acct_field = function(state, a, v) acct_form(state, a)[a.k] = v end,
-    acct_kind = function(state, a, v) local f = acct_form(state, a); f.kind = v; f.propose = nil end,
+    acct_kind = function(state, a, v)
+      local f = acct_form(state, a)
+      f.kind, f.propose, f.base_url, f.region, f.project = v, nil, nil, nil, nil
+    end,
     acct_at = function(state, a, v) acct_form(state, a).at = v end,
     acct_new_key = function(state, a, on) acct_form(state, a).new_key = on end,
     acct_form_propose = function(state, a, on) acct_form(state, a).propose = on end,
     acct_cancel = function(state) state.acct = {} end,
     acct_edit = function(state, a)
       local s = a.secret or {}
-      state.acct = { editing = a.id, label = a.label, at = s.at == "reference" and "reference" or "keychain",
-        reference = s.reference, propose = a.may_propose == true }
+      state.acct = { editing = a.id, label = a.label, at = s.at == "reference" and "reference" or (s.at == "gcloud" and "gcloud" or "keychain"),
+        reference = s.reference, propose = a.may_propose == true, base_url = a.base_url, region = a.region, project = a.project }
     end,
     -- What the form shows (`a`, from render: the defaults it drew) is what
     -- is sent.
@@ -607,6 +729,10 @@ return {
       local args = { label = trim(a.label), may_propose = a.propose == true }
       local at = a.at or "keychain"
       if at == "reference" then args.reference = trim(a.reference) end
+      -- The kind's parameters, as the form drew them (none for other kinds).
+      for _, k in ipairs({ "base_url", "region", "project" }) do
+        if type(a[k]) == "string" and trim(a[k]) ~= "" then args[k] = trim(a[k]) end
+      end
       f.sent, f.sent_at = args.label, at
       if f.editing then
         args.id = f.editing

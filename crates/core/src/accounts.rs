@@ -330,6 +330,12 @@ impl Kind {
         }
     }
 
+    /// What is said instead of a secret, for a kind that keeps none and may
+    /// be added (Vertex).
+    pub fn no_secret(self) -> Option<&'static str> {
+        (self == Kind::Vertex).then_some(GCLOUD_WORDS)
+    }
+
     /// What a form says of the secret: its label and a one-line note.
     pub fn secret_text(self) -> Option<FieldText> {
         let (label, note) = match self {

@@ -1161,6 +1161,13 @@ One word for one thing, everywhere (labels, tooltips, notices):
 `shield`, `prompt`, `ask`, `jarvis`, `tag`, `kanban`, `detach` (a window, an arrow leaving its corner), `download` (an arrow down onto a tray), `monitor` (the virtual Mac: a desktop screen on its stand), `inbox` (Sessions: a list of sessions, the first dot filled), `history` (commits), `logo-prompt`, `logo-mark` (the sbxw mark's
 ">", for the top bar's logo).
 
+The provider marks of Setup's Accounts (the platform an account goes
+through, its name always written beside it; bodies and their source note in
+`src/icons.rs`): `mark-claude`, `mark-anthropic`, `mark-aws`,
+`mark-google-cloud`, `mark-openai`, `mark-google-gemini` (the official marks,
+24-unit view box, colour variants where one exists), and `mark-gateway`
+(sbxw's own glyph: an arch with a way through it).
+
 One mark per meaning, everywhere (rail, pane bars, menus, panels, palette):
 
 | Icon | Means |
@@ -1812,9 +1819,12 @@ tabs too (`setup/standin.rs`, one fixture object), and `fixtures/setup/`
 serves the three panels' tests. Data, each key one route's answer as the
 daemon gives it (why a read failed: `data.app.errors[key]`, shown as a red
 line in its tab): `data.accounts` (`GET /api/accounts`: the model accounts
-in the person's order, the global claude.ai sign-in first; for each, where
-its key is, never the key; the kinds the add form offers, greyed ones with
-their reason; whether the macOS Keychain is here), `data.secrets` (`GET /api/secrets`: names, scopes and
+in the person's order, the global claude.ai sign-in first; for each, its
+mark, its parameters (base URL, region, project) and where its secret is,
+never the secret; the kinds the add form offers, each with its fields and
+their notes, its secret's label (none for Vertex, with what is said
+instead) and its mark, greyed ones with their reason; whether the macOS
+Keychain is here), `data.secrets` (`GET /api/secrets`: names, scopes and
 kinds, never a value), `data.github_token` (`{set, gh}`),
 `data.remote_hosts`, `data.voice` (`GET /api/voice`, then each `voice`
 event). Set by its intents: `data.provision` (`{host, command}`,
@@ -1825,15 +1835,29 @@ or an MCP header placeholder is typed in the core's dialog, sent once and
 forgotten; a screen only sees names and whether a value is set.
 
 **Accounts** (T-37, first card of "Secrets and sign-in", `src/feat/setup/accounts.rs`):
-one row per account, in order, with its number, label, kind, where the key
-is ("stored in Keychain", "not found in the Keychain" in amber, or the
-reference text), a "may be proposed" box, ↑ and ↓, Edit and a bin. The
-global sign-in has no control and says "always first". Below, the add (or
-edit) form: label, kind (greyed kinds listed with their reason), where the
-key is kept (macOS Keychain, unavailable with its reason on a host without
-one, or a reference), the may-be-proposed box. The key itself is asked in
-the core's dialog. The card says "Choosing an account for a sandbox comes
-next.": sandboxes do not use accounts yet.
+one row per account, in order, with its number, its platform's mark
+(`mark-*`, 16 pt, its kind's name written beside it), label, kind, its
+parameters and where its secret is ("stored in Keychain", "not found in the
+Keychain" in amber, the reference text, or for Vertex "No secret stored:
+the token will come from gcloud on this Mac."), a "may be proposed" box, ↑
+and ↓, Edit and a bin. The global sign-in has no control and says "always
+first". Below, the add (or edit) form, drawn from the daemon's `kinds`:
+label; kind (each item named with its provider, "OpenAI: API key", with
+its mark, a line between providers; the chosen kind's mark and name beside
+the control); the kind's parameters only (a gateway's base URL, Bedrock's
+AWS region, Vertex's project ID and region), each with a note saying what
+to put there and its refusal beside it in red while it does not fit (the
+daemon's shapes, on the shared table `tests/js/account-cases.json`; Add
+waits until each fits); where the secret is kept (macOS Keychain,
+unavailable with its reason on a host without one, or a reference; none for
+Vertex, which says why instead); the may-be-proposed box (off by default:
+every addable kind is billed per use). The secret itself is asked in the
+core's dialog, labelled as the kind's ("Bedrock API key", "Gateway token",
+"API key"). Kinds: Anthropic's API key, Amazon Bedrock, Google Vertex AI,
+an Anthropic-compatible gateway, OpenAI's and Google Gemini's API keys; a
+second claude.ai subscription stays greyed (not possible with sbx 0.54).
+The card says "Choosing an account for a sandbox comes next.": sandboxes do
+not use accounts yet.
 
 | Intent | Arguments | Risk | What the core does |
 |---|---|---|---|
@@ -1843,8 +1867,8 @@ next.": sandboxes do not use accounts yet.
 | `github_token_rm` | none | approval | Removes the `github` secret |
 | `secret_custom_set` | `hosts` (comma or space separated), `env` | approval | Asks for the value in its dialog; the proxy puts it in requests to those hosts |
 | `secret_rm` | `name` | approval | Removes a global secret |
-| `account_add` | `label`, `kind` (`api_key`; `bedrock`, `vertex`, `gateway`, `second_claude_ai` are refused with their reason), `at` (`keychain`, `reference`), `reference`, `may_propose` | approval | Kept in the Keychain: asks for the key in its dialog, which the daemon hands to the Keychain on stdin. A reference: checked against the closed shapes (`op://`, an AWS Secrets Manager ARN) and stored as text |
-| `account_edit` | `id`, `label`, `may_propose`, `at`, `reference`, `new_key` | approval | Changes what is given; a new key (`new_key`, or a reference account moved to the Keychain) is asked in its dialog; a move to a reference deletes the Keychain item |
+| `account_add` | `label`, `kind` (`api_key`, `bedrock`, `vertex`, `gateway`, `openai_api_key`, `gemini_api_key`; `second_claude_ai` is refused with its reason), `at` (`keychain`, `reference`; `gcloud` for Vertex), `reference`, `may_propose`, `base_url`, `region`, `project` (the kind's own, checked against its shape; another kind's is refused) | approval | Kept in the Keychain: asks for the secret in its dialog (labelled as the kind's), which the daemon hands to the Keychain on stdin. A reference: checked against the closed shapes (`op://`, an AWS Secrets Manager ARN) and stored as text. Vertex: asks for nothing |
+| `account_edit` | `id`, `label`, `may_propose`, `at`, `reference`, `new_key`, `base_url`, `region`, `project` | approval | Changes what is given (the kind never changes); a new secret (`new_key`, or a reference account moved to the Keychain) is asked in its dialog; a move to a reference deletes the Keychain item |
 | `account_rm` | `id` | approval | Removes the account and its Keychain item (a reference is forgotten). The claude.ai sign-in is refused |
 | `account_move` | `id`, `dir` (`up`, `down`) | press | Moves it one place in the order |
 | `account_propose` | `id`, `on` | press | Sets its may-be-proposed flag (stored only: nothing proposes yet) |
