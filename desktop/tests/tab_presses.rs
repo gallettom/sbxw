@@ -87,6 +87,9 @@ fn every_tab_like_control_changes_what_is_drawn() {
         ("shell/finish-grid", vec![], vec!["pager-view-tabs", "pager-view-grid"]),
         // The top bar's GUI | TUI and Leads only (two-state: each press must switch).
         ("monitor/basic", vec![], vec!["top-view-gui", "top-view-tui", "top-lead", "top-lead", "top-view-gui", "top-lead", "top-view-tui", "top-lead"]),
+        // GUI: the sidebar is the list of Sessions. Its Needs you (round, two
+        // need you), a sandbox's row and a session line each show another conversation.
+        ("monitor/basic", vec![intent("monitor_open", json!({}))], vec!["sidebar-next", "sidebar-next", "row-docs-site", "row-billing-api", "extra-row-billing-api-main"]),
     ];
     let mut bad = vec![];
     for (fixture, open, keys) in &cases {

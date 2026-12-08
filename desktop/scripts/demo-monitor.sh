@@ -66,8 +66,10 @@ def add(**e):
 def step(key, until):
     add(type="tap", key=key); add(type="mark", name="wait:" + until)
 add(type="mark", name="wait:top-view-gui")
-if m in ("hidden", "hidden-terms"):
-    step("sidebar-hide", "rail-sidebar")
+# Every mark but these runs with the sidebar hidden: Sessions then draws its
+# own list, whose rows the steps tap (with the sidebar shown, the sidebar is
+# the list of Sessions: docs/screens.md, "The sidebar as the list").
+step("sidebar-hide", "rail-sidebar")
 if m == "hidden-terms":
     pass
 elif m == "switch":
