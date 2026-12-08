@@ -317,7 +317,7 @@ local function accounts_card(state, acc)
     text{ editing and ("Edit " .. editing.label) or "Add an account", weight = "medium", color = "text-bright", key = "account-form-title" },
     field("Label", input{ id = "account-label", value = f.label or (editing and editing.label) or "", on = "acct_field", arg = { k = "label", reset = done }, placeholder = "Work key" }),
     field("Kind", row{ w = "full", gap = 8,
-      select{ id = "account-kind", value = kind, on = "acct_kind", arg = { reset = done }, items = kinds, disabled = editing ~= nil },
+      select{ id = "account-kind", value = kind, on = "acct_kind", arg = { reset = done }, items = kinds, disabled = editing ~= nil, grow = 1, min_w = 240 },
       -- The mark and its provider's name move to the next line together.
       row{ gap = 8, align = "center",
         mark(krow.mark, "account-kind-mark"),
