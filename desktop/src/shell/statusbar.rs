@@ -23,7 +23,7 @@
 //! what is on screen; it shortens, then hides, before any entry above is touched.
 
 use super::{bar, App};
-use crate::theme::Lift;
+use crate::theme::{Appear, Float, Lift, Press};
 use crate::feat::create::{self, model::BarJob, model::BarState};
 use crate::intent::Intent;
 use crate::screen;
@@ -402,7 +402,9 @@ impl App {
     }
 }
 
-/// The bar (key `status-bar`).
+/// The bar (key `status-bar`): a band of the window's own ground, as the
+/// top bar and the rail are, with no line over it: the tiles above end a
+/// gutter before it.
 pub fn view(s: &App) -> El {
     let (cpu, cost) = match (&s.status.cpu, &s.status.cost) {
         (Some(a), Some(b)) => (a.clone(), b.clone()),
@@ -437,7 +439,6 @@ pub fn view(s: &App) -> El {
         .gap(GAP)
         .items_center()
         .fill(c("status-bar"))
-        .child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(c("status-line")))
         .child(left)
         .child(right)
 }
@@ -498,7 +499,7 @@ fn jobs_view(s: &App, f: Fit) -> Option<El> {
         .items_center()
         .radius(theme::radius("xs").unwrap());
     if listed {
-        e = e.hover(c("hover-subtle")).focus_ring(crate::theme::focus::W, crate::theme::focus::IN, c("focus")).cursor(Cursor::Pointer).on_press(|s: &mut App| {
+        e = e.hover(c("hover-subtle")).pressable().focus_ring(crate::theme::focus::W, crate::theme::focus::IN, c("focus")).cursor(Cursor::Pointer).on_press(|s: &mut App| {
             if s.status.pop == Some(Pop::Jobs) {
                 s.status.pop = None;
             } else {
@@ -593,21 +594,20 @@ pub fn popover(s: &App) -> Vec<El> {
         Pop::Theme => return theme_menu(s),
         Pop::Jobs => return vec![screen::menu_scrim("status-pop-scrim".into(), |s: &mut App| s.status.pop = None), jobs::popover(s)],
     };
+    // A float rising from its entry: its translucent ground over a blur, no
+    // border (the overlay lift's edge), growing from its foot as it comes.
     let mut surface = rune::col()
         .key(key)
         .role("dialog")
         .label(if p == Pop::Cpu { "CPU" } else { "Cost" })
-        .anchored(anchor.to_string(), rune::Side::Top, rune::Align::End, 6.0)
-        .w(POP_W.min(s.window.0 - 16.0))
-        .padding(12.0)
-        .gap(2.0)
-        .fill(c("surface"))
-        .border(1.0, c("border"))
+        .anchored(anchor.to_string(), rune::Side::Top, rune::Align::End, theme::spacing::INLINE)
+        .w(POP_W.min(s.window.0 - 2.0 * theme::spacing::SM))
+        .padding(theme::spacing::MD)
+        .gap(theme::spacing::XXS)
+        .float()
         .radius(theme::radius("md").unwrap())
-        .lift(crate::theme::elevation::OVERLAY);
-    if !screen::reduced_motion() {
-        surface = surface.transition(screen::quick_fade());
-    }
+        .lift(crate::theme::elevation::OVERLAY)
+        .appear(theme::ANCHOR_BOTTOM);
     for b in body {
         surface = surface.child(b);
     }
@@ -665,7 +665,7 @@ fn cpu_pop(cpu: &Cpu, max: usize) -> Vec<El> {
         Some(t) => format!("Total {}{}", numbers::pct(t), if cpu.partial { ", at least (partial)" } else { "" }),
         None => "Total unknown".into(),
     };
-    out.push(el().w_full().h(1.0).fill(c("elevated")).mt(6.0));
+    out.push(el().w_full().h(theme::stroke::HAIRLINE).fill(c("elevated")).mt(theme::spacing::INLINE));
     out.push(note(total));
     if let Some(w) = &cpu.why {
         out.push(note(format!("{w}.")));
@@ -706,7 +706,7 @@ fn cost_pop(cost: &Cost, max: usize) -> Vec<El> {
     if cost.sandboxes.is_empty() {
         out.push(text("No session has reported a cost yet.").font(screen::body(TEXT, 400.0)).color(c("text-muted")));
     }
-    out.push(el().w_full().h(1.0).fill(c("elevated")).mt(6.0));
+    out.push(el().w_full().h(theme::stroke::HAIRLINE).fill(c("elevated")).mt(theme::spacing::INLINE));
     if let Some(t) = cost.total {
         out.push(note(format!("Total {}", numbers::usd(t))));
     }
@@ -733,6 +733,7 @@ fn entry(key: &str, icon: &str, label: &str, color: &str, help: &str) -> El {
         .items_center()
         .radius(theme::radius("xs").unwrap())
         .hover(c("hover-subtle"))
+        .pressable()
         .focus_ring(crate::theme::focus::W, crate::theme::focus::IN, c("focus"))
         .cursor(Cursor::Pointer)
         .child(rune::icon(crate::icons::get(icon).unwrap(), ICON).color(c(if color == "text" { "text-muted" } else { color })));
@@ -764,6 +765,7 @@ fn theme_view(s: &App) -> El {
         .justify_center()
         .radius(theme::radius("xs").unwrap())
         .hover(c("hover-subtle"))
+        .pressable()
         .focus_ring(crate::theme::focus::W, crate::theme::focus::IN, c("focus"))
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut App| {
@@ -783,6 +785,7 @@ fn theme_view(s: &App) -> El {
         .justify_center()
         .radius(theme::radius("xs").unwrap())
         .hover(c("hover-subtle"))
+        .pressable()
         .focus_ring(crate::theme::focus::W, crate::theme::focus::IN, c("focus"))
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut App| s.statusbar_toggle(Pop::Theme))
@@ -804,26 +807,23 @@ fn theme_menu(s: &App) -> Vec<El> {
         .role("menu")
         .label("Themes")
         .focus_group()
-        .anchored("status-theme-group".to_string(), rune::Side::Top, rune::Align::End, 6.0)
+        .anchored("status-theme-group".to_string(), rune::Side::Top, rune::Align::End, theme::spacing::INLINE)
         .w(w)
         .padding(screen::MENU_PAD)
-        .fill(c("surface"))
-        .border(1.0, c("border"))
+        .float()
         .radius(theme::radius("md").unwrap())
-        .lift(crate::theme::elevation::OVERLAY);
-    if !screen::reduced_motion() {
-        surface = surface.transition(screen::quick_fade());
-    }
+        .lift(crate::theme::elevation::OVERLAY)
+        .appear(theme::ANCHOR_BOTTOM);
     for (r, m) in rows.iter().zip(theme::Mode::ALL) {
         let at = |n: &str| theme::hex(theme::color_in(m, n).unwrap_or_default());
         // The theme's own ground with its accent: what it looks like, beside its name.
         let swatch = row()
             .w(20.0)
             .h(14.0)
-            .ml(8.0)
+            .ml(theme::spacing::SM)
             .radius(theme::corner::MARK)
             .fill(at("surface"))
-            .border(1.0, c("control-border"))
+            .border(theme::stroke::HAIRLINE, c("control-border"))
             .items_center()
             .justify_center()
             .child(el().w(8.0).h(4.0).radius(theme::corner::PILL).fill(at("accent")));

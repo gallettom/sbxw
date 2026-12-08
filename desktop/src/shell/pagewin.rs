@@ -891,8 +891,8 @@ fn pane_view(s: &PageWin, p: &WinPage, i: usize) -> El {
             .key(format!("pane-{n}-empty"))
             .grow(1.0)
             .w_full()
-            .padding(24.0)
-            .gap(8.0)
+            .padding(theme::spacing::XL)
+            .gap(theme::spacing::SM)
             .items_center()
             .justify_center()
             .child(rune::icon(crate::icons::get("terminal").unwrap(), theme::icon::LARGE).color(c("text-muted")))
@@ -903,20 +903,25 @@ fn pane_view(s: &PageWin, p: &WinPage, i: usize) -> El {
                 Some(e) => e.clone(),
                 None => format!("{sb}: {}", pane.status()),
             };
-            col().grow(1.0).w_full().padding(16.0).child(text(msg).font(small(theme::font_size::BODY, 400.0)).color(c(if error.is_some() { "red" } else { "text-muted" })).wrap().w_full())
+            col().grow(1.0).w_full().padding(theme::spacing::LG).child(text(msg).font(small(theme::font_size::BODY, 400.0)).color(c(if error.is_some() { "red" } else { "text-muted" })).wrap().w_full())
         }
     };
-    let accent = group.map(theme::hex).unwrap_or_else(|| c("border"));
-    let (bw, border) = if focused { (1.5, c("accent")) } else { (1.0, c("elevated")) };
+    // As in the main window (shell.rs, `pane_view`): the focused pane alone
+    // has a border in its group's colour, else the accent (`focus_frame`, its
+    // top the pane's top line in the same colour); the others a tile's soft
+    // edge, their top line a grouped pane's group colour.
+    let mark = group.map(theme::hex).unwrap_or_else(|| c("accent"));
+    let line = if focused { mark } else { group.map(theme::hex).unwrap_or_else(|| c("border")) };
+    let bw = if focused { theme::stroke::FOCUSED } else { 0.0 };
     let md = theme::radius("md").unwrap();
-    col()
+    super::calm(col())
         .key(format!("pane-{n}"))
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
         .fill(c("bg"))
-        .border(bw, border)
+        .lift(theme::elevation::CARD)
         .radius(md)
         .clip_rounded(md)
         // A press anywhere on a pane gives its terminal the keyboard.
@@ -937,11 +942,12 @@ fn pane_view(s: &PageWin, p: &WinPage, i: usize) -> El {
                 input: true,
             });
         })
-        .child(el().key(format!("pane-{n}-accent")).h(JOIN_W).w_full().fill(accent))
+        .child(el().key(format!("pane-{n}-accent")).h(JOIN_W).w_full().fill(line).paint_order(super::LINE_ORDER))
         .child(bar)
-        .child(el().h(1.0).w_full().fill(c("elevated")))
         .child(body)
-        .children(s.keys_line_on(i).then(|| super::keys_line(n, group.map(theme::hex).unwrap_or_else(|| c("accent")), bw)))
+        .children(s.keys_line_on(i).then(|| super::keys_line(n, mark, bw)))
+        // Last, so it never moves the children before it (shell.rs).
+        .children(focused.then(|| super::focus_frame(n, mark, [md; 4])))
 }
 
 /// The page window's view: a header (the page's names, full screen, back),
@@ -957,7 +963,8 @@ pub fn page_view(s: &PageWin, cx: &mut Cx<PageWin>) -> El {
     // The window buttons (macOS) sit on the header's line, as in the canvas
     // window: the header keeps room for them and moves the window.
     let inset = if std::env::var_os("SBXW_DESKTOP_NO_LIGHTS").is_some() { 0.0 } else { cx.titlebar_inset() };
-    let mut root = col()
+    // Hover fills land at once and fade out, as in the main window.
+    let mut root = theme::reactive(col())
         .key("pwin")
         .w_full()
         .h_full()
@@ -999,10 +1006,11 @@ pub fn page_view(s: &PageWin, cx: &mut Cx<PageWin>) -> El {
         });
     }
     let title = s.chrome.as_ref().map_or_else(|| "Page".to_string(), |c| c.title.clone());
-    let mut head = row().key("pwin-head").w_full().h(layout::CONTROL_H).gap(8.0).items_center().window_drag();
+    let mut head = row().key("pwin-head").w_full().h(layout::CONTROL_H).gap(theme::spacing::SM).items_center().window_drag();
     let room = lights_room(inset);
     if room > 0.0 {
-        head = head.child(el().key("pwin-lights-room").w(room - 8.0).h_full());
+        // Less the gap that follows it.
+        head = head.child(el().key("pwin-lights-room").w(room - theme::spacing::SM).h_full());
     }
     let head = head
         .child(rune::icon(crate::icons::get("single").unwrap(), theme::icon::MEDIUM).color(c("text-bright")))
@@ -1089,7 +1097,9 @@ pub fn page_spec(id: u32) -> rune::WindowSpec<PageWin> {
         poll: Some(page_poll),
         on_key: Some(|s: &mut PageWin, ev: &KeyEvent, tx: &mut Tx| s.on_key(ev, tx)),
         min_size: Some(MIN),
-        families: (crate::terminal::MONO_FAMILIES, crate::terminal::MONO_FAMILIES),
+        // The app's faces (main.rs): Inter for what a person reads, the
+        // terminals' monospace where meant.
+        families: theme::families(),
         ..rune::AppSpec::new("sbxw page", SIZE, PageWin::init, page_view)
     };
     let mut back = rune::MenuItem::new("Move Page Back to Main Window", menu_back).id("sbxw-page-back").menu("Window");

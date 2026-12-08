@@ -9,9 +9,9 @@ use crate::client::{self, Daemon};
 use crate::feat::relay;
 use crate::intent::Intent;
 use crate::jarvis::{self, Heard, ProposalNews, Who};
-use crate::theme::{c, layout};
+use crate::theme::{c, layout, Lift};
 use crate::voice::AudioEvent;
-use rune::{col, el, Cursor, El, Key, KeyEvent, TextEdit, Tx};
+use rune::{col, Cursor, El, Key, KeyEvent, TextEdit, Tx};
 use serde_json::Value as J;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -889,7 +889,7 @@ impl App {
         let id = self.jarvis.shown.as_deref()?;
         let p = self.jarvis.proposal(id)?;
         let waiting = self.jarvis.pending_list().iter().filter(|x| x["id"] != id).count();
-        let panel = if self.jarvis.open { self.jarvis.width + layout::GUTTER * 2.0 } else { 0.0 };
+        let panel = if self.jarvis.open { self.jarvis.width + layout::GUTTER } else { 0.0 };
         let top = layout::GUTTER * 2.0 + layout::TOP_BAR_H + 8.0;
         let d = approval::DialogState {
             proposal: p,
@@ -906,15 +906,16 @@ impl App {
         Some(approval::proposal_view::<App>(&d))
     }
 
-    /// The docked panel: a 6 pt handle that drags its width, and the tile
-    /// with the `jarvis` screen.
+    /// The docked panel: the tile with the `jarvis` screen, and its left
+    /// edge's handle that drags its width, in the gutter before it (as the
+    /// sidebar's edge is), so the panel sits one gutter from the panes as
+    /// every tile does.
     pub(super) fn panel_view(&self, screen: El) -> El {
-        let handle = el()
+        let handle = crate::shell::divider(true)
             .key("jarvis-handle")
+            .pin(Some(-layout::GUTTER), Some(0.0), None, Some(0.0))
             .w(layout::GUTTER)
-            .h_full()
             .cursor(Cursor::ResizeColumn)
-            .hover(c("border"))
             .on_drag(|s: &mut App, d: &mut rune::Drag, _tx| {
                 if matches!(d.phase, rune::Phase::Down) {
                     s.wiring.drag_from = s.jarvis.width;
@@ -925,19 +926,19 @@ impl App {
                     save_prefs(&s.jarvis);
                 }
             });
-        let tile = col()
+        crate::shell::calm(col())
             .key("jarvis-panel")
             .role("complementary")
             .label("Jarvis")
             .w(self.jarvis.width.min((self.window.0 - self.sidebar_w() - 320.0).max(jarvis::MIN_W)))
             .h_full()
             .min_h(0.0)
-            .padding(12.0)
+            .padding(crate::theme::spacing::MD)
             .fill(c("bg"))
-            .border(1.0, c("elevated"))
             .radius(crate::theme::radius("md").unwrap())
-            .child(screen);
-        rune::row().h_full().min_h(0.0).child(handle).child(tile)
+            .lift(crate::theme::elevation::CARD)
+            .child(screen)
+            .child(handle)
     }
 }
 

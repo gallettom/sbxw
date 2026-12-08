@@ -1041,7 +1041,11 @@ in it, with its tint under the pointer and the keyboard focus.
 **The focused pane and its row.** One record of focus (`App.focused`,
 `focused` on one entry of `data.app.panes`), two marks in one colour: the
 pane's sandbox's group colour (`app.groups`, `App::pane_focus_color`), else
-`accent`. The focused pane's border is 1.5 pt of it. In the Sandboxes list
+`accent`. The focused pane's border is `stroke::FOCUSED` (1.5 pt) of it on
+its sides and foot (`pane-N-focus`, pinned over the bar and the terminal,
+out of the flow, so no row or column changes; it lands at once), and its
+top is the pane's 2 pt top line, which takes the same colour while the pane
+has the focus (`App::pane_line`) and still opens under the current tab. In the Sandboxes list
 (`sandboxes.luau`, `lit_of`), the row of that pane's sandbox has a 3 pt bar
 of it on its left edge (`lit-row-<name>`), in the 7 pt column the row always
 keeps, so nothing moves; a sandbox that wants you keeps its amber notch
@@ -1101,10 +1105,12 @@ menu by urgency first (amber, then a count or green: the shield, Merge),
 then from the bar's right end (Remote, Project, Browser, Threads, the
 microphone, Esc last); the Claude / Bash switch goes only when nothing
 else fits, and the name never does. Hover and focus put the meaning's tint
-under it; an action whose panel shows for the focused pane is a tinted chip.
-A page tab takes the group colour of its first terminal (14%, the current
-one 28% with a 1 pt border and a 2 pt line of the colour, or the focus blue
-when it has none), other groups on the page as small dots, the state dot
+under it, a press sinks it a little (`theme::Press`); an action whose panel
+shows for the focused pane is a tinted chip.
+A page tab takes the group colour of its first terminal as a 14% tint of
+the floor, detached from the pane area, and sinks a little under a press;
+the current one is one shape with the pane under it (below: that pane's bar
+tint, its top and sides that pane's 2 pt line), other groups on the page as small dots, the state dot
 (amber wants you, blue working) ringed so it shows on any tint. Secondary
 words on a tint are lifted until they read (`theme::muted_on`), icons until
 they mark at 3:1 (`theme::mark_on`): `theme::tests::contrast_on_every_group_tint`
@@ -1261,7 +1267,14 @@ view switch, Tabs | Grid, is the pager's; Team leads shows only the team
 leaders' terminals and, pressed again, the layout before: `src/shell/leads.rs`), the
 panel's resize handle, the status bar at the window's foot (bring-ups,
 total CPU, the sessions' cost, Help: `src/shell/statusbar.rs`) and every
-approval dialog are drawn by the core.
+approval dialog are drawn by the core. The window is one floor (`floor`):
+the top bar, the rail and the status bar are bands of it, with no box and
+no line; the sidebar, the panes, the docked panels and the Jarvis panel are
+tiles on it, a gutter apart (the page's dark, a tile's corners and the card
+lift's faint edge, no border). A divider between two tiles is bare until the
+pointer is on it, then a line down its middle. What floats over them (the
+palette, popovers, menus, tooltips, notices, the dragged pane's chip) is
+lifted and grows in from what it came from; at once under reduced motion.
 
 **A page in its own window** (`src/shell/pagewin.rs`). "Move Page to New
 Window" (the pager's "terminals per page" menu and its hidden tabs' menu,
@@ -1332,8 +1345,9 @@ not do this: xterm.js draws 24-bit colours as given.
 
 The current page's tab and the pane under its left side are one shape: the
 tab stands on the pane's top edge, its outline (2 pt, `JOIN_W`) in that
-pane's line colour (its group's colour, else `border`) and its fill that
-pane's bar tint; the pane's top line opens under the tab and carries on
+pane's line colour (its group's colour, else `border`; the focus colour
+while that pane has the focus, `App::pane_line`) and its fill that pane's
+bar tint (a picked terminal bar colour included); the pane's top line opens under the tab and carries on
 from its sides. On the first tab the pane's top-left corner is square and
 the two left edges are one line; further right (a later tab, the leads
 view's mark or the hidden tabs' menu before it) the pane keeps its rounded
@@ -1622,7 +1636,9 @@ Worktrees 20, Files 30) or `Configure` (what is set up: MCP 10, Skills 20,
 Kits 30; Settings is always its last). `order` sorts within the zone, lower
 first. The rail draws the activity and browse zones at its top, the
 configure zone at its bottom, Jarvis apart under it, and a hairline between
-two zones (`rail-zone-<zone>`).
+two zones (`rail-zone-<zone>`). It is a column on the window's own ground,
+with no box or border, as the top bar and the status bar are; an entry
+fills under the pointer and sinks a little under a press.
 
 ```rust
 Extra {
@@ -1644,8 +1660,9 @@ drawn at the icon's lower right with a dark ring, key `rail-<id>-dot`. Say
 the state in the entry's `help` too: colour is never the only signal.
 
 An entry whose intent is `open_panel {screen}` or `open_modal {screen}` is
-marked on while that screen shows, and a second press closes a panel or an
-overlay it opened. When the rail is too short for every entry (it holds 18
+marked on while that screen shows (a tile of its tint and a 2 pt bar of its
+colour on the rail's edge, `rail-<id>-on`), and a second press closes a
+panel or an overlay it opened. When the rail is too short for every entry (it holds 18
 at a 720 pt window), the configure zone's entries fold first into one
 **More** entry (`rail-more`, its menu `rail-more-list` opens right of it,
 the folded entries keep their keys), then the browse zone's; the activity

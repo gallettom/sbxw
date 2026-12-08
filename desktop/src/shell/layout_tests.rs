@@ -713,8 +713,11 @@ fn check_modal_cases(group: &str) -> (usize, Vec<String>) {
                 }
             }
             if crate::screen::sized_by_content(&node) {
+                // No more than its content and the card's own padding
+                // above and below (features.rs, `modal_view`).
                 let body = rt.presented("modal-body").map(|b| b.0[3]).unwrap_or(0.0);
-                assert!(m[3] <= body + 32.0 + 0.5, "{}: the card ({}) is taller than its content ({body})", path.display(), m[3]);
+                let pad = 2.0 * crate::theme::spacing::XL;
+                assert!(m[3] <= body + pad + 0.5, "{}: the card ({}) is taller than its content ({body}) and its padding ({pad})", path.display(), m[3]);
             }
         }
     }
