@@ -1,6 +1,8 @@
 //! A busy button (`button{ busy = true }`, screen.rs): its own colours, a
 //! spinner, no press (pointer or keyboard), frames asked for only while one
-//! is drawn, a resting ring under Reduce Motion.
+//! is drawn, a resting ring under Reduce Motion. And a menu beside it, for
+//! the floats' motion: whole the frame it opens under Reduce Motion, a fade
+//! and a growth otherwise, and no frame asked for once it rests.
 
 use crate::shell::{view, App, Args};
 use crate::test_support::settle;
@@ -13,10 +15,12 @@ return {
       text{ "N" .. (state.n or 0), key = "count" },
       button{ "Work", variant = "primary", on = "bump", busy = state.busy ~= false, key = "work" },
       button{ "Off", variant = "primary", on = "bump", disabled = true, key = "off" },
-      button{ "Done", on = "stop", key = "stop" } }
+      button{ "Done", on = "stop", key = "stop" },
+      menu{ "More", id = "more", items = { "a", "b" }, on = "pick" } }
   end,
   actions = { bump = function(state) state.n = (state.n or 0) + 1 end,
-              stop = function(state) state.busy = false end },
+              stop = function(state) state.busy = false end,
+              pick = function() end },
 }
 "#;
 
@@ -91,12 +95,33 @@ fn frames_are_asked_for_only_while_a_busy_button_is_drawn() {
 }
 
 #[test]
-fn under_reduced_motion_the_ring_rests() {
+fn under_reduced_motion_the_ring_rests_and_a_menu_lands_at_once() {
     let mut rt = window(true);
     assert!(!rt.frame(0.05), "no frames are asked for");
     assert!(info(&rt, "work").opacity > 0.99);
     assert_eq!(spinning(&rt), 1);
     assert!(rt.elements().iter().filter(|e| e.loop_phase.is_some()).all(|e| e.loop_phase == Some(0.0)));
+    // A float (theme::Appear): one frame after the press, the menu's list
+    // is whole under Reduce Motion (no fade, no growth toward its button)
+    // and still fading in otherwise; once it rests, nothing asks for a frame
+    // (the busy button stopped first: its spinner turns with motion on).
+    for reduced in [true, false] {
+        let mut rt = window(reduced);
+        press(&mut rt, "stop");
+        let (x, y) = rt.find("more").expect("the menu's button is drawn");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let list = info(&rt, "more-list");
+        if reduced {
+            assert!(list.opacity > 0.99 && (list.scale - 1.0).abs() < 1e-3, "whole at once: opacity {}, scale {}", list.opacity, list.scale);
+        } else {
+            assert!(list.opacity < 0.99, "with motion it fades in: opacity {}", list.opacity);
+        }
+        settle(&mut rt);
+        assert!(info(&rt, "more-list").opacity > 0.99, "open");
+        assert!(!rt.frame(0.05), "an open menu at rest asks for no frame (reduced: {reduced})");
+    }
 }
 
 #[test]

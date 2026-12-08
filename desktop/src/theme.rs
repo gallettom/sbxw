@@ -886,20 +886,28 @@ pub fn appear_dialog() -> rune::Transition {
     rune::Transition::scale_anchor(APPEAR_SCALE, ANCHOR_CENTRE).springs(rune::SpringPair::new(rune::Spring::new(motion::DIALOG_IN, 0.0), rune::Spring::new(motion::DIALOG_OUT, 0.0)))
 }
 
-/// [`appear`] and [`appear_dialog`] as methods; under reduced motion no
-/// transition at all, so the node shows whole the frame it mounts and is
-/// gone the frame it leaves.
+/// [`appear`] and [`appear_dialog`] as methods; under reduced motion
+/// [`still`], so the node shows whole the frame it mounts and is gone the
+/// frame it leaves.
 pub trait Appear {
     fn appear(self, anchor: rune::Vec2) -> Self;
     fn appear_dialog(self) -> Self;
 }
 impl Appear for rune::El {
     fn appear(self, anchor: rune::Vec2) -> Self {
-        if crate::screen::reduced_motion() { self } else { self.transition(appear(anchor)) }
+        self.transition(if crate::screen::reduced_motion() { still() } else { appear(anchor) })
     }
     fn appear_dialog(self) -> Self {
-        if crate::screen::reduced_motion() { self } else { self.transition(appear_dialog()) }
+        self.transition(if crate::screen::reduced_motion() { still() } else { appear_dialog() })
     }
+}
+
+/// No motion at all, for reduced motion: whole the frame it mounts, gone
+/// the frame it leaves. Not the same as no transition: Rune gives a node
+/// without one its default fade (`Transition::opacity`, on its settle
+/// springs), so leaving it out still fades under reduced motion.
+pub fn still() -> rune::Transition {
+    rune::Transition::none()
 }
 
 /// A press's answer, on the element that takes `on_press`: the [`press`]

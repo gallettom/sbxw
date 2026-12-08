@@ -807,7 +807,10 @@ pub fn menu_row(r: &MenuRow) -> El {
 /// press anywhere outside the menu closes it and does nothing else (as a
 /// native menu does): it never reaches a terminal, a button or a row.
 pub fn menu_scrim<S: 'static>(key: String, close: impl Fn(&mut S) + 'static) -> El {
-    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(close)
+    // Invisible, so it comes and goes at once: without a transition Rune
+    // would fade it on its settle springs, asking for frames for most of a
+    // second after every menu opens while nothing shows.
+    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).transition(theme::still()).on_press(close)
 }
 
 /// An action's colour by meaning (docs/screens.md, "Colour by meaning"):

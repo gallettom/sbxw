@@ -588,9 +588,11 @@ pub fn capsule<S: 'static>(key: &str, value: &str, ch: Option<&Choice>, empty: (
     } else {
         face = face.child(status_mark(format!("{key}-face-dot"), ch.map_or("", |c| c.status.as_str()), lk.fill)).child(text(value.to_string()).font(crate::screen::body(crate::theme::font_size::BODY, 500.0)).color(hex(lk.text)).truncate().shrink().max_w(NAME_MAX_W));
     }
-    if !crate::screen::reduced_motion() {
-        face = face.transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()).springs(rune::SpringPair::new(rune::Spring::new(theme::motion::SHORT, 0.0), rune::Spring::new(theme::motion::MICRO_OUT, 0.0))));
-    }
+    face = face.transition(if crate::screen::reduced_motion() {
+        theme::still()
+    } else {
+        rune::Transition::scale(0.9).combined(rune::Transition::opacity()).springs(rune::SpringPair::new(rune::Spring::new(theme::motion::SHORT, 0.0), rune::Spring::new(theme::motion::MICRO_OUT, 0.0)))
+    });
     let name = if all { all_label.to_string() } else { value.to_string() };
     let mut t = row()
         .key(key.to_string())
