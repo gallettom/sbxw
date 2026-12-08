@@ -3150,21 +3150,32 @@ Ended (the latest first), rows `monitor-row-<key>`, 50 a page
 leader's main session, then its threads' sessions one step in
 (`indent`), "Team leaders and their threads" for the count, and
 `monitor-leads-empty` ("No team leader is running") when none is listed.
+An empty state says one thing, centred: its title at the display size and
+one quiet line under it ("No session yet", `monitor-empty`).
 Middle (from 760 pt;
 under it, the list, and a row pressed opens its session with
-`monitor-back`): the header (state, colour square, model, cost; worktree,
-lines, time; `monitor-terminal`, `-commits`, `-files`, `-worktrees`), the
-conversation (below), then the composer (`monitor-compose`,
-the attached files' chips `monitor-attached` with `monitor-file-<id>` and its
-cross `monitor-file-remove-<id>`, `monitor-target` "To ■ sandbox ·
-session", `monitor-attach` ("Attach", the icon alone under 640 pt),
-`monitor-send`). Keys: the
+`monitor-back`): the header (`monitor-head`: colour square, sandbox,
+session, state; model, cost; worktree, lines, time;
+`monitor-terminal`, `-commits`, `-files`, `-worktrees`), the conversation
+(below), then the composer. The three read as one page: a centred reading
+column, 720 pt at most (`READ_W`), 32 pt from the pane's edges (24 under a
+600 pt pane), holds the header, the messages and the composer, with no
+divider between them; a pane under 560 pt high gives them 8 pt of air
+instead of 12 and 16. The composer is one rounded frame (`monitor-box`,
+`frame = "compose"`: the composer's ground, edge and 20 pt corner, its
+focus ring while the field has the keyboard): the attached files' chips
+(`monitor-attached`, `monitor-file-<id>` and its cross
+`monitor-file-remove-<id>`), the field (`monitor-compose`, at the reading
+size), then inside the same frame `monitor-attach` ("Attach", the icon
+alone under 640 pt), `monitor-target` "To ■ sandbox · session", the
+microphone and `monitor-send` (the one filled button). Why it is closed,
+when it is, is one quiet line under the frame. Keys: the
 view opens with the keyboard on the shown session's row; Up and Down move
 along the rows, Enter shows one, N goes to the next session that needs you;
 Escape does not leave it (a base view). With nothing of the view focused, Up and Down move the
 selection and Enter gives the keyboard to the list.
 
-**The layouts** (by the sidebar and the pane area's width, `data.app.overlay.w`):
+**The layouts** (by the sidebar and the pane area's width, `data.app.overlay.w`; its height, `data.app.overlay.h`, sets only the air):
 
 | Sidebar | Pane area | Sessions draws |
 |---|---|---|
@@ -3242,11 +3253,14 @@ history (`GET /api/sessions/:sandbox/:session_id/history`, newest page of
 100 first; docs/session-history.md), in the scroll `monitor-conv-<key>`
 (`stick_bottom`: it opens at the newest and follows it while scrolled to
 the end). Oldest at the top: a day separator (`monitor-day-<n>`, Today,
-Yesterday, a date), the person's prompts (`monitor-you-<seq>`, "You"),
-what another session or the harness typed in (`injected`,
-`monitor-from-<seq>`, "From <sender>", quiet, folded past 360 characters
-or 5 lines with `monitor-fold-<seq>`; never "You", never the raw tag),
-Claude's text (`monitor-claude-<seq>`, the prose face with pills), a tool
+Yesterday, a date), the person's prompts (`monitor-you-<seq>`, "You": a
+bubble on the right, `bubble-you` with the `bubble` corner, at most 80
+percent of the column, at the reading size), what another session or the
+harness typed in (`injected`, `monitor-from-<seq>`, "From <sender>", a
+quiet `bubble-agent` bubble, folded past 360 characters or 5 lines with
+`monitor-fold-<seq>`; never "You", never the raw tag), Claude's text
+(`monitor-claude-<seq>`: prose on the ground, no bubble, the column's
+width at the reading size, with pills), a tool
 call and its result as one step (`monitor-step-s<seq>`: its family's icon,
 the one-line summary in mono, the result's size, a status mark; pressed,
 its result's head in mono, `monitor-out-s<seq>`), consecutive steps folded
@@ -3254,7 +3268,9 @@ into a group (`monitor-steps-g<seq>`: "12 steps", the last one's summary,
 its status, failed ones counted; pressed, its steps), a compaction, a
 notice, a past question or permission as a centred quiet line
 (`monitor-sys-<seq>`). Then "Now" (`monitor-now`) while it works, and the
-question or permission card, the only rows with controls. A tool call of
+question or permission card, the only rows with controls (amber, the
+`card` corner; an option is a large button with its description beside
+it). Labels, times and steps are captions; times have tabular figures. A tool call of
 `AskUserQuestion` is left out when the log has the question. Only the
 newest 60 rows are drawn; `monitor-earlier` ("Show earlier") draws 60 more,
 then reads the page before (`before`). At the start of the log:
@@ -3371,7 +3387,7 @@ out; the log gets counts and `what` lines without names.
 
 **Pictures sent.** A prompt of the person's whose text holds the path of a
 picture sbxw uploaded shows it small under the text (`image`, 180 x 120 pt
-at most, inside the bubble at every width). Only
+at most, inside the bubble at every width, with the small corner). Only
 paths under `/tmp/sbxw-pastes/<name>` and `/tmp/sbxw-uploads/<n>/<name>`, a
 plain name (no `/`, no `..`, not hidden, no control or invisible character)
 ending in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`, and only in the
