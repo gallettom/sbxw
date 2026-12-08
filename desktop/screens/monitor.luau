@@ -1,6 +1,8 @@
 -- Sessions (the feature `monitor`): every Claude session in one view, who
 -- needs you first (left), the selected one's conversation with its question
--- and a composer (middle). A base view of the pane area. Built by
+-- and a composer (middle). With the Sandboxes sidebar shown and room enough,
+-- the sidebar is the list and the conversation is drawn alone (`alone`
+-- below). A base view of the pane area. Built by
 -- src/feat/monitor/: `data.monitor` is its view, kept from the daemon's
 -- `session` events one card at a time.
 --
@@ -36,6 +38,18 @@ end
 -- stays on the row, under it.
 -- The list's width beside the detail (the names, not the activity).
 local LIST_W = 280
+-- GUI with the sidebar shown: the sidebar is the list of sessions, and
+-- from this width of the pane area the conversation is drawn alone, the
+-- whole width (no list column; src/feat/monitor/mod.rs `ALONE_MIN`, the same
+-- number). Under it, or with the sidebar hidden, the list as before: beside
+-- the conversation from 760 pt (`overlay_wide`), else alone, a row opening
+-- its session with the way back.
+local ALONE_MIN = 440
+
+local function alone(data)
+  local app = data.app or {}
+  return (app.sidebar or {}).shown == true and ((app.overlay or {}).w or 1000) >= ALONE_MIN
+end
 
 local function list_row(r, sel, now, color)
   local when = ago(r.ts, now)
@@ -467,13 +481,29 @@ local screen = {
   render = function(state, data)
     local v = data.monitor
     local ow = ((data.app or {}).overlay or {}).w or 1000
-    BW = math.max(120, math.min(MAX_W, math.floor(((overlay_wide(data) and ow - LIST_W - 1 or ow) - 68) * 0.8)))
+    local solo = alone(data)
+    BW = math.max(120, math.min(MAX_W, math.floor(((overlay_wide(data) and not solo and ow - LIST_W - 1 or ow) - 68) * 0.8)))
     local leads = v and (v.leads or {}).on == true
     if not v or (#(v.rows or {}) == 0 and not leads) then
       memo = {}
       return empty(v)
     end
     local now, counts, d = v.now, v.counts or {}, v.detail
+    if solo then
+      -- The sidebar lists the sessions: the conversation alone, its header
+      -- and its composer, the whole width. Leads only with no leader: said here.
+      memo = {}
+      if not d and not leads then return empty(v) end
+      if not d then
+        return column{ h = "full", w = "full", key = "monitor-alone",
+          column{ key = "monitor-leads-empty", gap = 4, px = 24, py = 24, w = "full",
+            text{ "No team leader is running", weight = "medium", color = "text-bright" },
+            text{ "A sandbox whose lead runs a plan shows its sessions in the sidebar. Turn Leads only off, in the top bar, to show every session.", size = "sm", color = "text-muted", wrap = true } } }
+      end
+      return column{ h = "full", w = "full", key = "monitor-alone",
+        column{ h = "full", grow = 1, key = "monitor-detail",
+          header(d, data), divider{}, feed(d, now, data, state.unstuck ~= d.key), divider{}, composer(state, d, data) } }
+    end
     local groups = (data.app or {}).groups or {}
     local rows = { gap = 2, px = 4, py = 4, w = "full", group = "list", key = "monitor-list" }
     local last
