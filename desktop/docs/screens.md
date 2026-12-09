@@ -3249,6 +3249,12 @@ session lines are the conversations.
   (`line-act-<sandbox>-<id>`), so a worktree's name shows whole at rest.
   Only on the line shown, where it is drawn at rest, does it keep its room,
   so it covers nothing there.
+- A sandbox shown in a pane carries its pane chip (`pane-of-<name>`, "P1";
+  the shell's glyph before it when that pane shows a shell, where it fits)
+  at the end of line 2, before the buttons' room, as a session line carries
+  its own: drawn at rest, hovered and selected, never given way to a button
+  or a badge. Where the chip and the model do not both fit (the least
+  width), the model gives way; the row's help still says it.
 - One grid for every line, from the card's inner edge: the 16 pt lead column
   holds the marks at the edge (the amber notch, the focused pane's bar, a
   group's chevron); names, session marks and chevrons start at 16; session

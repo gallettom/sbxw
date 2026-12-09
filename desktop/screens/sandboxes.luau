@@ -558,41 +558,56 @@ local function item(sb, app, data)
     model_help = (st.help or "") .. "\n" .. model_help
     model, model_vendor = st.left, nil
   end
-  -- What is left after the state word, the model and the buttons, with
-  -- every gap of the line (4 each) counted: the model is never cut for a
-  -- badge; a badge that does not fit goes to the "+N" or the ⋯ menu.
+  -- What is left after the state word, the model and the buttons, measured,
+  -- with every gap of the line (4 each) counted: the model is never cut for
+  -- a badge; a badge that does not fit goes to the "+N" or the ⋯ menu.
   -- "In view": the overlay over the panes is scoped to this sandbox (its
   -- scope picker, scope.rs): an eye before the buttons, its room kept first.
   local scope = (app.overlay or {}).scope
   local in_view = type(scope) == "table" and scope.sandbox == name
-  local room = col_w - est(st.word) - (lead and 12 or 0) - 6 - est(model) - 6 - buttons_w - 16 - (in_view and 16 or 0)
+  -- A badge: its caption text in medium, 6 pt each side, and its gap.
+  local function badge_w(label) return 4 + measure(label, "caption", "medium") + 12 end
+  local word_w = lead and (badge_w(st.word) - 4) or measure(st.word, "caption", (st.tone == "amber" or st.help) and "semibold" or "normal")
+  local model_w = measure(model, "caption")
+  local room = col_w - word_w - 4 - model_w - 4 - buttons_w - (in_view and 16 or 0)
+  -- The pane it is shown in: its chip (the shell's glyph before it, where
+  -- that fits too) at the line's end before the buttons' room, as on a
+  -- session line. It says which pane shows the sandbox (⌘N or Ctrl+N
+  -- focuses it), so it is drawn at rest, hovered and selected, and nothing
+  -- else takes its room: where the chip and the model do not both fit, the
+  -- model gives way (the row's help still says it).
+  local chip = nil
+  if pane then
+    local cw = badge_w("P" .. pane)
+    local show_model = room >= cw
+    if not show_model then room = room + 4 + model_w end
+    room = room - cw
+    local bash = pane_is_bash(app, pane) and room >= 16
+    if bash then room = room - 16 end
+    chip = { show_model = show_model,
+      bash and icon{ "prompt", size = 12, color = "text-muted", help = "Pane " .. pane .. " shows a shell", key = "pane-bash-of-" .. name } or false,
+      badge{ "P" .. pane, tone = "blue", help = "Shown in pane " .. pane .. " (" .. (data.app.platform == "macos" and "⌘" or "Ctrl+") .. pane .. " focuses it)", key = "pane-of-" .. name } }
+  end
   local line2 = { gap = 4, w = "full", first,
-    text{ model, size = "caption", color = model_vendor or "text-muted", truncate = true, help = model_help, key = "model-" .. name },
+    (not chip or chip.show_model) and text{ model, size = "caption", color = model_vendor or "text-muted", truncate = true, help = model_help, key = "model-" .. name } or false,
   }
   local all = {}
   for _, e in ipairs(wants) do table.insert(all, e) end
   for _, e in ipairs(counts) do table.insert(all, e) end
-  -- The pane it is shown in, last: the sessions block says it too.
-  if pane then table.insert(all, { id = "pane", pane = pane }) end
   local rest = {}
   for i, e in ipairs(all) do
-    local label = e.pane and ("P" .. e.pane) or badge_text(e)
-    local w = est(label) + 12 + 6
+    local label = badge_text(e)
+    local w = badge_w(label)
     -- Keep room for a "+N" while something else follows.
-    local tail = (i < #all) and (est("+" .. (#all - i)) + 18) or 0
+    local tail = (i < #all) and badge_w("+" .. (#all - i)) or 0
     if #rest == 0 and w + tail <= room then
       room = room - w
-      if e.pane then
-        if pane_is_bash(app, e.pane) then table.insert(line2, icon{ "prompt", size = 12, color = "text-muted", help = "Pane " .. e.pane .. " shows a shell" }) end
-        table.insert(line2, badge{ label, tone = "blue", help = "Shown in pane " .. e.pane, key = "pane-of-" .. name })
+      local tone = e.tone == "amber" and "amber" or (e.tone == "red" and "red" or "neutral")
+      local key = "extra-sandbox-" .. name .. "-" .. e.id
+      if e.intent then
+        table.insert(line2, row{ key = key, on = "extra", arg = name .. "\n" .. e.id, help = e.help, hover = "active-bg", radius = "xs", h = 24, badge{ label, tone = tone } })
       else
-        local tone = e.tone == "amber" and "amber" or (e.tone == "red" and "red" or "neutral")
-        local key = "extra-sandbox-" .. name .. "-" .. e.id
-        if e.intent then
-          table.insert(line2, row{ key = key, on = "extra", arg = name .. "\n" .. e.id, help = e.help, hover = "active-bg", radius = "xs", h = 24, badge{ label, tone = tone } })
-        else
-          table.insert(line2, badge{ label, tone = tone, help = e.help, key = key })
-        end
+        table.insert(line2, badge{ label, tone = tone, help = e.help, key = key })
       end
     else
       table.insert(rest, label)
@@ -600,13 +615,17 @@ local function item(sb, app, data)
   end
   -- "+N" only where it fits whole: the state word and the model come first
   -- (every one of them is in the ⋯ menu anyway).
-  if #rest > 0 and est("+" .. #rest) + 18 <= room then
+  if #rest > 0 and badge_w("+" .. #rest) <= room then
     table.insert(line2, badge{ "+" .. #rest, tone = #wants > 0 and "amber" or "neutral", help = table.concat(rest, ", ") .. " (all in the ⋯ menu)", key = "more-" .. name })
   end
   table.insert(line2, spacer{})
   if in_view then
     table.insert(line2, row{ key = "in-view-" .. name, h = 24, justify = "center", help = "Shown in " .. (scope.title or "the view over the panes"),
       icon{ "eye", size = 12, color = "blue" } })
+  end
+  if chip then
+    if chip[1] then table.insert(line2, chip[1]) end
+    table.insert(line2, chip[2])
   end
 
   -- The agent's mark, at rest, in the room the buttons keep (on the last
@@ -637,7 +656,7 @@ local function item(sb, app, data)
   end
 
   -- Line 1: the name (it truncates, nothing is drawn over it), the network
-  -- bubble, the pane chip, then the ⋯ menu that holds every action, shown
+  -- bubble, then the ⋯ menu that holds every action, shown
   -- on hover, on keyboard focus and on the selected row; it keeps its room.
   -- The bubble sits right after the name (6 pt: 2 of gap, 4 of its own
   -- padding, which keeps a 24 pt target), and moves with the name's length;

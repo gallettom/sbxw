@@ -615,6 +615,8 @@ fn fixture_renamed(to: &str) -> String {
 /// button's place and gives way to the buttons: never both at once, none
 /// on the selected row (its buttons show), none for an agent the list
 /// cannot place; hovered, the row keeps its width and nothing on it moves.
+/// A sandbox shown in a pane keeps its pane chip at rest, hovered and
+/// selected, before the buttons' room.
 #[test]
 fn only_stopped_rows_have_a_remove_button() {
     let a = app();
@@ -695,6 +697,40 @@ fn only_stopped_rows_have_a_remove_button() {
     rt.pointer_move(row[0] + 40.0, row[1] + row[3] / 2.0);
     crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
     assert_eq!(at(&rt), before, "hovering the row moves nothing on it and keeps its width");
+
+    // A sandbox shown in a pane says which (fixtures/shell/two-panes.json:
+    // web-app in pane 1, docs in pane 2 and selected): its "PN" chip on line
+    // 2, drawn at rest, hovered and selected, at the least width and the
+    // default, before the buttons' room; hovering moves it not.
+    let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/shell/two-panes.json");
+    for w in [200.0_f32, crate::theme::layout::SIDEBAR_W] {
+        let mut a = App::new(Args { fixture: Some(fx.into()), ..Args::default() });
+        a.sidebar_live = Some(w);
+        let mut rt = rune::Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
+        crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
+        assert_eq!(rt.state.screen_data()["app"]["selected"], "docs", "docs is the selected row");
+        let chips = |rt: &rune::Runtime<App>| {
+            let side = rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap();
+            let n = side.last_good.clone().unwrap();
+            [("web-app", "P1"), ("docs", "P2")].map(|(sb, p)| {
+                let c = find(&n, &format!("pane-of-{sb}")).unwrap_or_else(|| panic!("{w}: {sb}, in a pane, shows its chip"));
+                assert_eq!(c.text, p, "{w}: {sb}'s chip");
+                assert!(!c.reveal && !c.conceal, "{w}: {sb}'s chip is drawn at rest");
+                let (r, _) = rt.presented(&format!("pane-of-{sb}")).unwrap_or_else(|| panic!("{w}: {sb}'s chip drawn"));
+                let (row, _) = rt.presented(&format!("row-{sb}")).unwrap();
+                assert!(r[0] >= row[0] && r[0] + r[2] <= row[0] + row[2], "{w}: {sb}'s chip {r:?} inside its row {row:?}");
+                if let Some((s, _)) = rt.presented(&format!("stop-{sb}")) {
+                    assert!(r[0] + r[2] <= s[0] + 0.5, "{w}: {sb}'s chip {r:?} before the buttons' room {s:?}");
+                }
+                r
+            })
+        };
+        let before = chips(&rt);
+        let (row, _) = rt.presented("row-web-app").unwrap();
+        rt.pointer_move(row[0] + 40.0, row[1] + row[3] / 2.0);
+        crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
+        assert_eq!(chips(&rt), before, "{w}: hovered, the chips stay where they were");
+    }
 }
 
 /// One press raises the removal intent for that sandbox: the core's
