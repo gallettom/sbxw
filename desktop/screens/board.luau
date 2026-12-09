@@ -189,13 +189,16 @@ local function rowview(r, sb)
     -- A finished test job of the plan's queue: sbxw's own line, centred,
     -- tinted by outcome (passed green, could not run amber, failed or timed
     -- out red), what it says first, then who asked, the commit, the time.
+    -- Its texts wrap at the pill's inner width (12 pt in each side; the
+    -- label beside its 12 pt icon), so they stay inside it at any width.
     local t = TINT[r.tint or ""] or { "surface", "elevated" }
+    local pill_w = math.max(160, math.min(560, CONV_W - 160))
     return row{ gap = 8, w = "full", justify = "center", wrap = true, py = 2, key = "board-msg-" .. (r.id or ""),
       row{ gap = 8, px = 12, py = 4, radius = "md", fill = t[1], border = t[2], wrap = true, help = r.help, key = "board-test-" .. (r.id or ""),
-        max_w = math.max(160, math.min(560, CONV_W - 160)),
+        max_w = pill_w,
         icon{ ICON[r.tone] or "info", size = 12, color = r.tone == "neutral" and "text-muted" or r.tone },
-        text{ r.label or "tests", size = "sm", weight = "semibold", color = "text-bright", key = "board-test-label-" .. (r.id or "") },
-        nz(r.meta) and text{ r.meta, size = "xs", color = "text-muted", wrap = true } or false },
+        text{ r.label or "tests", size = "sm", weight = "semibold", color = "text-bright", wrap = true, max_w = pill_w - 24 - 12 - 8, key = "board-test-label-" .. (r.id or "") },
+        nz(r.meta) and text{ r.meta, size = "xs", color = "text-muted", wrap = true, max_w = pill_w - 24 } or false },
       team_tag(r), when(r) }
   elseif r.type == "transition" then
     -- A bare change of state: the agent, an arrow, the new state, no bubble.
@@ -531,6 +534,10 @@ end
 local function summary(s, ui, narrow, below)
   local c = s.counts or {}
   local head = { gap = 8, w = "full", wrap = true, key = "board-summary-team" }
+  -- The lead's session name is drawn as the thread chips' and the
+  -- conversation's names are, in monospace; the fallback is a sentence.
+  local lead_mono = nz(s.lead)
+  local lead_name = s.lead or "the sandbox's main session"
   -- The team's state is beside the picker, in the title (not twice), unless
   -- its word is too long for the title at this width: then first here.
   if below then head[#head + 1] = row{ h = 24, align = "center", key = "board-chip-state", state_badge(s, "board-team-state") } end
@@ -540,11 +547,13 @@ local function summary(s, ui, narrow, below)
       gap = 4, px = 8, h = 22, radius = "pill", hover = "hover-subtle",
       help = ui.thread == "lead" and "Every thread again" or ("Only the lead in the conversation" .. (nz(s.lead) and (": " .. s.lead) or "")),
       badge{ "lead", tone = "purple" },
-      text{ s.lead or "the sandbox's main session", size = "xs", color = "text-bright", truncate = true, max_w = narrow and 100 or 200 } } }
+      text{ lead_name, size = "xs", mono = lead_mono, color = "text-bright", truncate = true, max_w = narrow and 120 or 200 } } }
   -- As many chips as the line holds (two lines when narrow); the rest
   -- behind "+n", which opens Details (where every thread is listed and
-  -- pressable). A selected thread is always shown.
-  local room = (CONV_W - 24) * (narrow and 2 or 1) - 8 - math.min(narrow and 100 or 200, ulen(s.lead or "the sandbox's main session") * 6.8) - 60 - 70 - (below and (state_w(s) + 8) or 0)
+  -- pressable). A selected thread is always shown. The lead's name counts
+  -- as drawn (measured, in the monospace cell when it is a session's name;
+  -- narrow, it may take 120 pt as a thread chip's name does).
+  local room = (CONV_W - 24) * (narrow and 2 or 1) - 8 - math.min(narrow and 120 or 200, measure(lead_name, "caption", "normal", lead_mono)) - 60 - 70 - (below and (state_w(s) + 8) or 0)
   local used, hidden = 0, 0
   local threads = s.threads or {}
   for i, t in ipairs(threads) do

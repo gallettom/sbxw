@@ -310,10 +310,10 @@ fn summary_pieces(rt: &Runtime<App>, tag: &str) -> Vec<String> {
     bad
 }
 
-/// Every element drawn inside a bubble stays inside it (and its widest
-/// unbreakable run fits the box it was given), and nothing of the Board
-/// leaves the overlay. The elements checked in bubbles, and what breaks the
-/// rule, by case.
+/// Every element drawn inside a bubble or a test pill (`board-test-<id>`)
+/// stays inside it (and its widest unbreakable run fits the box it was
+/// given), and nothing of the Board leaves the overlay. The elements checked
+/// in bubbles and pills, and what breaks the rule, by case.
 fn bubbles(rt: &Runtime<App>, tag: &str) -> (usize, Vec<String>) {
     let (mut inside, mut bad) = (0, vec![]);
     let Some((p, _)) = rt.presented("overlay-board") else { return (0, vec![format!("{tag}: no overlay")]) };
@@ -323,11 +323,11 @@ fn bubbles(rt: &Runtime<App>, tag: &str) -> (usize, Vec<String>) {
         if r[2] <= 0.0 || r[3] <= 0.0 || e.visible[2] <= 0.0 || e.visible[3] <= 0.0 {
             continue;
         }
-        // Its bubble, if it is in one.
+        // Its bubble or test pill, if it is in one.
         let mut up = e.parent;
         let mut bubble = None;
         while let Some(j) = up {
-            if els[j].key.as_deref().is_some_and(|k| k.starts_with("board-bubble-")) {
+            if els[j].key.as_deref().is_some_and(|k| k.starts_with("board-bubble-") || (k.starts_with("board-test-") && !k.starts_with("board-test-label-"))) {
                 bubble = Some(j);
                 break;
             }
@@ -369,7 +369,8 @@ fn press_at(rt: &mut Runtime<App>, key: &str, tag: &str) {
 
 /// Rule: nothing of the Board is drawn outside its overlay, at any width,
 /// on any filter, with the details open, on the team at work and on the team
-/// with long unbroken words (each text inside its bubble); the summary's
+/// with long unbroken words (each text inside its bubble, a test row's
+/// inside its pill); the summary's
 /// pieces never overlap; the numbers and the test rows sit inside the
 /// summary. One window per width (`window` resets the Board's state), every
 /// case a step in it, every failure collected with its case.
@@ -387,6 +388,11 @@ fn the_board_stays_inside_its_overlay_at_every_width_filter_and_team() {
             settle(&mut rt);
         }
         open(&mut rt, json!({ "team": "p-run" }));
+        // The test rows, at the conversation's end as the team opens: each
+        // text inside its pill.
+        let (n, b) = bubbles(&rt, &format!("p-run opened at {w}"));
+        inside += n;
+        bad.extend(b);
         // The numbers and the test rows, as the team opens.
         if w == 1284.0 || w == 760.0 {
             for k in ["board-number-time", "board-number-tests", "board-number-asked"] {
