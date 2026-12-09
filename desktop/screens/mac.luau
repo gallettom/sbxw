@@ -32,7 +32,7 @@ local function card(children, border)
   children.pad = 12
   children.radius = "md"
   children.fill = "surface-alt"
-  children.border = border or "elevated"
+  children.border = border
   return column(children)
 end
 

@@ -174,8 +174,31 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         let accent = theme::color_value("accent").unwrap();
         assert_eq!(r.rt.state.pane_focus_color(0), accent);
         assert_eq!(find(&r.list(), "lit-row-cobalt").unwrap().style.fill, Some(accent));
-        r.focus(1);
+        // The pane's border: on the focused pane alone, drawn over its bar
+        // and its terminal (what is at its side and its foot is the border),
+        // its top the top line in the same colour.
+        let frames = |r: &Rig| (1..=3).filter(|n| r.rt.presented(&format!("pane-{n}-focus")).is_some()).collect::<Vec<_>>();
+        let on_edge = |r: &Rig, n: usize| {
+            let (p, _) = r.rt.presented(&format!("pane-{n}")).unwrap();
+            [(p[0] + 0.5, p[1] + p[3] / 2.0), (p[0] + p[2] / 2.0, p[1] + p[3] - 0.5)].map(|(x, y)| r.rt.element_at(x, y).and_then(|e| e.key().map(str::to_string)).unwrap_or_default())
+        };
+        assert_eq!(frames(&r), [1], "pane 1's border alone");
+        assert_eq!(on_edge(&r, 1), ["pane-1-focus", "pane-1-focus"], "over the bar and the terminal");
+        assert_eq!(r.rt.state.pane_line(0), accent, "its top line in the border's colour");
+        // It moves at once, motion on (theme::still): the frame after the
+        // focus moved, pane 2's border is whole and pane 1's gone, not fading.
+        r.rt.update(|s, _| s.focus_pane(1));
+        r.rt.frame(1.0 / 60.0);
+        let ring = |r: &Rig, n: usize| {
+            let k = format!("pane-{n}-focus");
+            r.rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k.as_str())).map(|e| e.opacity)
+        };
+        assert!(ring(&r, 2).is_some_and(|o| o > 0.99), "pane 2's border whole at once: {:?}", ring(&r, 2));
+        assert_eq!(ring(&r, 1), None, "pane 1's border gone at once");
+        r.settle();
         assert_eq!(r.lit(), ["lit-row-ember"], "pane 2 focused: its row, and only it");
+        assert_eq!(frames(&r), [2], "the border moved to pane 2");
+        assert_ne!(r.rt.state.pane_line(0), accent, "pane 1's line is the neutral one again");
         // ember's workspace gives it a group colour: the pane's border and the mark take it.
         let c = r.rt.state.group_colors()["ember"];
         assert_eq!(r.rt.state.pane_focus_color(1), c);

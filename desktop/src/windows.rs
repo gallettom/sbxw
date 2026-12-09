@@ -59,7 +59,7 @@ use crate::shell::Dialog;
 use crate::screen::{self, Host, ScreenState};
 use crate::shell::App;
 use crate::surface::SurfaceEvent;
-use crate::theme::{self, c, layout, radius};
+use crate::theme::{self, c, layout, radius, Lift, Press};
 use rune::{col, el, row, text, Cursor, Cx, El, KeyEvent, Tx, Waker};
 use serde_json::{json, Value as J};
 use std::cell::RefCell;
@@ -1001,12 +1001,13 @@ pub(crate) fn button<S: 'static>(key: &str, label: &str, help: &str, primary: bo
         .label(label.to_string())
         .help(help.to_string())
         .h(layout::CONTROL_H)
-        .px(10.0)
+        .px(theme::spacing::MD)
         .items_center()
         .justify_center()
         .radius(radius("sm").unwrap())
         .fill(fill)
         .hover(if primary { c("blue").alpha(0.85) } else { c("hover-subtle") })
+        .pressable()
         .cursor(Cursor::Pointer)
         .focusable(true)
         .on_press_tx(press)
@@ -1018,7 +1019,8 @@ pub(crate) fn button<S: 'static>(key: &str, label: &str, help: &str, primary: bo
 /// menus, and the gate's scrim over everything while one is up.
 pub fn canvas_view(s: &CanvasWin, cx: &mut Cx<CanvasWin>) -> El {
     let inset = if std::env::var_os("SBXW_DESKTOP_NO_LIGHTS").is_some() { 0.0 } else { cx.titlebar_inset() };
-    let mut root = col()
+    // Hover fills land at once and fade out, as in the main window.
+    let mut root = theme::reactive(col())
         .key("cwin")
         .w_full()
         .h_full()
@@ -1107,11 +1109,11 @@ pub fn gate_scrim<S: 'static>(g: &Gate) -> El {
         .role("alertdialog")
         .label(title.clone())
         .w(420.0)
-        .padding(16.0)
-        .gap(10.0)
-        .radius(radius("md").unwrap())
+        .padding(theme::spacing::XL)
+        .gap(theme::spacing::MD)
+        .radius(theme::corner::DIALOG)
         .fill(c("surface"))
-        .border(1.0, c("border"))
+        .lift(theme::elevation::OVERLAY)
         .child(text(title).font(small(theme::font_size::TITLE, 600.0)).color(c("text-bright")))
         .child(text(g.what.clone()).font(small(theme::font_size::BODY, 400.0)).color(c("text")).wrap().w_full())
         .child(text("Nothing here can answer it: this window waits until it is answered there.").font(small(theme::font_size::CAPTION, 400.0)).color(c("text-muted")).wrap().w_full())
@@ -1151,11 +1153,11 @@ pub fn elsewhere_scrim(owner: Win, copy: bool) -> El {
         .role("alertdialog")
         .label(format!("Answer in {name}"))
         .w(420.0)
-        .padding(16.0)
-        .gap(10.0)
-        .radius(radius("md").unwrap())
+        .padding(theme::spacing::XL)
+        .gap(theme::spacing::MD)
+        .radius(theme::corner::DIALOG)
         .fill(c("surface"))
-        .border(1.0, c("border"))
+        .lift(theme::elevation::OVERLAY)
         .on_press(|_s: &mut App| {})
         .child(text(format!("Answer in {name}")).font(small(theme::font_size::TITLE, 600.0)).color(c("text-bright")))
         .child(text(if copy { format!("A copy to the clipboard, asked by a program in {name}, waits there for your answer. It is answered there only.") } else { format!("A confirmation you asked for in {name} waits there. It is answered there only.") }).font(small(theme::font_size::BODY, 400.0)).color(c("text")).wrap().w_full())
@@ -1226,7 +1228,9 @@ pub fn canvas_spec() -> rune::WindowSpec<CanvasWin> {
         poll: Some(canvas_poll),
         on_key: Some(|s: &mut CanvasWin, ev: &KeyEvent, tx: &mut Tx| s.on_key(ev, tx)),
         min_size: Some(CANVAS_MIN),
-        families: (crate::terminal::MONO_FAMILIES, crate::terminal::MONO_FAMILIES),
+        // The app's faces (main.rs): Inter for what a person reads, the
+        // terminals' monospace where meant.
+        families: theme::families(),
         ..rune::AppSpec::new("Canvas", CANVAS_SIZE, CanvasWin::default, canvas_view)
     };
     let mut item = rune::MenuItem::new("Toggle Full Screen", canvas_menu_full_screen).id("sbxw-canvas-full-screen").menu("Window");

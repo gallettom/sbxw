@@ -4,17 +4,26 @@
 -- about access to this machine, is the core's: what it confirms is what it
 -- holds, never text from here.
 
+-- The dialogs' one rhythm: the head (title, close), what it is for (`lead`),
+-- each field under its label (`title`) with its notes (`hint`), the foot
+-- with one primary. In a short window (`theme.layout.short_h`) the body is
+-- compact, so what a step is for stays above the fold: blocks 12 apart, 4
+-- under a label, a field's one-line note beside its label.
 local function hint(s, color)
-  return text{ s, wrap = true, size = "sm", color = color or "text-muted" }
+  return text{ s, wrap = true, size = "caption", color = color or "text-muted" }
+end
+
+local function lead(s)
+  return text{ s, size = "read", wrap = true, color = "text-muted" }
 end
 
 local function title(s)
-  return text{ s, weight = "semibold", color = "text-bright" }
+  return text{ s, weight = "medium", color = "text" }
 end
 
 local function head(t)
   return row{ w = "full", gap = 8,
-    text{ t, size = "lg", weight = "semibold", color = "text-bright" },
+    text{ t, size = "heading", weight = "semibold", color = "text-bright" },
     spacer{},
     button{ icon = "close", variant = "ghost", on = "close", key = "create-close", help = "Close" },
   }
@@ -32,9 +41,9 @@ end
 
 local function card(key, ic, t, lead, points, go)
   local kids = { key = key, on = "open", arg = key == "kind-chat" and "chat" or "workspace",
-    grow = 1, gap = 8, pad = 12, radius = "md", border = "border", fill = "surface", align = "start",
-    row{ gap = 8, icon{ ic, size = 14, color = "blue" }, title(t) },
-    hint(lead, "text"),
+    grow = 1, gap = 8, pad = 16, radius = "card", fill = "surface-alt", hover = "hover-subtle", align = "start",
+    row{ gap = 8, icon{ ic, size = 14, color = "blue" }, text{ t, size = "title", weight = "semibold", color = "text-bright" } },
+    text{ lead, size = "read", wrap = true, color = "text" },
   }
   for _, p in ipairs(points) do kids[#kids + 1] = hint("· " .. p) end
   kids[#kids + 1] = text{ go, size = "sm", color = "blue" }
@@ -42,9 +51,9 @@ local function card(key, ic, t, lead, points, go)
 end
 
 local function chooser()
-  return column{ w = "full", gap = 12,
+  return column{ w = "full", gap = 16,
     head("New sandbox"),
-    hint("Both run an agent in an isolated container. What differs is what the agent can see.", "text"),
+    lead("Both run an agent in an isolated container. What differs is what the agent can see."),
     row{ w = "full", gap = 12, align = "stretch",
       card("kind-workspace", "folder", "Workspace sandbox", "An agent on one of your project folders.",
         { "Mounts a folder from your machine", "Reads, edits and runs your code", "Port forwarding, SSH and the file browser", "You choose the name and the folder" },
@@ -59,41 +68,41 @@ end
 -- ---------------------------------------------------------------- chat
 
 local function chat(c)
-  return column{ w = "full", gap = 12,
+  return column{ w = "full", gap = 16,
     head("New chat sandbox"),
-    hint("An agent on an empty folder: none of your code is mounted.", "text"),
-    column{ w = "full", gap = 4,
+    lead("An agent on an empty folder: none of your code is mounted."),
+    column{ w = "full", gap = 8,
       title("Name"),
       input{ id = "create-chat-name", value = c.chat_name, placeholder = c.chat_suggestion,
-        on = "set", arg = "chat_name", on_submit = "chat" },
+        on = "set", arg = "chat_name", on_submit = "chat", large = true },
       hint("Optional. Left empty, the sandbox is called " .. (c.chat_suggestion or "chat-…") .. "."),
       c.chat_note and hint(c.chat_note, "red") or false,
       c.chat_problem and hint(c.chat_problem, "red") or false,
     },
     c.error and hint(c.error, "red") or false,
     row{ w = "full", gap = 8,
-      button{ "← Back", variant = "ghost", on = "open", arg = "chooser", key = "create-back" },
+      button{ "← Back", variant = "ghost", on = "open", arg = "chooser", key = "create-back", large = true },
       spacer{},
-      button{ "Cancel", on = "close", key = "create-cancel" },
+      button{ "Cancel", on = "close", key = "create-cancel", large = true },
       button{ "Start chat", icon = "chat", variant = "primary", on = "chat", key = "create-chat",
-        disabled = c.chat_problem ~= nil },
+        disabled = c.chat_problem ~= nil, large = true },
     },
   }
 end
 
 -- ---------------------------------------------------------------- workspace
 
-local function folder_browser(c)
+local function folder_browser(c, short)
   local l = c.listing
   local picking = c.carve_pick ~= nil
   local rows = {}
   if l then
     if l.can_up then
-      rows[#rows + 1] = row{ key = "fs-up", on = "browse", arg = l.parent, w = "full", gap = 8, py = 4, px = 4, radius = "xs",
+      rows[#rows + 1] = row{ key = "fs-up", on = "browse", arg = l.parent, w = "full", gap = 8, py = 4, px = 8, radius = "sm", hover = "hover-subtle",
         icon{ "chevron-right", size = 12, color = "text-muted" }, text{ "..", color = "text-muted" } }
     end
     for _, e in ipairs(l.entries) do
-      rows[#rows + 1] = row{ key = "fs-" .. e.name, on = "browse", arg = e.path, w = "full", gap = 8, py = 2, px = 4, radius = "xs",
+      rows[#rows + 1] = row{ key = "fs-" .. e.name, on = "browse", arg = e.path, w = "full", gap = 8, py = 2, px = 8, radius = "sm", hover = "hover-subtle",
         icon{ "folder", size = 12, color = "text-muted" },
         text{ e.name, truncate = true, grow = 1 },
         (not picking) and button{ e.added and "✓" or "+", key = "add-" .. e.name, variant = e.added and "primary" or "ghost",
@@ -123,15 +132,17 @@ local function folder_browser(c)
     favs = row(chips)
   end
 
-  return column{ w = "full", gap = 4,
+  local what = "The agent works in this folder and can change its files."
+  return column{ w = "full", gap = short and 4 or 8,
     row{ w = "full", gap = 8,
-      title("Project folder"), spacer{},
+      title("Project folder"),
+      short and text{ what, size = "caption", color = "text-muted", truncate = true, grow = 1, min_w = 0, help = what } or spacer{},
       (not c.remote) and button{ "Browse...", icon = "folder", on = "pick", arg = "browse", key = "create-native",
         help = "Your system's folder picker" } or false,
     },
-    hint("The agent works in this folder and can change its files."),
+    (not short) and hint(what) or false,
     favs,
-    row{ w = "full", gap = 8, px = 8, py = 4, radius = "xs", fill = "surface-alt",
+    row{ w = "full", gap = 8, px = 8, py = 4, radius = "sm", fill = "surface-alt",
       badge{ c.path_tag, tone = c.path_tag == "Selected" and "green" or "neutral" },
       text{ c.path ~= "" and c.path or "-", mono = true, size = "sm", truncate = true, grow = 1, key = "create-path" },
     },
@@ -139,7 +150,7 @@ local function folder_browser(c)
     hint("Click a name to open it.  + extra folder" .. (c.remote and "" or "  ☆ shortcut")),
     c.remote and column{ w = "full", gap = 4,
       hint("Or clone a git URL on the host, into ~/sbxw-repos/:"),
-      input{ id = "create-git-url", value = c.git_url, placeholder = "https://github.com/you/repo.git", on = "set", arg = "git_url" },
+      input{ id = "create-git-url", value = c.git_url, placeholder = "https://github.com/you/repo.git", on = "set", arg = "git_url", large = true },
     } or false,
   }
 end
@@ -183,7 +194,7 @@ local function carves(c)
   if #adds > 0 then kids[#kids + 1] = row(adds) end
   local pk = c.carve_pick
   if pk then
-    kids[#kids + 1] = column{ w = "full", gap = 4, pad = 8, radius = "sm", fill = "blue-tint",
+    kids[#kids + 1] = column{ w = "full", gap = 8, pad = 12, radius = "card", fill = "blue-tint",
       hint("Choose a sub-folder of " .. pk.root .. " in the list above (you cannot leave it).", "text"),
       hint("Now in: " .. pk.cur),
       row{ w = "full", gap = 8,
@@ -197,7 +208,7 @@ local function carves(c)
     }
   end
   for i, cv in ipairs(c.carves) do
-    kids[#kids + 1] = column{ w = "full", gap = 4, pad = 8, radius = "sm", border = cv.error and "red-border" or "border",
+    kids[#kids + 1] = column{ w = "full", gap = 8, pad = 12, radius = "card", fill = "surface-alt", border = cv.error and "red-border" or nil,
       row{ w = "full", gap = 8,
         cv.parent_label and badge{ "in " .. cv.parent_label } or false,
         text{ cv.rel, mono = true, size = "sm", truncate = true, grow = 1, help = cv.path },
@@ -219,10 +230,10 @@ local function carves(c)
   end
   local pv = c.preview
   if pv then
-    local lines = { w = "full", gap = 2, pad = 8, radius = "sm", fill = pv.bad and "red-tint" or "surface-alt", key = "carve-preview",
-      text{ pv.summary, wrap = true, size = "sm", color = pv.bad and "red" or "text" } }
+    local lines = { w = "full", gap = 2, pad = 12, radius = "card", fill = pv.bad and "red-tint" or "surface-alt", key = "carve-preview",
+      text{ pv.summary, wrap = true, color = pv.bad and "red" or "text" } }
     for _, w in ipairs(pv.warnings or {}) do lines[#lines + 1] = hint("⚠ " .. w, "amber") end
-    for _, f in ipairs(pv.files or {}) do lines[#lines + 1] = text{ f, mono = true, size = "xs", color = "text-muted", truncate = true } end
+    for _, f in ipairs(pv.files or {}) do lines[#lines + 1] = text{ f, mono = true, size = "caption", color = "text-muted", truncate = true } end
     if (pv.more or 0) > 0 then lines[#lines + 1] = hint("and " .. pv.more .. " more") end
     if pv.stub then lines[#lines + 1] = hint("The main folder itself is not shared: nothing can be created directly in it.") end
     kids[#kids + 1] = column(lines)
@@ -237,8 +248,8 @@ local function ports(c)
   }
   if #c.ports > 0 then
     kids[#kids + 1] = row{ w = "full", gap = 8,
-      text{ "In sandbox", size = "xs", color = "text-muted", w = 80 }, text{ "", w = 12 },
-      text{ "On your machine", size = "xs", color = "text-muted", w = 100 }, text{ "Hostname", size = "xs", color = "text-muted", grow = 1 } }
+      text{ "In sandbox", size = "caption", color = "text-muted", w = 80 }, text{ "", w = 12 },
+      text{ "On your machine", size = "caption", color = "text-muted", w = 100 }, text{ "Hostname", size = "caption", color = "text-muted", grow = 1 } }
   end
   for i, p in ipairs(c.ports) do
     kids[#kids + 1] = row{ w = "full", gap = 8,
@@ -267,25 +278,27 @@ local function kit_folders(c)
   return column(kids)
 end
 
-local function workspace(c)
+local function workspace(c, short)
+  local gap, under = short and 12 or 16, short and 4 or 8
   local host = false
   if #c.hosts > 0 then
-    host = column{ w = "full", gap = 4,
+    host = column{ w = "full", gap = under,
       title("Host"),
-      select{ id = "create-host", value = c.host, items = c.hosts, on = "host" },
+      select{ id = "create-host", value = c.host, items = c.hosts, on = "host", large = true },
       hint("Where the sandbox runs. Remote hosts are experimental."),
     }
   end
-  local body = { gap = 16, w = "full", key = "create-scroll", grow = 1,
+  local rule = "Lowercase letters, digits and dashes."
+  local body = { gap = gap, w = "full", key = "create-scroll", grow = 1,
     host,
-    column{ w = "full", gap = 4,
-      title("Name"),
-      input{ id = "create-name", value = c.name, placeholder = "my-project", on = "set", arg = "name" },
-      hint("Lowercase letters, digits and dashes."),
+    column{ w = "full", gap = under,
+      short and row{ w = "full", gap = 8, title("Name"), text{ rule, size = "caption", color = "text-muted", truncate = true, grow = 1, min_w = 0, help = rule } } or title("Name"),
+      input{ id = "create-name", value = c.name, placeholder = "my-project", on = "set", arg = "name", large = true },
+      (not short) and hint(rule) or false,
       c.name_note and hint(c.name_note, "red") or false,
       (c.name ~= "" and c.name_problem) and hint(c.name_problem, "red") or false,
     },
-    folder_browser(c),
+    folder_browser(c, short),
     divider{},
     text{ "Optional", size = "caption", weight = "semibold", color = "text-muted" },
     repos(c),
@@ -299,16 +312,16 @@ local function workspace(c)
     (c.template and not c.remote) and option("Rebuild the starting template", c.template.note,
       checkbox{ "", value = c.rebuild, on = "toggle", arg = "rebuild", key = "create-rebuild", help = c.template.help }) or false,
   }
-  return column{ w = "full", h = "full", gap = 12,
+  return column{ w = "full", h = "full", gap = gap,
     head("New sandbox"),
     scroll(body),
     c.error and hint(c.error, "red") or false,
     row{ w = "full", gap = 8,
-      button{ "← Back", variant = "ghost", on = "open", arg = "chooser", key = "create-back" },
+      button{ "← Back", variant = "ghost", on = "open", arg = "chooser", key = "create-back", large = true },
       spacer{},
-      (c.create_problem and c.name ~= "") and text{ c.create_problem, size = "sm", color = "text-muted", truncate = true, max_w = 300 } or false,
-      button{ "Cancel", on = "close", key = "create-cancel" },
-      button{ "Create", icon = "check", variant = "primary", on = "create", key = "create-submit", disabled = not c.can_create },
+      (c.create_problem and c.name ~= "") and text{ c.create_problem, size = "caption", color = "text-muted", truncate = true, max_w = 300 } or false,
+      button{ "Cancel", on = "close", key = "create-cancel", large = true },
+      button{ "Create", icon = "check", variant = "primary", on = "create", key = "create-submit", disabled = not c.can_create, large = true },
     },
   }
 end
@@ -317,7 +330,8 @@ return {
   render = function(state, data)
     local c = data.create or {}
     local d = c.dialog or (data.app.modal and data.app.modal.arg) or "chooser"
-    if d == "workspace" and c.name ~= nil then return workspace(c) end
+    local short = (tonumber(((data.app or {}).window or {}).h) or theme.layout.short_h) < theme.layout.short_h
+    if d == "workspace" and c.name ~= nil then return workspace(c, short) end
     if d == "chat" and c.chat_suggestion ~= nil then return chat(c) end
     return chooser()
   end,

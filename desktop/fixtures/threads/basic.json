@@ -47,6 +47,7 @@
         "started_ms": 1763290000000,
         "origin": "tty",
         "answerable": false,
+        "title": "Restyle the settings page so both themes keep their contrast, then tidy the empty states",
         "ts": 1763290000005
       },
       {
@@ -57,6 +58,7 @@
         "started_ms": 1763290000000,
         "origin": "tty",
         "answerable": false,
+        "title": "Fix the login redirect",
         "ts": 1763290000006,
         "thread": "t1"
       },
@@ -68,6 +70,8 @@
         "started_ms": 1763290000000,
         "origin": "tty",
         "answerable": true,
+        "last_input": "Can you also add a test for the empty list?",
+        "last_input_from": "person",
         "ts": 1763290000007,
         "thread": "t2"
       },
@@ -90,6 +94,7 @@
         "started_ms": 1763290000000,
         "origin": "tty",
         "answerable": false,
+        "title": "Add rate limits to the public endpoints",
         "ts": 1763290000002
       }
     ],

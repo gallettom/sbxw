@@ -206,7 +206,7 @@ pub fn trigger(s: &App) -> El {
         .w(16.0)
         .h(12.0)
         .radius(theme::radius("xs").unwrap())
-        .border(1.0, c("border"))
+        .border(theme::stroke::HAIRLINE, c("border"))
         .fill(theme::hex(t.background))
         .clip_rounded(theme::radius("xs").unwrap())
         .child(el().w_full().h(4.0).fill(theme::hex(bar_ground(None, true))))
@@ -217,14 +217,15 @@ pub fn trigger(s: &App) -> El {
         .label("Terminal colours")
         .expanded(open)
         .help("Terminal colours: background, bar and text")
-        .h(pager::H - 6.0)
+        .h(layout::DENSE_H)
         .w(TRIGGER_W)
-        .px(6.0)
-        .gap(4.0)
+        .px(theme::spacing::INLINE)
+        .gap(theme::spacing::XS)
         .items_center()
         .radius(theme::radius("xs").unwrap())
         .fill(c(if open { "elevated" } else { "surface-alt" }))
         .hover(c("elevated"))
+        .pressable()
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut App| {
             if s.pager_menu.as_deref() == Some("colors") {
@@ -258,7 +259,7 @@ fn swatch(slot: Slot, n: usize, value: &str, name: &str, on: bool, ground: u32) 
         .focusable(true)
         .focus_ring(theme::focus::W, theme::focus::OUT, c("focus"))
         .on_press(move |s: &mut App| s.set_term_color(slot, Some(pick)));
-    e = if on { e.border(2.0, c("focus")) } else { e.border(1.0, c("border")) };
+    e = if on { e.border(theme::focus::W, c("focus")) } else { e.border(theme::stroke::HAIRLINE, c("border")) };
     match (slot, pick) {
         // The text is shown as text on the background in force.
         (Slot::Text, p) => {
@@ -317,7 +318,7 @@ fn slot_view(s: &App, slot: Slot) -> El {
             }
             _ => false,
         });
-    let field = row().h(26.0).px(6.0).items_center().grow(1.0).min_w(0.0).radius(theme::radius("xs").unwrap()).fill(c("bg")).border(1.0, c(if s.term_colors.refused[k].is_some() { "red" } else { "border" })).child(field);
+    let field = row().h(26.0).px(theme::spacing::INLINE).items_center().grow(1.0).min_w(0.0).radius(theme::radius("xs").unwrap()).fill(c("bg")).border(theme::stroke::HAIRLINE, c(if s.term_colors.refused[k].is_some() { "red" } else { "border" })).child(field);
     let button = |key: String, label: String, help: String, disabled: bool| {
         let e = row().key(key).role("button").label(label.clone()).help(help).h(26.0).px(8.0).items_center().radius(theme::radius("xs").unwrap()).fill(c("surface-alt")).child(text(label).font(small(theme::font_size::CAPTION, 500.0)).color(c(if disabled { "text-muted" } else { "text" })));
         if disabled {
@@ -353,13 +354,14 @@ pub fn view(s: &App) -> El {
         .role("dialog")
         .label("Terminal colours")
         .focus_group()
-        .anchored("pager-colors".to_string(), Side::Bottom, rune::Align::End, 4.0)
+        .anchored("pager-colors".to_string(), Side::Bottom, rune::Align::End, theme::spacing::XS)
         .w(W)
-        .padding(12.0)
-        .gap(12.0)
-        .fill(c("surface"))
-        .border(1.0, c("border"))
+        .padding(theme::spacing::MD)
+        .gap(theme::spacing::MD)
+        .float()
         .radius(theme::radius("md").unwrap())
+        .lift(theme::elevation::OVERLAY)
+        .appear(theme::ANCHOR_TOP)
         .child(text("Terminal colours").font(small(theme::font_size::BODY, 600.0)).color(c("text-bright")));
     for slot in Slot::ALL {
         p = p.child(slot_view(s, slot));

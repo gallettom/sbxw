@@ -12,7 +12,6 @@
 //! the one the runtime lays out.
 
 use crate::feat::Extra;
-use rune::TextStyle;
 use serde_json::Value as J;
 
 /// How urgent an extra is: 0 needs the person, 1 has a number or is ready, 2 the rest.
@@ -225,11 +224,14 @@ pub fn by_priority(mut items: Vec<Item>) -> Vec<Item> {
     items
 }
 
+/// How wide `t` is drawn at `size` and `weight` in the chrome's face: the
+/// same style the bars draw it with (screen::body), so a fit made from it
+/// holds whatever the UI face is.
 pub fn measure(t: &str, size: f32, weight: f32) -> f32 {
     if t.is_empty() {
         return 0.0;
     }
-    rune::text::measure(t, &[], TextStyle::new(size, weight), None).0
+    rune::text::measure(t, &[], crate::screen::body(size, weight), None).0
 }
 
 /// A pane bar chip (shell.rs, `bar_chip`): 24 pt high, px 8, icon 14, gap 6, text 12/500.
@@ -248,7 +250,7 @@ pub fn chip_w(it: &Item) -> f32 {
     let t = it.chip_text();
     let icon = it.icon.is_some() as u8 as f32 * CHIP_ICON;
     let gap = if it.icon.is_some() && !t.is_empty() { CHIP_GAP } else { 0.0 };
-    (CHIP_PX * 2.0 + icon + gap + measure(&t, CHIP_TEXT, 500.0)).max(24.0)
+    (CHIP_PX * 2.0 + icon + gap + measure(&t, CHIP_TEXT, 500.0)).max(crate::theme::layout::DENSE_H)
 }
 
 /// How many of `widths` (in priority order) show inline in `avail` points,

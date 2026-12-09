@@ -139,7 +139,7 @@ return {
     local wide = (over.w or 1000) >= 760
     local list = { gap = 12, w = "full", key = "worktrees-list" }
     for _, b in ipairs(ui.blocks or {}) do
-      local blk = { gap = 2, w = "full", radius = "md", pad = 4, key = "worktrees-block-" .. b.sandbox, border = "elevated",
+      local blk = { gap = 2, w = "full", radius = "md", pad = 4, key = "worktrees-block-" .. b.sandbox, fill = "surface-alt",
         row{ gap = 8, px = 4, h = 28,
           column{ w = 8, h = 8, radius = "mark", fill = b.color or "text-muted" },
           text{ b.sandbox, size = "caption", weight = "semibold", color = "text-bright" },
@@ -158,7 +158,8 @@ return {
     local more = more_rows(ui.count, { key = "worktrees-more", on = "more", what = "worktrees", hint = "Filter to find one" })
     if more then list[#list + 1] = more end
     if #(ui.blocks or {}) == 0 then
-      list[#list + 1] = note(ui.loading and "Reading the worktrees…" or (nz(ui.filter) and "No worktree matches the filter." or "No active worktree: threads with their own worktree show here."))
+      list[#list + 1] = row{ w = "full", justify = "center", py = 40, key = "worktrees-empty",
+        note(ui.loading and "Reading the worktrees…" or (nz(ui.filter) and "No worktree matches the filter." or "No active worktree: threads with their own worktree show here.")) }
     end
     if #(ui.none or {}) > 0 then
       list[#list + 1] = note("No worktree: " .. table.concat(ui.none, ", "), "text-muted")

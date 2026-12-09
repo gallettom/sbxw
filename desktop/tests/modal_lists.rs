@@ -16,8 +16,9 @@ fn settle(rt: &mut Runtime<App>) {
 
 fn window(fixture: &str, (w, h): (f32, f32), open: Option<(&str, Option<&str>)>) -> Runtime<App> {
     let path = format!("{}/fixtures/{fixture}.json", env!("CARGO_MANIFEST_DIR"));
-    let mut a = App::new(Args { fixture: Some(path), ..Args::default() });
-    a.store = sbxw_desktop::shell::store::Store::memory();
+    let a = App::new(Args { fixture: Some(path), ..Args::default() });
+    // In memory, as on any fixture (store.rs, shell/jarvis.rs).
+    assert!(a.store.path().is_none() && a.prefs_file().is_none(), "the app on a fixture keeps a file: {:?}, {:?}", a.store.path(), a.prefs_file());
     let mut rt = Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
     settle(&mut rt);
     if let Some((screen, arg)) = open {

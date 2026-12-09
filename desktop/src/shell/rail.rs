@@ -370,21 +370,25 @@ fn button(e: &Entry, prev: Option<String>, next: Option<String>) -> El {
         });
     if e.disabled {
         b = b.opacity(theme::DISABLED_OPACITY).cursor(Cursor::NotAllowed);
+    } else {
+        b = b.pressable();
     }
     if e.on {
         // Active: a filled tile of its tint and a 2 pt bar on the rail's edge.
-        b = b.fill(theme::hex(tint)).checked(true).child(el().key(format!("{}-on", e.key)).absolute(-(W - TARGET) / 2.0 + 1.0, 4.0).w(2.0).h(TARGET - 8.0).radius(theme::corner::PILL).fill(theme::hex(fg)));
+        let inset = theme::spacing::XS;
+        b = b.fill(theme::hex(tint)).checked(true).child(el().key(format!("{}-on", e.key)).absolute(-(W - TARGET) / 2.0, inset).w(theme::focus::W).h(TARGET - 2.0 * inset).radius(theme::corner::PILL).fill(theme::hex(fg)));
     }
     b = b.child(rune::icon(crate::icons::get(&e.icon).unwrap_or_else(|| crate::icons::get("single").unwrap()), ICON).color(theme::hex(fg)));
     if let Some(t) = &e.dot {
-        // The status dot: lower right, a dark ring so it reads on any tile;
-        // `muted` is a hollow grey ring (off, not set up).
+        // The status dot: lower right, a ring of the rail's ground (the
+        // window's floor) so it reads on any tile; `muted` is a hollow grey
+        // ring (off, not set up).
         let d = el().key(format!("{}-dot", e.key)).pin(None, None, Some(-3.0), Some(-3.0)).w(10.0).h(10.0).radius(theme::corner::PILL);
-        b = b.child(if t == "muted" { d.fill(c("bg")).border(2.0, c("text-muted")) } else { d.fill(c(t)).border(2.0, c("bg")) });
+        b = b.child(if t == "muted" { d.fill(c("floor")).border(theme::stroke::CUT, c("text-muted")) } else { d.fill(c(t)).border(theme::stroke::CUT, c("floor")) });
     }
     if let Some(n) = e.count {
-        // The badge: the tone filled, its number dark, a dark ring so it
-        // reads over the coloured icon.
+        // The badge: the tone filled, its number dark, a ring of the rail's
+        // ground so it reads over the coloured icon.
         let (bf, _) = crate::screen::tone(e.badge);
         let label = if n > 99 { "99+".to_string() } else { n.to_string() };
         b = b.child(
@@ -396,9 +400,8 @@ fn button(e: &Entry, prev: Option<String>, next: Option<String>) -> El {
                 .items_center()
                 .justify_center()
                 .radius(theme::corner::PILL)
-
                 .fill(theme::hex(bf))
-                .border(2.0, c("bg"))
+                .border(theme::stroke::CUT, c("floor"))
                 .child(text(label).font(small(theme::font_size::CAPTION, 700.0)).color(c("bg"))),
         );
     }
@@ -407,7 +410,8 @@ fn button(e: &Entry, prev: Option<String>, next: Option<String>) -> El {
 
 /// The rail: the top block, a spacer, the bottom block; a hairline
 /// between two zones; the column reports its height so the layout knows
-/// what folds.
+/// what folds. A column of the window's own ground (no box, no border), as
+/// the top bar and the status bar are: its icons are the chrome.
 pub fn view(s: &App) -> El {
     let l = s.rail_layout();
     let keys: Vec<String> = l.top.iter().chain(&l.bottom).map(|e| e.key.clone()).collect();
@@ -422,13 +426,9 @@ pub fn view(s: &App) -> El {
         .w(W)
         .h_full()
         .min_h(0.0)
-        .py(8.0)
+        .py(theme::spacing::SM)
         .gap(crate::theme::spacing::INLINE)
         .items_center()
-        .clip_rounded(theme::radius("md").unwrap())
-        .fill(c("bg"))
-        .border(1.0, c("elevated"))
-        .radius(theme::radius("md").unwrap())
         .on_layout(|s: &mut App, r: [f32; 4]| {
             if s.rects.rail.is_none_or(|o| (o[3] - r[3]).abs() > 0.5) {
                 s.rects.rail = Some(r);
@@ -445,7 +445,7 @@ pub fn view(s: &App) -> El {
         let mut zone: Option<Option<Zone>> = None;
         for e in list {
             if zone.is_some_and(|z| z != e.zone) {
-                col_ = col_.child(el().key(format!("rail-zone-{}", zone_name(e.zone))).w(20.0).h(1.0).fill(c("elevated")));
+                col_ = col_.child(el().key(format!("rail-zone-{}", zone_name(e.zone))).w(20.0).h(theme::stroke::HAIRLINE).fill(c("elevated")));
             }
             zone = Some(e.zone);
             let (p, n) = around(&e.key);
@@ -489,18 +489,19 @@ mod tests {
             eprintln!("count {n}: badge {b:?}, row {row:?}");
             assert_eq!(b[3], 16.0, "badge height for {n}");
             assert_eq!(row[3], TARGET, "row height for {n}");
-            let label_w = if n > 99 { 3.0 } else { n.to_string().len() as f32 } * theme::font_size::CAPTION * 0.6;
+            let label_w = super::super::bar::measure(&if n > 99 { "99+".to_string() } else { n.to_string() }, theme::font_size::CAPTION, 700.0);
             assert!(b[2] >= label_w + 2.0 * theme::spacing::XS, "badge {}: {label_w} of text does not fit in {n}", b[2]);
         }
     }
 
-    /// Each entry's colour marks at 3:1 on the rail and on its active tile;
-    /// a badge's number reads on its fill.
+    /// Each entry's colour marks at 3:1 on the rail (the window's floor) and
+    /// on its active tile; a badge's number reads on its fill.
     #[test]
     fn rail_colours_read_at_rest_and_active() {
         let bg = theme::color_value("bg").unwrap();
+        let floor = theme::color_value("floor").unwrap();
         for t in ["amber", "blue", "quiet-blue", "purple", "jarvis", "neutral"] {
-            for (what, ground) in [("rail", bg), ("active", tint_of(t))] {
+            for (what, ground) in [("rail", floor), ("active", tint_of(t))] {
                 let r = theme::contrast(color_of(t), ground);
                 assert!(r >= 3.0, "{t} on {what}: {r:.2}");
             }
@@ -733,6 +734,24 @@ mod tests {
         assert!(r.rt.state.jarvis.open);
         super::super::tests::tap(&mut r.rt, "jarvis-toggle");
         assert!(!r.rt.state.jarvis.open);
+        // What the rail opens lands at once under Reduce Motion (shell::calm):
+        // the frame after the press, the Jarvis panel and a docked panel are
+        // whole; with motion on they are still fading in.
+        for reduced in [true, false] {
+            for (k, shown) in [("jarvis-toggle", "jarvis-panel"), ("rail-requests", "feature-panel")] {
+                let mut r = Rig::new(&["a"], 1284.0, 816.0);
+                r.rt.set_system_reduced_motion(reduced);
+                r.settle();
+                super::super::tests::tap(&mut r.rt, k);
+                let o = r.rt.elements().into_iter().find(|e| e.key.as_deref() == Some(shown) && !e.exiting).map(|e| e.opacity);
+                let o = o.unwrap_or_else(|| panic!("{shown} drawn after a press on {k}"));
+                if reduced {
+                    assert!(o > 0.99, "{shown} whole at once under Reduce Motion: {o}");
+                } else {
+                    assert!(o < 0.99, "{shown} fades in with motion on: {o}");
+                }
+            }
+        }
         // Sidebar hidden: the rail stays.
         r.rt.update(|s, _| s.toggle_sidebar());
         r.settle();

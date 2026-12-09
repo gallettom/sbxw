@@ -344,7 +344,7 @@ fn to_window_button(s: &App) -> El {
     if why.is_some() {
         return b.opacity(theme::DISABLED_OPACITY).disabled(true);
     }
-    b.hover(c("elevated")).cursor(Cursor::Pointer).on_press(to_window)
+    b.hover(c("elevated")).pressable().cursor(Cursor::Pointer).on_press(to_window)
 }
 
 /// The button's tooltip and its chord: why it is disabled, if it is.
@@ -373,12 +373,12 @@ fn tab(s: &App, k: usize, compact: bool) -> El {
         .checked(on)
         .min_w(0.0)
         .shrink()
-        .h(H - 4.0)
+        .h(H - theme::spacing::XS)
         .pl(TAB_PX)
-        .pr(4.0)
+        .pr(theme::spacing::XS)
         .gap(TAB_GAP)
         .items_center()
-        .radius(theme::radius("xs").unwrap())
+        .radius(theme::radius("sm").unwrap())
         .cursor(Cursor::Pointer)
         .hover(c("elevated"))
         .on_layout(move |s: &mut App, r: [f32; 4]| {
@@ -406,9 +406,11 @@ fn tab(s: &App, k: usize, compact: bool) -> El {
         let r = theme::radius("sm").unwrap();
         let foot = s.foot_pane();
         let line = foot.map(|i| s.pane_line(i)).unwrap_or_else(|| t.group.unwrap_or_else(|| theme::color_value("border").unwrap()));
+        // The bar's own ground, a picked terminal colour scheme's bar
+        // included (term_colors.rs), so the fill runs on into it unbroken.
         ground = match foot {
-            Some(i) => theme::bar_ground(s.pane_group(i), i == s.focused),
-            None => theme::bar_ground(t.group, true),
+            Some(i) => crate::shell::term_colors::bar_ground(s.pane_group(i), i == s.focused),
+            None => crate::shell::term_colors::bar_ground(t.group, true),
         };
         let w = crate::shell::JOIN_W;
         let side = if target { theme::color_value("blue").unwrap() } else { line };
@@ -416,14 +418,17 @@ fn tab(s: &App, k: usize, compact: bool) -> El {
         e = e.h(H).corners([r, r, 0.0, 0.0]).fill(theme::hex(ground)).hover(theme::hex(ground)).border_sides([w, w, 0.0, w], theme::hex(side));
     } else {
         // The others stay detached and quieter, off the pane area.
-        e = e.mb(4.0);
+        e = e.mb(theme::spacing::XS);
         if target {
-            e = e.border(1.5, c("blue"));
+            e = e.border(theme::stroke::FOCUSED, c("blue"));
         }
+        // A press sinks the tab it shows; the current one stays one shape
+        // with its pane.
+        e = e.pressable();
     }
     if let Some(tone) = t.tone {
         // A dark ring keeps the dot clear on any tint.
-        e = e.child(el().w(TAB_DOT).h(TAB_DOT).radius(TAB_DOT / 2.0).fill(c(tone)).border(1.0, c("floor")));
+        e = e.child(el().w(TAB_DOT).h(TAB_DOT).radius(TAB_DOT / 2.0).fill(c(tone)).border(theme::stroke::HAIRLINE, c("floor")));
     }
     if t.bash {
         e = e.child(small_icon("prompt", TAB_PROMPT, theme::hex(theme::muted_on(ground))));
@@ -473,6 +478,7 @@ fn tab(s: &App, k: usize, compact: bool) -> El {
             .justify_center()
             .radius(theme::radius("xs").unwrap())
             .hover(c("border"))
+            .pressable()
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut App| {
                 s.run_intent("pager", Intent::Pages(PageOp::Close(Some(k))));
@@ -491,13 +497,14 @@ fn segment(key: &str, label: &str, icon: &str, on: bool, help: &str, keys: Vec<S
         .checked(on)
         .help(help.to_string())
         .help_keys(keys)
-        .h(H - 6.0)
-        .px(8.0)
-        .gap(4.0)
+        .h(layout::DENSE_H)
+        .px(theme::spacing::SM)
+        .gap(theme::spacing::XS)
         .items_center()
         .radius(theme::radius("xs").unwrap())
         .fill(c(if on { "elevated" } else { "surface-alt" }))
         .hover(c("elevated"))
+        .pressable()
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut App| {
             press(s);
@@ -520,8 +527,8 @@ pub fn view_switch(s: &App, key: &str) -> El {
         .key(key.to_string())
         .role("radiogroup")
         .label("View")
-        .gap(2.0)
-        .padding(1.0)
+        .gap(bar::SWITCH_GAP)
+        .padding(bar::SWITCH_PAD)
         .radius(theme::radius("xs").unwrap())
         .fill(c("surface-alt"))
         .child(segment(&format!("{key}-tabs"), "Tabs", "single", tabs_on, "Tabs: one terminal per page, the pager as its tab strip", palette::page_keys(true), |s: &mut App| {
@@ -544,7 +551,11 @@ pub fn view(s: &App) -> El {
     // When even the current tab alone is wider than the room left (a narrow
     // pager), the run gives way and its label truncates: "+", the
     // new-window button and the controls keep their places.
-    let mut tabs = row().gap(GAP).h(H).items_end().min_w(0.0).shrink().clip_rounded(0.0);
+    // A tab becoming current grows to the pane area and takes its colours
+    // over `motion::MOVE` (a shape that travels); at once under reduced
+    // motion.
+    let tab_motion = if crate::screen::reduced_motion() { rune::Spring::NONE } else { rune::Spring::new(theme::motion::MOVE, 0.0) };
+    let mut tabs = row().gap(GAP).h(H).items_end().min_w(0.0).shrink().clip_rounded(0.0).token_motion(tab_motion);
     for k in a..b {
         tabs = tabs.child(tab(s, k, compact));
     }
@@ -559,13 +570,14 @@ pub fn view(s: &App) -> El {
             .label(format!("{hidden} more pages"))
             .expanded(open)
             .help(format!("{hidden} more pages"))
-            .h(H - 6.0)
-            .px(6.0)
-            .gap(4.0)
+            .h(layout::DENSE_H)
+            .px(theme::spacing::INLINE)
+            .gap(theme::spacing::XS)
             .items_center()
             .radius(theme::radius("xs").unwrap())
             .fill(c(if open { "elevated" } else { "surface-alt" }))
             .hover(c("elevated"))
+            .pressable()
             .cursor(Cursor::Pointer)
             .on_press(|s: &mut App| s.pager_menu = if s.pager_menu.as_deref() == Some("more") { None } else { Some("more".into()) })
             .child(small_icon("more", theme::icon::MEDIUM, c("text")))
@@ -593,6 +605,7 @@ pub fn view(s: &App) -> El {
         .justify_center()
         .radius(theme::radius("xs").unwrap())
         .hover(c("elevated"))
+        .pressable()
         .cursor(Cursor::Pointer)
         .on_layout(|s: &mut App, r: [f32; 4]| s.rects.plus = Some(r))
         .on_press(|s: &mut App| {
@@ -601,7 +614,7 @@ pub fn view(s: &App) -> El {
         })
         .child(small_icon("plus", theme::icon::MEDIUM, c("text-muted")));
     if plus_target {
-        plus = plus.border(1.5, c("blue"));
+        plus = plus.border(theme::stroke::FOCUSED, c("blue"));
     }
     left = left.child(plus);
     let view_switch = view_switch(s, "pager-view");
@@ -612,29 +625,31 @@ pub fn view(s: &App) -> El {
         .label(format!("Terminals per page: {}", s.pages.per))
         .expanded(per_open)
         .help("How many terminals a page holds; lowering it moves the others onto the following pages")
-        .h(H - 6.0)
-        .px(8.0)
-        .gap(4.0)
+        .h(layout::DENSE_H)
+        .px(theme::spacing::SM)
+        .gap(theme::spacing::XS)
         .items_center()
         .radius(theme::radius("xs").unwrap())
         .fill(c(if per_open { "elevated" } else { "surface-alt" }))
         .hover(c("elevated"))
+        .pressable()
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut App| s.pager_menu = if s.pager_menu.as_deref() == Some("per") { None } else { Some("per".into()) })
         .child(text(per_label(s.pages.per)).font(small(TAB_TEXT, 500.0)).color(c("text")))
-        .child(small_icon("chevron-down", 12.0, c("text-muted")));
+        .child(small_icon("chevron-down", theme::icon::SMALL, c("text-muted")));
     let gather = s.gather_would_move().then(|| {
         row()
             .key("pager-gather-now")
             .role("button")
             .label("Gather")
             .help(format!("Gather the terminals onto pages of {}, in page order", s.pages.per))
-            .h(H - 6.0)
-            .px(8.0)
+            .h(layout::DENSE_H)
+            .px(theme::spacing::SM)
             .items_center()
             .radius(theme::radius("xs").unwrap())
             .fill(c("surface-alt"))
             .hover(c("elevated"))
+            .pressable()
             .cursor(Cursor::Pointer)
             .on_press(|s: &mut App| {
                 s.run_intent("pager", Intent::Pages(PageOp::Gather));

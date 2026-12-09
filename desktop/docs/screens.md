@@ -141,12 +141,13 @@ Every element takes these.
 | `grow` | number | Takes that share of the free space along the parent's direction (CSS `flex: g 1 0`) |
 | `pad`, `px`, `py` | number or space | Padding all round, left and right, top and bottom |
 | `fill` | colour | Background |
-| `border` | colour | 1 pt border |
+| `border` | colour | 1 pt border. A field's edge or a state's (a toned card); containers (cards, menus, dialogs) stand apart by lightness and `lift`, not by a border |
 | `radius` | number or radius | Rounded corners |
 | `opacity` | 0 to 1 | |
 | `pin` | `{ left =, top =, right =, bottom = }` (any of them; numbers or space) | Out of the parent's flow, pinned to those edges of its padding box: a toolbar over the end of a row |
-| `lift` | `"raised"`, `"float"` or `"overlay"` | A shadow from the theme's elevation (`theme::elevation`): `float` for a card that floats over a screen (the explorer's saved toast), `overlay` as menus and dialogs. Any other word: no shadow |
+| `lift` | `"card"`, `"raised"`, `"float"` or `"overlay"` | The theme's elevation (`theme::elevation`), drawn as soft layered shadows and a faint light hairline: `card` the hairline alone (a card or a tile on its panel, in place of a border), `float` for a card that floats over a screen (the explorer's saved toast), `overlay` as menus and dialogs. Any other word: none |
 | `reveal` | bool | Drawn only while the nearest `hover_group` above it is hovered or holds the keyboard focus. It stays pressable and reachable with Tab (reaching it lights the group). Use it for a row's secondary actions, and keep them in the row's menu too: a touch or trackpad user who never hovers reaches them there |
+| `conceal` | bool | `reveal`'s opposite: drawn at rest, gone while the nearest `hover_group` is hovered or holds the keyboard focus, with the same motion (at once as the pointer comes, a fade as it goes). Gone, it takes no pointer, so its `help` would never show: say what it says in the row's. For what rests in the room a row's revealed actions take (an agent's mark). Not with `reveal` |
 
 A key you do not set is made for you on elements that react: `<on>-<arg>`
 (`stop-docs` for `button{ on = "stop", arg = "docs" }`), or the `id` for
@@ -159,10 +160,11 @@ Text. Positional: the string (a number is shown as its digits).
 | Prop | Value | Default |
 |---|---|---|
 | `color` | colour | `text` |
-| `size` | number or text size | 13 (`md`) |
+| `size` | number or text size | 13 (`body`). `read` (15) for what is read at length: the conversation, a dialog's or a card's sentences |
 | `weight` | `normal`, `medium`, `semibold`, `bold`, or 100 to 900 | `normal` |
-| `mono` | bool | false. The terminal's font. The UI is monospace, as the web UI is; `mono` also keeps a wrapped text monospace (a command, a path) |
-| `wrap` | bool | false: one line. A wrapped text is a sentence or more: it is set in the prose face (Inter, bundled by Rune), as Markdown and the core dialogs' sentences are; `SBXW_DESKTOP_PROSE=mono` keeps everything monospace |
+| `mono` | bool | false. The terminal's font, for what is code: a path, a command, an id, a key, a hash. Everything else is Inter, the app's face (bundled by Rune); `mono` also keeps a wrapped text monospace. On a line that also holds Inter text (a text, a badge, a label), one line of it draws on Inter's baseline; beside icons or dots alone it keeps its own |
+| `tabular` | bool | false. Figures of one width (Inter's tabular numbers): counts, sizes and times that line up in a column, without the monospace face |
+| `wrap` | bool | false: one line. A wrapped text is a sentence or more: Inter at the reading line height (1.5, `theme.line_height_read`), as Markdown and the core dialogs' sentences are; `SBXW_DESKTOP_PROSE=mono` keeps everything monospace, the old look |
 | `truncate` | bool | false. One line cut with an ellipsis when it does not fit (give it `grow = 1` in a row) |
 | `pills` | `true` or a sandbox name | none. Keyword pills: each `[[Word]]` or `[[Word: detail]]` in the string is drawn as a calm capsule (the brackets dropped, regular weight, the word in the body text tinted toward its tone, the detail in the body text, on a faint tint of the tone), wrapping with the text, when the daemon's `[emphasis]` switch is on (`true`: the global switch; a sandbox's name: that sandbox's, and the app's own preference for it). Use it for words an agent wrote. See [Keyword pills](#keyword-pills) |
 | `selectable` | bool | Unset: the core's default, below. The person can select the text and copy it (drag, double or triple click, Cmd+C; Ctrl+C off macOS), as read-only text: an I-beam, no Tab stop, a press elsewhere clears it. `false` opts out; `true` opts in where the default is off (inside a pressable row a click still presses the row, a drag selects without pressing: Sessions' step lines). Never on an input (a secure field cannot be selected). Also on `markdown` |
@@ -188,7 +190,7 @@ Children side by side. Children are centred vertically.
 | `on_space` | action name | With `on`: called with the same `arg` when Space is pressed while it has the keyboard (the sandbox list: start or stop) |
 | `wrap` | bool | `row`: its children go onto as many lines as they need (a line of chips) |
 | `on_left`, `on_right` | action name | With `on`: called with the same `arg` when Left or Right is pressed while it has the keyboard (a tree: fold, open in place; the explorer's folders) |
-| `hover_group` | bool | Its `reveal` children show while it is hovered or the keyboard focus is in it |
+| `hover_group` | bool | Its `reveal` children show, and its `conceal` children give way, while it is hovered or the keyboard focus is in it |
 | `hover_zone` | string | `row`/`column`: one hover zone with every element of this screen that names the same zone, even apart in the tree (a row and the block under it). The core tells the screen where the pointer rests in `data.app.hover_zone` ([Hover zones](#hover-zones)) |
 | `group` | `list` | Its pressable children (with `on`) are one list: Up and Down move the keyboard between them |
 | `selected` | bool | With `on`: the selected item (screen readers say so) |
@@ -198,6 +200,7 @@ Children side by side. Children are centred vertically.
 | `shortcuts` | list of `{ what, key, ... }` | Lines under its `help` in the tooltip, each what a key does with its keycaps: `shortcuts = { { "Open its terminal", "Enter" }, { "Start or stop", "Space" } }` |
 | `paint` | `{ strokes = { { points = { x1, y1, x2, y2, ... }, width = 2, color = "blue" } }, dots = { { x =, y =, r =, color =, hollow = } } }` | Vector drawing in the element's own points from its top-left, under its children (Rune's `Shape`: round-capped polylines, dots as filled discs or rings). At most 400 strokes, 600 dots, 8000 points. Give the element its `w` and `h`; put pressable parts over it as `pin`ned children. The Worktrees graph draws with it |
 | `folds` | bool | `column`: its children fold open and shut smoothly. A child that grows or shrinks (a block that expands) glides to its new height over about 0.18 s, ease-out, and what it gains or loses fades; only in answer to the person's press or key, never for data that arrives; off under the system's reduced motion |
+| `frame` | `compose` or `plain` | The box is one field with what sits beside it: a chat input with its Send (`compose`: the composer's ground, edge and `composer` corner), or a search with its button (`plain`). The field inside (an `input` or `textarea`) draws bare, no ground, edge, padding or ring of its own; the frame shows the focus ring while anything in it has the keyboard, and looks closed when its field is disabled. Give the frame its padding. Dictation still finds a `tone = "compose"` field inside |
 
 ```lua
 row{ gap = 8, w = "full", dot{ tone = "green" }, text{ "running" }, spacer{}, text{ "2" } }
@@ -256,8 +259,9 @@ column{ key = "row-docs", on = "open", arg = "docs", on_space = "toggle", hover_
 
 ### `list`
 
-A bordered list: each child padded (12 pt left and right, `gap` above and
-below, default 8), with a 1 pt line between children.
+A list on a card (`surface`, the `card` corner and hairline, no border):
+each child padded (12 pt left and right, `gap` above and below, default 8),
+with a 1 pt line between children.
 
 | Prop | Value |
 |---|---|
@@ -287,14 +291,18 @@ column{ h = "full", text"Log", scroll{ gap = 2, stick_bottom = true, text"line 1
 
 Positional: the label (may be left out when there is an `icon`; then give it
 a `help`, which is also its name for screen readers). A button is at least
-28 pt square (24 with `dense`), its icon centred; it is a Tab stop and shows
-the focus ring (2 pt, blue, 2 pt outside) when the keyboard reaches it.
+28 pt square (24 with `dense`, 32 with `large`), its icon centred; it is a
+Tab stop and shows the focus ring (2 pt in `focus`, 2 pt outside) when the
+keyboard reaches it. It has no border: its face is a step lighter under the
+pointer, and a press darkens it and shrinks it a little (0.97; the shrink
+is off under reduced motion). An icon alone on the `primary` face is round
+(the composer's Send).
 
 | Prop | Value | Effect |
 |---|---|---|
 | `on` | action name | Required unless `disabled`. Called on press |
 | `arg` | any value | Passed to the action |
-| `variant` | `neutral`, `primary`, `danger`, `ghost` | `neutral` (default): grey; `primary`: green, for the one thing a dialog is for; `danger`: red label; `ghost`: no box until hovered |
+| `variant` | `neutral`, `primary`, `danger`, `ghost` | `neutral` (default): a grey face; `primary`: the filled `primary` face (green in Dark, orange in Graphite), for the one thing a dialog is for; `danger`: red label, red tint under the pointer; `ghost`: no face until hovered |
 | `icon` | icon name | Before the label |
 | `color` | colour | The label's and icon's colour |
 | `disabled` | bool | Greyed, not pressable |
@@ -304,7 +312,8 @@ the focus ring (2 pt, blue, 2 pt outside) when the keyboard reaches it.
 | `tab_stop` | bool | `false`: left out of the Tab order, still pressable (a row's secondary actions, which its own keys and its menu reach) |
 | `hover` | colour | The fill under the pointer, in place of the variant's (a stop button that turns `red-tint`) |
 | `tone` | `green`, `red`, `amber`, `blue`, `purple`, `neutral` | Its colour by meaning ([Colour by meaning](#colour-by-meaning)): the icon (and a ghost button's label) in that colour, its tint under it on hover and keyboard focus |
-| `compact` | bool | One text line tall: a 20 pt framed face inside a 24 pt target (a row's start, stop and +) |
+| `compact` | bool | One text line tall: a 20 pt face inside a 24 pt target (a row's start, stop and +) |
+| `large` | bool | 32 pt, a 16 pt inset: a control in content (a dialog's or a form's buttons, the composer's Send). The chrome (bars, rows) keeps 28 and 24 |
 
 ```lua
 button{ icon = "stop", on = "stop", arg = sb.name, color = "red", help = "Stop", keys = { "Space" } }
@@ -324,6 +333,8 @@ screen hears it through its actions.
 | `on_submit` | action name | Called on Enter, `value` = the text |
 | `arg` | any value | Passed to both |
 | `secure` | bool | Bullets instead of characters (no copy, no undo) |
+| `size` | number or text size | 13 (`body`); `read` (15) for what a person writes to an agent |
+| `large` | bool | 32 pt tall, as `button`'s: a field in a form or a dialog |
 | `disabled` | bool | Read only |
 | `tone` | `compose` or `plain` | `compose`: a chat input, where the person writes to an agent (the Sessions composer, Jarvis's input, Canvas's ask and remarks, a request's answer). It gets the `compose` ground, raised above the panel, and dictation (F9 held, or the `dictate` intent) writes there. Filters, searches and forms stay `plain` (the default) |
 
@@ -345,7 +356,8 @@ submits. The core holds the text, as for `input`.
 | `id` | string | Required. Names the field (also its key) |
 | `value` | string | The text, applied as `input`'s |
 | `placeholder` | string | Shown while empty |
-| `rows` | number | Visible lines, 1 to 40 (default 4); more text scrolls |
+| `rows` | number | Visible lines, 1 to 40 (default 4); more text scrolls. Lines are 1.5 times the size apart (`theme.line_height_read`) |
+| `size` | number or text size | 13 (`body`); `read` (15) for the composer |
 | `on` | action name | Called on every edit, `value` = the text |
 | `on_submit` | action name | Called on Cmd/Ctrl+Return (and Return with `enter = "send"`), `value` = the text |
 | `enter` | `newline` or `send` | What a plain Return does: a new line (the default), or `on_submit` (Shift+Return is then the new line). Only the Sessions composer sends on Return: a chat box where one message is the norm. Every other field keeps the default |
@@ -500,7 +512,8 @@ icon{ "folder", size = 11, color = "text-muted" }
 
 ### `badge`
 
-A small framed label. Positional: its text.
+A small label on its tone's tint, in its tone's colour (no frame, the `xs`
+corner). Positional: its text.
 
 | Prop | Value | Default |
 |---|---|---|
@@ -576,19 +589,23 @@ Positional: the button's label.
 | `on` | action name | Required unless `disabled`. Called with `value` = the picked item's id |
 | `arg` | any value | Passed too |
 | `icon` | icon name | On the button |
-| `variant` | `ghost` | No frame around the button (and, with no label, no chevron: an actions menu); anything else: framed |
+| `variant` | `ghost` | No face until hovered (and, with no label, no chevron: an actions menu); anything else: a neutral button's face |
 | `disabled` | bool | |
-| `dense`, `keys`, `tab_stop` | as `button` | 24 pt; the shortcut in its tooltip (its `help`); out of the Tab order |
+| `dense`, `large`, `keys`, `tab_stop` | as `button` | 24 pt, 32 pt; the shortcut in its tooltip (its `help`); out of the Tab order |
 
 The core draws every menu the same way (the row menus, selects, the pane
-bars' overflow, the layout picker): 6 pt padding, 28 pt rows, the icons in
-one column 12 pt before the labels, as wide as its longest row up to 320 pt
-(a longer label truncates; its tooltip has it whole). Write labels short,
+bars' overflow, the layout picker): a float on the translucent `popover`
+ground over a blur, no border, the `menu` corner (12) and a soft shadow;
+6 pt padding, 28 pt rows with the corner less that padding (6), the icons in
+one column 12 pt before the labels, as wide as its longest row (measured in
+the face it is drawn in) up to 320 pt (a longer label truncates; its tooltip
+has it whole). Write labels short,
 verb first ("Open shell", "Network", "Requests (3)", "Manage…", "Stop") and
 put the explanation in the item's `help`, its tooltip. A `tone` colours the
 item's icon by meaning; `red` (destructive) colours its label too. `keys`
-are drawn as keycaps at the row's right end. It fades in over 0.1 s (at once
-under reduced motion).
+are drawn as keycaps at the row's right end. It fades in and grows from 0.97
+toward its button over 0.16 s and goes over 0.1 s (at once under reduced
+motion).
 
 The list closes on a pick, on Escape, on a second press of the button, or
 on a press anywhere outside it (light dismiss, below). Up and Down move
@@ -623,6 +640,7 @@ A picker showing the current choice. Same list as `menu`.
 | `on` | action name | Required unless `disabled`; `value` = the picked id |
 | `arg` | any value | Passed too |
 | `disabled` | bool | |
+| `large` | bool | 32 pt tall, as `button`'s |
 | `scope` | `"sandbox"` or a table | A scope picker, drawn by the core (below) |
 | `switch` | bool | With exactly two items: a two-position switch drawn by the core (`src/switch.rs`): one track, both labels, a thumb that slides under the chosen one (the top bar's GUI \| TUI). A press on a label picks it, Space or Enter flips, Left and Right move, the thumb drags; `on` gets the picked id. Any other number of items: the plain select |
 
@@ -975,14 +993,25 @@ switch every screen is loaded again and renders with the new values. So:
 
 | Table | Names |
 |---|---|
-| `theme.color` | `bg`, `surface`, `surface-alt`, `elevated`, `border`, `dim`, `text`, `text-bright`, `text-muted`, `text-soft`, `blue`, `blue-tint`, `green`, `green-strong`, `green-deep`, `green-tint`, `red`, `red-border`, `red-tint`, `amber`, `amber-strong`, `amber-tint`, `purple`, `purple-strong`, `purple-alt`, `purple-tint`, `group-1` to `group-4`, `hover-subtle`, `active-bg`, `white`, `floor`, `pane-bar`, `focus`, `control-border`, `primary` (the one filled button's fill), `on-primary` (its label), `primary-hover`, `red-text` (red words on a group's tint), `status-bar`, `status-line`, `vendor-anthropic`, `vendor-openai`, `vendor-google`, `cyan`, `pill-danger`, `accent`, `accent-tint`, `link`, `tab-current`, `scrim`, `shadow`, `media` (behind a picture), `file-doc`, `file-code`, `file-image`, `file-data`, `file-archive` (the explorer's file kinds) |
+| `theme.color` | `bg`, `surface`, `surface-alt`, `elevated`, `border`, `dim`, `text`, `text-bright`, `text-muted`, `text-soft`, `blue`, `blue-tint`, `green`, `green-strong`, `green-deep`, `green-tint`, `red`, `red-border`, `red-tint`, `amber`, `amber-strong`, `amber-tint`, `purple`, `purple-strong`, `purple-alt`, `purple-tint`, `group-1` to `group-4`, `hover-subtle`, `active-bg`, `white`, `floor`, `pane-bar`, `focus`, `control-border`, `primary` (the one filled button's fill), `on-primary` (its label), `primary-hover`, `on-author` (an author's initials on their colour: the conversation's avatars), `red-text` (red words on a group's tint), `status-bar`, `status-line`, `vendor-anthropic`, `vendor-openai`, `vendor-google`, `cyan`, `pill-danger`, `accent`, `accent-tint`, `link`, `tab-current`, `scrim`, `shadow`, `popover` (the ground of what floats: menus and popovers; the core draws it at 95% over a blur of what is behind), `media` (behind a picture), `file-doc`, `file-code`, `file-image`, `file-data`, `file-archive` (the explorer's file kinds) |
 | `theme.mode` | `dark` or `graphite` |
 | `theme.icon` | `sm` 12 (inline with text), `md` 14 (every control), `lg` 20 (the rail), `mark` 24 (the top bar's mark) |
-| `theme.radius` | `mark` 2 (8 pt squares, thin bars), `box` 4 (a checkbox, a keycap), `xs` 6, `sm` 6, `md` 10, `lg` 12, `pill` 999 (dots, chips) |
-| `theme.text` | `caption` 12, `body` 13, `title` 15, `heading` 17; older names `xxs`, `xs`, `sm` 12, `md` 13, `lg` 15, `xl` 17 |
-| `theme.space` | `xxs` 2, `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24 |
-| `theme.line_height` | 1.4 (a multiple of the size) |
-| `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `control_h` 28, `dense_h` 24, `traffic_lights_w` |
+| `theme.radius` | By role: `control` 8 (buttons, fields, rows), `card` 12 (cards, tiles), `menu` 12, `bubble` 16 (a message), `dialog` 16, `composer` 20 (the chat input's frame), `avatar` 999 (round: an author's avatar); and `mark` 2 (8 pt squares, thin bars), `box` 4 (a checkbox, a keycap), `pill` 999 (dots, pill chips). By size: `xs` 6 (a chip, a dense control), `sm` 8, `md` 12, `lg` 16, `xl` 20 |
+| `theme.text` | `caption` 12, `body` 13, `read` 15 (what is read at length), `title` 15, `heading` 17, `display` 20 (a headline); older names `xxs`, `xs`, `sm` 12, `md` 13, `lg` 15, `xl` 17, `xxl` 20 |
+| `theme.space` | `xxs` 2, `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24, `xxl` 32, `xxxl` 40 |
+| `theme.line_height` | 1.4 (a multiple of the size): one-line text and lists |
+| `theme.line_height_read` | 1.5: wrapped text, Markdown, a textarea |
+| `theme.stroke` | `hairline` 1 (a field's edge), `focused` 1.5 (the pane that has the keyboard), `state` 3 (a state's edge, as the top bar's notice has) |
+| `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold), `avatar` 28 (an author's avatar beside their author line) |
+
+**Measuring text.** The app's face is Inter, whose letters differ in
+width, so a count of characters does not tell what fits. `measure(text,
+size, weight, mono)` gives the width in points `text` takes on one line as
+the core draws it: `size` a number or a `theme.text` name (default 13),
+`weight` a number or `normal`, `medium`, `semibold` (default 400), `mono`
+true for the monospace face. Only the first 400 characters are measured.
+For a screen that decides what fits beside a name, not for laying out
+what the core lays out already (a row shares its width by itself).
 
 ### Colour by meaning
 
@@ -1013,9 +1042,13 @@ in it, with its tint under the pointer and the keyboard focus.
 **The focused pane and its row.** One record of focus (`App.focused`,
 `focused` on one entry of `data.app.panes`), two marks in one colour: the
 pane's sandbox's group colour (`app.groups`, `App::pane_focus_color`), else
-`accent`. The focused pane's border is 1.5 pt of it. In the Sandboxes list
+`accent`. The focused pane's border is `stroke::FOCUSED` (1.5 pt) of it on
+its sides and foot (`pane-N-focus`, pinned over the bar and the terminal,
+out of the flow, so no row or column changes; it lands at once), and its
+top is the pane's 2 pt top line, which takes the same colour while the pane
+has the focus (`App::pane_line`) and still opens under the current tab. In the Sandboxes list
 (`sandboxes.luau`, `lit_of`), the row of that pane's sandbox has a 3 pt bar
-of it on its left edge (`lit-row-<name>`), in the 7 pt column the row always
+of it on its left edge (`lit-row-<name>`), in the 8 pt lead column the row always
 keeps, so nothing moves; a sandbox that wants you keeps its amber notch
 there instead. The row also rests on `hover-subtle` (`elevated` under the
 pointer), so the notch's row still says it. With several sessions, the line of the session that pane
@@ -1073,10 +1106,12 @@ menu by urgency first (amber, then a count or green: the shield, Merge),
 then from the bar's right end (Remote, Project, Browser, Threads, the
 microphone, Esc last); the Claude / Bash switch goes only when nothing
 else fits, and the name never does. Hover and focus put the meaning's tint
-under it; an action whose panel shows for the focused pane is a tinted chip.
-A page tab takes the group colour of its first terminal (14%, the current
-one 28% with a 1 pt border and a 2 pt line of the colour, or the focus blue
-when it has none), other groups on the page as small dots, the state dot
+under it, a press sinks it a little (`theme::Press`); an action whose panel
+shows for the focused pane is a tinted chip.
+A page tab takes the group colour of its first terminal as a 14% tint of
+the floor, detached from the pane area, and sinks a little under a press;
+the current one is one shape with the pane under it (below: that pane's bar
+tint, its top and sides that pane's 2 pt line), other groups on the page as small dots, the state dot
 (amber wants you, blue working) ringed so it shows on any tint. Secondary
 words on a tint are lifted until they read (`theme::muted_on`), icons until
 they mark at 3:1 (`theme::mark_on`): `theme::tests::contrast_on_every_group_tint`
@@ -1103,33 +1138,67 @@ Both rules and the contrast on every ground are tested (`screen::tests`).
 
 **The rules the built-in screens follow** (write yours the same way):
 
-- **Spacing** on the 4 pt grid: 4, 8, 12, 16, 24 (2 only between stacked
-  lines of one thing). A test fails a built-in screen that writes another
-  number for `gap`, `pad`, `px` or `py`.
-- **Type**: 12 pt for second lines, labels and badges (`caption`), 13 for
-  body (`body`), 15 for row and panel titles (`title`), 17 for dialog titles
-  (`heading`): steps of 1.125 to 1.2 above the body. Nothing under 12.
-  Weights 400, 500, 600. **No capitals** for labels: sentence case; weight
-  and colour make the hierarchy.
+- **Spacing** on the 4 pt grid: 4, 8, 12, 16, 24, 32, 40 (2 only between
+  stacked lines of one thing). Chrome (bars, rows, the rail) stays compact,
+  4 to 12; content breathes: 16 to 24 inside a card or a dialog, 32 and 40
+  between a view's sections or around an empty state. A test fails a
+  built-in screen that writes another number for `gap`, `pad`, `px` or `py`.
+- **Type**: Inter for everything a person reads; the monospace face
+  (`mono`) only for code: a path, a command, an id, a key, a terminal.
+  12 pt for second lines, labels and badges (`caption`), 13 for chrome,
+  lists and controls (`body`), 15 for what is read at length (`read`: the
+  conversation, a dialog's or a card's sentences) and for row and panel
+  titles (`title`), 17 for dialog titles (`heading`), 20 for a view's
+  headline (`display`). Headings above 15 are set a little closer (Inter's
+  own tracking). Nothing under 12. Weights 400, 500, 600. **No capitals**
+  for labels: sentence case; weight and colour make the hierarchy. Numbers
+  that line up in a column are `tabular`.
 - **Colour**: every text and surface pair meets WCAG AA (4.5:1; 3:1 for
   icons, marks and focus rings): `theme::tests::contrast_of_every_pair_used`
-  lists them. One secondary grey, `text-muted`, for labels, hints and
+  lists them, a translucent float's on the worst ground it can sit on
+  (white and black behind it) and a pressed button's under its press. One secondary grey, `text-muted`, for labels, hints and
   second lines (an age, a label beside a name): it reads at 4.5:1 on every
   ground, a selected row included. `text-dim`, its former twin, still
   resolves to it for screens written against it; do not write it in a new
   screen. A state is never colour alone: say it in a word too.
 - **Radii**: always a name, never a number (a test fails a built-in screen
-  that writes one): 6 for controls and rows (`xs`, `sm`), 10 for cards,
-  tiles and menus (`md`), 12 for dialogs (`lg`), `pill` for a dot,
-  `mark` for an 8 pt square or a thin bar.
+  that writes one), by role: `control` 8 for buttons, fields and rows,
+  `xs` 6 for a chip or a dense control, `card` 12 for cards, tiles and
+  menus, `bubble` 16 for a message, `dialog` 16, `composer` 20, `pill` for
+  a dot or a pill chip, `mark` for an 8 pt square or a thin bar. Nested
+  shapes keep one curve: the inner radius is the outer one less the
+  padding between them (a menu's rows: 12 less 6, so 6).
+- **Surfaces**: a container stands apart by lightness (`surface` on `bg`,
+  `elevated` on `surface`) and by `lift`, not by a border. Borders are
+  for what takes input (a field's edge), for a state (a toned card's edge,
+  `theme.stroke.state`) and for the focus ring.
 - **Motion and elevation** live in the core (`theme::motion`,
-  `theme::elevation`): two durations, a fade (0.1 s in, 0.08 s out) and a
-  move (0.18 s), all landing at once under the system's reduced motion;
-  three shadows, for a switch's thumb, the top bar's notice and anything
-  that floats over the window (menus, popovers, dialogs).
+  `theme::elevation`): a hover lights at once and fades out over 0.15 s;
+  a press darkens what is pressed (a button also shrinks to 0.97); a menu
+  or a popover fades in and grows from 0.97 toward where it came from over
+  0.16 s and goes over 0.1 s, a dialog the same about its centre over 0.2 s
+  and 0.14 s; a fold or a move takes 0.18 s. Everything lands at once under the
+  system's reduced motion, and nothing moves at rest. Four lifts, each
+  soft layered shadows and a faint light hairline: `card` (the hairline
+  alone), `raised` (a switch's thumb), `float` (the top bar's notice, a
+  toast) and `overlay` (menus, popovers, the palette, dialogs).
 
-- **Targets**: anything pressable is at least 28 pt (24 in a dense bar),
-  icon-only buttons have a `help` (their name for screen readers and their
+- **Dialogs** share one rhythm: the title (`heading`), its lead sentence
+  (`read`), then the sections; each field under its label (`body`, medium),
+  its note under it (`caption`), on one column; fields, selects and the
+  foot's buttons `large`; one primary, at the foot's right. The core's
+  dialog frame gives the 24 pt inset, so a dialog screen adds no padding of
+  its own. A section is a `surface-alt` card (the `card` corner, 16 pt in)
+  without a border; an error is a `red-tint` card with its red edge.
+- **Panels**: a card on a panel stands apart by `surface-alt` or the `card`
+  lift, not an outline (a state keeps its toned edge, a drop zone its
+  edge); every pressable row lights under the pointer
+  (`hover-subtle`); an agent's quoted words are prose at the reading size
+  on a quiet ground; a panel with nothing to list says it once, centred,
+  with 40 pt of air.
+- **Targets**: anything pressable is at least 28 pt (24 in a dense bar,
+  32 with `large` for a control in content: a dialog's or a form's
+  buttons and fields), icon-only buttons have a `help` (their name for screen readers and their
   tooltip) and, when there is one, their shortcut in `keys`.
 
 ### Vocabulary
@@ -1212,7 +1281,18 @@ view switch, Tabs | Grid, is the pager's; Team leads shows only the team
 leaders' terminals and, pressed again, the layout before: `src/shell/leads.rs`), the
 panel's resize handle, the status bar at the window's foot (bring-ups,
 total CPU, the sessions' cost, Help: `src/shell/statusbar.rs`) and every
-approval dialog are drawn by the core.
+approval dialog are drawn by the core. The window is one floor (`floor`):
+the top bar, the rail and the status bar are bands of it, with no box and
+no line; the sidebar, the panes, the docked panels and the Jarvis panel are
+tiles on it, a gutter apart (the page's dark, a tile's corners and the card
+lift's faint edge, no border). A divider between two tiles is bare until the
+pointer is on it, then a line down its middle. What floats over them (the
+palette, popovers, menus, tooltips, notices, the dragged pane's chip) is
+lifted and grows in from what it came from; at once under reduced motion.
+A pane, a docked panel, an overlay, the Jarvis panel and a dialog's scrim
+come and go with a short fade, whole the frame they open under reduced
+motion (`shell::calm`); the focused pane's border and a drop's mark always
+land at once.
 
 **A page in its own window** (`src/shell/pagewin.rs`). "Move Page to New
 Window" (the pager's "terminals per page" menu and its hidden tabs' menu,
@@ -1283,8 +1363,9 @@ not do this: xterm.js draws 24-bit colours as given.
 
 The current page's tab and the pane under its left side are one shape: the
 tab stands on the pane's top edge, its outline (2 pt, `JOIN_W`) in that
-pane's line colour (its group's colour, else `border`) and its fill that
-pane's bar tint; the pane's top line opens under the tab and carries on
+pane's line colour (its group's colour, else `border`; the focus colour
+while that pane has the focus, `App::pane_line`) and its fill that pane's
+bar tint (a picked terminal bar colour included); the pane's top line opens under the tab and carries on
 from its sides. On the first tab the pane's top-left corner is square and
 the two left edges are one line; further right (a later tab, the leads
 view's mark or the hidden tabs' menu before it) the pane keeps its rounded
@@ -1573,7 +1654,9 @@ Worktrees 20, Files 30) or `Configure` (what is set up: MCP 10, Skills 20,
 Kits 30; Settings is always its last). `order` sorts within the zone, lower
 first. The rail draws the activity and browse zones at its top, the
 configure zone at its bottom, Jarvis apart under it, and a hairline between
-two zones (`rail-zone-<zone>`).
+two zones (`rail-zone-<zone>`). It is a column on the window's own ground,
+with no box or border, as the top bar and the status bar are; an entry
+fills under the pointer and sinks a little under a press.
 
 ```rust
 Extra {
@@ -1595,8 +1678,9 @@ drawn at the icon's lower right with a dark ring, key `rail-<id>-dot`. Say
 the state in the entry's `help` too: colour is never the only signal.
 
 An entry whose intent is `open_panel {screen}` or `open_modal {screen}` is
-marked on while that screen shows, and a second press closes a panel or an
-overlay it opened. When the rail is too short for every entry (it holds 18
+marked on while that screen shows (a tile of its tint and a 2 pt bar of its
+colour on the rail's edge, `rail-<id>-on`), and a second press closes a
+panel or an overlay it opened. When the rail is too short for every entry (it holds 18
 at a 720 pt window), the configure zone's entries fold first into one
 **More** entry (`rail-more`, its menu `rail-more-list` opens right of it,
 the folded entries keep their keys), then the browse zone's; the activity
@@ -1883,8 +1967,8 @@ not use accounts yet.
 | `voice_warm` | none | direct | Loads the models now |
 
 **SSH access to sandboxes** (`src/feat/ssh.rs`, its own small feature so
-that its busy state and failure stay out of the other dialogs): a card at
-the top of "Secrets and sign-in", from `data.ssh` (`GET /api/ssh`:
+that its busy state and failure stay out of the other dialogs): the card
+under Accounts in "Secrets and sign-in", from `data.ssh` (`GET /api/ssh`:
 `{configured, refresh_due, sbx, refreshed_at}`). While sbx 0.54 asks for
 it (`refresh_due`), the card says "sbx 0.54 asks to rewrite the SSH
 configuration" with `ssh-setup` ("Rewrite SSH configuration"), and
@@ -2763,9 +2847,11 @@ nothing else), a pick closes it, its rows are one keyboard list (Up, Down,
 Enter; the keyboard lands on the team shown), Escape closes it through
 `board_key` (`board_ui.popup` is true while it is open). One column. Under
 the title, a **summary** (`board-summary`): the lead as a chip, each thread
-as a chip (status dot, name, state; a press filters the conversation to it,
-pressed again every thread; its terminal and its session in Sessions as
-icons shown on hover and keyboard focus, their room kept), then counters
+as a chip (status dot, name, and its state at the chip's right end, in a
+slot as wide as the longest state word, so a change of state moves nothing;
+a press filters the conversation to it, pressed again every thread; its
+terminal and its session in Sessions as icons that lie over the state when
+shown, on hover and keyboard focus, the state giving way), then counters
 that are the filters below (standing decisions, standing warnings,
 questions waiting in Requests, commits with their +/- totals: a press
 applies that filter and marks the counter, pressed again All), the Plan
@@ -2776,12 +2862,21 @@ keep them), the links as icons, a thread's terminal and session in Details.
 Under it the conversation, the overlay's whole width: the team's timeline (`GET /api/teams/:id/timeline`) as a **conversation**,
 oldest at the top, opening at the newest: the person's acts on the right,
 the lead and threads on the left, sbxw's own events as centred lines. Each
-message has its **author line above its bubble**: the dot and the name (mono,
+message has its **author line above its bubble**. From 760 pt each author's
+group starts with their **avatar** (`board-avatar-<id>`: the first character
+of the name's first two words, two at most, in `on-author` on the author's
+colour, `theme.layout.avatar`, round), the author line beside it and the
+group's bubbles under the name; the avatar's column is kept on every message
+of the group, and a bare change of state has its dot in it. The author
+line: the dot under 760 pt (the avatar takes its place) and the name (mono,
 the thread's colour; the lead by its name when the daemon has one, purple),
 the role chip "lead" only when the name does not already say it, "to" the
 addressee ("the team", "you", a thread, the lead's name), the time; the
 person's on the right with "You". The same author to the same addressee
 within 5 minutes shares one author line, the bubbles stacked under it. A
+bubble is the Sessions view's: the `bubble` corner, no outline, the person's
+on `bubble-you`, the others' on `elevated`, 12 x 8 pt in (the inset the fold
+counts); 16 pt between two authors' groups, 4 within one. A
 bubble hugs its content up to a width that follows the conversation column
 (62 percent of it, at least 520 pt, at most 720 pt, about 112 characters of
 prose; under 760 pt, one column, 520 pt: `model::bubble_max`, mirrored in
@@ -2791,7 +2886,7 @@ note", "status report" with the state chip at the bubble's top right: keys `boar
 Show more. A run of more than 32 characters without a space gets a break
 every 24 (zero-width spaces, drawing only), so a path, a hash or 200
 characters without a space wrap inside the bubble. A status report with
-words is tinted by its state: done green (`green-tint`, `green` border, as a
+words is tinted by its state: done green (`green-tint`, as a
 Decision), blocked amber, failed red, others neutral; one with no words (or
 only spaces) is **one quiet line**, no bubble: dot, name, an arrow
 (`chevron-right`), the new state's chip, the time; one agent's consecutive
@@ -3101,21 +3196,32 @@ Ended (the latest first), rows `monitor-row-<key>`, 50 a page
 leader's main session, then its threads' sessions one step in
 (`indent`), "Team leaders and their threads" for the count, and
 `monitor-leads-empty` ("No team leader is running") when none is listed.
+An empty state says one thing, centred: its title at the display size and
+one quiet line under it ("No session yet", `monitor-empty`).
 Middle (from 760 pt;
 under it, the list, and a row pressed opens its session with
-`monitor-back`): the header (state, colour square, model, cost; worktree,
-lines, time; `monitor-terminal`, `-commits`, `-files`, `-worktrees`), the
-conversation (below), then the composer (`monitor-compose`,
-the attached files' chips `monitor-attached` with `monitor-file-<id>` and its
-cross `monitor-file-remove-<id>`, `monitor-target` "To ■ sandbox ·
-session", `monitor-attach` ("Attach", the icon alone under 640 pt),
-`monitor-send`). Keys: the
+`monitor-back`): the header (`monitor-head`: colour square, sandbox,
+session, state; model, cost; worktree, lines, time;
+`monitor-terminal`, `-commits`, `-files`, `-worktrees`), the conversation
+(below), then the composer. The three read as one page: a centred reading
+column, 720 pt at most (`READ_W`), 32 pt from the pane's edges (24 under a
+600 pt pane), holds the header, the messages and the composer, with no
+divider between them; a pane under 560 pt high gives them 8 pt of air
+instead of 12 and 16. The composer is one rounded frame (`monitor-box`,
+`frame = "compose"`: the composer's ground, edge and 20 pt corner, its
+focus ring while the field has the keyboard): the attached files' chips
+(`monitor-attached`, `monitor-file-<id>` and its cross
+`monitor-file-remove-<id>`), the field (`monitor-compose`, at the reading
+size), then inside the same frame `monitor-attach` ("Attach", the icon
+alone under 640 pt), `monitor-target` "To ■ sandbox · session", the
+microphone and `monitor-send` (the one filled button). Why it is closed,
+when it is, is one quiet line under the frame. Keys: the
 view opens with the keyboard on the shown session's row; Up and Down move
 along the rows, Enter shows one, N goes to the next session that needs you;
 Escape does not leave it (a base view). With nothing of the view focused, Up and Down move the
 selection and Enter gives the keyboard to the list.
 
-**The layouts** (by the sidebar and the pane area's width, `data.app.overlay.w`):
+**The layouts** (by the sidebar and the pane area's width, `data.app.overlay.w`; its height, `data.app.overlay.h`, sets only the air):
 
 | Sidebar | Pane area | Sessions draws |
 |---|---|---|
@@ -3144,10 +3250,66 @@ session lines are the conversations.
   "Show its conversation"; the row's Enter hint too. In TUI the same presses
   open terminals as before. The row's ⋯ menu, +, start, stop, remove and
   Space are the same in both modes.
+- At rest a row says its name and state. Its +, start or stop and remove
+  show, as its ⋯ does, under the pointer and while the keyboard is on the
+  row, and always on the selected row. They keep their room at rest, so
+  nothing moves when they show (`reveal`); Space and the ⋯ menu reach them
+  from the keyboard. A session line's + or × shows likewise (always on the
+  line shown) but takes no room from its text: one rule for every line, with
+  or without a title, it lies over the line's end on the line's face
+  (`line-act-<sandbox>-<id>`), so a worktree's name shows whole at rest.
+  Only on the line shown, where it is drawn at rest, does it keep its room,
+  so it covers nothing there.
+- A sandbox shown in a pane carries its pane chip (`pane-of-<name>`, "P1";
+  the shell's glyph before it when that pane shows a shell, where it fits)
+  at the end of line 2, before the buttons' room, as a session line carries
+  its own: drawn at rest, hovered and selected, never given way to a button
+  or a badge. Where the chip and the model do not both fit (the least
+  width), the model gives way; the row's help still says it.
+- One grid for every line, from the card's inner edge: the 16 pt lead column
+  holds the marks at the edge (the amber notch, the focused pane's bar, a
+  group's chevron); names, session marks and chevrons start at 16; session
+  names, subheads and what a disclosure line says start at 36. A grouped
+  sandbox keeps the same edges as a card (its bar's 2 pt slot on the left,
+  the same on the right). A thread on its own worktree shows its path in
+  monospace (the branch glyph before it), its name before the path when the
+  path does not end with it; ages have tabular figures.
+- What a session is about: its `title` (`GET /api/sessions`, what Claude
+  Code lists in `/resume`), else the person's last input (`last_input` when
+  `last_input_from` is `"person"`, never what another session sent). Both
+  are agent-made words: one line of plain text (a newline or a tab is a
+  space, 120 characters at most), never markup. A session line with one
+  gives it line 1 alone (`line-text-<sandbox>-<id>`; its + or × lies over
+  the end when shown, as on every line); line 2, in caption size
+  (`line-b-<sandbox>-<id>`), says the name or the worktree's path cut in
+  its middle, the state word in its colour, the model, the age and the pane
+  chip. A line with neither stays one line (28 pt; 44 with one). A sandbox
+  that shows one session has three lines: its name, the title
+  (`row-title-<name>`), then the state and the model (70 pt; 52 without).
+- The agent's mark (`agent-mark-<name>`, 14 pt: `mark-claude` for claude,
+  `mark-openai` for codex, `mark-google-gemini` for gemini; with no agent
+  named, the model's maker's; none for an agent the list cannot place)
+  rests on the last button's place at the end of line 2 and gives way to
+  the buttons under the pointer and with the keyboard on the row
+  (`conceal`): never both at once, nothing moves. None on the selected
+  row, where the buttons show. The words still say the agent or model, and
+  the row's help names the agent and its maker (under the pointer the mark
+  is gone, so it has no help of its own).
+- A thread with no live session (its sandbox stopped, or neither the
+  daemon's list nor a session report holds it open) has a red × on its
+  line, shown as the + is: it sends `thread_close { sandbox, thread }` and
+  nothing else (the core reads what closing would lose and asks in its
+  Confirm); its help is the Threads panel's words. None on the main
+  session or a live thread.
+- At the least width (200 pt) every session line keeps the head of its
+  title or name, never "…" alone or two letters. What gives way first: on
+  the line shown, the room its + or × keeps (it then lies over the text's
+  end, as on the other lines), then the state word (the mark before the
+  line and its colour still say the state; the help has the word).
 - The conversation shown is marked: its session line (`selected`, the
   selected row's fill, and the TUI's mark of the session the focused pane
-  shows: a 2 pt bar in the sandbox's colour, else the accent, in the 12 pt
-  before its mark: `shown-line-<sandbox>-<id>`, `shown-line-<card key>` on
+  shows: a 2 pt bar in the sandbox's colour, else the accent, in the 8 pt
+  lead column before its mark: `shown-line-<sandbox>-<id>`, `shown-line-<card key>` on
   another line), or its sandbox's row when no line stands for it (a sandbox
   with one session: the fill and a 3 pt bar, `shown-row-<name>`, unless the
   amber notch of "wants you" holds that edge). Its sandbox's sessions stay
@@ -3193,11 +3355,14 @@ history (`GET /api/sessions/:sandbox/:session_id/history`, newest page of
 100 first; docs/session-history.md), in the scroll `monitor-conv-<key>`
 (`stick_bottom`: it opens at the newest and follows it while scrolled to
 the end). Oldest at the top: a day separator (`monitor-day-<n>`, Today,
-Yesterday, a date), the person's prompts (`monitor-you-<seq>`, "You"),
-what another session or the harness typed in (`injected`,
-`monitor-from-<seq>`, "From <sender>", quiet, folded past 360 characters
-or 5 lines with `monitor-fold-<seq>`; never "You", never the raw tag),
-Claude's text (`monitor-claude-<seq>`, the prose face with pills), a tool
+Yesterday, a date), the person's prompts (`monitor-you-<seq>`, "You": a
+bubble on the right, `bubble-you` with the `bubble` corner, at most 80
+percent of the column, at the reading size), what another session or the
+harness typed in (`injected`, `monitor-from-<seq>`, "From <sender>", a
+quiet `bubble-agent` bubble, folded past 360 characters or 5 lines with
+`monitor-fold-<seq>`; never "You", never the raw tag), Claude's text
+(`monitor-claude-<seq>`: prose on the ground, no bubble, the column's
+width at the reading size, with pills), a tool
 call and its result as one step (`monitor-step-s<seq>`: its family's icon,
 the one-line summary in mono, the result's size, a status mark; pressed,
 its result's head in mono, `monitor-out-s<seq>`), consecutive steps folded
@@ -3205,7 +3370,9 @@ into a group (`monitor-steps-g<seq>`: "12 steps", the last one's summary,
 its status, failed ones counted; pressed, its steps), a compaction, a
 notice, a past question or permission as a centred quiet line
 (`monitor-sys-<seq>`). Then "Now" (`monitor-now`) while it works, and the
-question or permission card, the only rows with controls. A tool call of
+question or permission card, the only rows with controls (amber, the
+`card` corner; an option is a large button with its description beside
+it). Labels, times and steps are captions; times have tabular figures. A tool call of
 `AskUserQuestion` is left out when the log has the question. Only the
 newest 60 rows are drawn; `monitor-earlier` ("Show earlier") draws 60 more,
 then reads the page before (`before`). At the start of the log:
@@ -3322,7 +3489,7 @@ out; the log gets counts and `what` lines without names.
 
 **Pictures sent.** A prompt of the person's whose text holds the path of a
 picture sbxw uploaded shows it small under the text (`image`, 180 x 120 pt
-at most, inside the bubble at every width). Only
+at most, inside the bubble at every width, with the small corner). Only
 paths under `/tmp/sbxw-pastes/<name>` and `/tmp/sbxw-uploads/<n>/<name>`, a
 plain name (no `/`, no `..`, not hidden, no control or invisible character)
 ending in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`, and only in the

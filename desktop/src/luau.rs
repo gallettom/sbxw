@@ -114,6 +114,9 @@ pub struct Style {
     pub size: Option<f32>,
     pub weight: Option<f32>,
     pub mono: bool,
+    /// `tabular` (`text`): figures of one width (Inter's `tnum`), so numbers
+    /// line up in a column without the monospace face.
+    pub tabular: bool,
     pub wrap: bool,
     pub truncate: bool,
     /// `selectable` (`text`, `markdown`): the person can select it and copy it
@@ -131,7 +134,8 @@ pub struct Style {
     /// Out of the parent's flow, pinned to some of its edges (left, top, right, bottom).
     pub pin: Option<[Option<f32>; 4]>,
     /// `lift`: a shadow from the theme's elevation (`theme::elevation`):
-    /// `raised`, `float` or `overlay`. Any other value: none.
+    /// `card` (the hairline edge alone), `raised`, `float` or `overlay`.
+    /// Any other value: none.
     pub lift: Option<(f32, f32)>,
 }
 
@@ -222,6 +226,10 @@ pub struct Node {
     /// Any element: drawn only while the nearest `hover_group` is hovered or
     /// focused (still pressable and reachable with Tab, which lights it).
     pub reveal: bool,
+    /// Any element: `reveal`'s opposite, drawn at rest and gone while the
+    /// nearest `hover_group` is hovered or focused (what gives way to the
+    /// actions `reveal` shows in the same room). Gone, it takes no pointer.
+    pub conceal: bool,
     /// `row`/`column`: `"list"` makes its focusable children one keyboard
     /// group (arrows move between them, Tab enters at the selected one).
     pub group: Option<String>,
@@ -249,6 +257,15 @@ pub struct Node {
     pub tone: Option<String>,
     /// `button`: one text line tall (20 pt drawn, a 24 pt target).
     pub compact: bool,
+    /// `button`, `input`, `menu`, `select`: a control in content (32 pt: a
+    /// dialog's or a form's buttons and fields, the composer's Send).
+    pub large: bool,
+    /// `row`/`column`: `"compose"` frames a chat input and what sits beside
+    /// it (its Send, its attachments) as one field: the composer's ground,
+    /// edge and corner, the focus ring on the frame while the field inside
+    /// has the keyboard; the compose field inside draws bare. `"plain"` the
+    /// same for a plain field (a search box with its button).
+    pub frame: Option<String>,
     /// `badge`: a round bubble (a count alone).
     pub pill: bool,
     /// `column`: its children fold open and shut smoothly (a growth stack
@@ -311,6 +328,7 @@ impl Node {
             hover_group: false,
             hover_zone: None,
             reveal: false,
+            conceal: false,
             group: None,
             selected: false,
             on_space: None,
@@ -322,6 +340,8 @@ impl Node {
             keys: vec![],
             tone: None,
             compact: false,
+            large: false,
+            frame: None,
             pill: false,
             folds: false,
             shortcuts: vec![],
@@ -349,9 +369,9 @@ pub enum Positional {
 }
 
 /// Props every element takes.
-pub const COMMON: &[&str] = &["key", "help", "w", "h", "min_w", "max_w", "min_h", "max_h", "grow", "pad", "px", "py", "fill", "border", "radius", "opacity", "reveal", "pin", "lift"];
-const TEXT_PROPS: &[&str] = &["color", "size", "weight", "mono", "wrap", "truncate", "pills", "selectable"];
-const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group"];
+pub const COMMON: &[&str] = &["key", "help", "w", "h", "min_w", "max_w", "min_h", "max_h", "grow", "pad", "px", "py", "fill", "border", "radius", "opacity", "reveal", "conceal", "pin", "lift"];
+const TEXT_PROPS: &[&str] = &["color", "size", "weight", "mono", "tabular", "wrap", "truncate", "pills", "selectable"];
+const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group", "frame"];
 
 /// The frozen element set: name, kind, positional entries, props beyond [`COMMON`].
 pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
@@ -360,20 +380,20 @@ pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
     ("column", Kind::Column, Positional::Children, BOX_PROPS),
     ("list", Kind::List, Positional::Children, &["gap"]),
     ("scroll", Kind::Scroll, Positional::Children, &["gap", "stick_bottom", "fade"]),
-    ("button", Kind::Button, Positional::Text, &["on", "arg", "variant", "icon", "disabled", "busy", "color", "dense", "keys", "tab_stop", "hover", "tone", "compact"]),
-    ("input", Kind::Input, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "secure", "disabled", "tone"]),
+    ("button", Kind::Button, Positional::Text, &["on", "arg", "variant", "icon", "disabled", "busy", "color", "dense", "keys", "tab_stop", "hover", "tone", "compact", "large"]),
+    ("input", Kind::Input, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "secure", "disabled", "tone", "large", "size"]),
     ("icon", Kind::Icon, Positional::Text, &["color", "size"]),
     ("badge", Kind::Badge, Positional::Text, &["tone", "pill"]),
     ("dot", Kind::Dot, Positional::None, &["tone"]),
     ("split", Kind::Split, Positional::Two, &["id", "vertical", "ratio", "min_a", "min_b"]),
     ("spacer", Kind::Spacer, Positional::None, &[]),
     ("divider", Kind::Divider, Positional::None, &["vertical", "color"]),
-    ("menu", Kind::Menu, Positional::Text, &["id", "items", "on", "arg", "icon", "variant", "disabled", "dense", "keys", "tab_stop", "tone"]),
-    ("select", Kind::Select, Positional::None, &["id", "items", "value", "on", "arg", "placeholder", "disabled", "scope", "switch"]),
+    ("menu", Kind::Menu, Positional::Text, &["id", "items", "on", "arg", "icon", "variant", "disabled", "dense", "keys", "tab_stop", "tone", "large"]),
+    ("select", Kind::Select, Positional::None, &["id", "items", "value", "on", "arg", "placeholder", "disabled", "scope", "switch", "large"]),
     ("checkbox", Kind::Checkbox, Positional::Text, &["value", "on", "arg", "disabled"]),
     ("progress", Kind::Progress, Positional::None, &["value", "tone"]),
     ("markdown", Kind::Markdown, Positional::Text, &["color", "size", "on", "arg", "pills", "selectable"]),
-    ("textarea", Kind::Textarea, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "disabled", "rows", "tone", "enter", "on_list_key"]),
+    ("textarea", Kind::Textarea, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "disabled", "rows", "tone", "enter", "on_list_key", "size"]),
     ("image", Kind::Image, Positional::None, &["fit"]),
     ("surface", Kind::Surface, Positional::None, &["id"]),
     ("canvas", Kind::Canvas, Positional::None, &["id"]),
@@ -382,6 +402,8 @@ pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
 /// Tones of `input` and `textarea`: `compose` is where a person writes to
 /// an agent (its own ground, and dictation goes there); `plain` the rest.
 pub const FIELD_TONES: &[&str] = &["plain", "compose"];
+/// Frames of a `row` or `column` around a field (`frame`): the field's tones.
+pub const FRAMES: &[&str] = FIELD_TONES;
 
 /// Tones of `badge`, `dot` and `progress`.
 pub const TONES: &[&str] = &["neutral", "blue", "green", "amber", "red", "purple"];
@@ -410,6 +432,9 @@ impl Default for Limits {
         Self { memory_bytes: 16 << 20, interrupts: 200_000, wall: if cfg!(test) { Duration::from_secs(120) } else { Duration::from_secs(1) }, nodes: 5_000 }
     }
 }
+
+/// The most characters `measure` shapes (a sidebar row's name is far shorter).
+pub const MEASURE_MAX_CHARS: usize = 400;
 
 /// Element constructors, defined in Luau so a screen reads like markup. Each
 /// tags its table with a `kind`; the core checks the rest.
@@ -531,6 +556,34 @@ impl LuauHost {
                 readonly(t);
             }
             g.raw_set("theme", theme)?;
+            // `measure(text, size, weight, mono)`: the width in points `text`
+            // takes on one line as the core draws it (Inter, or the monospace
+            // face with `mono`); `size` and `weight` take numbers or the
+            // theme's names, as the `text` element's props do (13 and 400 by
+            // default). For a screen that decides what fits beside a name.
+            let measure = lua.create_function(|_, (t, size, weight, mono): (String, Option<Value>, Option<Value>, Option<bool>)| {
+                let size = match &size {
+                    Some(v @ (Value::String(_) | Value::Number(_) | Value::Integer(_))) => num_or(v, crate::theme::text_size).map_err(mlua::Error::runtime)?,
+                    _ => crate::theme::font_size::BODY,
+                };
+                let weight = match &weight {
+                    Some(Value::String(w)) => match w.to_string_lossy().as_str() {
+                        "normal" => 400.0,
+                        "medium" => 500.0,
+                        "semibold" | "bold" => 600.0,
+                        o => return Err(mlua::Error::runtime(format!("measure: unknown weight '{o}' (normal, medium, semibold, bold or a number)"))),
+                    },
+                    Some(v @ (Value::Number(_) | Value::Integer(_))) => num_of(v).map_err(mlua::Error::runtime)?,
+                    _ => 400.0,
+                };
+                // A long text costs its shaping: past this many characters
+                // the width is the first ones' (a line is never that long).
+                let t: String = t.chars().take(MEASURE_MAX_CHARS).collect();
+                let style = crate::screen::body(size.max(crate::theme::font_size::CAPTION), weight);
+                let style = if mono == Some(true) { style.mono() } else { style };
+                Ok(rune::text::measure(&t, &[], style, None).0 as f64)
+            })?;
+            g.raw_set("measure", measure)?;
         }
         lua.load(PRELUDE).set_name("=prelude").exec()?;
         lua.sandbox(true)?;
@@ -947,6 +1000,9 @@ fn check(n: &Node, name: &str) -> Result<(), String> {
     if needs_id && n.id.is_none() {
         return Err(format!("{name} needs an 'id'"));
     }
+    if n.reveal && n.conceal {
+        return Err(format!("{name}: 'reveal' and 'conceal' are opposites; give one"));
+    }
     if matches!(n.kind, Kind::Button | Kind::Menu | Kind::Select | Kind::Checkbox) && n.on.is_none() && !n.disabled && !n.busy {
         return Err(format!("{name} needs 'on' (the action it calls) unless disabled"));
     }
@@ -1092,6 +1148,7 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "opacity" => st.opacity = Some(num_of(v)?.clamp(0.0, 1.0)),
         "lift" => {
             st.lift = match string_of(v)?.as_str() {
+                "card" => Some(crate::theme::elevation::CARD),
                 "raised" => Some(crate::theme::elevation::RAISED),
                 "float" => Some(crate::theme::elevation::FLOAT),
                 "overlay" => Some(crate::theme::elevation::OVERLAY),
@@ -1128,6 +1185,7 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
             })
         }
         "mono" => st.mono = bool_of(v)?,
+        "tabular" => st.tabular = bool_of(v)?,
         "wrap" => st.wrap = bool_of(v)?,
         "truncate" => st.truncate = bool_of(v)?,
         "selectable" => st.selectable = Some(bool_of(v)?),
@@ -1174,6 +1232,8 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "tone" if matches!(n.kind, Kind::Input | Kind::Textarea) => n.tone = Some(one_of(v, FIELD_TONES)?),
         "tone" => n.variant = Some(one_of(v, TONES)?),
         "compact" => n.compact = bool_of(v)?,
+        "large" => n.large = bool_of(v)?,
+        "frame" => n.frame = Some(one_of(v, FRAMES)?),
         "pill" => n.pill = bool_of(v)?,
         "folds" => n.folds = bool_of(v)?,
         "shortcuts" => {
@@ -1216,6 +1276,7 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "on_list_key" => n.on_list_key = Some(string_of(v)?),
         "hover_zone" => n.hover_zone = Some(string_of(v)?).filter(|z| !z.is_empty() && z.len() <= 200),
         "reveal" => n.reveal = bool_of(v)?,
+        "conceal" => n.conceal = bool_of(v)?,
         "group" => n.group = Some(one_of(v, &["list"])?),
         "selected" => n.selected = bool_of(v)?,
         "on_space" => n.on_space = Some(string_of(v)?),
@@ -1439,6 +1500,22 @@ mod tests {
         assert!(h.eval("string.rep = nil").is_err());
         assert!(h.eval("theme.color.text = '#ff0000'").is_err());
         assert_eq!(h.eval("return theme.color['text-muted']").unwrap().to_string().unwrap(), "#9198a1");
+        // `measure`, the other global the core adds: Inter's widths, by the
+        // theme's names or numbers, capped in length, strict on weights.
+        let w = |src: &str| -> f64 {
+            match h.eval(&format!("return {src}")).unwrap() {
+                Value::Number(n) => n,
+                Value::Integer(i) => i as f64,
+                o => panic!("{src}: {o:?}"),
+            }
+        };
+        assert!(w("measure('WWWW')") > w("measure('iiii')"), "a proportional face");
+        assert_eq!(w("measure('abc', 'read')"), w("measure('abc', 15)"));
+        assert!(w("measure('abc', 'read')") > w("measure('abc')"));
+        assert!(w("measure('abc', 13, 'semibold')") > w("measure('abc', 13, 'normal')"));
+        assert!(w("measure('abc', 13, 400, true)") > 0.0);
+        assert_eq!(w("measure(string.rep('a', 1000))"), w(&format!("measure(string.rep('a', {MEASURE_MAX_CHARS}))")));
+        assert!(h.eval("return measure('a', 13, 'heavy')").unwrap_err().contains("unknown weight 'heavy'"));
     }
 
     #[test]
@@ -1457,22 +1534,27 @@ mod tests {
 
     #[test]
     fn props_are_checked() {
-        let n = render(r#"row{ gap = "sm", fill = "surface", radius = "md", w = "full", key = "r",
-            text{ "a", color = "text-muted", size = "sm", weight = "bold", truncate = true },
+        let n = render(r#"row{ gap = "sm", fill = "surface", radius = "md", w = "full", key = "r", frame = "plain",
+            text{ "a", color = "text-muted", size = "sm", weight = "bold", truncate = true, tabular = true, conceal = true },
             false,
-            button{ "Stop", on = "stop", arg = { name = "x", n = 2 }, variant = "danger", icon = "stop", help = "Stop it" },
-            input{ id = "q", value = "abc", placeholder = "Search", on = "typed", on_submit = "go" },
+            button{ "Stop", on = "stop", arg = { name = "x", n = 2 }, variant = "danger", icon = "stop", help = "Stop it", large = true },
+            input{ id = "q", value = "abc", placeholder = "Search", on = "typed", on_submit = "go", large = true, size = "read" },
             select{ id = "s", items = { "a", { id = "b", label = "Bee", icon = "check" } }, value = "b", on = "pick" },
             split{ id = "sp", ratio = 0.3, min_a = 120, min_b = 200, vertical = true, text"l", text"r" },
         }"#)
         .unwrap();
         assert_eq!(n.kind, Kind::Row);
         assert_eq!(n.style.gap, Some(8.0));
-        assert_eq!(n.style.radius, Some(10.0));
+        assert_eq!(n.style.radius, Some(crate::theme::corner::CARD));
         assert_eq!(n.children.len(), 5, "false is skipped");
+        assert_eq!(n.frame.as_deref(), Some("plain"));
         assert_eq!(n.children[0].style.size, Some(12.0));
         assert_eq!(n.children[0].style.weight, Some(700.0));
+        assert!(n.children[0].style.tabular);
+        assert!(n.children[0].conceal && !n.children[0].reveal);
         assert_eq!(n.children[1].arg, serde_json::json!({ "name": "x", "n": 2 }));
+        assert!(n.children[1].large && n.children[2].large);
+        assert_eq!(n.children[2].style.size, Some(crate::theme::font_size::READ));
         assert_eq!(n.children[3].items[1], Item::plain("b", "Bee", Some("check")));
         assert_eq!(n.children[4].value, serde_json::json!(0.30000001192092896));
         assert_eq!(n.children[4].split_min, [120.0, 200.0]);
@@ -1488,6 +1570,9 @@ mod tests {
             ("badge{ 'x', tone = 'pink' }", "not one of"),
             ("split{ id = 'a', text'x' }", "exactly two"),
             ("row{ gap = 'huge' }", "unknown space"),
+            ("row{ frame = 'glass' }", "not one of"),
+            ("text{ 'a', reveal = true, conceal = true }", "'reveal' and 'conceal' are opposites"),
+            ("text{ 'a', large = true }", "text: unknown prop 'large'"),
             ("{ 1, 2 }", "not an element"),
             ("row{ 42 }", "expected an element, got integer"),
         ] {
@@ -1564,12 +1649,16 @@ mod tests {
         assert!(render("markdown{ 'x', wrap = true }").unwrap_err().contains("unknown prop 'wrap'"));
     }
 
-    /// `lift` names one of the theme's three elevations; any other word draws no shadow.
+    /// `lift` names one of the theme's four elevations; any other word draws no shadow.
     #[test]
     fn lift_takes_the_themes_elevation_and_ignores_other_words() {
         let n = render("column{ lift = 'float' }").unwrap();
         assert_eq!(n.style.lift, Some(crate::theme::elevation::FLOAT));
         assert_eq!(render("column{ lift = 'overlay' }").unwrap().style.lift, Some(crate::theme::elevation::OVERLAY));
+        assert_eq!(render("column{ lift = 'raised' }").unwrap().style.lift, Some(crate::theme::elevation::RAISED));
+        // A card's lift is its hairline alone: no shadow layer, the edge.
+        assert_eq!(render("column{ lift = 'card' }").unwrap().style.lift, Some(crate::theme::elevation::CARD));
+        assert_eq!(crate::theme::shadows(crate::theme::elevation::CARD).len(), 1, "the hairline only");
         assert_eq!(render("column{ lift = 'sky' }").unwrap().style.lift, None);
         assert_eq!(render("column{}").unwrap().style.lift, None);
     }

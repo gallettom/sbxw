@@ -151,8 +151,8 @@ fn a_download_answer_makes_the_toast() {
 }
 
 /// The toast: centred at the bottom of the explorer (not of the window),
-/// a 1 pt border in the theme's border colour, the surface fill, the FLOAT
-/// shadow; clear of the reader's Download; no click outside its rect.
+/// the surface fill, no border (the FLOAT lift's shadow and hairline set it
+/// apart); clear of the reader's Download; no click outside its rect.
 #[test]
 fn the_saved_toast_floats_at_the_bottom_centre() {
     for (w, h) in [(1284.0, 816.0), (860.0, 600.0), (720.0, 480.0)] {
@@ -166,7 +166,7 @@ fn the_saved_toast_floats_at_the_bottom_centre() {
         assert!(t[1] + t[3] <= bottom + 0.5 && t[1] + t[3] >= bottom - 40.0, "{w}: at its bottom: {t:?} in {body:?}");
         assert!(t[0] >= body[0] && t[0] + t[2] <= body[0] + body[2] + 0.5, "{w}: inside the explorer");
         let n = files_node(&rt, "files-toast");
-        assert_eq!(n.style.border, crate::theme::color_value("border"));
+        assert_eq!(n.style.border, None, "{w}: no border: the lift sets it apart");
         assert_eq!(n.style.fill, crate::theme::color_value("surface"));
         assert_eq!(n.style.radius, crate::theme::radius("md").ok());
         let pose = rt.presented_pose("files-toast").unwrap();

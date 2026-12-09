@@ -44,7 +44,7 @@ local function fileview(f)
     },
   }
   if f.open then
-    local d = { gap = 0, w = "full", key = "commits-diff-" .. f.path, radius = "xs", fill = "floor", border = "elevated", pad = 4, clip = true }
+    local d = { gap = 0, w = "full", key = "commits-diff-" .. f.path, radius = "sm", fill = "floor", pad = 4, clip = true }
     for _, g in ipairs(f.groups or {}) do
       local color, fill = "text", nil
       if g.kind == "add" then color, fill = "green", "green-tint"
@@ -84,7 +84,7 @@ local function rowview(r)
     icon{ "branch", size = 12, color = r.thread and "blue" or "text-muted" },
     text{ r.branch_label, size = "xs", color = r.thread and "text-bright" or "text-muted", truncate = true, max_w = 160 },
   } or false
-  return row{ gap = 8, w = "full", px = 8, h = 32, radius = "xs", key = "commits-row-" .. r.id, on = "expand", arg = r.id,
+  return row{ gap = 8, w = "full", px = 8, h = 32, radius = "sm", hover = "hover-subtle", key = "commits-row-" .. r.id, on = "expand", arg = r.id,
     selected = r.selected == true, fill = (r.expanded or r.selected) and "active-bg" or nil, hover_group = true,
     help = r.expanded and "Fold it" or "Open it: its message and changed files",
     icon{ r.expanded and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
@@ -111,7 +111,8 @@ return {
     local more = more_rows(ui.count, { key = "commits-more", on = "more", what = "commits", hint = "Filter to find one" })
     if more then list[#list + 1] = more end
     if #(ui.rows or {}) == 0 then
-      list[#list + 1] = note(ui.loading and "Reading the commits…" or (nz(ui.filter) and "No commit matches the filter." or "No commits to show."))
+      list[#list + 1] = row{ w = "full", justify = "center", py = 40, key = "commits-empty",
+        note(ui.loading and "Reading the commits…" or (nz(ui.filter) and "No commit matches the filter." or "No commits to show.")) }
     end
     for _, n in ipairs(ui.notes or {}) do
       list[#list + 1] = note(n.text, n.tone == "red" and "red" or "text-muted")
