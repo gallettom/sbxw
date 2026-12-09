@@ -3241,9 +3241,14 @@ session lines are the conversations.
   Space are the same in both modes.
 - At rest a row says its name and state. Its +, start or stop and remove
   show, as its ⋯ does, under the pointer and while the keyboard is on the
-  row, and always on the selected row; a session line's + likewise (always
-  on the line shown). They keep their room at rest, so nothing moves when
-  they show (`reveal`); Space and the ⋯ menu reach them from the keyboard.
+  row, and always on the selected row. They keep their room at rest, so
+  nothing moves when they show (`reveal`); Space and the ⋯ menu reach them
+  from the keyboard. A session line's + or × shows likewise (always on the
+  line shown) but takes no room from its text: one rule for every line, with
+  or without a title, it lies over the line's end on the line's face
+  (`line-act-<sandbox>-<id>`), so a worktree's name shows whole at rest.
+  Only on the line shown, where it is drawn at rest, does it keep its room,
+  so it covers nothing there.
 - One grid for every line, from the card's inner edge: the 16 pt lead column
   holds the marks at the edge (the amber notch, the focused pane's bar, a
   group's chevron); names, session marks and chevrons start at 16; session
@@ -3258,7 +3263,7 @@ session lines are the conversations.
   are agent-made words: one line of plain text (a newline or a tab is a
   space, 120 characters at most), never markup. A session line with one
   gives it line 1 alone (`line-text-<sandbox>-<id>`; its + or × lies over
-  the end, on the line's face, when shown); line 2, in caption size
+  the end when shown, as on every line); line 2, in caption size
   (`line-b-<sandbox>-<id>`), says the name or the worktree's path cut in
   its middle, the state word in its colour, the model, the age and the pane
   chip. A line with neither stays one line (28 pt; 44 with one). A sandbox
@@ -3280,10 +3285,10 @@ session lines are the conversations.
   Confirm); its help is the Threads panel's words. None on the main
   session or a live thread.
 - At the least width (200 pt) every session line keeps the head of its
-  title or name, never "…" alone or two letters. What gives way first: the
-  room a + or × keeps at rest (it then lies over the text's end when
-  shown), then the state word (the mark before the line and its colour
-  still say the state; the help has the word).
+  title or name, never "…" alone or two letters. What gives way first: on
+  the line shown, the room its + or × keeps (it then lies over the text's
+  end, as on the other lines), then the state word (the mark before the
+  line and its colour still say the state; the help has the word).
 - The conversation shown is marked: its session line (`selected`, the
   selected row's fill, and the TUI's mark of the session the focused pane
   shows: a 2 pt bar in the sandbox's colour, else the accent, in the 8 pt

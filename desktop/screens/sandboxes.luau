@@ -835,14 +835,17 @@ local function session_line(sb, e, data, base_model)
   local tip = (title and ((typed and "Last typed: " or "") .. title .. "\n") or "")
     .. name .. (word ~= "" and (": " .. word) or "") .. (m and (", " .. m) or "") .. (full and (", in " .. full) or "") .. (e.count and (". Shown in pane " .. e.count) or "")
   -- The "+" or ×: shown as the row's buttons are (under the pointer, with
-  -- the keyboard on it, on the line shown); in its own room (`hold`), or
-  -- over the end of the text, on the line's face. Nothing moves.
+  -- the keyboard on it, on the line shown). One rule for every line: it
+  -- takes no room from the text and lies over the line's end, on the
+  -- line's face (`line-act-`); only where it is drawn at rest (the line
+  -- shown) does it keep its own room (`hold`), so nothing is covered at
+  -- rest. Nothing moves.
   local function action(b, hold)
     if hold then
       b.reveal = not shown
       return button(b)
     end
-    return row{ pin = { right = 0, top = title and 0 or 2 }, reveal = not shown, gap = 0, radius = "xs",
+    return row{ key = "line-act-" .. sb.name .. "-" .. e.id, pin = { right = 0, top = title and 0 or 2 }, reveal = not shown, gap = 0, radius = "xs",
       fill = shown and "elevated" or "hover-subtle", column{ w = 4 }, button(b) }
   end
   local function actions(hold)
@@ -876,7 +879,8 @@ local function session_line(sb, e, data, base_model)
   local h, content
   if title then
     -- Two lines. The first: the title alone, the whole width (its "+" or ×
-    -- lies over its end when shown). The second, in caption size: the name
+    -- lies over its end when shown; on the line shown, it keeps its room).
+    -- The second, in caption size: the name
     -- or the worktree's path cut in its middle, then the state word in its
     -- colour, the model, the age and the pane chip. The state word gives
     -- way before the head of the name does (the mark still says it).
@@ -897,7 +901,7 @@ local function session_line(sb, e, data, base_model)
       row{ key = "line-a-" .. sb.name .. "-" .. e.id, gap = 8, w = "full", h = 24,
         text{ title, key = "line-text-" .. sb.name .. "-" .. e.id, size = "body", weight = main_weight, color = color, truncate = true },
         spacer{},
-        actions(false),
+        actions(shown),
       },
       row{ key = "line-b-" .. sb.name .. "-" .. e.id, gap = 4, w = "full", h = 18,
         own and icon{ "branch", size = 12, color = "text-muted" } or false,
@@ -924,10 +928,12 @@ local function session_line(sb, e, data, base_model)
     -- The text's room: less the spacer's gap (8) and the P chip (32).
     local room = text_w - lead_w - 8 - (e.count and 32 or 0)
     local head = math.min(HEAD, own and measure(string.match(path, "([^/]+)$") or path, "body", main_weight, true) or measure(name, "body", main_weight))
-    -- The "+" or × keeps its room while the head and the word still fit
-    -- beside it; the word stays while the head fits beside it.
-    local hold = room - word_w - act_w >= head
-    local show_word = word ~= "" and room - word_w >= head
+    -- The "+" or × keeps its room only on the line shown (drawn at rest),
+    -- while the head still fits beside it; elsewhere the text keeps the room
+    -- and the "+" lies over the line's end when shown, as on a title's line.
+    -- The word stays while the head fits beside it.
+    local hold = shown and room - act_w >= head
+    local show_word = word ~= "" and room - word_w - (hold and act_w or 0) >= head
     room = room - (show_word and word_w or 0) - (hold and act_w or 0)
     -- One cut at most: the path is made to fit its room (`middle`), so
     -- `truncate` never cuts it a second time while the room holds its head.
@@ -936,20 +942,35 @@ local function session_line(sb, e, data, base_model)
     pill, age, room = card_bits(room - math.min(est(label), 58))
     room = room + math.min(est(label), 58)
     -- The model only where it fits whole beside the whole text.
-    if mw and measure(label, "body", main_weight, own or nil) + measure(mw, "caption") + 8 > room then mw = nil end
+    local label_w = measure(label, "body", main_weight, own or nil)
+    if mw and label_w + measure(mw, "caption") + 8 > room then mw = nil end
+    -- The "+" or × lies over the line's last 28 pt: what it would cover
+    -- there gives way under the pointer and with the keyboard (`conceal`),
+    -- as the agent's mark does on a row; the two are never drawn at once.
+    -- The text itself stays (its end under the "+", as a title's is).
+    local over = act_w > 0 and not hold
+    local x, limit = lead_w + label_w, text_w - 28
+    local function past(w)
+      x = x + 8 + w
+      return over and x > limit or nil
+    end
+    local word_gone = show_word and past(measure(word, "caption", word_weight)) or nil
+    local pill_gone = pill and past(est(string.match(pill, "^%[%[(.-)%]%]$") or pill) + 20) or nil
+    local mw_gone = mw and past(measure(mw, "caption")) or nil
+    local end_gone = over or nil
     content = row{ gap = 8, grow = 1,
       own and icon{ "branch", size = 12, color = "text-muted" } or false,
       -- On its own worktree: the path in monospace, the name before it when
       -- the path does not end with it.
       both and text{ name .. " ·", size = "body", weight = main_weight, color = color } or false,
       text{ label, key = "line-text-" .. sb.name .. "-" .. e.id, size = "body", mono = own or nil, weight = main_weight, color = color, truncate = true },
-      show_word and text{ word, size = "caption", weight = word_weight, color = word_c, key = "line-word-" .. sb.name .. "-" .. e.id } or false,
-      pill and text{ pill, size = "caption", pills = sb.name, key = "line-pill-" .. sb.name .. "-" .. e.id } or false,
-      mw and text{ mw, size = "caption", color = vendor_of(m, sb.agent) or "text-muted", truncate = true, key = "model-" .. sb.name .. "-" .. e.id } or false,
+      show_word and text{ word, size = "caption", weight = word_weight, color = word_c, key = "line-word-" .. sb.name .. "-" .. e.id, conceal = word_gone } or false,
+      pill and text{ pill, size = "caption", pills = sb.name, key = "line-pill-" .. sb.name .. "-" .. e.id, conceal = pill_gone } or false,
+      mw and text{ mw, size = "caption", color = vendor_of(m, sb.agent) or "text-muted", truncate = true, key = "model-" .. sb.name .. "-" .. e.id, conceal = mw_gone } or false,
       spacer{},
-      age and text{ age, size = "caption", color = "text-muted", tabular = true, key = "line-age-" .. sb.name .. "-" .. e.id } or false,
-      bash and icon{ "prompt", size = 12, color = "text-muted", help = "Pane " .. e.count .. " shows a shell" } or false,
-      e.count and badge{ "P" .. e.count, tone = "blue", help = "Shown in pane " .. e.count .. " (" .. (data.app.platform == "macos" and "⌘" or "Ctrl+") .. e.count .. " focuses it)" } or false,
+      age and text{ age, size = "caption", color = "text-muted", tabular = true, key = "line-age-" .. sb.name .. "-" .. e.id, conceal = end_gone } or false,
+      bash and icon{ "prompt", size = 12, color = "text-muted", help = "Pane " .. e.count .. " shows a shell", conceal = end_gone } or false,
+      e.count and badge{ "P" .. e.count, tone = "blue", help = "Shown in pane " .. e.count .. " (" .. (data.app.platform == "macos" and "⌘" or "Ctrl+") .. e.count .. " focuses it)", conceal = end_gone } or false,
       actions(hold),
     }
   end

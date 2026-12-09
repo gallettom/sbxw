@@ -5441,18 +5441,60 @@ mod tests {
             let label = t[0].clone();
             assert!(t.iter().any(|x| x == word), "{word} shown whole: {t:?}");
             assert!(label.matches('…').count() <= 1, "cut once at most: {label}");
-            // The line as laid out: the sidebar less paddings, columns, glyph, gaps and the +.
-            let room = w - 24.0 - 40.0 - 20.0 - 16.0 - 32.0;
-            let whole_fits = bar::measure(thread, theme::font_size::BODY, 400.0) + bar::measure(word, theme::font_size::CAPTION, 400.0) <= room;
+            // The + takes no room from the text: it lies over the line's end,
+            // shown under the pointer or with the keyboard on the line.
+            let act = find(line, &format!("line-act-{name}-{thread}")).expect("the + over the line's end");
+            assert!(act.reveal && act.style.pin.is_some(), "{w}: the + lies over the line's end when shown");
+            // The line as laid out: the sidebar less its padding and the card
+            // (40), the lead and mark columns (36), the glyph (20) and the
+            // gaps (16); the path in monospace, "wants you" in semibold.
+            let room = w - 40.0 - 36.0 - 20.0 - 16.0;
+            let mono = |t: &str| rune::text::measure(t, &[], crate::screen::body(theme::font_size::BODY, 400.0).mono(), None).0;
+            let ww = bar::measure(word, theme::font_size::CAPTION, if word == "wants you" { 600.0 } else { 400.0 });
+            let whole_fits = mono(thread) + ww <= room;
             if whole_fits {
                 assert!(label == thread || label == format!("…/{thread}") || label == format!(".sbxw-worktrees/{thread}"), "{w}: the name whole: {label}");
             } else {
                 // One middle cut, both ends of the name kept.
-                let (a, b) = label.split_once('…').unwrap_or_else(|| panic!("{w} {word}: {label} not cut, {} pt", bar::measure(&label, theme::font_size::BODY, 400.0)));
+                let (a, b) = label.split_once('…').unwrap_or_else(|| panic!("{w} {word}: {label} not cut, {} pt", mono(&label)));
                 assert!(thread.starts_with(a) && thread.ends_with(b) && a.len() >= 3 && b.len() >= 3, "{w}: {label}");
             }
-            let used = bar::measure(&label, theme::font_size::BODY, 400.0) + bar::measure(word, theme::font_size::CAPTION, 400.0);
+            let used = mono(&label) + ww;
             assert!(used <= room + 1.0, "{label} + {word}: {used} pt in {room}");
+            // What the + would cover gives way under the pointer (`conceal`):
+            // the word, where it reaches the +'s place, the line's last 28 pt.
+            let word_n = find(line, &format!("line-word-{name}-{thread}")).expect("the word");
+            let (end, limit) = (20.0 + mono(&label) + 8.0 + ww, w - 76.0 - 28.0);
+            if end > limit + 4.0 {
+                assert!(word_n.conceal, "{w}: {word} ends at {end}, under the + (from {limit}): it gives way");
+            } else if end < limit - 4.0 {
+                assert!(!word_n.conceal, "{w}: {word} ends at {end}, before the + (from {limit}): it stays");
+            }
+        }
+        // The line shown (GUI mode), where the + is drawn at rest: there it
+        // keeps its room, so it covers nothing.
+        {
+            let thread = "checkout-copy";
+            let mut data = fx.screen_data(&crate::fixture::AppView::default());
+            let name = data["sandboxes"][0]["name"].as_str().unwrap().to_string();
+            let ws = data["sandboxes"][0]["workspace"].as_str().unwrap().to_string();
+            data["app"]["selected"] = name.clone().into();
+            data["app"]["base"] = "monitor".into();
+            data["app"]["sidebar"] = serde_json::json!({ "w": 264.0, "shown": true });
+            data["monitor_side"] = serde_json::json!({ "shown": { "sandbox": name, "id": thread } });
+            data["sessions"] = serde_json::json!([{ "sandbox": name, "thread": thread, "cwd": format!("{ws}/.sbxw-worktrees/{thread}") }]);
+            let args = serde_json::json!({ "sandbox": name, "thread": thread, "pane": "focused" });
+            data["app"]["extras"] = serde_json::json!({ "rows": { name.clone(): [
+                { "id": thread, "label": format!("⑂ {thread} · working"), "tone": "green", "help": "", "count": null, "icon": null, "intent": { "name": "open_terminal", "args": args } },
+            ] } });
+            let s = crate::screen::ScreenState::new("sandboxes", &dir, data);
+            assert!(s.error.is_none(), "{:?}", s.error);
+            let n = s.last_good.clone().unwrap();
+            let line = find(&n, &format!("extra-row-{name}-{thread}")).expect("the line");
+            assert!(find(line, &format!("line-act-{name}-{thread}")).is_none(), "the line shown: the + in its own room");
+            let add = find(line, &format!("session-add-{name}-{thread}")).expect("the + is there");
+            assert!(!add.reveal && add.style.pin.is_none(), "the line shown: the + drawn at rest, in the line's flow");
+            assert!(find(line, &format!("line-word-{name}-{thread}")).is_some_and(|w| !w.conceal), "the line shown: nothing gives way to the +");
         }
         let thread = "checkout-copy";
         for (fields, main) in [
