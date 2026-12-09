@@ -699,16 +699,28 @@ pub fn tracking(size: f32) -> f32 {
 /// every system; a glyph it lacks falls back to a system face), the
 /// terminal's monospace stack for terminals, code, paths, commands, ids and
 /// keys (`.mono()`, `mono = true`). `SBXW_DESKTOP_PROSE=mono` is the way
-/// back to monospace everywhere.
+/// back to monospace everywhere. The sans slot is [`UI_SLOT`], not
+/// [`UI_FAMILY`]: see there why monospace text needs it.
 pub fn families() -> (&'static str, &'static str) {
     if prose_sans() {
-        (UI_FAMILY, crate::terminal::MONO_FAMILIES)
+        (UI_SLOT, crate::terminal::MONO_FAMILIES)
     } else {
         (crate::terminal::MONO_FAMILIES, crate::terminal::MONO_FAMILIES)
     }
 }
 /// The UI face.
 pub const UI_FAMILY: &str = "Inter";
+/// The sans slot as Rune gets it: [`UI_FAMILY`] quoted, as CSS allows, so
+/// it still means Inter. Rune keeps the fonts it embeds (Inter) among the
+/// fallbacks only when neither slot, as written, is their family's name
+/// (`register_cjk_fallbacks` asks `family_id` of the whole slot). On main
+/// both slots were the monospace list, so Inter was such a fallback, and it
+/// draws what the monospace face lacks: the shell prompt's ✓ and ✗, ⏎, ⌘
+/// in a terminal on Linux (Liberation Mono has none of them). A bare
+/// "Inter" there took it out, and those glyphs came out as the missing-glyph
+/// box. Quoted, every monospace text falls back as on main, glyph for
+/// glyph (`theme::tests::mono_text_falls_back_as_with_mono_in_both_slots`).
+pub const UI_SLOT: &str = "'Inter'";
 /// Inter's tabular figures: numbers that line up in a column without mono.
 pub const TABULAR: &str = "'tnum' 1";
 
@@ -2340,6 +2352,56 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "retired colour names in built-in code:\n{}", found.join("\n"));
+    }
+
+    /// A terminal, a screen's `mono = true` text, a code block and inline
+    /// code fall back as on main, where both slots held the monospace list
+    /// ([`UI_SLOT`]): each probe measures the same in a text system built
+    /// with the app's families as in one built with main's. Where the
+    /// monospace face has these glyphs (the Mac) the two agree anyway; where
+    /// it lacks them (Liberation Mono on Linux), a bare "Inter" in the sans
+    /// slot drew the missing-glyph box, one cell wide (the terminal's ✓ was
+    /// 8.40 pt, Inter's is 12.38).
+    #[test]
+    fn mono_text_falls_back_as_with_mono_in_both_slots() {
+        let mono = crate::terminal::MONO_FAMILIES;
+        // `TextSystem::new` notes its families for `measure`: kept to this thread.
+        let _scope = rune::text::with_families(families().0, families().1);
+        let mut main = rune::text::TextSystem::new(&[], (mono, mono));
+        let mut ours = rune::text::TextSystem::new(&[], families());
+        let mut width = |text: &str, spans: &[rune::Span], style: rune::TextStyle| {
+            let w = |t: &mut rune::text::TextSystem| t.layout_rich(text, spans, style, 1.0, None).full_width();
+            (w(&mut main), w(&mut ours))
+        };
+        // The prompt's marks, two keys and an arrow; then a box-drawing line
+        // and a letter, which the monospace faces have.
+        let probes = ["\u{2713}", "\u{2717}", "\u{23ce}", "\u{2318}", "\u{2192}", "\u{2500}", "m"];
+        let styles = [
+            ("terminal", crate::terminal::style()),
+            ("mono text", crate::screen::body(font_size::BODY, 400.0).mono()),
+            ("code block", crate::screen::body(font_size::READ * 0.92, 400.0).mono()),
+        ];
+        let mut bad = Vec::new();
+        for (what, style) in styles {
+            for p in probes {
+                let (a, b) = width(p, &[], style);
+                if (a - b).abs() > 0.01 {
+                    bad.push(format!("{what} {p}: {b:.2} pt, {a:.2} on main"));
+                }
+            }
+        }
+        // Inline code: a mono span in Inter, named so both systems set the
+        // words around it alike.
+        let prose = rune::TextStyle::new(font_size::READ, 400.0).family(rune::Family::Named(UI_FAMILY));
+        for p in probes {
+            let text = format!("run {p} now");
+            let span = rune::Span { mono: true, ..rune::Span::new(4, 4 + p.len()) };
+            let (a, b) = width(&text, &[span], prose);
+            if (a - b).abs() > 0.01 {
+                bad.push(format!("inline code {p}: {b:.2} pt, {a:.2} on main"));
+            }
+        }
+        assert!(bad.is_empty(), "monospace text falls back otherwise than on main:\n{}", bad.join("\n"));
     }
 
     /// `0xRRGGBB` or `#rrggbb` (`#rrggbbaa` too) in a line of code.
