@@ -204,6 +204,19 @@ pub struct Ui {
     /// act on what the person typed refuse to answer a proposal then.
     pub editing: bool,
     pub zones: Zones,
+    /// A drag from one of this screen's `drag` elements, while the press
+    /// that started it is held ("Dragging" below).
+    pub drag: Option<Dragging>,
+    /// The drop targets drawn (`drop`), by element key, where layout put them.
+    pub drops: HashMap<String, DropAt>,
+    /// The scroll viewports that hold drop targets, by key, where they are:
+    /// a target scrolled out of its viewport takes no drop.
+    pub clips: HashMap<String, [f32; 4]>,
+    /// The keys of the scroll viewports that hold a drop target.
+    pub drop_scrolls: std::collections::HashSet<String>,
+    /// The element whose drag just ended over itself: the press Rune sends
+    /// after the release is the drag's end, not a press.
+    pub swallow: Option<String>,
 }
 
 impl Ui {
@@ -220,6 +233,177 @@ impl Ui {
             edit.replace_text(String::new());
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Dragging (`drag`, `drop`, `on_drop`; docs/screens.md, "Dragging")
+//
+// A `row` or `column` with `drag` can be dragged by the pointer, carrying its
+// string. The press stays a press until the pointer travels
+// `theme::drag::THRESHOLD`; then the drag starts, a copy of the element (its
+// ghost: opaque, lifted, below and right of the pointer) follows it, and the screen renders again with
+// `data.app.drag` (`{ drag, over, at }`) so it can mark the targets that take
+// it and an insertion place. The targets (`drop`) report where layout put
+// them (`Ui::drops`); the innermost one under the pointer, inside its scroll
+// viewport, is the one `over`. A release over one calls its `on_drop` with
+// the target's name and `{ drag, at }`; anywhere else, Escape, or a gate
+// closed (`data.app.covered_top`: a dialog, a modal, Jarvis's proposal, the
+// palette) does nothing. Everything a drop does is the screen's intent, run
+// through the same checks as a press's. Nothing animates: the ghost goes the
+// frame the drag ends, under reduced motion as always.
+
+/// A drag under way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dragging {
+    /// The dragged element's key and what it carries.
+    pub key: String,
+    pub payload: String,
+    /// The press's point and the pointer's, in window points.
+    pub start: [f32; 2],
+    pub at: [f32; 2],
+    /// The element's size (the ghost's).
+    pub size: [f32; 2],
+    /// Past the threshold: a drag, no longer a press.
+    pub active: bool,
+    /// The target under the pointer: its name and `before` or `after` (the
+    /// half of it the pointer is in).
+    pub over: Option<(String, &'static str)>,
+}
+
+/// A drop target as laid out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropAt {
+    pub name: String,
+    pub on_drop: String,
+    pub rect: [f32; 4],
+    /// How many drop targets hold it: the deepest under the pointer wins.
+    pub depth: u32,
+    /// The key of the scroll viewport it sits in, if any.
+    pub clip: Option<String>,
+}
+
+fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
+    p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]
+}
+
+/// The target under `p`: the deepest one whose rect holds `p`, inside its
+/// scroll viewport when it has one (one whose viewport was not laid out yet
+/// counts), the smaller on a tie; with the half of it `p` is in.
+pub fn drop_at(drops: &HashMap<String, DropAt>, clips: &HashMap<String, [f32; 4]>, p: [f32; 2]) -> Option<(String, String, &'static str)> {
+    let shown = |d: &DropAt| d.clip.as_ref().and_then(|k| clips.get(k)).is_none_or(|c| inside(*c, p));
+    let area = |d: &DropAt| d.rect[2] * d.rect[3];
+    let best = drops.values().filter(|d| inside(d.rect, p) && shown(d)).max_by(|a, b| a.depth.cmp(&b.depth).then_with(|| area(b).total_cmp(&area(a))).then_with(|| b.name.cmp(&a.name)))?;
+    let at = if p[1] < best.rect[1] + best.rect[3] / 2.0 { "before" } else { "after" };
+    Some((best.name.clone(), best.on_drop.clone(), at))
+}
+
+/// A drop target's element key: its own, else `drop-<name>`.
+pub(crate) fn drop_key(n: &Node) -> Option<String> {
+    let name = n.drop.as_ref()?;
+    Some(key_of(n).unwrap_or_else(|| format!("drop-{name}")))
+}
+
+/// Whether a drag may start or drop now: refused where a press on the
+/// screen is (something over the view on top).
+fn drag_gated(sc: &ScreenState) -> bool {
+    sc.data["app"]["covered_top"] == true
+}
+
+/// One step of a drag of element `me` of `screen` (Rune's `on_drag`).
+fn drag_step<S: Host>(s: &mut S, screen: &str, me: &str, payload: &str, d: &rune::Drag) {
+    let p = d.window_point();
+    match d.phase {
+        rune::Phase::Down => {
+            let sc = s.screen(screen);
+            sc.ui.swallow = None;
+            sc.ui.drag = Some(Dragging { key: me.to_string(), payload: payload.to_string(), start: p, at: p, size: [d.w, d.h], active: false, over: None });
+        }
+        rune::Phase::Move => {
+            let sc = s.screen(screen);
+            let gated = drag_gated(sc);
+            let Some(dr) = sc.ui.drag.as_mut() else { return };
+            dr.at = p;
+            let mut changed = false;
+            if !dr.active {
+                if gated || (p[0] - dr.start[0]).hypot(p[1] - dr.start[1]) < theme::drag::THRESHOLD {
+                    return;
+                }
+                dr.active = true;
+                changed = true;
+            }
+            let over = drop_at(&sc.ui.drops, &sc.ui.clips, p).map(|(n, _, at)| (n, at));
+            let dr = sc.ui.drag.as_mut().expect("drag held");
+            if dr.over != over {
+                dr.over = over;
+                changed = true;
+            }
+            // The screen draws its marks from `data.app.drag`: only when
+            // they change, not on every move (the ghost is the core's).
+            if changed {
+                sc.redraw();
+            }
+        }
+        rune::Phase::Up => {
+            let sc = s.screen(screen);
+            let Some(dr) = sc.ui.drag.take() else { return };
+            if !dr.active {
+                // A press: its `on` runs as Rune sends it.
+                return;
+            }
+            // Released over itself, Rune sends the press too: it is not one.
+            if d.x >= 0.0 && d.y >= 0.0 && d.x < d.w && d.y < d.h {
+                sc.ui.swallow = Some(me.to_string());
+            }
+            let gated = drag_gated(sc);
+            let target = drop_at(&sc.ui.drops, &sc.ui.clips, p);
+            sc.redraw();
+            if d.cancelled() || gated {
+                return;
+            }
+            if let Some((name, on_drop, at)) = target {
+                let value = serde_json::json!({ "drag": dr.payload, "at": at });
+                fire(s, screen, &on_drop, &J::String(name), &value);
+            }
+        }
+    }
+}
+
+/// `data.app.drag` while a drag of this screen is under way.
+fn drag_data(dr: &Dragging) -> J {
+    serde_json::json!({ "drag": dr.payload, "over": dr.over.as_ref().map(|o| o.0.clone()), "at": dr.over.as_ref().map(|o| o.1) })
+}
+
+/// The node whose element key ([`key_of`], or a drag's own) is `k`.
+fn find_keyed<'a>(n: &'a Node, k: &str) -> Option<&'a Node> {
+    let mine = key_of(n).or_else(|| n.drag.as_ref().map(|p| format!("drag-{p}")));
+    if mine.as_deref() == Some(k) {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_keyed(c, k))
+}
+
+/// The ghost: a copy of the dragged element, inert (its keys renamed, no
+/// drag or drop of its own, hidden from screen readers), opaque, lifted as
+/// a menu, below and right of the pointer (`theme::drag::OFFSET`): never
+/// the faded look a screen gives the element where it was while it is
+/// dragged (its `opacity`), nor a pinned child's place.
+fn ghost_of(n: &Node) -> Node {
+    fn inert(n: &mut Node) {
+        n.key = key_of(n).map(|k| format!("drag-ghost-{k}"));
+        n.drag = None;
+        n.drop = None;
+        n.on_drop = None;
+        n.hover_zone = None;
+        n.group = None;
+        for k in &mut n.children {
+            inert(k);
+        }
+    }
+    let mut g = n.clone();
+    inert(&mut g);
+    g.style.opacity = None;
+    g.style.pin = None;
+    g
 }
 
 /// A screen's memory ([`ScreenState::mem`]).
@@ -534,13 +718,18 @@ impl ScreenState {
                 }
             }
         }
-        let data = match &self.ui.zones.active {
-            Some(z) => {
-                let mut d = (*self.data).clone();
+        let drag = self.ui.drag.as_ref().filter(|d| d.active);
+        let data = if self.ui.zones.active.is_some() || drag.is_some() {
+            let mut d = (*self.data).clone();
+            if let Some(z) = &self.ui.zones.active {
                 d["app"]["hover_zone"] = J::String(z.clone());
-                Rc::new(d)
             }
-            None => self.data.clone(),
+            if let Some(dr) = drag {
+                d["app"]["drag"] = drag_data(dr);
+            }
+            Rc::new(d)
+        } else {
+            self.data.clone()
         };
         self.renders += 1;
         crate::perf::add(crate::perf::C::Renders, 1);
@@ -554,6 +743,7 @@ impl ScreenState {
             Ok((n, reads)) => {
                 self.reads = Some(reads);
                 sync_ui(&mut self.ui, &n);
+                sync_drops(&mut self.ui, &n);
                 self.last_good = Some(n);
                 self.error = None;
             }
@@ -643,6 +833,30 @@ fn sync_ui(ui: &mut Ui, n: &Node) {
     for k in &n.children {
         sync_ui(ui, k);
     }
+}
+
+/// Forgets the drop targets (and their viewports) the new tree no longer
+/// draws, and notes which scroll viewports hold one ([`Build`] then follows
+/// where they are).
+fn sync_drops(ui: &mut Ui, n: &Node) {
+    fn walk(n: &Node, scroll: Option<&str>, keys: &mut std::collections::HashSet<String>, scrolls: &mut std::collections::HashSet<String>) {
+        let mine = if n.kind == Kind::Scroll { key_of(n) } else { None };
+        let scroll = mine.as_deref().or(scroll);
+        if let Some(k) = drop_key(n) {
+            keys.insert(k);
+            if let Some(sc) = scroll {
+                scrolls.insert(sc.to_string());
+            }
+        }
+        for c in &n.children {
+            walk(c, scroll, keys, scrolls);
+        }
+    }
+    let (mut keys, mut scrolls) = Default::default();
+    walk(n, None, &mut keys, &mut scrolls);
+    ui.drops.retain(|k, _| keys.contains(k));
+    ui.clips.retain(|k, _| scrolls.contains(k));
+    ui.drop_scrolls = scrolls;
 }
 
 // ---------------------------------------------------------------------------
@@ -893,7 +1107,7 @@ pub fn view_slot<S: Host>(s: &ScreenState) -> (El, Vec<El>, Option<El>) {
 fn build_view<S: Host>(s: &ScreenState, slot: bool) -> (El, Vec<El>, Option<El>) {
     crate::perf::add(crate::perf::C::PanelBuilds, 1);
     let name: Rc<str> = s.name.as_str().into();
-    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0, framed: 0, line: None };
+    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0, framed: 0, line: None, drop_depth: 0, clip: None };
     // The top bar is one line: what the core adds goes beside it, not under it.
     let mut panel = if s.name == "topbar" { row().items_center() } else { col() }.key(format!("screen-{}", s.name)).w_full().h_full().min_h(0.0).gap(8.0);
     // One selection per screen, as a web page: a drag crosses from one of its
@@ -916,6 +1130,24 @@ fn build_view<S: Host>(s: &ScreenState, slot: bool) -> (El, Vec<El>, Option<El>)
     let missing = s.undrawn_extras();
     if !missing.is_empty() {
         panel = panel.child(fallback_extras::<S>(&s.name, &missing));
+    }
+    // A drag under way: its ghost at the pointer, over everything else.
+    if let (Some(dr), Some(n)) = (s.ui.drag.as_ref().filter(|d| d.active), s.last_good.as_ref()) {
+        if let Some(src) = find_keyed(n, &dr.key) {
+            let mut g = ghost_of(src);
+            g.style.w = Some(Size::Pt(dr.size[0]));
+            g.style.lift = Some(theme::elevation::OVERLAY);
+            let built = b.node::<S>(&g);
+            b.overlays.push(
+                el().key("screen-ghost")
+                    .pin(Some(dr.at[0] + theme::drag::OFFSET), Some(dr.at[1] + theme::drag::OFFSET), None, None)
+                    .w(dr.size[0])
+                    .cursor(Cursor::Grabbing)
+                    .a11y_hidden()
+                    .transition(theme::still())
+                    .child(built),
+            );
+        }
     }
     (panel, b.overlays, b.slot)
 }
@@ -1098,6 +1330,10 @@ struct Build<'a> {
     /// and whether that line holds text in the UI face ([`line_has_ui`]):
     /// a monospace text on such a line draws on the UI face's baseline.
     line: Option<bool>,
+    /// Drop targets around the node being built ([`DropAt::depth`]).
+    drop_depth: u32,
+    /// The key of the scroll viewport around the node being built.
+    clip: Option<String>,
 }
 
 /// The items of a list group, in reading order: rows and columns with `on`,
@@ -1500,6 +1736,8 @@ impl Build<'_> {
                 self.press += pressable as u32;
                 let framed = n.frame.is_some();
                 self.framed += framed as u32;
+                let depth = self.drop_depth;
+                self.drop_depth += n.drop.is_some() as u32;
                 for k in n.children.iter() {
                     if self.take_slot && k.key.as_deref() == Some(TITLE_SLOT) && self.slot.is_none() {
                         self.slot = Some(self.node::<S>(k));
@@ -1513,15 +1751,29 @@ impl Build<'_> {
                 }
                 self.press -= pressable as u32;
                 self.framed -= framed as u32;
+                self.drop_depth = depth;
                 if framed {
                     b = frame_ground(b, n);
                 }
                 if folds {
                     b = b.growth(rune::GrowthSpec { spring: FOLD, ..Default::default() });
                 }
+                // `drag`: its element key (its own, else `drag-<payload>`).
+                let drag_me = n.drag.as_ref().map(|p| key.clone().unwrap_or_else(|| format!("drag-{p}")));
                 if let Some(on) = &n.on {
                     let (on, arg) = (on.clone(), n.arg.clone());
-                    b = b.role("button").cursor(Cursor::Pointer).hover(hex(st.hover.unwrap_or(theme::color_value("surface").unwrap()))).press(theme::press()).on_press(move |s: &mut S| fire(s, &name, &on, &arg, &J::Null));
+                    let me = drag_me.clone();
+                    b = b.role("button").cursor(Cursor::Pointer).hover(hex(st.hover.unwrap_or(theme::color_value("surface").unwrap()))).press(theme::press()).on_press(move |s: &mut S| {
+                        // The release that ended a drag over the element is no press.
+                        if let Some(k) = &me {
+                            let ui = &mut s.screen(&name).ui;
+                            if ui.swallow.as_deref() == Some(k.as_str()) {
+                                ui.swallow = None;
+                                return;
+                            }
+                        }
+                        fire(s, &name, &on, &arg, &J::Null)
+                    });
                     if n.keep_focus {
                         b = b.preserve_focus_on_press(true);
                     }
@@ -1578,6 +1830,25 @@ impl Build<'_> {
                 } else if let Some(h) = st.hover {
                     b = b.hover(hex(h));
                 }
+                if let (Some(me), Some(payload)) = (drag_me, n.drag.clone()) {
+                    if key.is_none() {
+                        b = b.key(me.clone());
+                    }
+                    let held = self.ui.drag.as_ref().is_some_and(|d| d.active && d.key == me);
+                    let nm = self.name.clone();
+                    b = b.cursor(if held { Cursor::Grabbing } else { Cursor::Grab }).on_drag(move |s: &mut S, d: &mut rune::Drag, _tx| drag_step(s, &nm, &me, &payload, d));
+                }
+                if let Some(dk) = drop_key(n) {
+                    if key.is_none() {
+                        b = b.key(dk.clone());
+                    }
+                    let (nm, name, on_drop, clip) = (self.name.clone(), n.drop.clone().unwrap_or_default(), n.on_drop.clone().unwrap_or_default(), self.clip.clone());
+                    // Where it is, for the drag's hit test: a live read, no view.
+                    b = b.on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut rune::Tx| {
+                        s.screen(&nm).ui.drops.insert(dk.clone(), DropAt { name: name.clone(), on_drop: on_drop.clone(), rect: r, depth, clip: clip.clone() });
+                        tx.live_only();
+                    });
+                }
                 if let Some(p) = &n.paint {
                     b = b.shape(paint_shape(p));
                 }
@@ -1619,12 +1890,25 @@ impl Build<'_> {
             }
             Kind::Scroll => {
                 let mut content = col().w_full().gap(st.gap.unwrap_or(0.0));
+                let outer_clip = self.clip.clone();
+                if key.is_some() {
+                    self.clip = key.clone();
+                }
                 for k in &n.children {
                     content = content.child(self.node::<S>(k));
                 }
+                self.clip = outer_clip;
                 let mut base = col().scroll(ScrollSpec { stick_bottom: n.stick_bottom }).w_full().min_h(0.0);
                 if let Some(f) = n.fade.filter(|f| *f > 0.0) {
                     base = base.scroll_edge_fade(f);
+                }
+                // It holds drop targets: where it is, so one scrolled out takes no drop.
+                if let Some(k) = key.clone().filter(|k| self.ui.drop_scrolls.contains(k)) {
+                    let nm = self.name.clone();
+                    base = base.on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut rune::Tx| {
+                        s.screen(&nm).ui.clips.insert(k.clone(), r);
+                        tx.live_only();
+                    });
                 }
                 let base = if st.h.is_none() && st.grow.is_none() { base.grow(1.0) } else { base };
                 base.child(content)
