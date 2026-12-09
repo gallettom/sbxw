@@ -280,12 +280,16 @@ impl App {
         let dir = self.settle_thread_repo(&sandbox, thread, None).await.map_err(|e| anyhow!(e))?;
         // Spelled out even for the default: `sbx exec` carries the
         // environment the sandbox was *created* with, which may name a
-        // model since retired.
+        // model since retired. That is what a fresh start runs on; a
+        // resumed conversation keeps the model it last ran on, unless the
+        // live list (when there is one) no longer has it.
         let record = self.store.get(&sandbox).threads.get(thread.as_str()).cloned().unwrap_or_default();
+        let served = self.models_live.lock().unwrap().as_ref().map(|live| live.iter().filter_map(|m| ModelId::parse(&m.id).ok()).collect());
         let claude = scripts::ClaudeFlags {
             model: record.model.or_else(|| Some(cfg.claude_model.clone())).and_then(|m| ModelId::parse(&m).ok()),
             // The closed list again, here where it reaches a command line.
             effort: record.effort.and_then(|e| Effort::parse(&e).ok()),
+            served,
         };
         if self.is_same_worktree(&sandbox, thread) {
             return Ok(Spawn::sbx(scripts::same_worktree_run_args(&sandbox.name, &dir, thread, &claude)));
@@ -609,7 +613,7 @@ mod tests {
         assert!(spawn.args.iter().any(|a| a == "=the briefing"), "{:?}", spawn.args);
         let t = app.plan(&p.id).unwrap().threads[0].clone();
         assert_eq!((t.state, t.set_by, t.summary.as_str()), (ThreadState::Starting, None, ""), "cleared");
-        assert_eq!(spawn.args[spawn.args.len() - 2], "=new");
+        assert_eq!(spawn.args[spawn.args.len() - 3], "=new");
     }
 
     #[tokio::test]
@@ -634,21 +638,30 @@ mod tests {
         app.settle_thread_effort(&sb, &api, Some(sbxw_core::Effort::High)).unwrap();
         let spawn = app.spawn_for(&key).await.unwrap();
         let n = spawn.args.len();
-        assert_eq!((spawn.args[n - 2].as_str(), spawn.args[n - 1].as_str()), ("=reopen", "=high"), "its effort, kept across the restart");
-        let prompt = &spawn.args[n - 6];
+        assert_eq!((spawn.args[n - 3].as_str(), spawn.args[n - 2].as_str()), ("=reopen", "=high"), "its effort, kept across the restart");
+        assert_eq!(spawn.args[n - 1], "=", "no live list: the served models are not known");
+        let prompt = &spawn.args[n - 7];
         assert!(prompt.starts_with("=[sbxw] This is a restart of thread \"api\""), "{prompt}");
         assert!(prompt.contains("Your goal: do the api") && prompt.contains("report_thread_status") && prompt.contains("\"lead\""), "{prompt}");
         // A recorded effort that is not a level (a hand-edited state file)
         // never reaches the command line: the default.
         app.store.update(&sb, |r| r.threads.get_mut("api").unwrap().effort = Some("high --x".into())).unwrap();
         let spawn = app.spawn_for(&key).await.unwrap();
-        assert_eq!(spawn.args.last().map(String::as_str), Some("="));
+        let n = spawn.args.len();
+        assert_eq!(spawn.args[n - 2], "=");
+        // The live list, once there is one, goes with it: what a resumed
+        // conversation's own model is checked against.
+        let live = |id: &str| sbxw_core::models::LiveModel { id: id.into(), label: id.into(), created_at: 0 };
+        *app.models_live.lock().unwrap() = Some(vec![live("claude-fable-5-2"), live("claude-opus-5-5")]);
+        let spawn = app.spawn_for(&key).await.unwrap();
+        assert_eq!(spawn.args.last().map(String::as_str), Some("=claude-fable-5-2 claude-opus-5-5"));
+        *app.models_live.lock().unwrap() = None;
 
         // A thread of no plan reopens as before: nothing to say, resume if it can.
         let solo = sbxw_core::session::SessionKey::thread(&sb, &sbxw_core::ThreadName::parse("solo").unwrap());
         let spawn = app.spawn_for(&solo).await.unwrap();
         let n = spawn.args.len();
-        assert_eq!((spawn.args[n - 6].as_str(), spawn.args[n - 2].as_str(), spawn.args[n - 1].as_str()), ("=", "=reopen", "="));
+        assert_eq!((spawn.args[n - 7].as_str(), spawn.args[n - 3].as_str(), spawn.args[n - 2].as_str()), ("=", "=reopen", "="));
     }
 
     #[tokio::test]

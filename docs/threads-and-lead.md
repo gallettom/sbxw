@@ -54,7 +54,11 @@ same threads under the sandbox.
 - **Reopened, it picks up where it was.** After a daemon or sandbox restart, a
   thread resumes its conversation: by its session id, read from Claude Code's
   session registry by the thread's name and worktree (`claude --resume`), or
-  `claude --continue` for an older one. A plan's thread with nothing to resume
+  `claude --continue` for an older one. A resumed conversation keeps the model
+  it last ran on (read from its transcript), whatever the thread's model or
+  `claude_model` say by then: a switch in the middle of a conversation costs
+  its prompt cache and its earlier reasoning. Only a model the API no longer
+  serves is replaced, and the pane says so. A plan's thread with nothing to resume
   starts again with its goal, scope and rules, told it is a restart; it never
   comes back blank.
 - **One live session per thread.** A second open (another pane, the desktop

@@ -56,6 +56,59 @@ macro_rules! effort_fn {
     };
 }
 
+/// Shell function `sbxw_conv_model <transcript> <model> <served> <thread>`:
+/// prints the model a conversation is resumed on. A conversation keeps the
+/// model it last ran on: the model of the last assistant entry of its
+/// transcript (its tail, the main conversation's only), which a `/model`
+/// typed in the session changes and a new default in sbxw.toml must not. A
+/// switch in the middle of a conversation restarts its prompt cache, and
+/// most models cannot read another's thinking. `<model>`, what sbxw would
+/// start the thread on, is printed instead when the transcript names no
+/// model, or when `<served>` (the ids the API serves, space-separated; empty:
+/// not known) lacks the conversation's: a retired model would leave a pane
+/// that dies at once. Either change is said on stderr, in the pane.
+macro_rules! conv_model_fn {
+    () => {
+        r#"
+        sbxw_conv_model() {
+            m=$(node -e '
+                const fs = require("fs");
+                try {
+                    const fd = fs.openSync(process.argv[1], "r");
+                    const size = fs.fstatSync(fd).size, len = Math.min(size, 4 << 20);
+                    const buf = Buffer.alloc(len);
+                    fs.readSync(fd, buf, 0, len, size - len);
+                    const lines = buf.toString("utf8").split("\n");
+                    for (let i = lines.length - 1; i >= 0; i--) {
+                        if (!lines[i].includes("assistant")) continue;
+                        let e;
+                        try { e = JSON.parse(lines[i]); } catch (x) { continue; }
+                        if (!e || e.type !== "assistant" || e.isSidechain || e.isApiErrorMessage) continue;
+                        const id = e.message && e.message.model;
+                        if (typeof id === "string" && /^[a-z0-9][a-z0-9.-]{0,63}$/.test(id)) { console.log(id); break; }
+                    }
+                } catch (x) {}
+            ' "$1" 2>/dev/null)
+            if [ -z "$m" ] || [ "$m" = "$2" ]; then
+                printf '%s' "$2"
+                return 0
+            fi
+            if [ -n "$3" ]; then
+                case " $3 " in
+                    *" $m "*) ;;
+                    *)
+                        printf '\033[33m[sbxw] the conversation of thread %s ran on %s, which is no longer served: it resumes on %s.\033[0m\r\n' "$4" "$m" "${2:-the default model}" >&2
+                        printf '%s' "$2"
+                        return 0
+                        ;;
+                esac
+            fi
+            printf '\033[2m[sbxw] thread %s keeps the model of its conversation, %s (not %s)\033[0m\r\n' "$4" "$m" "${2:-the default model}" >&2
+            printf '%s' "$m"
+        }"#
+    };
+}
+
 /// Shell function `sbxw_no_repo`: why the current directory cannot hold a
 /// thread, and the repos under it (a workspace is often a folder of repos; the
 /// fix is to pick one, `repo=` on the thread's socket). One line, no colour:
@@ -234,9 +287,12 @@ macro_rules! merge_check_fn {
 ///   as `Tooling::trust_workspace` does for the workspace: Claude Code does
 ///   not extend a folder's trust to the folders under it, so a new worktree
 ///   would open on the trust dialog instead of on its briefing.
-/// * `claude.model`, when given, is passed as `claude --model`, on a fresh
-///   start and on `--continue` alike; empty leaves the sandbox's default
-///   (`ANTHROPIC_DEFAULT_MODEL`) in charge. `claude.effort` likewise as
+/// * `claude.model`, when given, is passed as `claude --model` on a fresh
+///   start; empty leaves the sandbox's default (`ANTHROPIC_DEFAULT_MODEL`)
+///   in charge. A resumed conversation (`--resume`, `--continue`) keeps the
+///   model it last ran on instead, read from its transcript
+///   (`sbxw_conv_model`): `claude.model` only when the transcript names
+///   none or `claude.served` lacks it. `claude.effort` is passed as
 ///   `--effort`, but only if this Claude Code lists the flag in its `--help`:
 ///   an older one would refuse the unknown option and the session would die
 ///   at once, so it starts on its default effort instead, and says so.
@@ -247,7 +303,7 @@ macro_rules! merge_check_fn {
 ///   `SBXW_TEAM_PLAN=<plan>` set. Such a thread never `--continue`s: all
 ///   share the cwd transcripts are filed under, so "its last conversation"
 ///   could be another thread's. It resumes by session id only.
-/// * Workspace, thread name, prompt, model, plan, mode and effort are positional (`$1`–`$8`),
+/// * Workspace, thread name, prompt, model, plan, mode, effort and the served models are positional (`$1`–`$9`),
 ///   never script text: the thread name comes from a WebSocket query parameter.
 pub fn thread_run_args(
     name: &SandboxName,
@@ -258,7 +314,7 @@ pub fn thread_run_args(
     team: Option<&Team>,
     mode: StartMode,
 ) -> Vec<String> {
-    const SCRIPT: &str = concat!(unwrap_args!(), no_repo_fn!(), worktree_fn!(), effort_fn!(), r#"
+    const SCRIPT: &str = concat!(unwrap_args!(), no_repo_fn!(), worktree_fn!(), effort_fn!(), conv_model_fn!(), r#"
         [ -n "$1" ] && cd "$1" 2>/dev/null
         if ! root=$(git rev-parse --show-toplevel 2>/dev/null); then
             printf '\033[31m[sbxw] %s\033[0m\r\n' "$(sbxw_no_repo)"
@@ -336,7 +392,7 @@ pub fn thread_run_args(
             if (live) console.log("live " + live.pid + " " + live.sessionId);
             else if (ours[0]) console.log("last 0 " + ours[0].sessionId);
         ' "$cfg/sessions" "$2" "$wt" 2>/dev/null)
-        found="${9:-}"; found_pid="${10:-}"; found_id="${11:-}"
+        found="${10:-}"; found_pid="${11:-}"; found_id="${12:-}"
         resume=""; resume_note=""
         if [ "$found" = live ]; then
             printf '\033[33m[sbxw] thread %s already has a session running in this sandbox (pid %s) that no pane shows (its terminal was lost, e.g. when the daemon restarted): stopping it so that one session works in this worktree.\033[0m\r\n' "$2" "$found_pid"
@@ -359,13 +415,15 @@ pub fn thread_run_args(
         fi
         if [ -n "$resume" ]; then
             printf '\033[2m[sbxw] resuming its conversation (%s)\033[0m\r\n' "$resume"
-            exec claude --dangerously-skip-permissions --name "$2" ${4:+--model "$4"} ${effort:+--effort "$effort"} --resume "$resume" ${resume_note:+"$resume_note"}
+            model=$(sbxw_conv_model "$tr/$resume.jsonl" "$4" "$9" "$2")
+            exec claude --dangerously-skip-permissions --name "$2" ${model:+--model "$model"} ${effort:+--effort "$effort"} --resume "$resume" ${resume_note:+"$resume_note"}
         fi
         # A thread started before sbxw resumed by id: its last conversation
         # in its own worktree. Never in a shared one.
         if [ "$7" != new ] && [ -z "$5" ] && [ -z "$3" ] && ls "$tr"/*.jsonl >/dev/null 2>&1; then
             printf '\033[2m[sbxw] resuming its last conversation\033[0m\r\n'
-            exec claude --dangerously-skip-permissions --name "$2" ${4:+--model "$4"} ${effort:+--effort "$effort"} --continue
+            model=$(sbxw_conv_model "$(ls -t "$tr"/*.jsonl 2>/dev/null | head -n 1)" "$4" "$9" "$2")
+            exec claude --dangerously-skip-permissions --name "$2" ${model:+--model "$model"} ${effort:+--effort "$effort"} --continue
         fi
         if [ "$7" != new ] && [ -n "$3" ]; then
             printf '\033[2m[sbxw] no conversation of thread %s to resume: starting it again with its goal\033[0m\r\n' "$2"
@@ -374,7 +432,8 @@ pub fn thread_run_args(
     let mut args = owned(&["exec", "-it", name.as_str(), "--", "bash", "-lc", SCRIPT, "sbxw-thread"]);
     let (model, effort) = claude.args();
     let (worktree, plan) = team.map_or(("", ""), |t| (t.worktree.as_str(), t.plan.as_str()));
-    args.extend([workspace, thread.as_str(), prompt, model, worktree, plan, mode.as_str(), effort].map(pos));
+    let served = claude.served_arg();
+    args.extend([workspace, thread.as_str(), prompt, model, worktree, plan, mode.as_str(), effort, served.as_str()].map(pos));
     args
 }
 
@@ -385,12 +444,22 @@ pub fn thread_run_args(
 pub struct ClaudeFlags {
     pub model: Option<ModelId>,
     pub effort: Option<Effort>,
+    /// The models the API serves, when the daemon has that list: a resumed
+    /// conversation keeps its own model unless this list lacks it
+    /// (`sbxw_conv_model`). `None`: not known, the conversation's is kept.
+    pub served: Option<Vec<ModelId>>,
 }
 
 impl ClaudeFlags {
     /// The two positional values, empty for "the default".
     fn args(&self) -> (&str, &'static str) {
         (self.model.as_ref().map_or("", ModelId::as_str), self.effort.map_or("", Effort::as_str))
+    }
+
+    /// [`Self::served`] as one positional value: the ids, space-separated
+    /// (an id holds no space); empty for "not known".
+    fn served_arg(&self) -> String {
+        self.served.as_deref().unwrap_or_default().iter().map(ModelId::as_str).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -1177,11 +1246,11 @@ mod tests {
 
     #[test]
     fn a_thread_passes_everything_as_arguments_not_as_script() {
-        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::Xhigh) };
+        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::Xhigh), ..Default::default() };
         let args = thread_run_args(&sb(), "/w s", &th(), "do it; rm -rf /", &flags, None, StartMode::New);
         let script = &args[6];
         assert!(!script.contains("rm -rf") && !script.contains("api-auth") && !script.contains("/w s"));
-        assert_eq!(&args[7..], ["sbxw-thread", "=/w s", "=api-auth", "=do it; rm -rf /", "=claude-opus-5-5", "=", "=", "=new", "=xhigh"]);
+        assert_eq!(&args[7..], ["sbxw-thread", "=/w s", "=api-auth", "=do it; rm -rf /", "=claude-opus-5-5", "=", "=", "=new", "=xhigh", "="]);
         assert_eq!(&args[..3], ["exec", "-it", "myapp"]);
         let no_model = thread_run_args(&sb(), "", &th(), "", &ClaudeFlags::default(), None, StartMode::New);
         assert_eq!((no_model[11].as_str(), no_model[15].as_str()), ("=", "="), "no model, no effort: the defaults");
@@ -1189,7 +1258,7 @@ mod tests {
 
     #[test]
     fn a_same_worktree_session_starts_in_the_checkout_under_its_name() {
-        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::Low) };
+        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::Low), ..Default::default() };
         let args = same_worktree_run_args(&sb(), "/w s", &th(), &flags);
         let script = &args[6];
         assert!(!script.contains("api-auth") && !script.contains("/w s"));
@@ -1202,7 +1271,7 @@ mod tests {
     fn a_shared_plan_thread_opens_in_the_plan_worktree_with_its_env() {
         let team = Team { plan: "p-1".into(), worktree: ThreadName::parse("team-p-1").unwrap() };
         let args = thread_run_args(&sb(), "/w", &th(), "", &ClaudeFlags::default(), Some(&team), StartMode::New);
-        assert_eq!(&args[12..], ["=team-p-1", "=p-1", "=new", "="]);
+        assert_eq!(&args[12..], ["=team-p-1", "=p-1", "=new", "=", "="]);
         let script = &args[6];
         assert!(script.contains(r#"wt="$wtd/$key""#) && script.contains(r#"key="${5:-$2}""#));
         assert!(script.contains(r#"export SBXW_TEAM=shared SBXW_TEAM_PLAN="$6""#));
@@ -1685,7 +1754,7 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
 
         // Its model and effort, on a resume as on a start; an effort only
         // when this Claude Code has the option, else its default, said.
-        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::High) };
+        let flags = ClaudeFlags { model: Some(ModelId::parse("claude-opus-5-5").unwrap()), effort: Some(Effort::High), ..Default::default() };
         let (out, _) = run_thread_with(&r, "restart: the briefing", None, StartMode::Reopen, &flags, Some("  --effort <level>  Effort level"));
         assert!(out.trim_end().ends_with(&format!("--name api-auth --model claude-opus-5-5 --effort high --resume {sid}")), "{out}");
         let (out, _) = run_thread_with(&r, "a new briefing", None, StartMode::New, &flags, Some("  --effort <level>  Effort level"));
@@ -1693,6 +1762,29 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         let (out, err) = run_thread_with(&r, "a new briefing", None, StartMode::New, &flags, Some("  --model <model>"));
         assert!(out.trim_end().ends_with("--name api-auth --model claude-opus-5-5 a new briefing"), "{out}");
         assert!(err.contains("no --effort option") && err.contains("api-auth starts on its default effort, not high"), "{err}");
+
+        // A resumed conversation keeps the model it last ran on (its
+        // transcript's last assistant entry of the main conversation), not
+        // the thread's: no switch in the middle of a conversation.
+        let line = |model: &str, extra: &str| format!(r#"{{"type":"assistant"{extra},"message":{{"model":"{model}","content":[]}}}}"#);
+        let transcript = [line("claude-opus-5-5", ""), line("claude-sonnet-5-5", ""), line("claude-haiku-5-5", r#","isSidechain":true"#), line("<synthetic>", r#","isApiErrorMessage":true"#), "{}".into()].join("\n");
+        std::fs::write(projects.join(format!("{sid}.jsonl")), transcript + "\n").unwrap();
+        let opus = || Some(ModelId::parse("claude-opus-5-5").unwrap());
+        let ids = |l: &[&str]| Some(l.iter().map(|m| ModelId::parse(m).unwrap()).collect::<Vec<_>>());
+        let (out, err) = run_thread_with(&r, "restart: the briefing", None, StartMode::Reopen, &ClaudeFlags { model: opus(), ..Default::default() }, None);
+        assert!(out.trim_end().ends_with(&format!("--name api-auth --model claude-sonnet-5-5 --resume {sid}")), "{out}");
+        assert!(err.contains("keeps the model of its conversation, claude-sonnet-5-5 (not claude-opus-5-5)"), "{err}");
+        // Served: kept. No longer served: the thread's model, said.
+        let served = ClaudeFlags { model: opus(), served: ids(&["claude-opus-5-5", "claude-sonnet-5-5"]), ..Default::default() };
+        let (out, _) = run_thread_with(&r, "restart: the briefing", None, StartMode::Reopen, &served, None);
+        assert!(out.trim_end().ends_with(&format!("--model claude-sonnet-5-5 --resume {sid}")), "{out}");
+        let retired = ClaudeFlags { model: opus(), served: ids(&["claude-opus-5-5", "claude-sonnet-5-5-x"]), ..Default::default() };
+        let (out, err) = run_thread_with(&r, "restart: the briefing", None, StartMode::Reopen, &retired, None);
+        assert!(out.trim_end().ends_with(&format!("--model claude-opus-5-5 --resume {sid}")), "{out}");
+        assert!(err.contains("ran on claude-sonnet-5-5, which is no longer served: it resumes on claude-opus-5-5"), "{err}");
+        // A fresh start is the thread's model, whatever an old transcript says.
+        let (out, _) = run_thread_with(&r, "a new briefing", None, StartMode::New, &served, None);
+        assert!(out.trim_end().ends_with("--name api-auth --model claude-opus-5-5 a new briefing"), "{out}");
     }
 
     #[test]
