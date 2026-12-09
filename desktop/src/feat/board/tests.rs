@@ -684,7 +684,7 @@ fn drawn_the_author_line_sits_above_its_bubble_and_a_bare_change_has_none() {
     let mut st = State::default();
     let mut d = data();
     let v = show(&mut st, &mut d, json!({ "team": "p-run" }));
-    let mut seen = 0;
+    let (mut seen, mut avatars) = (0, 0);
     for r in rows_of(&v) {
         let id = r["id"].as_str().unwrap_or("");
         match r["type"].as_str().unwrap_or("") {
@@ -700,11 +700,42 @@ fn drawn_the_author_line_sits_above_its_bubble_and_a_bare_change_has_none() {
                     assert!(a[1] + a[3] <= b[1] + 0.5, "{id}: the author line above the bubble");
                     seen += 1;
                 }
+                // Wide, a group on the left starts with its author's avatar,
+                // the author line beside it and the bubble under the name;
+                // the person's (on the right) and a group's next messages
+                // have none.
+                let left = r["side"] != "right";
+                assert_eq!(ks.contains(&format!("board-avatar-{id}")), author && left, "{id}: an avatar where a group starts on the left only");
+                if let (true, Some((p, _)), Some((a, _)), Some((b, _))) = (author && left, rt.presented(&format!("board-avatar-{id}")), rt.presented(&format!("board-author-{id}")), rt.presented(&format!("board-bubble-{id}"))) {
+                    assert!(p[0] + p[2] <= a[0] + 0.5 && (b[0] - a[0]).abs() <= 0.5 && (p[1] - a[1]).abs() <= 0.5, "{id}: the avatar {p:?} beside the author line {a:?}, the bubble {b:?} under the name");
+                    avatars += 1;
+                }
             }
             _ => {}
         }
     }
-    assert!(seen >= 3, "{seen} author lines measured");
+    assert!(seen >= 3 && avatars >= 2, "{seen} author lines and {avatars} avatars measured");
+    // The avatar's letters: the first letter or digit of the name's first
+    // two words; a word of one, other scripts as written, no emoji.
+    let letters = |rt: &Runtime<App>, id: &str| {
+        let node = rt.state.screens.iter().find(|s| s.name == SCREEN).and_then(|s| s.last_good.clone()).unwrap();
+        let av = crate::test_support::find_by_key(&node, &format!("board-avatar-{id}")).unwrap_or_else(|| panic!("{id}: an avatar"));
+        av.children.first().map(|t| t.text.clone()).unwrap_or_default()
+    };
+    let lead = rows_of(&v).into_iter().find(|r| r["is_lead"] == true && r["cont"].is_null() && r["side"] != "right").unwrap();
+    assert_eq!(letters(&rt, lead["id"].as_str().unwrap()), "OP", "orders-planner");
+    for (i, (from, want)) in [("frontend", "F"), ("дизайн-система", "дс"), ("🚀-launch", "L"), ("api2-v3_x", "AV")].iter().enumerate() {
+        let id = format!("l97{i}");
+        let mut e = note_event(&id, "A note.");
+        e["from"] = (*from).into();
+        e["at"] = (1_795_100_000_000u64 + 1_000_000 * (i as u64 + 1)).into();
+        append(&mut rt, e);
+        assert_eq!(letters(&rt, &id), *want, "{from}");
+    }
+    // Narrow (under 760 pt): the author line's dot, no avatar.
+    let mut narrow = window(720.0, 480.0);
+    open(&mut narrow, json!({ "team": "p-run" }));
+    assert!(!narrow.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("board-avatar-"))), "no avatar under 760 pt");
     // Bubbles hug their content: a short one is narrower than the column.
     let short = rows_of(&v).into_iter().find(|r| r["kind"] == "direct_message" && r["who"] == "web-page").unwrap();
     let (b, _) = rt.presented(&format!("board-bubble-{}", short["id"].as_str().unwrap())).unwrap_or(([0.0; 4], 0.0));
@@ -1675,6 +1706,23 @@ fn chips_and_detail_rows_sit_on_the_4_pt_steps() {
         }
     }
     assert!(chips >= 2 && rows >= 1, "{chips} chips, {rows} detail rows");
+    // A thread chip's state word sits at its right end (inside its 1 pt
+    // ring and the pressable's 8 pt inset) and gives way (`conceal`) to its
+    // links, which show over it (`reveal`) inside the chip, clear of the
+    // name. Hovering a chip moves nothing on it.
+    let at = |rt: &Runtime<App>, t: &str| ["board-chip-", "board-name-", "board-word-", "board-term-"].map(|p| rt.presented(&format!("{p}{t}")).unwrap_or_else(|| panic!("{p}{t} drawn")).0);
+    for t in ["api-routes", "web-page", "docs-update"] {
+        let [chip, name, word, term] = at(&rt, t);
+        let end = chip[0] + chip[2];
+        assert!(word[0] + word[2] <= end && end - (word[0] + word[2]) <= 10.0, "{t}: its state word {word:?} at the end of its chip {chip:?}");
+        assert!(term[0] >= name[0] + name[2] && term[0] + term[2] <= end + 0.5, "{t}: its link {term:?} inside the chip's end, clear of the name {name:?}");
+        let (w, l) = (crate::test_support::find_by_key(&node, &format!("board-word-{t}")).unwrap(), crate::test_support::find_by_key(&node, &format!("board-term-{t}")).unwrap());
+        assert!(w.conceal && !w.reveal && l.reveal, "{t}: the word gives way to the links");
+    }
+    let before = at(&rt, "web-page");
+    rt.pointer_move(before[0][0] + 20.0, before[0][1] + before[0][3] / 2.0);
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
+    assert_eq!(at(&rt, "web-page"), before, "hovering a chip moves nothing on it");
 }
 
 // ── The plan's test queue and its numbers (plan 2b) ─────────────────────

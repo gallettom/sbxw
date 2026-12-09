@@ -993,16 +993,16 @@ switch every screen is loaded again and renders with the new values. So:
 
 | Table | Names |
 |---|---|
-| `theme.color` | `bg`, `surface`, `surface-alt`, `elevated`, `border`, `dim`, `text`, `text-bright`, `text-muted`, `text-soft`, `blue`, `blue-tint`, `green`, `green-strong`, `green-deep`, `green-tint`, `red`, `red-border`, `red-tint`, `amber`, `amber-strong`, `amber-tint`, `purple`, `purple-strong`, `purple-alt`, `purple-tint`, `group-1` to `group-4`, `hover-subtle`, `active-bg`, `white`, `floor`, `pane-bar`, `focus`, `control-border`, `primary` (the one filled button's fill), `on-primary` (its label), `primary-hover`, `red-text` (red words on a group's tint), `status-bar`, `status-line`, `vendor-anthropic`, `vendor-openai`, `vendor-google`, `cyan`, `pill-danger`, `accent`, `accent-tint`, `link`, `tab-current`, `scrim`, `shadow`, `popover` (the ground of what floats: menus and popovers; the core draws it at 95% over a blur of what is behind), `media` (behind a picture), `file-doc`, `file-code`, `file-image`, `file-data`, `file-archive` (the explorer's file kinds) |
+| `theme.color` | `bg`, `surface`, `surface-alt`, `elevated`, `border`, `dim`, `text`, `text-bright`, `text-muted`, `text-soft`, `blue`, `blue-tint`, `green`, `green-strong`, `green-deep`, `green-tint`, `red`, `red-border`, `red-tint`, `amber`, `amber-strong`, `amber-tint`, `purple`, `purple-strong`, `purple-alt`, `purple-tint`, `group-1` to `group-4`, `hover-subtle`, `active-bg`, `white`, `floor`, `pane-bar`, `focus`, `control-border`, `primary` (the one filled button's fill), `on-primary` (its label), `primary-hover`, `on-author` (an author's initials on their colour: the conversation's avatars), `red-text` (red words on a group's tint), `status-bar`, `status-line`, `vendor-anthropic`, `vendor-openai`, `vendor-google`, `cyan`, `pill-danger`, `accent`, `accent-tint`, `link`, `tab-current`, `scrim`, `shadow`, `popover` (the ground of what floats: menus and popovers; the core draws it at 95% over a blur of what is behind), `media` (behind a picture), `file-doc`, `file-code`, `file-image`, `file-data`, `file-archive` (the explorer's file kinds) |
 | `theme.mode` | `dark` or `graphite` |
 | `theme.icon` | `sm` 12 (inline with text), `md` 14 (every control), `lg` 20 (the rail), `mark` 24 (the top bar's mark) |
-| `theme.radius` | By role: `control` 8 (buttons, fields, rows), `card` 12 (cards, tiles), `menu` 12, `bubble` 16 (a message), `dialog` 16, `composer` 20 (the chat input's frame); and `mark` 2 (8 pt squares, thin bars), `box` 4 (a checkbox, a keycap), `pill` 999 (dots, pill chips). By size: `xs` 6 (a chip, a dense control), `sm` 8, `md` 12, `lg` 16, `xl` 20 |
+| `theme.radius` | By role: `control` 8 (buttons, fields, rows), `card` 12 (cards, tiles), `menu` 12, `bubble` 16 (a message), `dialog` 16, `composer` 20 (the chat input's frame), `avatar` 999 (round: an author's avatar); and `mark` 2 (8 pt squares, thin bars), `box` 4 (a checkbox, a keycap), `pill` 999 (dots, pill chips). By size: `xs` 6 (a chip, a dense control), `sm` 8, `md` 12, `lg` 16, `xl` 20 |
 | `theme.text` | `caption` 12, `body` 13, `read` 15 (what is read at length), `title` 15, `heading` 17, `display` 20 (a headline); older names `xxs`, `xs`, `sm` 12, `md` 13, `lg` 15, `xl` 17, `xxl` 20 |
 | `theme.space` | `xxs` 2, `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24, `xxl` 32, `xxxl` 40 |
 | `theme.line_height` | 1.4 (a multiple of the size): one-line text and lists |
 | `theme.line_height_read` | 1.5: wrapped text, Markdown, a textarea |
 | `theme.stroke` | `hairline` 1 (a field's edge), `focused` 1.5 (the pane that has the keyboard), `state` 3 (a state's edge, as the top bar's notice has) |
-| `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold) |
+| `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold), `avatar` 28 (an author's avatar beside their author line) |
 
 **Measuring text.** The app's face is Inter, whose letters differ in
 width, so a count of characters does not tell what fits. `measure(text,
@@ -2847,9 +2847,11 @@ nothing else), a pick closes it, its rows are one keyboard list (Up, Down,
 Enter; the keyboard lands on the team shown), Escape closes it through
 `board_key` (`board_ui.popup` is true while it is open). One column. Under
 the title, a **summary** (`board-summary`): the lead as a chip, each thread
-as a chip (status dot, name, state; a press filters the conversation to it,
-pressed again every thread; its terminal and its session in Sessions as
-icons shown on hover and keyboard focus, their room kept), then counters
+as a chip (status dot, name, and its state at the chip's right end, in a
+slot as wide as the longest state word, so a change of state moves nothing;
+a press filters the conversation to it, pressed again every thread; its
+terminal and its session in Sessions as icons that lie over the state when
+shown, on hover and keyboard focus, the state giving way), then counters
 that are the filters below (standing decisions, standing warnings,
 questions waiting in Requests, commits with their +/- totals: a press
 applies that filter and marks the counter, pressed again All), the Plan
@@ -2860,12 +2862,21 @@ keep them), the links as icons, a thread's terminal and session in Details.
 Under it the conversation, the overlay's whole width: the team's timeline (`GET /api/teams/:id/timeline`) as a **conversation**,
 oldest at the top, opening at the newest: the person's acts on the right,
 the lead and threads on the left, sbxw's own events as centred lines. Each
-message has its **author line above its bubble**: the dot and the name (mono,
+message has its **author line above its bubble**. From 760 pt each author's
+group starts with their **avatar** (`board-avatar-<id>`: the first character
+of the name's first two words, two at most, in `on-author` on the author's
+colour, `theme.layout.avatar`, round), the author line beside it and the
+group's bubbles under the name; the avatar's column is kept on every message
+of the group, and a bare change of state has its dot in it. The author
+line: the dot under 760 pt (the avatar takes its place) and the name (mono,
 the thread's colour; the lead by its name when the daemon has one, purple),
 the role chip "lead" only when the name does not already say it, "to" the
 addressee ("the team", "you", a thread, the lead's name), the time; the
 person's on the right with "You". The same author to the same addressee
 within 5 minutes shares one author line, the bubbles stacked under it. A
+bubble is the Sessions view's: the `bubble` corner, no outline, the person's
+on `bubble-you`, the others' on `elevated`, 12 x 8 pt in (the inset the fold
+counts); 16 pt between two authors' groups, 4 within one. A
 bubble hugs its content up to a width that follows the conversation column
 (62 percent of it, at least 520 pt, at most 720 pt, about 112 characters of
 prose; under 760 pt, one column, 520 pt: `model::bubble_max`, mirrored in
@@ -2875,7 +2886,7 @@ note", "status report" with the state chip at the bubble's top right: keys `boar
 Show more. A run of more than 32 characters without a space gets a break
 every 24 (zero-width spaces, drawing only), so a path, a hash or 200
 characters without a space wrap inside the bubble. A status report with
-words is tinted by its state: done green (`green-tint`, `green` border, as a
+words is tinted by its state: done green (`green-tint`, as a
 Decision), blocked amber, failed red, others neutral; one with no words (or
 only spaces) is **one quiet line**, no bubble: dot, name, an arrow
 (`chevron-right`), the new state's chip, the time; one agent's consecutive
