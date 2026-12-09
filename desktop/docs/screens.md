@@ -1048,7 +1048,7 @@ out of the flow, so no row or column changes; it lands at once), and its
 top is the pane's 2 pt top line, which takes the same colour while the pane
 has the focus (`App::pane_line`) and still opens under the current tab. In the Sandboxes list
 (`sandboxes.luau`, `lit_of`), the row of that pane's sandbox has a 3 pt bar
-of it on its left edge (`lit-row-<name>`), in the 7 pt column the row always
+of it on its left edge (`lit-row-<name>`), in the 8 pt lead column the row always
 keeps, so nothing moves; a sandbox that wants you keeps its amber notch
 there instead. The row also rests on `hover-subtle` (`elevated` under the
 pointer), so the notch's row still says it. With several sessions, the line of the session that pane
@@ -1183,6 +1183,19 @@ Both rules and the contrast on every ground are tested (`screen::tests`).
   alone), `raised` (a switch's thumb), `float` (the top bar's notice, a
   toast) and `overlay` (menus, popovers, the palette, dialogs).
 
+- **Dialogs** share one rhythm: the title (`heading`), its lead sentence
+  (`read`), then the sections; each field under its label (`body`, medium),
+  its note under it (`caption`), on one column; fields, selects and the
+  foot's buttons `large`; one primary, at the foot's right. The core's
+  dialog frame gives the 24 pt inset, so a dialog screen adds no padding of
+  its own. A section is a `surface-alt` card (the `card` corner, 16 pt in)
+  without a border; an error is a `red-tint` card with its red edge.
+- **Panels**: a card on a panel stands apart by `surface-alt` or the `card`
+  lift, not an outline (a state keeps its toned edge, a drop zone its
+  edge); every pressable row lights under the pointer
+  (`hover-subtle`); an agent's quoted words are prose at the reading size
+  on a quiet ground; a panel with nothing to list says it once, centred,
+  with 40 pt of air.
 - **Targets**: anything pressable is at least 28 pt (24 in a dense bar,
   32 with `large` for a control in content: a dialog's or a form's
   buttons and fields), icon-only buttons have a `help` (their name for screen readers and their
@@ -3226,10 +3239,55 @@ session lines are the conversations.
   "Show its conversation"; the row's Enter hint too. In TUI the same presses
   open terminals as before. The row's ⋯ menu, +, start, stop, remove and
   Space are the same in both modes.
+- At rest a row says its name and state. Its +, start or stop and remove
+  show, as its ⋯ does, under the pointer and while the keyboard is on the
+  row, and always on the selected row; a session line's + likewise (always
+  on the line shown). They keep their room at rest, so nothing moves when
+  they show (`reveal`); Space and the ⋯ menu reach them from the keyboard.
+- One grid for every line, from the card's inner edge: the 16 pt lead column
+  holds the marks at the edge (the amber notch, the focused pane's bar, a
+  group's chevron); names, session marks and chevrons start at 16; session
+  names, subheads and what a disclosure line says start at 36. A grouped
+  sandbox keeps the same edges as a card (its bar's 2 pt slot on the left,
+  the same on the right). A thread on its own worktree shows its path in
+  monospace (the branch glyph before it), its name before the path when the
+  path does not end with it; ages have tabular figures.
+- What a session is about: its `title` (`GET /api/sessions`, what Claude
+  Code lists in `/resume`), else the person's last input (`last_input` when
+  `last_input_from` is `"person"`, never what another session sent). Both
+  are agent-made words: one line of plain text (a newline or a tab is a
+  space, 120 characters at most), never markup. A session line with one
+  gives it line 1 alone (`line-text-<sandbox>-<id>`; its + or × lies over
+  the end, on the line's face, when shown); line 2, in caption size
+  (`line-b-<sandbox>-<id>`), says the name or the worktree's path cut in
+  its middle, the state word in its colour, the model, the age and the pane
+  chip. A line with neither stays one line (28 pt; 44 with one). A sandbox
+  that shows one session has three lines: its name, the title
+  (`row-title-<name>`), then the state and the model (70 pt; 52 without).
+- The agent's mark (`agent-mark-<name>`, 14 pt: `mark-claude` for claude,
+  `mark-openai` for codex, `mark-google-gemini` for gemini; with no agent
+  named, the model's maker's; none for an agent the list cannot place)
+  rests on the last button's place at the end of line 2 and gives way to
+  the buttons under the pointer and with the keyboard on the row
+  (`conceal`): never both at once, nothing moves. None on the selected
+  row, where the buttons show. The words still say the agent or model, and
+  the row's help names the agent and its maker (under the pointer the mark
+  is gone, so it has no help of its own).
+- A thread with no live session (its sandbox stopped, or neither the
+  daemon's list nor a session report holds it open) has a red × on its
+  line, shown as the + is: it sends `thread_close { sandbox, thread }` and
+  nothing else (the core reads what closing would lose and asks in its
+  Confirm); its help is the Threads panel's words. None on the main
+  session or a live thread.
+- At the least width (200 pt) every session line keeps the head of its
+  title or name, never "…" alone or two letters. What gives way first: the
+  room a + or × keeps at rest (it then lies over the text's end when
+  shown), then the state word (the mark before the line and its colour
+  still say the state; the help has the word).
 - The conversation shown is marked: its session line (`selected`, the
   selected row's fill, and the TUI's mark of the session the focused pane
-  shows: a 2 pt bar in the sandbox's colour, else the accent, in the 12 pt
-  before its mark: `shown-line-<sandbox>-<id>`, `shown-line-<card key>` on
+  shows: a 2 pt bar in the sandbox's colour, else the accent, in the 8 pt
+  lead column before its mark: `shown-line-<sandbox>-<id>`, `shown-line-<card key>` on
   another line), or its sandbox's row when no line stands for it (a sandbox
   with one session: the fill and a 3 pt bar, `shown-row-<name>`, unless the
   amber notch of "wants you" holds that edge). Its sandbox's sessions stay
