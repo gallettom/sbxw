@@ -376,7 +376,7 @@ local function merge_of(data, p)
 end
 
 local function status_block(mv)
-  local out = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = mv.tone == "neutral" and "elevated" or mv.tone, key = "merge-status",
+  local out = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = mv.tone ~= "neutral" and mv.tone or nil, lift = "card", key = "merge-status",
     row{ gap = 8, w = "full", badge{ mv.word, tone = mv.tone, key = "merge-word" }, spacer{} },
     (mv.detail ~= "") and text{ mv.detail, size = "sm", wrap = true, key = "merge-detail" } or false,
   }

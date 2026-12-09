@@ -222,7 +222,7 @@ return {
     -- One column: keep a skill from a sandbox on top (the action), your
     -- skills under it (the list), the whole width.
     local main = out
-    out = { w = "full", gap = 12, key = "skills-found", px = 12, py = 12, radius = "md", fill = "surface", border = "elevated" }
+    out = { w = "full", gap = 12, key = "skills-found", px = 12, py = 12, radius = "md", fill = "surface", lift = "card" }
     out[#out + 1] = row{ w = "full", gap = 8,
       text{ pick and ("Skills in " .. pick) or "Keep a skill from a sandbox", size = "caption", weight = "semibold", color = "text-muted", truncate = true, grow = 1 },
       button{ "Look", icon = "search", variant = "primary", on = "look", arg = pick, disabled = not pick, key = "skills-look",

@@ -22,6 +22,7 @@
 //! (409) shown beside the buttons; once answered, the result per change.
 
 use crate::intent::Intent;
+use crate::theme::{Appear, Lift, Press};
 use rune::{El, TextEdit};
 use serde_json::Value as J;
 
@@ -148,12 +149,11 @@ pub fn proposal_view<S: ProposalAnswers>(d: &DialogState) -> El {
             .label(label)
             .px(crate::theme::spacing::MD)
             .py(crate::theme::spacing::XS).min_h(crate::theme::layout::CONTROL_H).items_center()
-            .radius(radius("sm").unwrap())
+            .radius(radius("control").unwrap())
             .fill(c(if primary { "primary" } else { "elevated" }))
-            .border(1.0, c(if primary { "primary" } else { "border" }))
             .child(text(label.to_string()).font(crate::screen::body(crate::theme::font_size::BODY, 500.0)).color(c(if primary { "on-primary" } else { "text-bright" })));
         if enabled {
-            b.hover(c(if primary { "primary-hover" } else { "border" })).cursor(Cursor::Pointer)
+            b.hover(c(if primary { "primary-hover" } else { "active-bg" })).pressable().cursor(Cursor::Pointer)
         } else {
             b.opacity(crate::theme::DISABLED_OPACITY).disabled(true)
         }
@@ -171,7 +171,8 @@ pub fn proposal_view<S: ProposalAnswers>(d: &DialogState) -> El {
             .help("Later: the proposal waits, the Jarvis panel brings it back")
             .padding(crate::theme::spacing::XS)
             .radius(radius("xs").unwrap())
-            .hover(c("border"))
+            .hover(c("elevated"))
+            .pressable()
             .cursor(Cursor::Pointer)
             .on_press(|s: &mut S| s.close_dialog())
             .child(rune::icon(crate::icons::get("close").unwrap(), 14.0).color(c("text-muted"))),
@@ -346,10 +347,12 @@ pub fn proposal_view<S: ProposalAnswers>(d: &DialogState) -> El {
         .max_h(d.max_h.max(160.0))
         .padding(crate::theme::spacing::LG)
         .gap(crate::theme::spacing::MD)
-        .radius(radius("lg").unwrap())
+        .radius(radius("dialog").unwrap())
         .fill(c("surface"))
-        .border(1.0, c(if high { "red-border" } else { "border" }))
-        .shadow(crate::theme::elevation::OVERLAY.0, crate::theme::elevation::OVERLAY.1, crate::theme::shadow())
+        // No border but a high risk's red edge (a state); the soft lift sets it apart.
+        .border(if high { crate::theme::stroke::HAIRLINE } else { 0.0 }, c("red-border"))
+        .lift(crate::theme::elevation::OVERLAY)
+        .appear_dialog()
         .child(head)
         .child(watch::<S>(col().key("jv-body").scroll(ScrollSpec { stick_bottom: false }).w_full().min_h(0.0).max_h((d.max_h - 130.0).max(80.0)).selection_group(true).child(body), "jv-body"))
         .children(more_below("jv-body"))
@@ -461,10 +464,11 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
     let small = |t: String, size: f32, weight: f32, color: &str| text(t).font(crate::screen::body(size, weight)).color(c(color)).wrap_anywhere().w_full().min_w(0.0);
     let danger = d.confirm.is_some_and(|x| x.danger);
     let button = |key: &str, label: &str, primary: bool, enabled: bool| {
+        // No border but a dangerous Confirm's red edge (a state).
         let (fill, edge, hover) = match (primary, danger) {
-            (true, true) => ("red-tint", "red", "red-border"),
-            (true, false) => ("primary", "primary", "primary-hover"),
-            _ => ("elevated", "border", "border"),
+            (true, true) => ("red-tint", Some("red"), "red-border"),
+            (true, false) => ("primary", None, "primary-hover"),
+            _ => ("elevated", None, "active-bg"),
         };
         // Confirm while the call runs: its own colours and a spinner, no press.
         let working = d.busy && key == "cf-confirm" && !enabled;
@@ -475,10 +479,12 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
             .label(label)
             .px(crate::theme::spacing::MD)
             .py(crate::theme::spacing::XS).min_h(crate::theme::layout::CONTROL_H).items_center()
-            .radius(radius("sm").unwrap())
+            .radius(radius("control").unwrap())
             .fill(c(fill))
-            .border(1.0, c(edge))
             .min_w(0.0);
+        if let Some(edge) = edge {
+            b = b.border(crate::theme::stroke::HAIRLINE, c(edge));
+        }
         if working {
             b = b.gap(crate::theme::spacing::INLINE).justify_center().child(crate::screen::busy_spinner(14.0, ink));
         }
@@ -487,7 +493,7 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
             return b.busy(true);
         }
         if enabled {
-            b.hover(c(hover)).cursor(Cursor::Pointer)
+            b.hover(c(hover)).pressable().cursor(Cursor::Pointer)
         } else {
             b.opacity(crate::theme::DISABLED_OPACITY).disabled(true)
         }
@@ -508,7 +514,8 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
                 .justify_center()
                 .items_center()
                 .radius(radius("xs").unwrap())
-                .hover(c("border"))
+                .hover(c("elevated"))
+                .pressable()
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut S| s.cancel_click())
                 .child(rune::icon(crate::icons::get("close").unwrap(), 14.0).color(c("text-muted"))),
@@ -634,10 +641,12 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
         .max_h(d.max_h.max(160.0))
         .padding(crate::theme::spacing::LG)
         .gap(crate::theme::spacing::MD)
-        .radius(radius("lg").unwrap())
+        .radius(radius("dialog").unwrap())
         .fill(c("surface"))
-        .border(1.0, c(if danger { "red-border" } else { "border" }))
-        .shadow(crate::theme::elevation::OVERLAY.0, crate::theme::elevation::OVERLAY.1, crate::theme::shadow())
+        // No border but a danger's red edge (a state); the soft lift sets it apart.
+        .border(if danger { crate::theme::stroke::HAIRLINE } else { 0.0 }, c("red-border"))
+        .lift(crate::theme::elevation::OVERLAY)
+        .appear_dialog()
         // Its title, lines, grants, preview and error can be selected and copied,
         // one selection; never a secret field (Rune's secure text), a button or a box.
         .child(watch::<S>(col().key("cf-body").scroll(ScrollSpec { stick_bottom: false }).w_full().min_h(0.0).max_h((d.max_h - 110.0).max(80.0)).selection_group(true).child(body), "cf-body"))
@@ -758,10 +767,10 @@ pub fn copy_offer_view<S: 'static>(o: &CopyOffer, copy: impl Fn(&mut S, &mut Tx)
             .py(crate::theme::spacing::XS)
             .min_h(crate::theme::layout::CONTROL_H)
             .items_center()
-            .radius(radius("sm").unwrap())
+            .radius(radius("control").unwrap())
             .fill(c(if primary { "primary" } else { "elevated" }))
-            .border(1.0, c(if primary { "primary" } else { "border" }))
-            .hover(c(if primary { "primary-hover" } else { "border" }))
+            .hover(c(if primary { "primary-hover" } else { "active-bg" }))
+            .pressable()
             .cursor(Cursor::Pointer)
             .child(text(label.to_string()).font(crate::screen::body(crate::theme::font_size::BODY, 500.0)).color(c(if primary { "on-primary" } else { "text-bright" })))
     };
@@ -773,9 +782,11 @@ pub fn copy_offer_view<S: 'static>(o: &CopyOffer, copy: impl Fn(&mut S, &mut Tx)
         .w(460.0)
         .padding(crate::theme::spacing::MD)
         .gap(crate::theme::spacing::SM)
-        .radius(radius("md").unwrap())
+        .radius(radius("card").unwrap())
         .fill(c("surface"))
-        .border(1.0, c("amber"))
+        // Its amber edge says it waits for an answer (a state).
+        .border(crate::theme::stroke::HAIRLINE, c("amber"))
+        .lift(crate::theme::elevation::FLOAT)
         .child(text(o.headline()).font(crate::screen::body(crate::theme::font_size::CAPTION, 500.0)).color(c("text-bright")).wrap_anywhere())
         .child(
             col()

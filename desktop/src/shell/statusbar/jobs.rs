@@ -8,7 +8,7 @@
 //! when nothing is left to show. Bounded: a long list scrolls inside.
 
 use super::{App, Pop, POP_W, TEXT};
-use crate::theme::Lift;
+use crate::theme::{Appear, Float, Lift};
 use crate::feat::{create, Asked};
 use crate::intent::Intent;
 use crate::screen;
@@ -106,10 +106,10 @@ fn card(j: &J, p: &str, compact: bool) -> El {
     let mut col = rune::col()
         .key(format!("{p}-{name}"))
         .w_full()
-        .gap(4.0)
-        .padding(8.0)
+        .gap(theme::spacing::XS)
+        .padding(theme::spacing::SM)
         .radius(theme::radius("sm").unwrap())
-        .border(1.0, c(if state == "failed" { "red-border" } else { "border" }))
+        .border(theme::stroke::HAIRLINE, c(if state == "failed" { "red-border" } else { "border" }))
         .child(
             row()
                 .w_full()
@@ -193,12 +193,20 @@ fn denied(mut col: El, name: &str, d: &J, p: &str) -> El {
     col = col.child(small(&format!("sbx denied {n} host{}:", if n == 1 { "" } else { "s" }), "red-text").key(format!("{p}-{name}-denied")));
     for h in hosts.iter().take(DENIED_SHOWN) {
         let host = h["host"].as_str().unwrap_or("").to_string();
+        // The host in monospace beside "allowed" or its allow's label (both
+        // Inter): on Inter's baseline, one baseline per line
+        // (theme::on_ui_baseline). Its box keeps its height: nothing moves.
+        let mono = screen::body(TEXT, 400.0).mono();
+        let mut host_t = text(host.clone()).key(format!("{p}-{name}-denied-{host}-host")).font(mono).color(c("text")).truncate().min_w(0.0).grow(1.0);
+        if let Some((on_ui, line_h)) = theme::on_ui_baseline(mono) {
+            host_t = host_t.font(on_ui).h(line_h);
+        }
         let mut r = row()
             .key(format!("{p}-{name}-denied-{host}"))
             .w_full()
             .gap(crate::theme::spacing::INLINE)
             .items_center()
-            .child(text(host.clone()).font(screen::body(TEXT, 400.0).mono()).color(c("text")).truncate().min_w(0.0).grow(1.0));
+            .child(host_t);
         if h["allowed"] == true {
             r = r.child(small("allowed", "green"));
         } else {
@@ -238,23 +246,20 @@ pub fn popover(s: &App) -> El {
         (n, 0) => format!("{n} sandboxes being created"),
         (n, f) => format!("{n} being created, {f} not created"),
     };
-    let mut surface = rune::col()
+    let surface = rune::col()
         .key("status-jobs-pop")
         .role("dialog")
         .label("Sandboxes being created")
-        .anchored("status-jobs".to_string(), rune::Side::Top, rune::Align::Start, 6.0)
-        .w(POP_W.min(s.window.0 - 16.0))
-        .padding(12.0)
+        .anchored("status-jobs".to_string(), rune::Side::Top, rune::Align::Start, theme::spacing::INLINE)
+        .w(POP_W.min(s.window.0 - 2.0 * theme::spacing::SM))
+        .padding(theme::spacing::MD)
         .gap(crate::theme::spacing::INLINE)
-        .fill(c("surface"))
-        .border(1.0, c("border"))
+        .float()
         .radius(theme::radius("md").unwrap())
         .lift(crate::theme::elevation::OVERLAY)
+        .appear(theme::ANCHOR_BOTTOM)
         .child(text(title).key("status-jobs-pop-title").font(screen::body(crate::theme::font_size::BODY, 600.0)).color(c("text-bright")))
         .child(rune::col().key("status-jobs-pop-list").w_full().max_h(max_h).scroll(rune::ScrollSpec { stick_bottom: false }).child(list));
-    if !screen::reduced_motion() {
-        surface = surface.transition(screen::quick_fade());
-    }
     surface
 }
 
@@ -288,12 +293,11 @@ pub fn corner(s: &App) -> Option<El> {
     let w = CORNER_W.min(area[2] - CORNER_INSET * 2.0).max(0.0);
     let mut stack = rune::col().key("corner-jobs").role("status").label("Sandboxes being created").w(w).gap(crate::theme::spacing::INLINE).pin(None, None, Some(CORNER_INSET), Some(CORNER_INSET));
     let n = jobs.len();
+    // Toasts over the pane area: a float's ground, but no blur under them,
+    // as they can stay for minutes over a terminal that prints (a blur
+    // there would be drawn again on every frame of its output).
     for j in jobs.iter().rev().take(CORNER_MAX) {
-        let mut e = card(j, "corner-job", true).fill(c("surface")).lift(crate::theme::elevation::FLOAT);
-        if !screen::reduced_motion() {
-            e = e.transition(screen::quick_fade());
-        }
-        stack = stack.child(e);
+        stack = stack.child(card(j, "corner-job", true).fill(theme::popover()).lift(crate::theme::elevation::FLOAT).appear(theme::ANCHOR_BOTTOM));
     }
     if n > CORNER_MAX {
         stack = stack.child(
@@ -302,7 +306,7 @@ pub fn corner(s: &App) -> Option<El> {
                     s.statusbar_open_jobs();
                     s.push_data();
                 })
-                .fill(c("surface"))
+                .fill(theme::popover())
                 .lift(crate::theme::elevation::FLOAT),
             ),
         );

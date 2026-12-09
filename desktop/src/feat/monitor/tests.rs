@@ -1880,9 +1880,10 @@ fn a_fold_opens_downwards_and_nothing_above_it_moves() {
             rt.frame(0.05);
         }
     };
-    // At 720x480 the conversation is 116 pt tall and shows only the reply
-    // at its end: the narrow case is checked at 720x700.
-    for (w, h) in [(1284.0, 816.0), (720.0, 700.0)] {
+    // At 720x480 the conversation shows only the reply at its end: the
+    // narrow case is checked at 720x760 (the reading size puts the last
+    // fold just above a 700 pt window's view).
+    for (w, h) in [(1284.0, 816.0), (720.0, 760.0)] {
         let fx = format!("{}/fixtures/monitor/basic.json", env!("CARGO_MANIFEST_DIR"));
         let mut a = App::new(crate::shell::Args { fixture: Some(fx), ..Default::default() });
         // The sidebar hidden: Sessions draws its own list (the case this test is about).
@@ -2055,7 +2056,8 @@ fn the_partial_line_says_which_it_is() {
 /// The whole window: the person's messages sit on the right (a short one in
 /// a short bubble, a 2000-character one wrapped inside the panel, an unbroken
 /// string too), agents on the left, at the wide width and the narrowest, and
-/// nothing leaves the conversation's column.
+/// nothing leaves the conversation's column: one centred reading column, 720
+/// pt at most.
 #[test]
 fn the_person_is_on_the_right_and_agents_on_the_left() {
     use crate::shell::{view as shell_view, App};
@@ -2120,7 +2122,19 @@ fn the_person_is_on_the_right_and_agents_on_the_left() {
         for (k, r) in &claude {
             let o = outer("monitor-claude-", k.trim_start_matches("monitor-body-claude-"));
             assert!((r[0] - o[0]).abs() <= 1.0, "{w}: {k} at the left: {r:?} in {o:?}");
-            assert!(r[2] <= o[2] * 0.8 + 4.0, "{w}: {k} is at most 80 percent of its column: {r:?} in {o:?}");
+            // A reply is prose on the ground, as wide as the reading column.
+            assert!(r[0] + r[2] <= o[0] + o[2] + 0.5, "{w}: {k} stays in its column: {r:?} in {o:?}");
+        }
+        // The reading column: every message's row is at most 720 pt wide
+        // (exactly that on the wide window) and centred in the conversation.
+        let mid = conv[0] + conv[2] / 2.0;
+        for (k, _) in you.iter().chain(claude.iter()) {
+            let o = match k.strip_prefix("monitor-body-you-") {
+                Some(id) => outer("monitor-you-", id),
+                None => outer("monitor-claude-", k.trim_start_matches("monitor-body-claude-")),
+            };
+            assert!(o[2] <= 720.5 && (w < 1000.0 || o[2] >= 719.5), "{w}: {k}'s column is the reading width: {o:?}");
+            assert!((o[0] + o[2] / 2.0 - mid).abs() <= 2.0, "{w}: {k}'s column is centred: {o:?} in {conv:?}");
         }
         // Two sides: no person's bubble starts left of an agent's right edge shrunk gutter-wide overlap is allowed only vertically.
         for (ky, ry) in &you {
@@ -3388,7 +3402,8 @@ fn the_dialog_opens_on_a_press_stays_inside_the_window_and_escape_closes_it() {
         let cl = rect(&rt, &format!("monitor-body-claude-{}", reply["id"].as_str().unwrap())).unwrap();
         let pr = rect(&rt, &k).unwrap();
         // On the prompt's last line of text, just above its previews (its top may be scrolled away).
-        let (x0, y0) = (body[0] + 13.0, pr[1] - 16.0);
+        // The bubble's text starts 16 pt in.
+        let (x0, y0) = (body[0] + 17.0, pr[1] - 16.0);
         assert!(y0 > body[1] + 12.0, "{body:?} {pr:?}");
         rt.pointer_move(x0, y0);
         rt.pointer_down(x0, y0);
@@ -3883,7 +3898,8 @@ fn a_drag_selects_across_the_conversation_and_cmd_c_copies_it() {
     // From the start of the prompt's text to the end of the reply's.
     let you = rect(&rt, "monitor-body-you-1");
     let cl = rect(&rt, "monitor-body-claude-2");
-    drag(&mut rt, (you[0] + 13.0, you[1] + 20.0), (cl[0] + cl[2] - 13.0, cl[1] + cl[3] - 14.0));
+    // The bubble's text starts 16 pt in; the reply is prose, its last line ends before the column's edge.
+    drag(&mut rt, (you[0] + 17.0, you[1] + 20.0), (cl[0] + cl[2] - 13.0, cl[1] + cl[3] - 14.0));
     settle(&mut rt);
     let sel: Vec<String> = rt.elements().into_iter().filter_map(|e| e.selected).filter(|s| !s.is_empty()).collect();
     assert!(sel.len() >= 2, "both rows hold part of the selection: {sel:?}");

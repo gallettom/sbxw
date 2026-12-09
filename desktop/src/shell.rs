@@ -47,7 +47,7 @@ mod perf_tests;
 
 use crate::approval;
 use dictate::PaneDictate;
-use crate::theme::Lift;
+use crate::theme::{Appear, Float, Lift, Press};
 use crate::client::{Daemon, FixtureDaemon, Link, LinkEvent, Sandbox, Target, TerminalRequest, TokenSource};
 use crate::fixture::{AppView, Connection, Fixture, LayoutView, PaneView};
 use crate::intent::{Intent, Mode, PageOp, PaneTarget, Risk, Split, ThreadStart};
@@ -489,7 +489,7 @@ impl App {
             window: (1280.0, 800.0),
             feats: features::Feats::default(),
             use_seq: 0,
-            store: store::Store::open(),
+            store: store::Store::open(a.fixture.is_some()),
             bar_w: HashMap::new(),
             top_w: 0.0,
             bar_menu: None,
@@ -505,7 +505,7 @@ impl App {
             held_focus: None,
             status: Default::default(),
         };
-        jarvis::load_prefs(&mut app.jarvis);
+        jarvis::load_prefs(&mut app.jarvis, a.fixture.is_some());
         // The theme: this run's `$SBXW_DESKTOP_THEME` (scripts' `THEME=light`),
         // else the person's last choice, else the default (Dark; an older
         // file's "light" or "system" too).
@@ -2514,8 +2514,30 @@ fn small(size: f32, weight: f32) -> TextStyle {
     screen::body(size, weight)
 }
 
+/// A tile of the window (the sidebar, a docked panel, the solo screen): the
+/// page's dark on the window's floor, a tile's corners, and no border: the
+/// card's soft edge (a faint light hairline) tells it from the floor.
 fn tile(e: El) -> El {
-    e.fill(c("bg")).border(1.0, c("elevated")).radius(theme::radius("md").unwrap())
+    e.fill(c("bg")).radius(theme::radius("md").unwrap()).lift(theme::elevation::CARD)
+}
+
+/// A divider's grab area (the sidebar's edge, a split's handle, the Jarvis
+/// panel's edge): bare at rest, so the gutter stays the floor; under the
+/// pointer a line down its middle, `focus::W` wide in the border's grey
+/// (`vertical`: the line runs top to bottom). The caller gives its size,
+/// key, cursor and drag.
+pub(crate) fn divider(vertical: bool) -> El {
+    let line = if vertical { el().w(theme::focus::W).h_full() } else { el().h(theme::focus::W).w_full() };
+    let base = if vertical { row() } else { col() };
+    base.justify_center().hover_group().child(line.radius(theme::corner::PILL).fill(c("border")).group_opacity(0.0, 1.0))
+}
+
+/// What comes and goes with the person's actions (a pane, a docked panel,
+/// an overlay, a scrim, the dragged pane's chip): Rune's own soft fade, but
+/// whole the frame it mounts under reduced motion (`theme::still`: a node
+/// with no transition of its own still fades).
+pub(crate) fn calm(e: El) -> El {
+    if screen::reduced_motion() { e.transition(theme::still()) } else { e }
 }
 
 /// The window's frame: on macOS the close, minimise and zoom buttons sit
@@ -2562,16 +2584,21 @@ pub(crate) fn intent_log_line(from: &str, intent: &Intent) -> String {
 
 /// Tooltips in the app's own look, in every window of the app.
 pub(crate) fn help_look() -> rune::HelpLook {
+    // A float's lift: its soft layers and the hairline just outside (so no
+    // ring inside as well), fading and growing in from its element as a
+    // menu does (none under reduced motion: Rune shows it at once).
     rune::HelpLook::system(true)
         .fill(c("elevated"))
         .ink(c("text-bright"))
-        .ring(1.0, c("border"))
+        .ring(0.0, theme::edge())
+        .shadows(theme::shadows(theme::elevation::FLOAT))
+        .fade(f64::from(theme::motion::APPEAR_IN), f64::from(theme::motion::APPEAR_OUT), theme::APPEAR_SCALE)
         .radius(theme::corner::CONTROL)
-        .padding(8.0, 6.0)
+        .padding(theme::spacing::SM, theme::spacing::INLINE)
         .font(screen::body(crate::theme::font_size::CAPTION, 400.0))
         .max_width(Some(280.0))
         .gap(crate::theme::spacing::INLINE)
-        .row_gap(4.0)
+        .row_gap(theme::spacing::XS)
         .keycaps(c("bg"), c("text"), screen::body(crate::theme::font_size::CAPTION, 500.0), false)
         .keycap_shape(18.0, 5.0, 4.0, 4.0, 8.0)
 }
@@ -2594,14 +2621,16 @@ fn view_inner(s: &App, cx: &mut Cx<App>) -> El {
     cx.focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus"));
     // The app's zoom (Cmd/Ctrl with + − 0 outside a terminal, or the palette).
     cx.zoom(s.zoom());
-    // Tooltips in the app's own look (Rune draws them on macOS too, in
-    // place of AppKit's pale ones): the elevated surface, a hairline border,
-    // 12 pt text that wraps at 280 pt, 8 pt by 6 of padding, keycaps on the
-    // page's dark with a border, aligned after the text.
-    cx.help_look(help_look());
     // Folds and fades follow the system's reduced-motion setting (screen.rs).
     screen::set_reduced_motion(cx.is_reduced_motion());
-    let root = col()
+    // Tooltips in the app's own look (Rune draws them on macOS too, in
+    // place of AppKit's pale ones): the elevated surface, a float's soft
+    // edge, 12 pt text that wraps at 280 pt, 8 pt by 6 of padding, keycaps
+    // on the page's dark, aligned after the text.
+    cx.help_look(help_look());
+    // Hover fills land at once and fade out as the pointer leaves, for
+    // every pressable of the window (theme::reactive).
+    let root = theme::reactive(col())
         .w_full()
         .h_full()
         .fill(c("floor"))
@@ -2701,14 +2730,15 @@ fn view_inner(s: &App, cx: &mut Cx<App>) -> El {
         }
         _ => None,
     };
+    // The top bar is a band of the window's own ground, as the rail and the
+    // status bar are: no box, no border. Its items line up with the tiles
+    // under it (a gutter in from the window's sides), and the band keeps the
+    // gutter above it, so the window buttons stay centred on its line.
     let bar = row()
         .key("top-bar")
         .h(layout::TOP_BAR_H)
         .mx(layout::GUTTER)
         .mt(layout::GUTTER)
-        .fill(c("surface"))
-        .border(1.0, c("elevated"))
-        .radius(theme::radius("md").unwrap())
         .items_center()
         .window_drag()
         // The traffic lights (macOS) sit over this band, centred on its
@@ -2724,11 +2754,10 @@ fn view_inner(s: &App, cx: &mut Cx<App>) -> El {
                 .min_w(0.0)
                 .h_full()
                 .justify_center()
-                .pr(8.0)
                 .clip_rounded(0.0)
                 .on_layout(|s: &mut App, r: [f32; 4]| {
                     // What fits in the top bar follows its width (bar.rs, top_layout).
-                    let w = r[2] - 8.0;
+                    let w = r[2];
                     if (s.top_w - w).abs() > 1.0 {
                         s.top_w = w;
                         s.push_data();
@@ -2745,12 +2774,11 @@ fn view_inner(s: &App, cx: &mut Cx<App>) -> El {
         None => bar,
     };
     // The sidebar: its width remembered, its right edge dragged (200 to 420 pt).
-    let edge = el()
+    let edge = divider(true)
         .key("sidebar-edge")
         .pin(None, Some(0.0), Some(-layout::GUTTER), Some(0.0))
         .w(layout::GUTTER)
         .cursor(Cursor::ResizeColumn)
-        .hover(c("border"))
         .help("Drag to resize the sidebar")
         .on_drag(|s: &mut App, d: &mut rune::Drag, _tx| {
             if matches!(d.phase, rune::Phase::Down) {
@@ -2879,7 +2907,7 @@ pub fn scrim<S: 'static>(key: &str, dialog: El, outside: impl Fn(&mut S) + Clone
 /// (a form's does nothing: only its cross, Cancel and Escape close it).
 pub fn scrim_with<S: 'static>(key: &str, dialog: El, outside: impl Fn(&mut S) + Clone + 'static, light: bool) -> El {
     let o2 = outside.clone();
-    el().key(key.to_string())
+    calm(el().key(key.to_string()))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(theme::scrim())
         .modal(false, move |s: &mut S| o2(s))
@@ -2904,9 +2932,9 @@ fn notice_view(s: &App) -> Option<El> {
     let (kind, ground, icon) = notice_kind(*err, what.is_some());
     // Its message can be selected (a drag; a click still runs the notice):
     // Cmd+C copies it whole, even drawn cut.
-    let mut body = col().gap(1.0).grow(1.0).min_w(0.0).child(text(t.clone()).font(small(theme::font_size::BODY, 400.0)).color(c("text-bright")).truncate().min_w(0.0).key("notice-text").selectable(true));
+    let mut body = col().grow(1.0).min_w(0.0).child(text(t.clone()).font(small(theme::font_size::BODY, 400.0)).color(c("text-bright")).truncate().min_w(0.0).key("notice-text").selectable(true));
     if let Some(w) = what {
-        body = body.child(row().gap(2.0).items_center().child(text(w).font(small(theme::font_size::CAPTION, 600.0)).color(c("text-bright")).truncate().min_w(0.0)).child(rune::icon(crate::icons::get("chevron-right").unwrap(), theme::icon::SMALL).color(c("text-bright"))));
+        body = body.child(row().gap(theme::spacing::XXS).items_center().child(text(w).font(small(theme::font_size::CAPTION, 600.0)).color(c("text-bright")).truncate().min_w(0.0)).child(rune::icon(crate::icons::get("chevron-right").unwrap(), theme::icon::SMALL).color(c("text-bright"))));
     }
     let close = el()
         .key("notice-close")
@@ -2917,8 +2945,9 @@ fn notice_view(s: &App) -> Option<El> {
         .h(layout::DENSE_H)
         .items_center()
         .justify_center()
-        .radius(theme::radius("xs").unwrap())
+        .radius(theme::radius("sm").unwrap())
         .hover(c("border"))
+        .pressable()
         .cursor(Cursor::Pointer)
         .on_press(|s: &mut App| {
             s.notice = None;
@@ -2926,24 +2955,29 @@ fn notice_view(s: &App) -> Option<El> {
             s.notice_back();
             s.push_data();
         })
-        .child(rune::icon(crate::icons::get("close").unwrap(), 12.0).color(c("text")));
+        .child(rune::icon(crate::icons::get("close").unwrap(), theme::icon::SMALL).color(c("text")));
+    // A toast in the top bar's line: a toast's corners and lift, its kind's
+    // ground and its state edge on the left (inside it: the text keeps a
+    // gap clear of it), its right edge on the tiles' edge below. It grows
+    // in from its top as it comes, at once under reduced motion.
+    let edge = theme::stroke::STATE;
     Some(
         row()
             .key("notice")
             .role("status")
             .help(t.clone())
-            .gap(8.0)
+            .gap(theme::spacing::SM)
             .items_center()
             .max_w(380.0f32.min(s.window.0 * 0.35))
             .min_w(0.0)
-            .mr(8.0)
-            .pl(11.0)
-            .pr(8.0)
-            .py(4.0)
-            .radius(theme::radius("sm").unwrap())
+            .pl(theme::spacing::SM + edge)
+            .pr(theme::spacing::XS)
+            .py(theme::spacing::XS)
+            .radius(theme::radius("md").unwrap())
             .fill(c(ground))
-            .border_sides([0.0, 0.0, 0.0, 3.0], c(kind))
+            .border_sides([0.0, 0.0, 0.0, edge], c(kind))
             .lift(crate::theme::elevation::FLOAT)
+            .appear(theme::ANCHOR_TOP)
             .cursor(Cursor::Pointer)
             .on_press(|s: &mut App| {
                 s.notice = None;
@@ -3007,8 +3041,14 @@ impl App {
     }
 
     /// The colour a pane's top line (and the current tab's outline over
-    /// it) takes: its sandbox's group colour, else the neutral hairline.
+    /// it) takes: the focused pane's focus colour, so the line closes its
+    /// border (`focus_frame`); another pane's sandbox's group colour, else
+    /// the neutral hairline. A grouped pane's line is its group colour
+    /// either way.
     pub fn pane_line(&self, i: usize) -> u32 {
+        if i == self.focused {
+            return self.pane_focus_color(i);
+        }
         self.pane_group(i).unwrap_or_else(|| theme::color_value("border").unwrap())
     }
 
@@ -3099,10 +3139,9 @@ fn tile_view(s: &App, t: &Tile, path: String) -> El {
             let first = tile_view(s, a, format!("{path}a")).grow(*ratio).min_w(0.0).min_h(0.0);
             let second = tile_view(s, b, format!("{path}b")).grow(1.0 - *ratio).min_w(0.0).min_h(0.0);
             let (p1, p2) = (path.clone(), path.clone());
-            let handle = if vertical { el().w(layout::GUTTER).h_full().cursor(Cursor::ResizeColumn) } else { el().h(layout::GUTTER).w_full().cursor(Cursor::ResizeRow) };
+            let handle = if vertical { divider(true).w(layout::GUTTER).h_full().cursor(Cursor::ResizeColumn) } else { divider(false).h(layout::GUTTER).w_full().cursor(Cursor::ResizeRow) };
             let handle = handle
                 .key(format!("{key}-handle"))
-                .hover(c("border"))
                 .help("Drag to resize; double-click to make the panes equal")
                 .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx| s.divider_drag(&p1, vertical, d));
             let base = if vertical { row() } else { col() };
@@ -3620,13 +3659,13 @@ fn drag_overlay(s: &App) -> Vec<El> {
         let (fg, tint) = if ok { ("blue", "blue-tint") } else { ("text-muted", "elevated") };
         let small_target = r[3] < 48.0;
         let pad = if small_target { 2.0 } else { 0.0 };
-        let mut p = col()
+        let mut p = calm(col())
             .key("drag-preview")
             .pin(Some(r[0] - pad), Some(r[1] - pad), None, None)
             .w(r[2].max(24.0) + pad * 2.0)
             .h(r[3].max(24.0) + pad * 2.0)
             .fill(c(tint).alpha(0.55))
-            .border(2.0, c(fg))
+            .border(theme::focus::W, c(fg))
             .radius(theme::radius(if small_target { "xs" } else { "md" }).unwrap())
             .items_center()
             .justify_center();
@@ -3637,17 +3676,21 @@ fn drag_overlay(s: &App) -> Vec<El> {
         }
         v.push(p);
     }
-    let mut ghost = row()
+    // The chip at the pointer: a float (its translucent ground over a blur,
+    // its lift), outlined in blue only over a page tab or "+" that takes the
+    // pane (a state edge).
+    let ghost = calm(row())
         .key("drag-ghost")
-        .pin(Some((d.at[0] + 14.0).min(s.window.0 - 300.0).max(4.0)), Some(d.at[1] + 14.0), None, None)
-        .px(8.0)
-        .h(24.0)
+        .pin(Some((d.at[0] + 14.0).min(s.window.0 - 300.0).max(theme::spacing::XS)), Some(d.at[1] + 14.0), None, None)
+        .px(theme::spacing::SM)
+        .h(layout::DENSE_H)
         .gap(crate::theme::spacing::INLINE)
         .items_center()
-        .radius(theme::radius("xs").unwrap())
-        .fill(c("elevated"))
-        .border(1.0, c(if what.as_ref().is_some_and(|w| w.1) { "blue" } else { "border" }))
-        .child(rune::icon(crate::icons::get("terminal").unwrap(), 14.0).color(c("blue")))
+        .radius(theme::radius("sm").unwrap())
+        .float()
+        .lift(theme::elevation::FLOAT);
+    let mut ghost = if what.as_ref().is_some_and(|w| w.1) { ghost.border(theme::stroke::HAIRLINE, c("blue")) } else { ghost }
+        .child(rune::icon(crate::icons::get("terminal").unwrap(), theme::icon::MEDIUM).color(c("blue")))
         .child(text(name).font(small(theme::font_size::CAPTION, 500.0)).color(c("text-bright")));
     if let Some((label, ok)) = what {
         ghost = ghost.child(text(format!("· {label}")).font(small(theme::font_size::CAPTION, 600.0)).color(c(if ok { "blue" } else { "text-muted" })));
@@ -3690,7 +3733,7 @@ fn mode_switch<S: WinSide>(s: &App, i: usize, agent: &str, ground: u32) -> El {
         if on {
             e = e.fill(c("elevated"));
         } else {
-            e = e.hover(c("hover-subtle")).cursor(Cursor::Pointer).focusable(true).focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus")).on_press(on_pane::<S>(uid, |s: &mut App, i| {
+            e = e.hover(c("hover-subtle")).pressable().cursor(Cursor::Pointer).focusable(true).focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus")).on_press(on_pane::<S>(uid, |s: &mut App, i| {
                 s.switch_mode(i);
                 s.push_data();
             }));
@@ -3708,7 +3751,7 @@ fn mode_switch<S: WinSide>(s: &App, i: usize, agent: &str, ground: u32) -> El {
         .gap(bar::SWITCH_GAP)
         .items_center()
         .radius(theme::radius("xs").unwrap())
-        .border(1.0, theme::hex(theme::over(theme::color_value("text").unwrap(), 0.18, ground)))
+        .border(theme::stroke::HAIRLINE, theme::hex(theme::over(theme::color_value("text").unwrap(), 0.18, ground)))
         .child(seg(format!("pane-{n}-mode-agent"), agent, agent_icon, theme::color_value(vendor).unwrap(), !bash, agent_help))
         .child(seg(format!("pane-{n}-mode-bash"), bar::BASH, "prompt", theme::color_value("text").unwrap(), bash, bash_help))
 }
@@ -3733,7 +3776,7 @@ fn bar_chip<S: WinSide>(it: &bar::Item, n: usize, active: bool, ground: u32) -> 
     if !quiet {
         b = b.fill(theme::hex(tint));
     } else if active {
-        b = b.fill(theme::hex(quiet_tint)).border(1.0, theme::hex(theme::over(meaning_fg, 0.5, quiet_tint)));
+        b = b.fill(theme::hex(quiet_tint)).border(theme::stroke::HAIRLINE, theme::hex(theme::over(meaning_fg, 0.5, quiet_tint)));
     }
     if !it.help.is_empty() {
         b = b.help(it.help.clone());
@@ -3749,7 +3792,7 @@ fn bar_chip<S: WinSide>(it: &bar::Item, n: usize, active: bool, ground: u32) -> 
         let hover = if quiet { theme::hex(theme::over(meaning_fg, 0.12, quiet_tint)) } else { c("active-bg") };
         // A chip with words is named by them; a bare icon or number by its tooltip.
         let named = if it.chip_text() == it.text() && !it.text().is_empty() { it.text() } else { it.help.clone() };
-        b = b.role("button").label(named).expanded(active).hover(hover).focusable(true).focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus")).cursor(Cursor::Pointer).on_press(on::<S>(move |s: &mut App| {
+        b = b.role("button").label(named).expanded(active).hover(hover).pressable().focusable(true).focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus")).cursor(Cursor::Pointer).on_press(on::<S>(move |s: &mut App| {
             s.press_extra("pane", &name, &args);
             s.push_data();
         }));
@@ -3795,7 +3838,7 @@ fn dictate_chip<S: WinSide>(s: &App, it: &bar::Item, i: usize, ground: u32) -> E
         PaneDictate::Busy => b.busy(true),
         _ => {
             let keys = if rec { vec![] } else { vec![s.dictation.key_name().to_string()] };
-            b.checked(rec).help_keys(keys).hover(if rec { theme::hex(theme::over(red, 0.12, red_tint)) } else { c("elevated") }).cursor(Cursor::Pointer).on_press(on_pane::<S>(uid, |s: &mut App, i| {
+            b.checked(rec).help_keys(keys).hover(if rec { theme::hex(theme::over(red, 0.12, red_tint)) } else { c("elevated") }).pressable().cursor(Cursor::Pointer).on_press(on_pane::<S>(uid, |s: &mut App, i| {
                 s.dictate_pane_press(i);
                 s.push_data();
             }))
@@ -3848,13 +3891,17 @@ fn bar_more<S: WinSide>(f: &bar::PaneFit, i: usize, uid: Uid, open: bool) -> El 
         .h(layout::DENSE_H)
         .items_center()
         .radius(theme::radius("xs").unwrap())
-        .fill(c(if open { "elevated" } else { "surface" }))
         .hover(c("elevated"))
+        .pressable()
         .cursor(Cursor::Pointer)
         .on_press(on_pane::<S>(uid, |s: &mut App, i| {
             s.bar_menu = if s.bar_menu == Some(i) { None } else { Some(i) };
         }))
         .child(rune::icon(crate::icons::get("more").unwrap(), bar::CHIP_ICON).color(c("text")));
+    // A ghost on the bar's tint: the elevated grey only while its menu is open.
+    if open {
+        b = b.fill(c("elevated"));
+    }
     if count > 0 {
         b = b.child(text(count.to_string()).font(small(bar::CHIP_TEXT, 500.0)).color(c("text")));
     }
@@ -3889,6 +3936,7 @@ fn redraw_chip<S: WinSide>(s: &App, it: &bar::Item, i: usize, ground: u32) -> El
         .focusable(false)
         .preserve_focus_on_press(true)
         .hover(c("elevated"))
+        .pressable()
         .cursor(Cursor::Pointer)
         .on_press(on_pane::<S>(uid, |s: &mut App, i| {
             s.redraw_terminal(i);
@@ -3969,9 +4017,9 @@ fn name_pill<S: WinSide>(s: &App, i: usize, label: &str, team: Option<&bar::Team
     } else if word.is_some() {
         let (ink, tint) = crate::screen::tone(&t.tone);
         let icon = el().key(format!("pane-{n}-team-icon")).w(LEADER_MARK).h(LEADER_MARK).child(rune::icon(crate::icons::get("leader").unwrap(), LEADER_MARK).color(theme::hex(ink)));
-        b.fill(theme::hex(tint)).border(1.0, theme::hex(ink)).child(icon)
+        b.fill(theme::hex(tint)).border(theme::stroke::HAIRLINE, theme::hex(ink)).child(icon)
     } else {
-        b.border(1.0, theme::hex(theme::over(theme::color_value("text").unwrap(), 0.18, ground))).child(off_mark())
+        b.border(theme::stroke::HAIRLINE, theme::hex(theme::over(theme::color_value("text").unwrap(), 0.18, ground))).child(off_mark())
     };
     let hover = if on { c("active-bg") } else { c("elevated") };
     let (intent, args) = t.intent.clone();
@@ -3981,6 +4029,7 @@ fn name_pill<S: WinSide>(s: &App, i: usize, label: &str, team: Option<&bar::Team
         .label(bar::name_label(label, t))
         .help(bar::name_help(label, t))
         .hover(hover)
+        .pressable()
         .focusable(true)
         .focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus"))
         .cursor(Cursor::Pointer)
@@ -4127,12 +4176,13 @@ pub(crate) fn pane_bar<S: WinSide>(s: &App, i: usize) -> (El, u32, Option<u32>) 
                 .justify_center()
                 .radius(theme::radius("xs").unwrap())
                 .hover(c("elevated"))
+                .pressable()
                 .cursor(Cursor::Pointer)
                 .on_press(on_pane::<S>(uid, |s: &mut App, i| {
                     s.remove_pane(i);
                     s.push_data();
                 }))
-                .child(rune::icon(crate::icons::get("close").unwrap(), 14.0).color(c("text-muted"))),
+                .child(rune::icon(crate::icons::get("close").unwrap(), theme::icon::MEDIUM).color(c("text-muted"))),
         );
     }
     (bar, bar_ground, group)
@@ -4142,7 +4192,7 @@ fn pane_view(s: &App, i: usize) -> El {
     let pane = s.panes.get(i);
     let uid = pane.map_or(0, |p| p.uid);
     let focused = i == s.focused;
-    let (bar, bar_ground, group) = pane_bar::<App>(s, i);
+    let (bar, bar_ground, _) = pane_bar::<App>(s, i);
     let body = match pane {
         // The pane fills a row (its width grows, its height is the row's).
         Some(Pane { term: Some(t), .. }) => row().w_full().grow(1.0).min_h(0.0).child(terminal::pane_held(t, lens(i), layout_lens(i), s.panes_held())),
@@ -4154,31 +4204,34 @@ fn pane_view(s: &App, i: usize) -> El {
                 (Some(sb), None) => format!("{sb}: {}", p.status()),
                 (None, None) => unreachable!("the empty pane"),
             };
-            let mut body = row().gap(8.0).items_start().w_full().child(text(msg).font(small(theme::font_size::BODY, 400.0)).color(c(if p.error.is_some() { "red" } else { "text-muted" })).wrap().grow(1.0).min_w(0.0));
+            let mut body = row().gap(theme::spacing::SM).items_start().w_full().child(text(msg).font(small(theme::font_size::BODY, 400.0)).color(c(if p.error.is_some() { "red" } else { "text-muted" })).wrap().grow(1.0).min_w(0.0));
             if p.error.is_some() {
-                body = row().gap(8.0).items_start().w_full().child(rune::icon(crate::icons::get("warning").unwrap(), crate::theme::icon::MEDIUM).color(c("red"))).child(body);
+                body = row().gap(theme::spacing::SM).items_start().w_full().child(rune::icon(crate::icons::get("warning").unwrap(), crate::theme::icon::MEDIUM).color(c("red"))).child(body);
             }
-            col().grow(1.0).w_full().padding(16.0).child(body)
+            col().grow(1.0).w_full().padding(theme::spacing::LG).child(body)
         }
         None => el().grow(1.0),
     };
-    // The focused pane: a clear 1.5 pt border in the pane's own colour, the
-    // one its sidebar row is marked with (sandboxes.luau `lit_of`): its
-    // sandbox's group colour, else the accent (blue in Dark, the orange in
-    // Graphite); the others a quiet one. A 2 pt line on top in the group
-    // colour (the web UI's), so panes of one piece of work read together.
-    let accent = group.map(theme::hex).unwrap_or_else(|| c("border"));
-    let (bw, border) = if focused { (1.5, theme::hex(s.pane_focus_color(i))) } else { (1.0, c("elevated")) };
+    // The focused pane: a clear border in the pane's own colour, the one its
+    // sidebar row is marked with (sandboxes.luau `lit_of`): its sandbox's
+    // group colour, else the accent (blue in Dark, the orange in Graphite);
+    // its sides and foot `focus_frame`, its top the pane's top line in the
+    // same colour (`App::pane_line`). The others no border, only a tile's
+    // soft edge, so the one outline in the pane area is the focused pane's.
+    // The 2 pt top line is a grouped pane's group colour (the web UI's), so
+    // panes of one piece of work read together.
+    let bw = if focused { theme::stroke::FOCUSED } else { 0.0 };
     let md = theme::radius("md").unwrap();
-    col()
+    let corners = if joined_pane(s) == Some(uid) && uid != 0 { [0.0, md, md, md] } else { [md; 4] };
+    calm(col())
         .key(format!("pane-{}", i + 1))
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
         .fill(c("bg"))
-        .border(bw, border)
-        .corners(if joined_pane(s) == Some(uid) && uid != 0 { [0.0, md, md, md] } else { [md; 4] })
+        .lift(theme::elevation::CARD)
+        .corners(corners)
         .clip_rounded(md)
         .on_layout(move |s: &mut App, r: [f32; 4]| {
             s.rects.panes.insert(uid, r);
@@ -4203,9 +4256,12 @@ fn pane_view(s: &App, i: usize) -> El {
         })
         // Files dragged over it: this pane (only) shows that it takes them.
         .on_drop_hover(move |s: &mut App, over: bool, _tx| s.pane_drop_hover(i, over))
-        .child(top_line(format!("pane-{}-accent", i + 1), accent, theme::hex(bar_ground), tab_foot(s, uid)))
+        // The top line paints over the focused pane's border (below), so
+        // where it opens under the current tab nothing closes it. No
+        // hairline under the bar: its tint already ends where the
+        // terminal's ground starts.
+        .child(top_line(format!("pane-{}-accent", i + 1), theme::hex(s.pane_line(i)), theme::hex(bar_ground), tab_foot(s, uid)).paint_order(LINE_ORDER))
         .child(bar)
-        .child(el().h(1.0).w_full().fill(c("elevated")))
         .child(body)
         .children(s.keys_line_on(i).then(|| keys_line(i + 1, theme::hex(s.pane_focus_color(i)), bw)))
         .children((s.rects.pane_drop == Some(i)).then(|| {
@@ -4215,6 +4271,11 @@ fn pane_view(s: &App, i: usize) -> El {
             };
             drop_mark(&format!("pane-{}-drop", i + 1), &label, s.pane_drop_refusal(i).is_some(), md)
         }))
+        // Last in the tree, so its coming and going never moves the
+        // children before it (the terminal's row has no key: a shift
+        // would mount it again and lose the keyboard); `paint_order` puts
+        // it over them.
+        .children(focused.then(|| focus_frame(i + 1, theme::hex(s.pane_focus_color(i)), corners)))
 }
 
 /// The keyboard's line: on the pane whose terminal receives what the
@@ -4233,10 +4294,37 @@ pub(crate) fn keys_line(n: usize, color: rune::Color, inset: f32) -> El {
         .child(el().key(format!("pane-{n}-keys")).w_frac(0.5).h_full().radius(theme::focus::W / 2.0).fill(color))
 }
 
-/// Where dragged files would go: a 2 pt border inside the target (the
-/// accent, or `dim` when the drop would be refused), a veil and a centred
-/// line. Drawn over the target, pinned to its edges: the layout does not
-/// move. No animation.
+/// Where a pane's marks paint among its children, over its bar and its
+/// terminal (`paint_order` 0, in tree order): the focused pane's border
+/// ([`focus_frame`]), the top line over it, a drop's mark over everything.
+/// Ranks, not sizes.
+pub(crate) const FOCUS_ORDER: i16 = 1;
+pub(crate) const LINE_ORDER: i16 = 2;
+pub(crate) const DROP_ORDER: i16 = 3;
+
+/// The focused pane's border: `stroke::FOCUSED` on its sides and foot in
+/// `color` (its focus colour), following `corners` (the pane's own); its top
+/// is the pane's top line, in the same colour while the pane has the focus
+/// (`App::pane_line`), which opens under the current page's tab. A frame's
+/// own border draws under its children, so the bar's tint and the
+/// terminal's ground would hide it: this one is pinned over them, out of the
+/// flow (the terminal keeps every row and column, its `PAD` under the line).
+/// A mark, no control: presses and dropped files go through to the pane. It
+/// lands at once as the focus moves, as the lit rows do.
+pub(crate) fn focus_frame(n: usize, color: rune::Color, corners: [f32; 4]) -> El {
+    let w = theme::stroke::FOCUSED;
+    el().key(format!("pane-{n}-focus"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .corners(corners)
+        .border_sides([0.0, w, w, w], color)
+        .transition(theme::still())
+        .paint_order(FOCUS_ORDER)
+}
+
+/// Where dragged files would go: a border as wide as the focus ring inside
+/// the target (the accent, or `dim` when the drop would be refused), a veil
+/// and a centred line. Drawn over the target, pinned to its edges, and
+/// over a pane's frame: the layout does not move. No animation.
 pub(crate) fn drop_mark(key: &str, label: &str, refused: bool, corner: f32) -> El {
     let (edge, ink) = if refused { (c("dim"), c("text-muted")) } else { (c("accent"), c("text")) };
     col()
@@ -4244,8 +4332,10 @@ pub(crate) fn drop_mark(key: &str, label: &str, refused: bool, corner: f32) -> E
         .role("status")
         .label(label.to_string())
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .paint_order(DROP_ORDER)
+        .transition(theme::still())
         .fill(theme::scrim())
-        .border(2.0, edge)
+        .border(theme::focus::W, edge)
         .radius(corner)
         .items_center()
         .justify_center()
@@ -4254,10 +4344,13 @@ pub(crate) fn drop_mark(key: &str, label: &str, refused: bool, corner: f32) -> E
 }
 
 /// A core-drawn button, as the `button` element draws one: 28 pt, a label
-/// 13/500, its shortcut in its tooltip.
-fn core_button(key: &str, label: &str, icon: &str, keys: Vec<String>, primary: bool, on: impl Fn(&mut App) + 'static) -> El {
-    let (fill, fg, hover) = if primary { ("primary", "on-primary", "primary-hover") } else { ("elevated", "text", "border") };
-    let mut b = row()
+/// 13/500, its shortcut in its tooltip; no border (the neutral one on the
+/// elevated grey, the primary on its green or orange). Not `labelled`: its
+/// icon alone on a square of the control's height (the least target), its
+/// label still its name and its tooltip.
+fn core_button(key: &str, label: &str, icon: &str, keys: Vec<String>, primary: bool, labelled: bool, on: impl Fn(&mut App) + 'static) -> El {
+    let (fill, fg, hover) = if primary { ("primary", "on-primary", "primary-hover") } else { ("elevated", "text", "active-bg") };
+    let b = row()
         .key(key.to_string())
         .role("button")
         .label(label.to_string())
@@ -4265,55 +4358,142 @@ fn core_button(key: &str, label: &str, icon: &str, keys: Vec<String>, primary: b
         .help_keys(keys)
         .gap(crate::theme::spacing::INLINE)
         .h(layout::CONTROL_H)
-        .px(theme::spacing::MD)
-
         .items_center()
-        .radius(theme::radius("xs").unwrap())
+        .justify_center()
+        .radius(theme::radius("sm").unwrap())
         .fill(c(fill))
-        .border(1.0, c(if primary { "primary" } else { "border" }))
         .hover(c(hover))
+        .pressable()
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut App| {
             on(s);
             s.push_data();
         });
+    let mut b = if labelled { b.px(theme::spacing::MD) } else { b.w(layout::CONTROL_H) };
     if let Some(ic) = crate::icons::get(icon) {
         b = b.child(rune::icon(ic, crate::theme::icon::MEDIUM).color(c(fg)));
     }
-    b.child(text(label.to_string()).font(small(theme::font_size::BODY, 500.0)).color(c(fg)))
+    if labelled { b.child(text(label.to_string()).font(small(theme::font_size::BODY, 500.0)).color(c(fg))) } else { b }
+}
+
+/// A labelled [`core_button`]'s width: its inset each side, its icon, the
+/// gap, its label.
+fn core_button_w(label: &str) -> f32 {
+    2.0 * theme::spacing::MD + theme::icon::MEDIUM + theme::spacing::INLINE + bar::measure(label, theme::font_size::BODY, 500.0)
+}
+
+/// Where an empty pane's line wraps at the latest.
+const EMPTY_LINE_W: f32 = 360.0;
+
+/// How an empty pane's view fits its pane ([`empty_pane`]; the page
+/// window's, which has no buttons, takes its inset and title size).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EmptyFit {
+    /// The inset at each side: `XL`, else `MD` where a labelled button would not fit.
+    pub pad: f32,
+    /// `HEADING`, else `TITLE` where the title's longest word would not fit.
+    pub title_size: f32,
+    pub icon: bool,
+    pub title: bool,
+    pub line: bool,
+    /// The buttons show their labels; else their icons alone.
+    pub labelled: bool,
+    /// Labelled one above the other, each as wide as the widest.
+    pub stack: bool,
+    /// The widest labelled button.
+    pub widest: f32,
+}
+
+/// What of an empty pane's view fits a pane `w` wide whose body is `body_h`
+/// high (none: not laid out yet, all of it), with buttons labelled
+/// `labels`. Across: the buttons side by side, else one above the other,
+/// else (one would not fit with the `XL` inset) on the `MD` inset, their
+/// icons alone; the title and the line wrap. Down: the icon goes first,
+/// then the line, then the buttons' labels, then the title (the pane's bar
+/// still names it empty); the buttons stay.
+pub(crate) fn empty_fit(w: f32, body_h: Option<f32>, title: &str, line: &str, labels: &[&str]) -> EmptyFit {
+    use theme::spacing::{MD, SM, XL};
+    let widths: Vec<f32> = labels.iter().map(|l| core_button_w(l)).collect();
+    let widest = widths.iter().copied().fold(0.0, f32::max);
+    let labelled = widest <= w - 2.0 * XL;
+    let pad = if labelled { XL } else { MD };
+    let room = (w - 2.0 * pad).max(0.0);
+    // `Some(0.0)`: the longest word's width (the text's least).
+    let longest = rune::text::measure(title, &[], small(theme::font_size::HEADING, 600.0), Some(0.0)).0;
+    let title_size = if longest <= room { theme::font_size::HEADING } else { theme::font_size::TITLE };
+    let gaps = SM * labels.len().saturating_sub(1) as f32;
+    let side = widths.iter().sum::<f32>() + gaps <= room;
+    let mut f = EmptyFit { pad, title_size, icon: true, title: true, line: true, labelled, stack: labelled && !side, widest };
+    let Some(h) = body_h else { return f };
+    let title_h = rune::text::measure(title, &[], small(title_size, 600.0), Some(room)).1;
+    let line_h = rune::text::measure(line, &[], theme::prose(theme::font_size::BODY, 400.0), Some(room.min(EMPTY_LINE_W))).1;
+    let count = labels.len() as f32;
+    // Its parts, a gap between each, the least inset above and below.
+    let need = |f: &EmptyFit| {
+        let buttons = (!labels.is_empty()).then(|| if f.stack { count * layout::CONTROL_H + gaps } else { layout::CONTROL_H });
+        let parts: Vec<f32> = [(f.icon, theme::icon::LARGE), (f.title, title_h), (f.line, line_h)].into_iter().filter(|p| p.0).map(|p| p.1).chain(buttons).collect();
+        parts.iter().sum::<f32>() + MD * parts.len().saturating_sub(1) as f32 + 2.0 * MD
+    };
+    if need(&f) > h {
+        f.icon = false;
+    }
+    if need(&f) > h {
+        f.line = false;
+    }
+    if need(&f) > h {
+        (f.labelled, f.stack) = (false, false);
+    }
+    if need(&f) > h && !labels.is_empty() {
+        f.title = false;
+    }
+    f
 }
 
 /// An empty pane says what to do, centred, and offers it: open a sandbox
-/// from the list, a new sandbox, the command palette.
+/// from the list, a new sandbox, the command palette. All of it inside the
+/// pane, as [`empty_fit`] measures it on the pane's last layout.
 fn empty_pane(s: &App, i: usize) -> El {
+    let n = i + 1;
     let none = s.sandboxes.is_empty();
     let (title, line) = if none {
         ("No sandboxes yet", "Create one to run an agent in it; its terminal opens here.")
     } else {
         ("Nothing open in this pane", "Pick a sandbox in the list to open its terminal here, or find it in the palette.")
     };
-    let mut actions = row().gap(8.0).items_center().justify_center();
     // The create feature's "New" (its top bar extra), the same intent.
     let new = s.screens.iter().find(|x| x.name == "topbar").and_then(|t| {
         let e = t.data()["app"]["extras"]["topbar"].as_array()?.iter().find(|e| e["id"] == "create")?.clone();
         Some((e["intent"]["name"].as_str()?.to_string(), e["intent"]["args"].clone()))
     });
+    type OnPress = Box<dyn Fn(&mut App)>;
+    let mut buttons: Vec<(String, &str, &str, Vec<String>, bool, OnPress)> = vec![];
     if let Some((name, args)) = new {
         let keys = if cfg!(target_os = "macos") { vec!["⌃".to_string(), "⌥".into(), "N".into()] } else { vec!["Alt".to_string(), "N".into()] };
-        actions = actions.child(core_button(&format!("pane-{}-new", i + 1), "New sandbox", "plus", keys, none, move |s: &mut App| s.press_extra("pane", &name, &args)));
+        buttons.push((format!("pane-{n}-new"), "New sandbox", "plus", keys, none, Box::new(move |s: &mut App| s.press_extra("pane", &name, &args))));
     }
-    actions = actions.child(core_button(&format!("pane-{}-palette", i + 1), "Command palette", "search", palette::chord_keys("K"), false, |s: &mut App| s.palette_open()));
+    buttons.push((format!("pane-{n}-palette"), "Command palette", "search", palette::chord_keys("K"), false, Box::new(|s: &mut App| s.palette_open())));
+    // The pane's width (its bar spans it) and its body's height, under its top line and bar.
+    let body_h = s.panes.get(i).and_then(|p| s.rects.panes.get(&p.uid)).map(|r| r[3] - JOIN_W - layout::PANE_BAR_H);
+    let labels: Vec<&str> = buttons.iter().map(|b| b.1).collect();
+    let f = empty_fit(s.bar_width(i), body_h, title, line, &labels);
+    let mut actions = (if f.stack { col().items_center() } else { row().items_center().justify_center() }).key(format!("pane-{n}-empty-actions")).gap(theme::spacing::SM);
+    for (key, label, icon, keys, primary, on) in buttons {
+        let b = core_button(&key, label, icon, keys, primary, f.labelled, on);
+        actions = actions.child(if f.stack { b.w(f.widest) } else { b });
+    }
     col()
-        .key(format!("pane-{}-empty", i + 1))
+        .key(format!("pane-{n}-empty"))
         .grow(1.0)
         .w_full()
-        .padding(24.0)
-        .gap(12.0)
+        .px(f.pad)
+        // The least inset above and below: the column is centred, so a tall pane keeps its air.
+        .py(theme::spacing::MD)
+        .gap(theme::spacing::MD)
         .items_center()
         .justify_center()
-        .child(rune::icon(crate::icons::get("terminal").unwrap(), theme::icon::LARGE).color(c("text-muted")))
-        .child(text(title).font(small(theme::font_size::HEADING, 600.0)).color(c("text-bright")))
-        .child(text(line).font(theme::prose(crate::theme::font_size::BODY, 400.0)).color(c("text-muted")).wrap().max_w(360.0))
+        .children(f.icon.then(|| rune::icon(crate::icons::get("terminal").unwrap(), theme::icon::LARGE).key(format!("pane-{n}-empty-icon")).color(c("text-muted"))))
+        .children(f.title.then(|| text(title).key(format!("pane-{n}-empty-title")).font(small(f.title_size, 600.0)).color(c("text-bright")).wrap().align(rune::Align::Center)))
+        .children(f.line.then(|| text(line).key(format!("pane-{n}-empty-line")).font(theme::prose(crate::theme::font_size::BODY, 400.0)).color(c("text-muted")).wrap().align(rune::Align::Center).max_w(EMPTY_LINE_W)))
         .child(actions)
 }
 
@@ -5035,10 +5215,18 @@ mod tests {
     /// The top bar's fit is exact: each extra the core measured is as wide
     /// as the screen draws it, and at every width what shows fits (nothing
     /// clipped, nothing past the bar) while the first extra left out would not.
+    /// With the macOS window buttons over the bar, nothing drawn comes near
+    /// them (Rune's `--chrome` rule: text, an icon, a button or a field
+    /// within 4 pt).
     #[test]
     fn the_top_bar_fit_measures_what_the_screen_draws() {
+        let chrome = window_chrome();
+        let lights = chrome.traffic_light_rects().unwrap();
+        let m = 4.0;
+        let zone = [lights[0][0] - m, lights[0][1] - m, lights[2][0] + lights[2][2] + m, lights[2][1] + lights[2][3] + m];
         for w in [720.0, 900.0, 1100.0, 1284.0, 1400.0, 1800.0] {
             let mut rt = runtime("shell/design-2.json", w, 816.0);
+            rt.set_titlebar_inset(chrome.titlebar_inset());
             rt.update(|s, _| {
                 s.notice = None;
                 s.feats.panels.clear();
@@ -5074,6 +5262,17 @@ mod tests {
                 let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("{w}: {key}"));
                 assert!(r[0] + r[2] <= bar_r[0] + bar_r[2] + 0.5, "{w}: {key} {r:?} past the bar");
             }
+            let near: Vec<String> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| {
+                    let v = e.visible;
+                    let drawn = e.text.is_some() || matches!(e.role, "icon" | "button" | "textbox");
+                    drawn && !e.exiting && e.opacity > 0.01 && v[2] > 0.0 && v[3] > 0.0 && v[0] < zone[2] && v[0] + v[2] > zone[0] && v[1] < zone[3] && v[1] + v[3] > zone[1]
+                })
+                .map(|e| format!("{} {:?}", e.key.unwrap_or(e.path), e.visible))
+                .collect();
+            assert!(near.is_empty(), "{w}: near the window buttons {zone:?}: {near:?}");
             let more = data["app"]["topbar"]["more"].as_u64().unwrap();
             eprintln!("top bar at {w}: {} inline, {more} in the menu, compact {}", list.len() as u64 - more, data["app"]["topbar"]["compact"]);
             if w >= 1284.0 {
@@ -5294,6 +5493,10 @@ mod tests {
     /// path relative to the repository when it fits, else "…/<name>", else
     /// the name whole, a middle cut only for a long name; never cut twice;
     /// the word always whole (STATUSBAR.md's rule, with the "+" present).
+    /// With a title (GET /api/sessions), else the person's last input
+    /// (never another session's), that one line of plain text takes line 1
+    /// and the path goes to line 2 with the state word; with neither, the
+    /// one line as above.
     #[test]
     fn a_worktree_session_line_keeps_its_name_and_its_word_with_the_plus() {
         use crate::test_support::find_by_key as find;
@@ -5328,18 +5531,104 @@ mod tests {
             let label = t[0].clone();
             assert!(t.iter().any(|x| x == word), "{word} shown whole: {t:?}");
             assert!(label.matches('…').count() <= 1, "cut once at most: {label}");
-            // The line as laid out: the sidebar less paddings, columns, glyph, gaps and the +.
-            let room = w - 24.0 - 40.0 - 20.0 - 16.0 - 32.0;
-            let whole_fits = bar::measure(thread, theme::font_size::BODY, 400.0) + bar::measure(word, theme::font_size::CAPTION, 400.0) <= room;
+            // The + takes no room from the text: it lies over the line's end,
+            // shown under the pointer or with the keyboard on the line.
+            let act = find(line, &format!("line-act-{name}-{thread}")).expect("the + over the line's end");
+            assert!(act.reveal && act.style.pin.is_some(), "{w}: the + lies over the line's end when shown");
+            // The line as laid out: the sidebar less its padding and the card
+            // (40), the lead and mark columns (36), the glyph (20) and the
+            // gaps (16); the path in monospace, "wants you" in semibold.
+            let room = w - 40.0 - 36.0 - 20.0 - 16.0;
+            let mono = |t: &str| rune::text::measure(t, &[], crate::screen::body(theme::font_size::BODY, 400.0).mono(), None).0;
+            let ww = bar::measure(word, theme::font_size::CAPTION, if word == "wants you" { 600.0 } else { 400.0 });
+            let whole_fits = mono(thread) + ww <= room;
             if whole_fits {
                 assert!(label == thread || label == format!("…/{thread}") || label == format!(".sbxw-worktrees/{thread}"), "{w}: the name whole: {label}");
             } else {
                 // One middle cut, both ends of the name kept.
-                let (a, b) = label.split_once('…').unwrap_or_else(|| panic!("{w} {word}: {label} not cut, {} pt", bar::measure(&label, theme::font_size::BODY, 400.0)));
+                let (a, b) = label.split_once('…').unwrap_or_else(|| panic!("{w} {word}: {label} not cut, {} pt", mono(&label)));
                 assert!(thread.starts_with(a) && thread.ends_with(b) && a.len() >= 3 && b.len() >= 3, "{w}: {label}");
             }
-            let used = bar::measure(&label, theme::font_size::BODY, 400.0) + bar::measure(word, theme::font_size::CAPTION, 400.0);
+            let used = mono(&label) + ww;
             assert!(used <= room + 1.0, "{label} + {word}: {used} pt in {room}");
+            // What the + would cover gives way under the pointer (`conceal`):
+            // the word, where it reaches the +'s place, the line's last 28 pt.
+            let word_n = find(line, &format!("line-word-{name}-{thread}")).expect("the word");
+            let (end, limit) = (20.0 + mono(&label) + 8.0 + ww, w - 76.0 - 28.0);
+            if end > limit + 4.0 {
+                assert!(word_n.conceal, "{w}: {word} ends at {end}, under the + (from {limit}): it gives way");
+            } else if end < limit - 4.0 {
+                assert!(!word_n.conceal, "{w}: {word} ends at {end}, before the + (from {limit}): it stays");
+            }
+        }
+        // The line shown (GUI mode), where the + is drawn at rest: there it
+        // keeps its room, so it covers nothing.
+        {
+            let thread = "checkout-copy";
+            let mut data = fx.screen_data(&crate::fixture::AppView::default());
+            let name = data["sandboxes"][0]["name"].as_str().unwrap().to_string();
+            let ws = data["sandboxes"][0]["workspace"].as_str().unwrap().to_string();
+            data["app"]["selected"] = name.clone().into();
+            data["app"]["base"] = "monitor".into();
+            data["app"]["sidebar"] = serde_json::json!({ "w": 264.0, "shown": true });
+            data["monitor_side"] = serde_json::json!({ "shown": { "sandbox": name, "id": thread } });
+            data["sessions"] = serde_json::json!([{ "sandbox": name, "thread": thread, "cwd": format!("{ws}/.sbxw-worktrees/{thread}") }]);
+            let args = serde_json::json!({ "sandbox": name, "thread": thread, "pane": "focused" });
+            data["app"]["extras"] = serde_json::json!({ "rows": { name.clone(): [
+                { "id": thread, "label": format!("⑂ {thread} · working"), "tone": "green", "help": "", "count": null, "icon": null, "intent": { "name": "open_terminal", "args": args } },
+            ] } });
+            let s = crate::screen::ScreenState::new("sandboxes", &dir, data);
+            assert!(s.error.is_none(), "{:?}", s.error);
+            let n = s.last_good.clone().unwrap();
+            let line = find(&n, &format!("extra-row-{name}-{thread}")).expect("the line");
+            assert!(find(line, &format!("line-act-{name}-{thread}")).is_none(), "the line shown: the + in its own room");
+            let add = find(line, &format!("session-add-{name}-{thread}")).expect("the + is there");
+            assert!(!add.reveal && add.style.pin.is_none(), "the line shown: the + drawn at rest, in the line's flow");
+            assert!(find(line, &format!("line-word-{name}-{thread}")).is_some_and(|w| !w.conceal), "the line shown: nothing gives way to the +");
+        }
+        let thread = "checkout-copy";
+        for (fields, main) in [
+            (serde_json::json!({ "title": "Fix the login redirect" }), Some("Fix the login redirect")),
+            (serde_json::json!({ "title": "Fix\nthe   login\tredirect " }), Some("Fix the login redirect")),
+            (serde_json::json!({ "title": "Fix the login redirect", "last_input": "Add a test", "last_input_from": "person" }), Some("Fix the login redirect")),
+            (serde_json::json!({ "last_input": "Add a test", "last_input_from": "person" }), Some("Add a test")),
+            (serde_json::json!({ "last_input": "Merge the branch", "last_input_from": "injected" }), None),
+            (serde_json::json!({ "last_input": "Merge the branch" }), None),
+            (serde_json::json!({ "title": "  " }), None),
+            (serde_json::json!({}), None),
+        ] {
+            let mut data = fx.screen_data(&crate::fixture::AppView::default());
+            let name = data["sandboxes"][0]["name"].as_str().unwrap().to_string();
+            let ws = data["sandboxes"][0]["workspace"].as_str().unwrap().to_string();
+            data["app"]["selected"] = name.clone().into();
+            data["app"]["sidebar"] = serde_json::json!({ "w": 264.0, "shown": true });
+            let mut report = serde_json::json!({ "sandbox": name, "thread": thread, "cwd": format!("{ws}/.sbxw-worktrees/{thread}"), "state": "working" });
+            report.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            data["sessions"] = serde_json::json!([report]);
+            let args = serde_json::json!({ "sandbox": name, "thread": thread, "pane": "focused" });
+            data["app"]["extras"] = serde_json::json!({ "rows": { name.clone(): [
+                { "id": thread, "label": format!("⑂ {thread} · working"), "tone": "green", "help": "", "count": null, "icon": null, "intent": { "name": "open_terminal", "args": args } },
+            ] } });
+            let s = crate::screen::ScreenState::new("sandboxes", &dir, data);
+            assert!(s.error.is_none(), "{:?}", s.error);
+            let n = s.last_good.clone().unwrap();
+            let line = find(&n, &format!("extra-row-{name}-{thread}")).expect("the line");
+            let text = find(line, &format!("line-text-{name}-{thread}")).expect("line 1's text").text.clone();
+            let below = find(line, &format!("line-b-{name}-{thread}"));
+            assert!(find(line, &format!("session-add-{name}-{thread}")).is_some(), "{fields}: the + is there");
+            match main {
+                Some(m) => {
+                    assert_eq!(text, m, "{fields}: line 1 says what the session is about, on one line");
+                    let b = below.unwrap_or_else(|| panic!("{fields}: a line 2"));
+                    let path = find(b, &format!("line-name-{name}-{thread}")).expect("the path on line 2").text.clone();
+                    assert!(path.ends_with(thread), "{fields}: the worktree's path below: {path}");
+                    assert!(find(b, &format!("line-word-{name}-{thread}")).is_some_and(|w| w.text == "working"), "{fields}: the state word on line 2");
+                }
+                None => {
+                    assert!(below.is_none(), "{fields}: one line, as before");
+                    assert!(text.ends_with(thread) || text.split('…').all(|part| thread.contains(part)), "{fields}: the path on it: {text}");
+                }
+            }
         }
     }
 
@@ -5378,6 +5667,15 @@ mod tests {
         let over = rt.presented("overlay-commits").expect("drawn").0;
         let area = rt.presented("panes").unwrap().0;
         assert!((over[0] - area[0]).abs() < 1.0 && (over[1] - area[1]).abs() < 1.0 && (over[2] - area[2]).abs() < 1.0 && (over[3] - area[3]).abs() < 1.0, "it covers the pager and the panes: {over:?} {area:?}");
+        // Its rounded corners show the window's floor, not the pager under
+        // them (the current tab's outline peeked out at the top left): the
+        // tile lies on a square, opaque ground of the floor, as big as it,
+        // that holds no focus.
+        let els = rt.elements();
+        let gi = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("overlay-ground-commits")).expect("the overlay's ground");
+        let g = &els[gi];
+        assert!(g.rect.iter().zip(over).all(|(a, b)| (a - b).abs() < 1.0) && g.radius == 0.0 && g.fill == c("floor") && g.opacity > 0.99 && !g.focusable, "the ground: {:?} r {} {:?} at {}", g.rect, g.radius, g.fill, g.opacity);
+        assert!(els.iter().any(|e| !e.exiting && e.key.as_deref() == Some("overlay-commits") && e.parent == Some(gi)), "the tile lies on its ground");
         assert!(rt.presented("sidebar").is_some() && rt.presented("rail").is_some() && rt.presented("top-bar").is_some(), "the rail, sidebar and top bar stay");
         assert_eq!(rt.presented("pane-1").unwrap().0, pane_before, "the pane under it is not moved nor resized");
         assert!(rt.state.rail_entries().0.iter().any(|e| e.key == "rail-commits" && e.on), "its rail entry is on");

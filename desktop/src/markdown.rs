@@ -492,7 +492,7 @@ fn rich_runs<S: 'static>(runs: &[Run], look: &Look, weight: f32, size: f32, key:
             styled = true;
         }
         if r.code {
-            s = s.mono().bg(c("elevated"), 2.0).size(size * 0.92);
+            s = s.mono().bg(c("elevated"), crate::theme::corner::BOX).size(size * 0.92);
             styled = true;
         }
         if let Some(u) = &r.link {
@@ -545,7 +545,8 @@ fn table<S: 'static>(head: &[Vec<Run>], rows: &[Vec<Vec<Run>>], look: &Look, key
         }
         r
     };
-    let mut t = col().key(key.to_string()).w_full().min_w(0.0).border(1.0, c("elevated")).radius(radius("sm").unwrap()).child(line(head, 0, true));
+    // No frame: the head's band and the rules between rows carry it.
+    let mut t = col().key(key.to_string()).w_full().min_w(0.0).radius(radius("control").unwrap()).clip_rounded(radius("control").unwrap()).child(line(head, 0, true));
     for (n, r) in rows.iter().enumerate() {
         t = t.child(el().w_full().h(1.0).fill(c("elevated"))).child(line(r, n + 1, false));
     }
@@ -573,18 +574,20 @@ pub fn view_selectable<S: 'static>(src: &str, look: &Look, key: &str, on_link: O
 }
 
 fn blocks_el<S: 'static>(blocks: &[Block], look: &Look, key: &str, on_link: Option<std::rc::Rc<dyn Fn(&mut S, &str, &mut rune::Tx)>>, sel: bool) -> El {
-    use crate::theme::{c, hex, radius};
-    let mut out = col().w_full().min_w(0.0).gap(8.0);
+    use crate::theme::{c, hex, radius, Lift};
+    // Reading text gets a reading gap between its blocks.
+    let gap = if look.size >= crate::theme::font_size::READ { crate::theme::spacing::MD } else { crate::theme::spacing::SM };
+    let mut out = col().w_full().min_w(0.0).gap(gap);
     for (i, b) in blocks.iter().enumerate() {
         let k = format!("{key}-b{i}");
         out = out.child(match b {
             Block::Heading(level, runs) => {
-                let size = look.size + match level {
-                    1 => 3.0,
-                    2 => 2.0,
-                    3 => 1.0,
-                    _ => 0.0,
-                };
+                // On the type scale: two steps up, one, then the text's own size (at 600).
+                let size = crate::theme::step_up(look.size, match level {
+                    1 => 2,
+                    2 => 1,
+                    _ => 0,
+                });
                 rich_runs::<S>(runs, &Look { color: crate::theme::color_value("text-bright").unwrap(), size, pills: look.pills.clone() }, 600.0, size, &k, &on_link, sel)
             }
             Block::Paragraph(runs) => rich_runs::<S>(runs, look, 400.0, look.size, &k, &on_link, sel),
@@ -610,10 +613,11 @@ fn blocks_el<S: 'static>(blocks: &[Block], look: &Look, key: &str, on_link: Opti
                 .key(k.clone())
                 .w_full()
                 .min_w(0.0)
-                .padding(8.0)
-                .radius(radius("sm").unwrap())
+                .px(crate::theme::spacing::MD)
+                .py(crate::theme::spacing::SM)
+                .radius(radius("control").unwrap())
                 .fill(c("bg"))
-                .border(1.0, c("elevated"))
+                .lift(crate::theme::elevation::CARD)
                 .child(text(code.clone()).font(crate::screen::body((look.size * 0.92).max(12.0), 400.0).mono()).color(hex(look.color)).wrap_anywhere().w_full().min_w(0.0).selectable(sel)),
         });
     }

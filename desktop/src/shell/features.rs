@@ -4,7 +4,7 @@
 //! slots).
 
 use super::App;
-use crate::theme::Lift;
+use crate::theme::{Appear, Lift, Press};
 use crate::approval::{self, ConfirmAnswers};
 use crate::client::LinkEvent;
 use crate::feat::{self, Action, Asked, Call, Confirm, Ctx, Extra, Feature, Place, Slot};
@@ -950,7 +950,7 @@ impl App {
         let n1 = name.clone();
         // The title row sits in the middle of the title band: as much room
         // over it (under the strip, which is not the band's) as under it.
-        let mut head = row().key(format!("overlay-head-{name}")).w_full().h(layout::CONTROL_H).mb(HEAD_AFTER).gap(8.0).items_center();
+        let mut head = row().key(format!("overlay-head-{name}")).w_full().h(layout::CONTROL_H).mb(HEAD_AFTER).gap(crate::theme::spacing::SM).items_center();
         if let Some(i) = crate::icons::get(icon) {
             head = head.child(rune::icon(i, crate::theme::icon::MEDIUM).color(c("text-bright")));
         }
@@ -969,7 +969,7 @@ impl App {
                 head = head.child(text("in").font(crate::screen::body(crate::theme::font_size::TITLE, 400.0)).color(muted));
             }
             // The slot gives way first when the row is short (its name clips).
-            head = head.child(el().w(4.0)).child(if scope.is_some() { e.shrink() } else { e });
+            head = head.child(el().w(crate::theme::spacing::XS)).child(if scope.is_some() { e.shrink() } else { e });
         }
         head = head.child(el().grow(1.0).min_w(0.0));
         // A base view has no head row at all (below); it is not closed: the top bar's GUI | TUI leaves it.
@@ -988,6 +988,7 @@ impl App {
                     .justify_center()
                     .radius(radius("sm").unwrap())
                     .hover(c("elevated"))
+                    .pressable()
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut App| {
                         s.close_panel(&n1);
@@ -999,44 +1000,56 @@ impl App {
         // The frame's wash under the title band, its strip along the top edge.
         let band = frame.wash.map(|w| el().key(format!("overlay-wash-{name}")).pin(Some(0.0), Some(0.0), Some(0.0), None).h(crate::scope::BAND_H).fill(crate::theme::hex(w)));
         let strip = frame.strip.map(|g| el().key(format!("overlay-strip-{name}")).pin(Some(0.0), Some(0.0), Some(0.0), None).h(crate::scope::STRIP_H).fill(crate::theme::hex(g)));
-        Some(
-            col()
-                .children(band)
-                .children(strip)
-                .key(format!("overlay-{name}"))
-                .role("dialog")
-                .label(title)
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .padding(12.0)
-                // A base view has no head row: its columns start at the panel padding.
-                .pt(if base { 12.0 } else { crate::scope::HEAD_TOP })
-                .gap(8.0)
-                .fill(c("bg"))
-                .border(1.0, crate::theme::hex(frame.edge))
-                .radius(radius("md").unwrap())
-                .clip_rounded(radius("md").unwrap())
-                .focus_group()
-                .on_press(|_s: &mut App| {})
-                .on_layout(|s: &mut App, r: [f32; 4]| {
-                    if s.rects.overlay.is_none_or(|o| (o[2] - r[2]).abs() > 1.0 || (o[3] - r[3]).abs() > 1.0) {
-                        s.rects.overlay = Some(r);
-                        s.push_data();
-                    }
-                })
-                .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx| {
-                    s.rects.overlay_drop = false;
-                    s.overlay_drop(files)
-                })
-                // Files dragged over it: its screen shows where they would go (the explorer's drop zone).
-                .on_drop_hover(|s: &mut App, over: bool, _tx| {
-                    if s.rects.overlay_drop != over {
-                        s.rects.overlay_drop = over;
-                        s.push_data();
-                    }
-                })
-                .children((!base).then_some(head))
-                .child(col().key(format!("overlay-body-{name}")).grow(1.0).w_full().min_h(0.0).child(screen)),
-        )
+        // A tile over the pane area: no border, except the scope's colour as
+        // a state edge when it is scoped to a sandbox of a group. It lands at
+        // once inside its ground (below), which fades for it: the overlay
+        // fades in and out once, as before the ground.
+        let scoped = frame.strip.is_some();
+        let tile = col()
+            .transition(crate::theme::still())
+            .children(band)
+            .children(strip)
+            .key(format!("overlay-{name}"))
+            .role("dialog")
+            .label(title)
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .padding(crate::theme::spacing::MD)
+            // A base view has no head row: its columns start at the panel padding.
+            .pt(if base { crate::theme::spacing::MD } else { crate::scope::HEAD_TOP })
+            .gap(crate::theme::spacing::SM)
+            .fill(c("bg"));
+        let tile = if scoped { tile.border(crate::theme::stroke::HAIRLINE, crate::theme::hex(frame.edge)) } else { tile.lift(crate::theme::elevation::CARD) };
+        // The window's floor under the tile, to the pane area's edges: its
+        // rounded corners show the floor, as every tile's do, and nothing of
+        // the pager under it (the current page's tab outline peeked out at
+        // the top left). No handler and no focus of its own: a press finds
+        // the tile (hit-testing goes by box), keys and focus are as before.
+        let ground = super::calm(el()).key(format!("overlay-ground-{name}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(c("floor"));
+        let tile = tile
+            .radius(radius("md").unwrap())
+            .clip_rounded(radius("md").unwrap())
+            .focus_group()
+            .on_press(|_s: &mut App| {})
+            .on_layout(|s: &mut App, r: [f32; 4]| {
+                if s.rects.overlay.is_none_or(|o| (o[2] - r[2]).abs() > 1.0 || (o[3] - r[3]).abs() > 1.0) {
+                    s.rects.overlay = Some(r);
+                    s.push_data();
+                }
+            })
+            .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx| {
+                s.rects.overlay_drop = false;
+                s.overlay_drop(files)
+            })
+            // Files dragged over it: its screen shows where they would go (the explorer's drop zone).
+            .on_drop_hover(|s: &mut App, over: bool, _tx| {
+                if s.rects.overlay_drop != over {
+                    s.rects.overlay_drop = over;
+                    s.push_data();
+                }
+            })
+            .children((!base).then_some(head))
+            .child(col().key(format!("overlay-body-{name}")).grow(1.0).w_full().min_h(0.0).child(screen));
+        Some(ground.child(tile))
     }
 
     fn open_dialog(&mut self, f: &'static Feature, from: &str, confirm: Option<Confirm>, prepare: Option<Box<feat::Prepare>>) {
@@ -1508,17 +1521,21 @@ impl App {
             // The screen is full height of what holds it: inside a box as
             // tall as its content it keeps its own height, so a screen
             // taller than `max` scrolls instead of being cut at the foot.
-            (card.max_h(max), col().key("modal-body").w_full().max_h(max - 32.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(col().w_full().child(screen)))
+            (card.max_h(max), col().key("modal-body").w_full().max_h(max - 2.0 * crate::theme::spacing::XL).scroll(rune::ScrollSpec { stick_bottom: false }).child(col().w_full().child(screen)))
         } else {
             (card.h(max), col().w_full().min_h(0.0).grow(1.0).child(screen))
         };
+        // A dialog: the one inset of every screen it holds (the screens
+        // draw no outer padding of their own), a dialog's corners, no border
+        // (the overlay's soft shadow and edge), and it comes and goes as a
+        // dialog does (at once under reduced motion).
         let card = card
-            .padding(16.0)
-            .gap(12.0)
-            .radius(radius("lg").unwrap())
+            .padding(crate::theme::spacing::XL)
+            .gap(crate::theme::spacing::MD)
+            .radius(crate::theme::corner::DIALOG)
             .fill(c("surface"))
-            .border(1.0, c("border"))
             .lift(crate::theme::elevation::OVERLAY)
+            .appear_dialog()
             // A press inside stays inside (it does not reach the scrim).
             .on_press(|_s: &mut App| {})
             .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx| {
@@ -1532,7 +1549,7 @@ impl App {
             .children((self.rects.panel_drop.as_deref() == Some("modal")).then(|| {
                 let takes = self.feats.modal.as_ref().and_then(|(m, _)| feat::screen(m)).is_some_and(|(f, _)| f.on_files.is_some());
                 let label = if takes { "Drop to add the files here" } else { "This dialog takes no files" };
-                super::drop_mark("modal-drop", label, !takes, radius("lg").unwrap())
+                super::drop_mark("modal-drop", label, !takes, crate::theme::corner::DIALOG)
             }));
         let scrim = super::scrim_with("modal-scrim", card, |s: &mut App| {
             // An open list takes the first Escape (and the first outside press): it closes, the dialog stays.
@@ -1563,7 +1580,7 @@ impl App {
         let mut tabs = row().key(match only {
             Some(n) => format!("panel-tabs-{n}"),
             None => "panel-tabs".into(),
-        }).w_full().h(layout::CONTROL_H).gap(4.0).items_center();
+        }).w_full().h(layout::CONTROL_H).gap(crate::theme::spacing::XS).items_center();
         // The key the drop hover marks this panel by (`App::panel_drop_hover`).
         let drop_key = match only {
             Some(n) => format!("panel-{n}"),
@@ -1583,20 +1600,20 @@ impl App {
                 .key(format!("panel-tab-{name}"))
                 .role("tab")
                 .label(title)
-                .gap(8.0)
+                .gap(crate::theme::spacing::SM)
                 .h(layout::CONTROL_H)
                 .min_w(0.0)
                 .items_center()
                 .radius(radius("sm").unwrap());
             if names.len() > 1 {
                 // Tabs: the shown one on a quiet fill, the others plain.
-                tab = tab.px(8.0).fill(c(if shown { "elevated" } else { "bg" })).hover(c("hover-subtle")).cursor(Cursor::Pointer).on_press(move |s: &mut App| {
+                tab = tab.px(crate::theme::spacing::SM).fill(c(if shown { "elevated" } else { "bg" })).hover(c("hover-subtle")).pressable().cursor(Cursor::Pointer).on_press(move |s: &mut App| {
                     s.feats.panel = Some(n1.clone());
                     s.push_data();
                 });
             } else {
                 // One panel: a plain title, no chip.
-                tab = tab.grow(1.0).pl(4.0);
+                tab = tab.grow(1.0).pl(crate::theme::spacing::XS);
             }
             if let Some(i) = crate::icons::get(icon) {
                 tab = tab.child(rune::icon(i, crate::theme::icon::MEDIUM).color(c(if shown { "text-bright" } else { "text-muted" })));
@@ -1618,8 +1635,9 @@ impl App {
                     .h(layout::CONTROL_H)
                     .items_center()
                     .justify_center()
-                    .radius(radius("xs").unwrap())
+                    .radius(radius("sm").unwrap())
                     .hover(c("elevated"))
+                    .pressable()
                     .cursor(Cursor::Pointer)
                     .on_press(|s: &mut App| {
                         s.feats.split = !s.feats.split;
@@ -1639,8 +1657,9 @@ impl App {
                     .h(layout::CONTROL_H)
                     .items_center()
                     .justify_center()
-                    .radius(radius("xs").unwrap())
+                    .radius(radius("sm").unwrap())
                     .hover(c("elevated"))
+                    .pressable()
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut App| {
                         s.close_panel(&n2);
@@ -1649,7 +1668,7 @@ impl App {
                     .child(rune::icon(crate::icons::get("close").unwrap(), crate::theme::icon::MEDIUM).color(c("text-muted"))),
             );
         }
-        col()
+        super::calm(col())
             .key(match only {
                 Some(n) => format!("feature-panel-{n}"),
                 None => "feature-panel".into(),
@@ -1658,11 +1677,11 @@ impl App {
             .w(self.panel_width(width))
             .h_full()
             .min_h(0.0)
-            .padding(12.0)
-            .gap(12.0)
+            .padding(crate::theme::spacing::MD)
+            .gap(crate::theme::spacing::MD)
             .fill(c("bg"))
-            .border(1.0, c("elevated"))
             .radius(radius("md").unwrap())
+            .lift(crate::theme::elevation::CARD)
             // Files dropped on the shown panel go to its feature (if it takes them).
             .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx| {
                 s.rects.panel_drop = None;

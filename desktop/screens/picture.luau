@@ -20,8 +20,9 @@ local F = VIEWS[FEAT]
 
 -- The dialog's card (shell/features.rs `modal_view`): 1080 wide at most,
 -- 16 of side margin, its top 76 down and 24 above the window's foot, 720
--- tall at most, 16 of padding. Below the picture: a gap and the foot.
-local CARD_W, PAD, FOOT = 1080, 16, 12 + 32 + 8
+-- tall at most, 16 of padding. Below the picture: the dialogs' 16 pt gap
+-- and the foot (a large control, 32 tall).
+local CARD_W, PAD, FOOT = 1080, 16, 16 + 32 + 8
 
 local function bounds(win)
   local w = math.min(CARD_W, (win.w or 800) - 32) - 2 * PAD
@@ -31,7 +32,7 @@ local function bounds(win)
 end
 
 local function note(t)
-  return text{ t, size = "sm", color = "text-muted", wrap = true }
+  return text{ t, size = "read", color = "text-muted", wrap = true }
 end
 
 return {
@@ -51,12 +52,14 @@ return {
         note("Loading the full picture…") }
     end
     local size = (p.w and p.h) and (p.w .. " × " .. p.h .. " px") or ""
-    return column{ gap = 12, w = "full", key = F.key,
+    -- The dialogs' one rhythm: the picture, then the foot (its name, its
+    -- size in caption with tabular figures, Close).
+    return column{ gap = 16, w = "full", key = F.key,
       row{ w = "full", justify = "center", key = F.key .. "-frame", body },
       row{ gap = 8, w = "full", key = F.key .. "-foot",
         text{ p.name or "", truncate = true, grow = 1, color = "text-bright", key = F.key .. "-name", help = p.name },
-        size ~= "" and text{ size, size = "sm", color = "text-muted", key = F.key .. "-size" } or false,
-        button{ "Close", on = F.on, key = F.key .. "-close", help = "Close the picture (Escape)" } } }
+        size ~= "" and text{ size, size = "caption", color = "text-muted", tabular = true, key = F.key .. "-size" } or false,
+        button{ "Close", on = F.on, key = F.key .. "-close", help = "Close the picture (Escape)", large = true } } }
   end,
   actions = {
     close_monitor = function() return intent("monitor_picture_close", {}) end,

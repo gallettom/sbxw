@@ -25,10 +25,11 @@ use common::settle;
 /// a screen returns them).
 fn window(fixture: &str, open: &[J]) -> Runtime<App> {
     let path = format!("{}/fixtures/{fixture}.json", env!("CARGO_MANIFEST_DIR"));
-    let mut a = App::new(Args { fixture: Some(path), ..Args::default() });
-    // In memory: a press here (GUI, Leads only, a layout) must not reach the
-    // state file the next window, or the person's app, starts from.
-    a.store = sbxw_desktop::shell::store::Store::memory();
+    let a = App::new(Args { fixture: Some(path), ..Args::default() });
+    // In memory, as on any fixture (store.rs, shell/jarvis.rs): a press here
+    // (GUI, Leads only, a layout) never reaches the state file the next
+    // window, or the person's app, starts from.
+    assert!(a.store.path().is_none() && a.prefs_file().is_none(), "the app on a fixture keeps a file: {:?}, {:?}", a.store.path(), a.prefs_file());
     let mut rt = Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     settle(&mut rt);
     for o in open {

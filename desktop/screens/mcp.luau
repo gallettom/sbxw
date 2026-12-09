@@ -312,7 +312,7 @@ return {
     local function cell(label, child, w)
       return row{ gap = 8, grow = w and nil or 1, w = w, min_w = w and nil or 240, text{ label, size = "sm", color = "text-muted", w = 76 }, child }
     end
-    local form = { w = "full", gap = 8, key = "mcp-form", px = 12, py = 12, radius = "md", fill = "surface", border = "elevated",
+    local form = { w = "full", gap = 8, key = "mcp-form", px = 12, py = 12, radius = "md", fill = "surface", lift = "card",
       text{ f.replace and ("Edit " .. f.replace) or "Add a server", size = "sm", weight = "semibold", color = "text-bright" },
       pair(cell("Name", input{ id = "mcp-name", value = f.name or "", on = "field", arg = { k = "name", reset = done }, placeholder = "github" }),
         cell("Kind", select{ id = "mcp-kind", value = stdio and "stdio" or "remote", on = "kind", arg = { reset = done }, items = {
@@ -403,7 +403,7 @@ return {
         button{ "Inspect", key = "mcp-inspect-" .. x.name, variant = "ghost", on = open and "inspect_close" or "inspect", arg = x.name, help = open and "Hide the details" or nil },
         button{ icon = "trash", variant = "ghost", color = "red", on = "rm", arg = x.name, key = "mcp-rm-" .. x.name, help = "Unregister from this machine" },
       }
-      local kids = { w = "full", gap = 4, key = "mcp-" .. x.name, px = 8, py = 4, radius = "sm", fill = open and "surface" or nil, border = open and "elevated" or nil,
+      local kids = { w = "full", gap = 4, key = "mcp-" .. x.name, px = 8, py = 4, radius = "sm", fill = open and "surface" or nil, lift = open and "card" or nil,
         row{ w = "full", gap = 8, wrap = not wide,
           row{ gap = 8, grow = 1, min_w = 200, px = 4, h = 28, radius = "xs", key = "mcp-sel-" .. x.name, on = open and "inspect_close" or "inspect", arg = x.name,
             fill = open and "active-bg" or nil, hover = "hover-subtle", help = open and ("Hide " .. x.name .. "'s details") or ("Show " .. x.name .. "'s details"),

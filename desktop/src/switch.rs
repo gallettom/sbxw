@@ -17,8 +17,9 @@ use crate::theme::{self, c, hex};
 use rune::{el, row, text, Cursor, El};
 use std::rc::Rc;
 
-/// The track's inner padding, the thumb's travel time. The track is inset
-/// (`bg` with a hairline), the thumb raised (`elevated`, a soft shadow).
+/// The track's inner padding, the thumb's travel time. The track is a
+/// quiet ground (`surface`, the hairline edge, no border), the thumb raised
+/// (`elevated`, a soft shadow).
 pub const PAD: f32 = 2.0;
 pub const TRAVEL: rune::Spring = rune::Spring::new(crate::theme::motion::SHORT, 0.0);
 
@@ -37,7 +38,7 @@ pub fn is_switch(n: &Node) -> bool {
 /// One slot's width: the wider of the two labels, so the thumb fits both.
 pub fn slot_w(items: &[&Item]) -> f32 {
     items.iter().map(|i| {
-        let words = if i.label.is_empty() { 0.0 } else { rune::text::measure(&i.label, &[], rune::TextStyle::new(TEXT, 500.0), None).0 };
+        let words = if i.label.is_empty() { 0.0 } else { crate::screen::text_w(&i.label, crate::screen::body(TEXT, 500.0)) };
         if i.label.is_empty() { 28.0 } else { SLOT_PX * 2.0 + if i.icon.is_some() { ICON + GAP } else { 0.0 } + words }
     }).fold(28.0, f32::max).ceil()
 }
@@ -78,8 +79,8 @@ pub fn view<S: 'static>(n: &Node, key: String, flip: Rc<dyn Fn(&mut S, &str)>) -
         .gap(0.0)
         .items_center()
         .radius(theme::radius("pill").unwrap())
-        .fill(c("bg"))
-        .border(1.0, c("border"))
+        .fill(c("surface"))
+        .lift(crate::theme::elevation::CARD)
         .focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus"))
         .child(thumb);
     if let Some(help) = &n.help {
@@ -90,8 +91,9 @@ pub fn view<S: 'static>(n: &Node, key: String, flip: Rc<dyn Fn(&mut S, &str)>) -
         let fg = if lit { c("text-bright") } else { c("text-muted") };
         let mut slot = row().key(format!("{key}-{}", it.id)).w(w).h(h - PAD * 2.0).gap(GAP).items_center().justify_center();
         if !n.disabled && !lit {
+            // Under the pointer the other label lights up.
             let (f, id) = (flip.clone(), it.id.clone());
-            slot = slot.cursor(Cursor::Pointer).on_press(move |s: &mut S| f(s, &id));
+            slot = slot.hover_group().press_scale(theme::PRESS_SCALE).cursor(Cursor::Pointer).on_press(move |s: &mut S| f(s, &id));
         } else if !n.disabled {
             // The chosen label (the thumb under it): dragged past the middle,
             // the other side on release; pressed without moving, picked again.
@@ -107,11 +109,12 @@ pub fn view<S: 'static>(n: &Node, key: String, flip: Rc<dyn Fn(&mut S, &str)>) -
                 }
             });
         }
+        let lit_up = c("text-bright");
         if let Some(ic) = it.icon.as_deref().and_then(crate::icons::get) {
-            slot = slot.child(rune::icon(ic, ICON).color(fg));
+            slot = slot.child(rune::icon(ic, ICON).color(fg).group_color(lit_up));
         }
         if !it.label.is_empty() {
-            slot = slot.child(text(it.label.clone()).font(crate::screen::body(TEXT, 500.0)).color(fg));
+            slot = slot.child(text(it.label.clone()).font(crate::screen::body(TEXT, 500.0)).color(fg).group_color(lit_up));
         }
         track = track.child(slot);
     }

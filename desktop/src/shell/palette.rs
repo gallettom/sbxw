@@ -13,7 +13,6 @@
 //! chords are too. Push-to-talk and F7 stay Jarvis's (jarvis.rs).
 
 use super::*;
-use crate::theme::Lift;
 use crate::feat;
 use rune::TextEdit;
 
@@ -468,13 +467,13 @@ pub fn view(s: &App) -> Option<El> {
         });
     let field = row()
         .w_full()
-        .gap(8.0)
-        .px(16.0)
+        .gap(theme::spacing::SM)
+        .px(theme::spacing::LG)
         .h(48.0)
         .items_center()
         .child(rune::icon(crate::icons::get("search").unwrap(), crate::theme::icon::MEDIUM).color(c("text-muted")))
         .child(input);
-    let mut list = col().key("palette-list").role("listbox").w_full().gap(2.0).padding(8.0);
+    let mut list = col().key("palette-list").role("listbox").w_full().gap(theme::spacing::XXS).padding(theme::spacing::SM);
     if shown.is_empty() {
         list = list.child(text(format!("Nothing matches “{}”.", p.edit.text)).font(crate::screen::body(crate::theme::font_size::BODY, 400.0)).color(c("text-muted")).wrap());
     }
@@ -486,10 +485,10 @@ pub fn view(s: &App) -> Option<El> {
             .label(format!("{} {}", cmd.label, cmd.hint))
             .h(36.0)
             .w_full()
-            .px(8.0)
-            .gap(12.0)
+            .px(theme::spacing::SM)
+            .gap(theme::spacing::MD)
             .items_center()
-            .radius(theme::radius("xs").unwrap())
+            .radius(theme::radius("sm").unwrap())
             .cursor(Cursor::Pointer)
             .hover(c("hover-subtle"))
             .on_press(move |s: &mut App| s.palette_run(Some(i)));
@@ -498,20 +497,20 @@ pub fn view(s: &App) -> Option<El> {
         }
         r = r.child(match cmd.icon.as_deref().and_then(crate::icons::get) {
             Some(ic) => rune::icon(ic, crate::theme::icon::MEDIUM).color(c(if on { "text-bright" } else { "text-muted" })),
-            None => el().w(16.0),
+            // As wide as an icon, so every label starts on one line.
+            None => el().w(crate::theme::icon::MEDIUM),
         });
         r = r.child(text(cmd.label.clone()).font(crate::screen::body(crate::theme::font_size::BODY, 500.0)).color(c("text-bright")).truncate().min_w(0.0));
         r = r.child(text(cmd.hint.clone()).font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0)).color(c("text-muted")).truncate().grow(1.0).min_w(0.0));
-        let mut caps = row().gap(4.0).items_center();
+        let mut caps = row().gap(theme::spacing::XS).items_center();
         for k in &cmd.keys {
-            caps = caps.child(el().px(crate::theme::spacing::CHIP_X).h(20.0).items_center().radius(crate::theme::corner::BOX)
-.fill(c("surface-alt")).border(1.0, c("border")).child(text(k.clone()).font(crate::screen::body(crate::theme::font_size::CAPTION, 500.0)).color(c("text"))));
+            caps = caps.child(el().px(crate::theme::spacing::CHIP_X).h(20.0).items_center().radius(theme::radius("xs").unwrap()).fill(c("surface-alt")).border(theme::stroke::HAIRLINE, c("border")).child(text(k.clone()).font(crate::screen::body(crate::theme::font_size::CAPTION, 500.0)).color(c("text"))));
         }
         list = list.child(r.child(caps));
     }
     let foot = row()
         .w_full()
-        .px(16.0)
+        .px(theme::spacing::LG)
         .h(32.0)
         .items_center()
         .child(text("↑ ↓ to move · Enter to run · Esc to close").font(crate::screen::body(crate::theme::font_size::CAPTION, 400.0)).color(c("text-muted")));
@@ -521,18 +520,19 @@ pub fn view(s: &App) -> Option<El> {
         .label("Command palette")
         .pin(Some(side), Some(80.0), Some(side), None)
         .max_h((s.window.1 - 120.0).max(200.0))
-        .fill(c("surface"))
-        .border(1.0, c("border"))
+        // A float: its translucent ground over a blur, no border (the
+        // overlay lift's edge and soft shadow), a dialog's corners. It drops
+        // in from its top (`motion::APPEAR_IN`), at once under reduced motion.
+        .float()
         .radius(theme::radius("lg").unwrap())
         .lift(crate::theme::elevation::OVERLAY)
+        .appear(theme::ANCHOR_TOP)
         .on_press(|_s: &mut App| {})
         .child(field)
-        .child(el().h(1.0).w_full().fill(c("elevated")))
+        .child(el().h(theme::stroke::HAIRLINE).w_full().fill(c("elevated")))
         .child(col().w_full().max_h((s.window.1 - 240.0).clamp(120.0, 440.0)).scroll(rune::ScrollSpec { stick_bottom: false }).child(list))
-        .child(el().h(1.0).w_full().fill(c("elevated")))
+        .child(el().h(theme::stroke::HAIRLINE).w_full().fill(c("elevated")))
         .child(foot);
-    // It fades in fast (0.1 s), at once under reduced motion.
-    let card = if crate::screen::reduced_motion() { card } else { card.transition(crate::screen::quick_fade()) };
     Some(super::scrim("palette-scrim", card, |s: &mut App| {
         s.palette_close();
         s.push_data();

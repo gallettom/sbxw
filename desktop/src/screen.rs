@@ -17,7 +17,7 @@
 
 use crate::intent::{self, Intent};
 use crate::luau::{Align, Item, Justify, Kind, Limits, LuauHost, Node, Size, Style};
-use crate::theme::{self, c, hex};
+use crate::theme::{self, c, hex, Appear, Float, Lift, Press};
 use rune::{col, el, row, text, text_input, Cursor, El, ScrollSpec, Side, TextEdit, TextStyle};
 use serde_json::Value as J;
 use std::collections::HashMap;
@@ -676,19 +676,26 @@ pub struct MenuRow<'a> {
     pub disabled: bool,
 }
 
-/// About how wide a menu's text is: the UI is monospace, 0.6 em a character.
-fn chars_w(t: &str, size: f32) -> f32 {
-    t.chars().count() as f32 * size * 0.6
+/// How wide a text is drawn in the app's face at `style` (points).
+pub fn text_w(t: &str, style: TextStyle) -> f32 {
+    rune::text::measure(t, &[], style, None).0
+}
+
+/// A menu row's label as drawn (a chosen row's is semibold).
+fn label_w(r: &MenuRow) -> f32 {
+    text_w(r.label, body(theme::font_size::BODY, if r.chosen { 600.0 } else { 400.0 }))
 }
 
 /// The width a menu needs for its longest row (label, keycaps, count,
-/// check), between [`MENU_MIN_W`] and [`MENU_MAX_W`]. A row longer than
-/// that truncates, and its tooltip has the whole label.
+/// check), between [`MENU_MIN_W`] and [`MENU_MAX_W`], measured in the face
+/// it is drawn in. A row longer than that truncates, and its tooltip has
+/// the whole label.
 pub fn menu_width(rows: &[MenuRow]) -> f32 {
+    let caption = body(theme::font_size::CAPTION, 500.0);
     let w = rows.iter().map(|r| {
-        let keys: f32 = r.keys.iter().map(|k| chars_w(k, theme::font_size::CAPTION).max(10.0) + 10.0 + 4.0).sum::<f32>() + if r.keys.is_empty() { 0.0 } else { 12.0 };
-        let count = r.count.map_or(0.0, |c| chars_w(&c.to_string(), theme::font_size::CAPTION) + 12.0 + 8.0);
-        MENU_ROW_PX * 2.0 + MENU_ICON + MENU_ICON_GAP + chars_w(r.label, theme::font_size::BODY) + keys + count + if r.chosen { 20.0 } else { 0.0 }
+        let keys: f32 = r.keys.iter().map(|k| (text_w(k, caption) + 2.0 * theme::spacing::XS).max(18.0) + 4.0).sum::<f32>() + if r.keys.is_empty() { 0.0 } else { 12.0 };
+        let count = r.count.map_or(0.0, |c| text_w(&c.to_string(), caption) + 2.0 * theme::spacing::CHIP_X + 8.0);
+        MENU_ROW_PX * 2.0 + MENU_ICON + MENU_ICON_GAP + label_w(r) + keys + count + if r.chosen { 20.0 } else { 0.0 }
     }).fold(0.0, f32::max);
     (w + MENU_PAD * 2.0 + 2.0).ceil().clamp(MENU_MIN_W, MENU_MAX_W)
 }
@@ -714,7 +721,17 @@ pub fn busy_spinner(size: f32, ink: rune::Color) -> El {
 }
 
 pub fn menu_surface(key: String, anchor: String, align: rune::Align, w: f32) -> El {
-    let e = col()
+    // A float: the translucent popover ground over a blur, no border, a
+    // soft shadow and its hairline; it grows from its trigger's side.
+    let grow_from = rune::Vec2 {
+        x: match align {
+            rune::Align::Start => 0.0,
+            rune::Align::End => 1.0,
+            _ => 0.5,
+        },
+        y: 0.0,
+    };
+    col()
         .key(key)
         .role("menu")
         .focus_group()
@@ -722,20 +739,17 @@ pub fn menu_surface(key: String, anchor: String, align: rune::Align, w: f32) -> 
         .w(w)
         .padding(MENU_PAD)
         .gap(0.0)
-        .fill(c("surface"))
-        .border(1.0, c("border"))
-        .radius(theme::radius("md").unwrap());
-    let e = theme::lift(e, theme::elevation::OVERLAY);
-    if reduced_motion() {
-        e
-    } else {
-        e.transition(quick_fade())
-    }
+        .float()
+        .radius(theme::corner::MENU)
+        .lift(theme::elevation::OVERLAY)
+        .appear(grow_from)
 }
 
-/// Menus and the palette: in over 0.1 s, out over 0.08 s.
+/// Menus and the palette: a fade in over `APPEAR_IN`, out over `APPEAR_OUT`
+/// (theme::appear adds the scale; this is the fade alone, for what must not
+/// change size as it comes).
 pub fn quick_fade() -> rune::Transition {
-    rune::Transition::opacity().springs(rune::SpringPair::new(rune::Spring::new(theme::motion::MICRO_IN, 0.0), rune::Spring::new(theme::motion::MICRO_OUT, 0.0)))
+    rune::Transition::opacity().springs(rune::SpringPair::new(rune::Spring::new(theme::motion::APPEAR_IN, 0.0), rune::Spring::new(theme::motion::APPEAR_OUT, 0.0)))
 }
 
 /// A line between two groups of a menu's rows.
@@ -755,7 +769,8 @@ pub fn menu_row(r: &MenuRow) -> El {
         _ => c("text-muted"),
     };
     let label_c = if danger { c("red-text") } else { c("text-bright") };
-    let mut row_ = row().key(r.key.clone()).w_full().h(MENU_ROW_H).px(MENU_ROW_PX).gap(0.0).items_center().radius(theme::radius("xs").unwrap()).role("menuitem").label(r.label.to_string()).focusable(!r.disabled);
+    // Its corner follows the menu's: the menu's less its padding.
+    let mut row_ = row().key(r.key.clone()).w_full().h(MENU_ROW_H).px(MENU_ROW_PX).gap(0.0).items_center().radius(theme::corner::MENU - MENU_PAD).role("menuitem").label(r.label.to_string()).focusable(!r.disabled);
     let slot = el().w(MENU_ICON).h(MENU_ICON).items_center().justify_center();
     row_ = row_.child(match r.icon.and_then(crate::icons::get) {
         Some(i) => slot.child(rune::icon(i, MENU_ICON).color(icon_c)),
@@ -764,13 +779,13 @@ pub fn menu_row(r: &MenuRow) -> El {
     row_ = row_.child(el().w(MENU_ICON_GAP));
     row_ = row_.child(text(r.label.to_string()).font(body(crate::theme::font_size::BODY, if r.chosen { 600.0 } else { 400.0 })).color(label_c).truncate().min_w(0.0).grow(1.0));
     if let Some(n) = r.count {
-        row_ = row_.child(el().w(8.0)).child(el().px(theme::spacing::CHIP_X).py(theme::spacing::CHIP_Y).radius(theme::radius("xs").unwrap()).fill(c("elevated")).child(text(n.to_string()).font(body(crate::theme::font_size::CAPTION, 500.0)).color(c("text"))));
+        row_ = row_.child(el().w(8.0)).child(el().px(theme::spacing::CHIP_X).py(theme::spacing::CHIP_Y).radius(theme::corner::CHIP).fill(c("elevated")).child(text(n.to_string()).font(body(crate::theme::font_size::CAPTION, 500.0).features(theme::TABULAR)).color(c("text"))));
     }
     if !r.keys.is_empty() {
         let mut caps = row().gap(4.0).items_center().pl(12.0);
         for k in r.keys {
-            caps = caps.child(el().h(18.0).min_w(18.0).px(theme::spacing::XS).items_center().justify_center().radius(theme::corner::BOX).fill(c("bg"))
-.border(1.0, c("border")).child(text(k.clone()).font(body(crate::theme::font_size::CAPTION, 500.0)).color(c("text-muted"))));
+            // A keycap: a quiet chip, no frame.
+            caps = caps.child(el().h(18.0).min_w(18.0).px(theme::spacing::XS).items_center().justify_center().radius(theme::corner::BOX).fill(c("bg")).child(text(k.clone()).font(body(crate::theme::font_size::CAPTION, 500.0)).color(c("text-muted"))));
         }
         row_ = row_.child(caps);
     }
@@ -778,21 +793,24 @@ pub fn menu_row(r: &MenuRow) -> El {
         row_ = row_.child(el().w(8.0)).child(rune::icon(crate::icons::get("check").unwrap(), 12.0).color(c("accent")));
     }
     // Its help, else its whole label when the label may be cut.
-    let cut = chars_w(r.label, theme::font_size::BODY) > MENU_MAX_W - MENU_PAD * 2.0 - MENU_ROW_PX * 2.0 - MENU_ICON - MENU_ICON_GAP - 24.0;
+    let cut = label_w(r) > MENU_MAX_W - MENU_PAD * 2.0 - MENU_ROW_PX * 2.0 - MENU_ICON - MENU_ICON_GAP - 24.0;
     if let Some(h) = r.help.map(str::to_string).or_else(|| cut.then(|| r.label.to_string())) {
         row_ = row_.help(h);
     }
     if r.disabled {
         return row_.opacity(theme::DISABLED_OPACITY).disabled(true);
     }
-    row_.hover(c(if danger { "red-tint" } else { "elevated" })).focus_highlight(c(if danger { "red-tint" } else { "elevated" })).focus_ring(theme::focus::W, theme::focus::IN, c("focus")).cursor(Cursor::Pointer)
+    row_.hover(c(if danger { "red-tint" } else { "elevated" })).focus_highlight(c(if danger { "red-tint" } else { "elevated" })).press(theme::press()).focus_ring(theme::focus::W, theme::focus::IN, c("focus")).cursor(Cursor::Pointer)
 }
 
 /// What sits under an open menu: nothing to see, the whole window, so a
 /// press anywhere outside the menu closes it and does nothing else (as a
 /// native menu does): it never reaches a terminal, a button or a row.
 pub fn menu_scrim<S: 'static>(key: String, close: impl Fn(&mut S) + 'static) -> El {
-    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(close)
+    // Invisible, so it comes and goes at once: without a transition Rune
+    // would fade it on its settle springs, asking for frames for most of a
+    // second after every menu opens while nothing shows.
+    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).transition(theme::still()).on_press(close)
 }
 
 /// An action's colour by meaning (docs/screens.md, "Colour by meaning"):
@@ -845,7 +863,7 @@ pub fn tone(name: &str) -> (u32, u32) {
 /// The app's text: `size` on the type scale, `weight` 400, 500 or 600
 /// (700 is drawn 600), the theme's line height.
 pub fn body(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight.min(600.0)).lh((size * theme::LINE_HEIGHT).round())
+    TextStyle::new(size, weight.min(600.0)).lh((size * theme::LINE_HEIGHT).round()).tracking(theme::tracking(size))
 }
 
 /// The panel for screen `name`, drawn from its last good view, with its
@@ -875,7 +893,7 @@ pub fn view_slot<S: Host>(s: &ScreenState) -> (El, Vec<El>, Option<El>) {
 fn build_view<S: Host>(s: &ScreenState, slot: bool) -> (El, Vec<El>, Option<El>) {
     crate::perf::add(crate::perf::C::PanelBuilds, 1);
     let name: Rc<str> = s.name.as_str().into();
-    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0 };
+    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0, framed: 0, line: None };
     // The top bar is one line: what the core adds goes beside it, not under it.
     let mut panel = if s.name == "topbar" { row().items_center() } else { col() }.key(format!("screen-{}", s.name)).w_full().h_full().min_h(0.0).gap(8.0);
     // One selection per screen, as a web page: a drag crosses from one of its
@@ -1073,6 +1091,13 @@ struct Build<'a> {
     /// Pressable boxes (`on`) around the node being built: their texts are
     /// not selectable unless the screen says so (a click presses the box).
     press: u32,
+    /// `frame` boxes around the node being built: a field inside one draws
+    /// bare (the frame is its ground, edge and ring).
+    framed: u32,
+    /// The line the node being built is on, when it is on one ([`line_in`]),
+    /// and whether that line holds text in the UI face ([`line_has_ui`]):
+    /// a monospace text on such a line draws on the UI face's baseline.
+    line: Option<bool>,
 }
 
 /// The items of a list group, in reading order: rows and columns with `on`,
@@ -1133,13 +1158,37 @@ fn fire<S: Host>(s: &mut S, screen: &str, action: &str, arg: &J, value: &J) {
 /// The ground and edge of an `input` or `textarea`: a chat input
 /// (`tone = "compose"`) on its own raised ground, the rest plain. Disabled,
 /// a chat input keeps the panel's ground under a quiet edge, so it reads as
-/// closed rather than as a place to write.
+/// closed rather than as a place to write. A plain field lightens under the
+/// pointer. The same look frames a `frame` box ([`frame_ground`]); a field
+/// inside one draws bare.
 fn field_ground(e: El, n: &Node) -> El {
-    match (n.tone.as_deref() == Some("compose"), n.disabled) {
-        (true, false) => e.fill(c("compose")).border(1.0, c("compose-edge")),
-        (true, true) => e.fill(c("bg")).border(1.0, c("border")).opacity(theme::DISABLED_OPACITY),
-        _ => e.fill(c("bg")).border(1.0, c("control-border")),
+    ground_of(e, n.tone.as_deref() == Some("compose"), n.disabled)
+}
+
+fn ground_of(e: El, compose: bool, disabled: bool) -> El {
+    match (compose, disabled) {
+        (true, false) => e.fill(c("compose")).border(theme::stroke::HAIRLINE, c("compose-edge")),
+        (true, true) => e.fill(c("bg")).border(theme::stroke::HAIRLINE, c("border")).opacity(theme::DISABLED_OPACITY),
+        (false, false) => e.fill(c("bg")).border(theme::stroke::HAIRLINE, c("control-border")).hover(c("hover-subtle")).focus_within_flat(),
+        (false, true) => e.fill(c("bg")).border(theme::stroke::HAIRLINE, c("control-border")),
     }
+}
+
+/// A `frame` box: the field's ground around the field and what sits beside
+/// it, its corner the composer's (a chat input) or a control's, the focus
+/// ring on the frame while anything inside has the keyboard. Closed when
+/// the field inside is (a disabled compose field).
+fn frame_ground(e: El, n: &Node) -> El {
+    let compose = n.frame.as_deref() == Some("compose");
+    let field = find_field(n);
+    let disabled = field.is_some_and(|f| f.disabled);
+    let radius = if compose { theme::corner::COMPOSER } else { theme::corner::CONTROL };
+    ground_of(e, compose, disabled).radius(radius).focus_within_ring(theme::focus::W, theme::focus::OUT, c("focus"))
+}
+
+/// The first field (`input` or `textarea`) inside `n`.
+fn find_field(n: &Node) -> Option<&Node> {
+    n.children.iter().find_map(|k| if matches!(k.kind, Kind::Input | Kind::Textarea) { Some(k) } else { find_field(k) })
 }
 
 /// Whether node `n` is a chat input: where dictation may write.
@@ -1267,6 +1316,37 @@ pub fn paint_shape(p: &crate::luau::Paint) -> rune::Shape {
     sh
 }
 
+/// The line `n` and its children are on, given the line around it: a row
+/// starts one, or is part of the one it is on; a column of one child (a
+/// slot, a chip's state word) stays on its line; a column of more is a
+/// block of lines, and a list, a scroll or a split a block of its own.
+/// `Some(true)`: the line holds text in the UI face ([`line_has_ui`]).
+fn line_in(n: &Node, outer: Option<bool>) -> Option<bool> {
+    match n.kind {
+        Kind::Row => Some(outer.unwrap_or_else(|| line_has_ui(n))),
+        Kind::Column if n.children.len() == 1 => outer,
+        Kind::Text => outer,
+        _ => None,
+    }
+}
+
+/// Whether a row's line holds text in the UI face, beside which a
+/// monospace text takes the UI face's baseline: a text, a badge, a
+/// button's, a box's or a menu's label, a field, not in monospace, on the
+/// row or on the rows and one-child columns inside it. A pinned child
+/// floats over the line, not on it. Icons and dots are not text: beside
+/// them alone, a monospace text keeps its own baseline, where it sits on
+/// their middle.
+fn line_has_ui(n: &Node) -> bool {
+    n.children.iter().filter(|c| c.style.pin.is_none()).any(|c| match c.kind {
+        Kind::Row => line_has_ui(c),
+        Kind::Column => c.children.len() == 1 && line_has_ui(c),
+        Kind::Text | Kind::Badge | Kind::Button | Kind::Checkbox | Kind::Menu => !c.style.mono && !c.text.trim().is_empty(),
+        Kind::Select | Kind::Input | Kind::Textarea | Kind::Markdown => !c.style.mono,
+        _ => false,
+    })
+}
+
 /// The least width a field keeps beside other things on its row (points).
 pub const INPUT_MIN: f32 = 160.0;
 
@@ -1348,10 +1428,14 @@ impl Build<'_> {
         let st = &n.style;
         let key = key_of(n);
         let name = self.name.clone();
+        let outer = self.line;
+        self.line = line_in(n, outer);
         let e = match n.kind {
             Kind::Text => {
                 // `pills`: markers drawn as keyword pills; still one text element.
                 let vocab = st.pills.as_deref().filter(|_| n.text.contains("[[")).and_then(crate::emphasis::for_screen);
+                let pills = vocab.is_some();
+                let style = text_style(st, 13.0, 400.0);
                 let mut t = match vocab {
                     Some(v) => {
                         let (mut content, mut spans) = (String::new(), vec![]);
@@ -1361,8 +1445,22 @@ impl Build<'_> {
                     }
                     None => text(n.text.clone()),
                 }
-                .font(text_style(st, 13.0, 400.0))
+                .font(style)
                 .color(hex(st.color.unwrap_or(theme::color_value("text").unwrap())));
+                // One line of monospace text on a line that holds UI text
+                // (Build::line) draws on the UI face's baseline
+                // (theme::on_ui_baseline): one baseline per line. Its box
+                // keeps its height, so nothing moves in layout. Beside an
+                // icon or a dot alone it keeps its own, where its letters
+                // sit on their middle (the shift would put them 1.25 pt
+                // under it). Not with pills (their capsules follow the
+                // line box), with padding or a least or most height of its
+                // own (the box would change), or over more than one line.
+                if st.mono && self.line == Some(true) && !pills && !st.wrap && !n.text.contains('\n') && st.pad.is_none() && st.py.is_none() && st.min_h.is_none() && st.max_h.is_none() {
+                    if let Some((on_ui, h)) = theme::on_ui_baseline(style) {
+                        t = t.font(on_ui).h(h);
+                    }
+                }
                 if st.wrap {
                     t = t.wrap();
                 }
@@ -1400,6 +1498,8 @@ impl Build<'_> {
                 }
                 let pressable = n.on.is_some();
                 self.press += pressable as u32;
+                let framed = n.frame.is_some();
+                self.framed += framed as u32;
                 for k in n.children.iter() {
                     if self.take_slot && k.key.as_deref() == Some(TITLE_SLOT) && self.slot.is_none() {
                         self.slot = Some(self.node::<S>(k));
@@ -1412,12 +1512,16 @@ impl Build<'_> {
                     b = b.child(child);
                 }
                 self.press -= pressable as u32;
+                self.framed -= framed as u32;
+                if framed {
+                    b = frame_ground(b, n);
+                }
                 if folds {
                     b = b.growth(rune::GrowthSpec { spring: FOLD, ..Default::default() });
                 }
                 if let Some(on) = &n.on {
                     let (on, arg) = (on.clone(), n.arg.clone());
-                    b = b.role("button").cursor(Cursor::Pointer).hover(hex(st.hover.unwrap_or(theme::color_value("surface").unwrap()))).on_press(move |s: &mut S| fire(s, &name, &on, &arg, &J::Null));
+                    b = b.role("button").cursor(Cursor::Pointer).hover(hex(st.hover.unwrap_or(theme::color_value("surface").unwrap()))).press(theme::press()).on_press(move |s: &mut S| fire(s, &name, &on, &arg, &J::Null));
                     if n.keep_focus {
                         b = b.preserve_focus_on_press(true);
                     }
@@ -1504,7 +1608,7 @@ impl Build<'_> {
                 b
             }
             Kind::List => {
-                let mut l = col().w_full().border(1.0, c("border")).radius(theme::radius("sm").unwrap());
+                let mut l = theme::lift(col().w_full().fill(c("surface")).radius(theme::corner::CARD), theme::elevation::CARD);
                 for (i, k) in n.children.iter().enumerate() {
                     if i > 0 {
                         l = l.child(el().w_full().h(1.0).fill(c("elevated")));
@@ -1530,7 +1634,7 @@ impl Build<'_> {
                 let id = n.id.clone().unwrap_or_default();
                 let edit = self.ui.edits.get(&id).map(|e| e.0.clone()).unwrap_or_else(|| TextEdit::new(""));
                 let (id2, id3) = (id.clone(), id.clone());
-                let mut t = text_input(&edit, body(st.size.unwrap_or(13.0), 400.0))
+                let mut t = text_input(&edit, text_style(st, theme::font_size::BODY, 400.0))
                     .single_line()
                     .key(key.clone().unwrap_or_default())
                     .color(c("text-bright"))
@@ -1559,7 +1663,14 @@ impl Build<'_> {
                 if n.disabled {
                     t = t.read_only(true);
                 }
-                field_ground(el().w_full().h(theme::layout::CONTROL_H).px(8.0).items_center(), n).radius(theme::radius("sm").unwrap()).focus_within_ring(theme::focus::W, theme::focus::OUT, c("focus")).child(t)
+                // At least 28 pt (32 large); inside a frame, bare.
+                let h = if n.large { theme::layout::LARGE_H } else { theme::layout::CONTROL_H };
+                let shell = el().w_full().h(h).items_center();
+                if self.framed > 0 {
+                    shell.child(t)
+                } else {
+                    field_ground(shell.px(if n.large { theme::spacing::MD } else { theme::spacing::SM }), n).radius(theme::corner::CONTROL).focus_within_ring(theme::focus::W, theme::focus::OUT, c("focus")).child(t)
+                }
             }
             Kind::Icon => {
                 let i = crate::icons::get(&n.text).expect("checked icon");
@@ -1571,12 +1682,12 @@ impl Build<'_> {
                 let (fg, _) = tone(n.variant.as_deref().unwrap_or("blue"));
                 // 16 pt high, 12 pt figures (the caption, tabular), a
                 // pill for two digits rather than a stretched circle.
-                el().h(16.0).min_w(16.0).px(theme::spacing::XS).items_center().justify_center().radius(theme::corner::PILL).fill(hex(fg)).child(text(n.text.clone()).font(TextStyle::new(crate::theme::font_size::CAPTION, 600.0).lh(16.0)).color(c("bg")))
+                el().h(16.0).min_w(16.0).px(theme::spacing::XS).items_center().justify_center().radius(theme::corner::PILL).fill(hex(fg)).child(text(n.text.clone()).font(TextStyle::new(crate::theme::font_size::CAPTION, 600.0).lh(16.0).features(theme::TABULAR)).color(c("bg")))
             }
             Kind::Badge => {
                 let (fg, tint) = tone(n.variant.as_deref().unwrap_or("neutral"));
                 // A quiet label: the tone's tint, its colour as text, no frame.
-                el().px(theme::spacing::CHIP_X).py(theme::spacing::CHIP_Y).radius(theme::corner::CONTROL).fill(hex(tint)).child(text(n.text.clone()).font(body(crate::theme::font_size::CAPTION, 500.0)).color(hex(fg)))
+                el().px(theme::spacing::CHIP_X).py(theme::spacing::CHIP_Y).radius(theme::corner::CHIP).fill(hex(tint)).child(text(n.text.clone()).font(body(crate::theme::font_size::CAPTION, 500.0)).color(hex(fg)))
             }
             Kind::Dot => {
                 let (fg, _) = tone(n.variant.as_deref().unwrap_or("neutral"));
@@ -1608,9 +1719,12 @@ impl Build<'_> {
             Kind::Menu | Kind::Select => self.menu::<S>(n, key.clone()),
             Kind::Checkbox => {
                 let on = n.value.as_bool().unwrap_or(false);
-                let mut b = el().w(16.0).h(16.0).radius(theme::corner::BOX).border(1.0, c(if on { "blue" } else { "control-border" })).items_center().justify_center();
+                let mut b = el().w(16.0).h(16.0).radius(theme::corner::BOX).border(theme::stroke::HAIRLINE, c(if on { "blue" } else { "control-border" })).items_center().justify_center();
                 if on {
                     b = b.fill(c("blue")).child(rune::icon(crate::icons::get("check").unwrap(), 12.0).color(c("bg")));
+                } else if !n.disabled {
+                    // Under the pointer the empty box lightens.
+                    b = b.hover(c("hover-subtle"));
                 }
                 let mut r = row().gap(8.0).min_h(theme::layout::DENSE_H).items_center().child(b).child(text(n.text.clone()).font(body(crate::theme::font_size::BODY, 400.0)).color(c("text"))).role("checkbox").label(n.text.clone()).checked(on);
                 if !n.disabled {
@@ -1641,8 +1755,10 @@ impl Build<'_> {
                 let id = n.id.clone().unwrap_or_default();
                 let edit = self.ui.edits.get(&id).map(|e| e.0.clone()).unwrap_or_else(|| TextEdit::new(""));
                 let (id2, id3) = (id.clone(), id.clone());
-                let size = st.size.unwrap_or(13.0);
-                let mut t = text_input(&edit, body(size, 400.0))
+                // Lines that are read in a run: the reading line height.
+                let size = st.size.unwrap_or(theme::font_size::BODY).max(theme::font_size::CAPTION);
+                let line = (size * theme::LINE_HEIGHT_READ).round();
+                let mut t = text_input(&edit, body(size, 400.0).lh(line))
                     .key(key.clone().unwrap_or_default())
                     .color(c("text-bright"))
                     .placeholder(n.placeholder.clone().unwrap_or_default(), c("text-muted"))
@@ -1698,8 +1814,14 @@ impl Build<'_> {
                 if n.disabled {
                     t = t.read_only(true);
                 }
-                let h = n.rows as f32 * (size * theme::LINE_HEIGHT).round() + 16.0;
-                field_ground(col().w_full().h(h).px(8.0).py(8.0), n).radius(theme::radius("sm").unwrap()).focus_within_ring(theme::focus::W, theme::focus::OUT, c("focus")).child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(t))
+                let lines = col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(t);
+                if self.framed > 0 {
+                    // Inside a frame, bare: the frame pads it.
+                    col().w_full().h(n.rows as f32 * line).child(lines)
+                } else {
+                    let pad = theme::spacing::SM;
+                    field_ground(col().w_full().h(n.rows as f32 * line + 2.0 * pad).px(theme::spacing::MD).py(pad), n).radius(theme::corner::CONTROL).focus_within_ring(theme::focus::W, theme::focus::OUT, c("focus")).child(lines)
+                }
             }
             Kind::Image => match crate::picture::shown(key.as_deref().unwrap_or("")) {
                 Some((px, (w, h))) => {
@@ -1723,8 +1845,18 @@ impl Build<'_> {
                 el().w_full().h(4.0).radius(theme::corner::PILL).fill(c("elevated")).child(el().w_frac(v).h_full().radius(theme::corner::PILL).fill(hex(fg)))
             }
         };
-        // Shown only while the nearest hover group is hovered or focused.
-        let e = if n.reveal { e.group_opacity(0.0, 1.0) } else { e };
+        self.line = outer;
+        // Shown only while the nearest hover group is hovered or focused
+        // (`reveal`), or only while it is not (`conceal`). Rune hit-tests at
+        // the hovered level: a revealed node takes a press before it is
+        // drawn, a concealed one none once it gives way.
+        let e = if n.reveal {
+            e.group_opacity(0.0, 1.0)
+        } else if n.conceal {
+            e.group_opacity(1.0, 0.0)
+        } else {
+            e
+        };
         let e = match (&key, n.kind) {
             // Inputs and menus key their inner part.
             (Some(k), k2) if !matches!(k2, Kind::Input | Kind::Textarea | Kind::Menu | Kind::Select | Kind::Button | Kind::Markdown) => e.key(k.clone()),
@@ -1744,23 +1876,40 @@ impl Build<'_> {
             return self.compact_button::<S>(n, key);
         }
         let variant = n.variant.as_deref().unwrap_or("neutral");
-        let (fill, border, fg, hover) = match variant {
-            "primary" => ("primary", "primary", "on-primary", "primary-hover"),
-            "danger" => ("elevated", "border", "red", "red-tint"),
-            "ghost" => ("", "", "text-muted", "elevated"),
-            _ => ("elevated", "border", "text", "border"),
+        // No border: a button is its face's lightness. Hovered a step
+        // lighter, pressed a step darker (theme::press) and a little smaller.
+        let (fill, fg, hover) = match variant {
+            "primary" => ("primary", "on-primary", "primary-hover"),
+            "danger" => ("elevated", "red", "red-tint"),
+            "ghost" => ("", "text-muted", "elevated"),
+            _ => ("elevated", "text", "active-bg"),
         };
         // A tone (colour by meaning) colours the icon and the label, and
         // tints the button under the pointer and the keyboard focus.
         let toned = n.tone.as_deref().filter(|t| *t != "neutral" && variant != "primary").map(action_tone);
         let fg = n.style.color.map(hex).or(toned.map(|t| hex(t.0))).unwrap_or_else(|| c(fg));
-        // At least 28 pt square (24 dense), the icon centred; a label pads 12 (8 dense).
-        let (h, size, icon) = if n.dense { (theme::layout::DENSE_H, theme::font_size::CAPTION, theme::icon::MEDIUM) } else { (theme::layout::CONTROL_H, theme::font_size::BODY, theme::icon::MEDIUM) };
+        // At least 28 pt square (24 dense, 32 large), the icon centred; a
+        // label pads 12 (8 dense, 16 large). An icon alone on the primary
+        // face is round (the composer's Send).
+        let (h, size, icon, px) = if n.dense {
+            (theme::layout::DENSE_H, theme::font_size::CAPTION, theme::icon::MEDIUM, theme::spacing::SM)
+        } else if n.large {
+            (theme::layout::LARGE_H, theme::font_size::BODY, theme::icon::MEDIUM, theme::spacing::LG)
+        } else {
+            (theme::layout::CONTROL_H, theme::font_size::BODY, theme::icon::MEDIUM, theme::spacing::MD)
+        };
         let only_icon = n.text.is_empty();
         let name = if only_icon { n.help.clone().unwrap_or_else(|| n.icon.clone().unwrap_or_default()) } else { n.text.clone() };
-        let mut b = row().gap(theme::spacing::INLINE).items_center().justify_center().h(h).min_w(h).px(if only_icon { 0.0 } else if n.dense { theme::spacing::SM } else { theme::spacing::MD }).radius(theme::radius("xs").unwrap()).role("button").label(name);
+        let radius = if only_icon && variant == "primary" {
+            theme::corner::PILL
+        } else if n.dense {
+            theme::corner::CHIP
+        } else {
+            theme::corner::CONTROL
+        };
+        let mut b = row().gap(theme::spacing::INLINE).items_center().justify_center().h(h).min_w(h).px(if only_icon { 0.0 } else { px }).radius(radius).role("button").label(name);
         if !fill.is_empty() {
-            b = b.fill(c(fill)).border(1.0, c(border));
+            b = b.fill(c(fill));
         }
         if let Some(k) = key {
             b = b.key(k);
@@ -1794,7 +1943,7 @@ impl Build<'_> {
         }
         let (name, on, arg) = (self.name.clone(), n.on.clone().unwrap_or_default(), n.arg.clone());
         let hover = n.style.hover.map(hex).or(toned.map(|t| hex(t.1))).unwrap_or_else(|| c(hover));
-        b.hover(hover).cursor(Cursor::Pointer).on_press(move |s: &mut S| fire(s, &name, &on, &arg, &J::Null))
+        b.hover(hover).pressable().cursor(Cursor::Pointer).on_press(move |s: &mut S| fire(s, &name, &on, &arg, &J::Null))
     }
 
     /// A button one text line tall: a 20 pt framed square (or a label
@@ -1805,7 +1954,7 @@ impl Build<'_> {
         let (fg, tint) = action_tone(tone);
         let only_icon = n.text.is_empty();
         let name = if only_icon { n.help.clone().unwrap_or_else(|| n.icon.clone().unwrap_or_default()) } else { n.text.clone() };
-        let mut face = row().gap(4.0).items_center().justify_center().h(20.0).min_w(20.0).px(if only_icon { 0.0 } else { 6.0 }).radius(theme::radius("xs").unwrap()).fill(c("elevated")).border(1.0, c("border"));
+        let mut face = row().gap(4.0).items_center().justify_center().h(20.0).min_w(20.0).px(if only_icon { 0.0 } else { 6.0 }).radius(theme::corner::CHIP).fill(c("elevated"));
         if n.busy && !n.disabled {
             face = face.child(busy_spinner(12.0, hex(fg)));
         } else if let Some(i) = n.icon.as_deref().and_then(crate::icons::get) {
@@ -1814,7 +1963,7 @@ impl Build<'_> {
         if !only_icon {
             face = face.child(text(n.text.clone()).font(body(crate::theme::font_size::CAPTION, 500.0)).color(hex(fg)));
         }
-        let mut b = row().items_center().justify_center().h(theme::layout::DENSE_H).min_w(theme::layout::DENSE_H).radius(theme::radius("xs").unwrap()).role("button").label(name).child(face);
+        let mut b = row().items_center().justify_center().h(theme::layout::DENSE_H).min_w(theme::layout::DENSE_H).radius(theme::corner::CHIP).role("button").label(name).child(face);
         if let Some(k) = key {
             b = b.key(k);
         }
@@ -1831,7 +1980,7 @@ impl Build<'_> {
             b = b.tab_index(-1);
         }
         let (name, on, arg) = (self.name.clone(), n.on.clone().unwrap_or_default(), n.arg.clone());
-        b.hover(hex(tint)).cursor(Cursor::Pointer).on_press(move |s: &mut S| fire(s, &name, &on, &arg, &J::Null))
+        b.hover(hex(tint)).pressable().cursor(Cursor::Pointer).on_press(move |s: &mut S| fire(s, &name, &on, &arg, &J::Null))
     }
 
     fn menu<S: Host>(&mut self, n: &Node, key: Option<String>) -> El {
@@ -1842,18 +1991,29 @@ impl Build<'_> {
             Kind::Select => n.items.iter().find(|i| Some(i.id.as_str()) == n.value.as_str()).map(|i| i.label.clone()).or_else(|| n.placeholder.clone()).unwrap_or_default(),
             _ => n.text.clone(),
         };
-        let (h, size) = if n.dense { (theme::layout::DENSE_H, 12.0) } else { (theme::layout::CONTROL_H, 13.0) };
+        let (h, size) = if n.dense {
+            (theme::layout::DENSE_H, theme::font_size::CAPTION)
+        } else if n.large {
+            (theme::layout::LARGE_H, theme::font_size::BODY)
+        } else {
+            (theme::layout::CONTROL_H, theme::font_size::BODY)
+        };
         let name = if label.is_empty() { n.help.clone().unwrap_or_else(|| id.clone()) } else { label.clone() };
-        let mut t = row().key(key.clone()).gap(theme::spacing::INLINE).items_center().justify_center().px(8.0).h(h).min_w(h).radius(theme::radius("sm").unwrap()).role(if n.kind == Kind::Select { "combobox" } else { "button" }).label(name).expanded(open);
+        let radius = if n.dense { theme::corner::CHIP } else { theme::corner::CONTROL };
+        let mut t = row().key(key.clone()).gap(theme::spacing::INLINE).items_center().justify_center().px(if n.large { theme::spacing::MD } else { theme::spacing::SM }).h(h).min_w(h).radius(radius).role(if n.kind == Kind::Select { "combobox" } else { "button" }).label(name).expanded(open);
+        // A select is a field (its edge, 3:1); a menu is a button that
+        // drops a list (a neutral face, no edge); open, either shows it.
         t = match (n.kind, n.variant.as_deref()) {
+            (Kind::Menu, Some("ghost")) if open => t.fill(c("elevated")).hover(c("elevated")),
             (Kind::Menu, Some("ghost")) => t.hover(c("elevated")),
-            _ => t.fill(c("bg")).border(1.0, c(if open { "blue" } else { "control-border" })).hover(c("elevated")),
+            (Kind::Menu, _) => t.fill(c(if open { "active-bg" } else { "elevated" })).hover(c("active-bg")),
+            _ => t.fill(c("bg")).border(theme::stroke::HAIRLINE, c(if open { "focus" } else { "control-border" })).hover(c("hover-subtle")),
         };
         if let Some(h) = &n.help {
             t = t.help(h.clone()).help_keys(n.keys.clone());
         }
         if let Some(i) = n.icon.as_deref().and_then(crate::icons::get) {
-            t = t.child(rune::icon(i, if n.dense { 14.0 } else { 16.0 }).color(c("text")));
+            t = t.child(rune::icon(i, theme::icon::MEDIUM).color(c("text")));
         }
         if !label.is_empty() {
             t = t.child(text(label.clone()).font(body(size, 400.0)).color(c("text-bright")).truncate().min_w(0.0));
@@ -1869,7 +2029,7 @@ impl Build<'_> {
             t = t.tab_index(-1);
         }
         let (name, id2) = (self.name.clone(), id.clone());
-        t = t.cursor(Cursor::Pointer).on_press(move |s: &mut S| {
+        t = t.pressable().cursor(Cursor::Pointer).on_press(move |s: &mut S| {
             let ui = &mut s.screen(&name).ui;
             ui.open = if ui.open.as_deref() == Some(id2.as_str()) { None } else { Some(id2.clone()) };
         });
@@ -2082,13 +2242,15 @@ where
 
 fn text_style(st: &Style, size: f32, weight: f32) -> TextStyle {
     // Nothing a person reads is under 12 pt, whatever a screen asks.
-    let t = body(st.size.unwrap_or(size).max(theme::font_size::CAPTION), st.weight.unwrap_or(weight));
-
+    let size = st.size.unwrap_or(size).max(theme::font_size::CAPTION);
+    let t = body(size, st.weight.unwrap_or(weight));
+    let t = if st.tabular { t.features(theme::TABULAR) } else { t };
     if st.mono {
         t.mono()
     } else if st.wrap {
-        // A text that wraps is a sentence or more: the prose face.
-        theme::as_prose(t)
+        // A text that wraps is a sentence or more: the prose face, with
+        // the reading line height.
+        theme::as_prose(t).lh((size * theme::LINE_HEIGHT_READ).round())
     } else {
         t
     }
@@ -2232,6 +2394,111 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
         assert_eq!(crate::picture::shown("shot-1").map(|x| x.1), Some((40, 20)));
         crate::picture::forget("shot-1");
         assert!(crate::picture::shown("shot-1").is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// One line, one baseline: a monospace text on a line that holds UI
+    /// text draws on the UI face's baseline ([`theme::on_ui_baseline`]).
+    /// At every size of the type scale and weight, its "H" ends where
+    /// Inter's does, within 1/4 pt as the renderer draws it; its box keeps
+    /// its height and its width; its descenders stay inside the box; at the
+    /// device's own rounding (1 and 2 pixels a point, as Parley lays lines
+    /// out), within a pixel. Which texts take it ([`line_in`]): those
+    /// beside a text, a badge or a label on their line, through the rows
+    /// and one-child columns inside it; not those beside icons and dots
+    /// alone, in a block of lines, or under a pinned text.
+    #[test]
+    fn monospace_on_a_line_with_ui_text_takes_its_baseline() {
+        let families = theme::families();
+        let _scope = rune::text::with_families(families.0, families.1);
+        let end = |text: &str, s: TextStyle| {
+            let i = rune::text::ink(text, s).unwrap_or_else(|| panic!("no ink for {text}"));
+            i.bounds[1] + i.bounds[3]
+        };
+        let mut systems: Vec<(f32, rune::text::TextSystem)> = [1.0, 2.0].into_iter().map(|k| (k, rune::text::TextSystem::new(&[], families))).collect();
+        let (mut bad, mut moved, mut report) = (vec![], 0, vec![]);
+        for &size in theme::font_size::ALL {
+            for weight in [400.0, 600.0] {
+                let ui = body(size, weight);
+                let mono = ui.mono();
+                let lh = ui.line_px();
+                let (on_ui, h) = theme::on_ui_baseline(mono).unwrap_or((mono, lh));
+                if on_ui != mono {
+                    moved += 1;
+                }
+                let (a, b) = (end("H", ui), end("H", on_ui));
+                report.push(format!("{size} pt {weight}: {:.2} pt lower", (on_ui.line_px() - lh) / 2.0));
+                if (a - b).abs() > 0.25 {
+                    bad.push(format!("{size} pt {weight}: Inter's H ends at {a:.2} pt, the monospace one at {b:.2}"));
+                }
+                if h != lh {
+                    bad.push(format!("{size} pt {weight}: the box is {h} pt tall, not {lh}"));
+                }
+                let w = |s| rune::text::measure("api-routes", &[], s, None).0;
+                if w(on_ui) != w(mono) {
+                    bad.push(format!("{size} pt {weight}: {} pt wide, not {}", w(on_ui), w(mono)));
+                }
+                let low = end("gjpqy_", on_ui);
+                if low > h + 0.01 {
+                    bad.push(format!("{size} pt {weight}: the descenders end at {low:.2} pt, under the {h} pt box"));
+                }
+                for (k, t) in systems.iter_mut() {
+                    let base = |t: &mut rune::text::TextSystem, s| t.layout_rich("H", &[], s, *k, None).get(0).map(|l| l.metrics().baseline).unwrap_or(0.0);
+                    let (bi, bm) = (base(t, ui), base(t, on_ui));
+                    report.push(format!("  at {k}x: Inter's baseline at {bi} px, the monospace one at {bm}"));
+                    if (bi - bm).abs() > 1.0 {
+                        bad.push(format!("{size} pt {weight} at {k}x: Inter's baseline at {bi} px, the monospace one at {bm}"));
+                    }
+                }
+            }
+        }
+        println!("{}", report.join("\n"));
+        assert!(bad.is_empty(), "monospace text is off the UI baseline:\n{}", bad.join("\n"));
+        // Where the monospace face sits otherwise than Inter (Liberation
+        // Mono here), the shift is drawn at every size.
+        let at_body = body(theme::font_size::BODY, 400.0);
+        if (end("H", at_body) - end("H", at_body.mono())).abs() >= 0.25 {
+            assert_eq!(moved, theme::font_size::ALL.len() * 2, "a size the shift left out");
+        }
+
+        let dir = tmp("lines");
+        std::fs::write(dir.join("x.luau"), r#"return { render = function()
+  return column{
+    row{ icon{ "copy", size = 12 }, text{ "beside an icon", mono = true } },
+    row{ dot{ tone = "green" }, text{ "a chip's name", mono = true }, column{ w = 60, text{ "done" } } },
+    row{ text{ "an author", mono = true }, badge{ "lead" }, row{ column{ w = 8, h = 8 }, text{ "a team tag", mono = true } } },
+    row{ dot{ tone = "blue" }, text{ "under a pinned text", mono = true }, row{ pin = { right = 0, top = 0 }, text{ "over" } } },
+    row{ icon{ "folder" }, column{ text{ "Title" }, text{ "in a block", mono = true } } },
+    row{ text{ "beside an icon button", mono = true }, button{ icon = "copy", on = "x" } },
+    row{ text{ "beside a labelled button", mono = true }, button{ "Allow", on = "x" } },
+    text{ "on no line", mono = true },
+  }
+end, actions = { x = function() end } }"#).unwrap();
+        let s = ScreenState::new("x", &dir, J::Null);
+        assert!(s.error.is_none(), "{:?}", s.error);
+        fn walk(n: &Node, outer: Option<bool>, out: &mut Vec<(String, bool)>) {
+            let line = line_in(n, outer);
+            if n.kind == Kind::Text && n.style.mono {
+                out.push((n.text.clone(), line == Some(true)));
+            }
+            for c in &n.children {
+                walk(c, line, out);
+            }
+        }
+        let mut got = vec![];
+        walk(s.last_good.as_ref().expect("drawn"), None, &mut got);
+        let want = [
+            ("beside an icon", false),
+            ("a chip's name", true),
+            ("an author", true),
+            ("a team tag", true),
+            ("under a pinned text", false),
+            ("in a block", false),
+            ("beside an icon button", false),
+            ("beside a labelled button", true),
+            ("on no line", false),
+        ];
+        assert_eq!(got, want.map(|(t, b)| (t.to_string(), b)).to_vec());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2428,7 +2695,10 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
     /// The model's words take their maker's colour (user, macOS: "opus 5.5
     /// orange, chatgpt models white, gemini blue"): by id or display name in
     /// any case, else the agent's name; unknown stays muted. The tooltip
-    /// keeps the full id and names the maker.
+    /// keeps the full id and names the maker. The row's agent mark comes
+    /// from the agent's name, else, with none named, from the model's
+    /// maker; an agent the list cannot place gets none, never a wrong one.
+    /// It rests where the row's buttons are and gives way to them.
     #[test]
     fn model_words_take_their_vendors_colour() {
         use crate::test_support::find_by_key as find;
@@ -2448,6 +2718,8 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
             ("j", "gemini", None, None, "vendor-google"),
             ("k", "kiro", Some("some-model-1"), None, "text-muted"),
             ("l", "", None, None, "text-muted"),
+            ("m", "", Some("claude-opus-5-5"), None, "vendor-anthropic"),
+            ("n", "kiro", Some("claude-sonnet-5-5"), None, "vendor-anthropic"),
         ];
         data["sandboxes"] = rows
             .iter()
@@ -2473,6 +2745,21 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
                 _ => None,
             };
             assert_eq!(by.is_some_and(|b| help.contains(b)), by.is_some(), "{name}: {help:?}");
+        }
+        let marks = [
+            ("a", Some("mark-claude")), ("b", Some("mark-claude")), ("c", Some("mark-claude")), ("h", Some("mark-claude")), ("m", Some("mark-claude")),
+            ("d", Some("mark-openai")), ("e", Some("mark-openai")), ("f", Some("mark-openai")), ("i", Some("mark-openai")),
+            ("g", Some("mark-google-gemini")), ("j", Some("mark-google-gemini")),
+            ("k", None), ("l", None), ("n", None),
+        ];
+        for (name, want) in marks {
+            let m = find(&n, &format!("agent-mark-{name}"));
+            assert_eq!(m.and_then(|m| m.children.first()).map(|i| i.text.as_str()), want, "{name}'s mark");
+            if let Some(m) = m {
+                assert!(m.conceal && !m.reveal && m.help.is_none(), "{name}: at rest only, its words in the row's help");
+                let row = find(&n, &format!("row-{name}")).unwrap();
+                assert!(row.help.as_deref().is_some_and(|h| h.contains(", by ")), "{name}: the row's help names the agent's maker: {:?}", row.help);
+            }
         }
     }
 

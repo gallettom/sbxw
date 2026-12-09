@@ -85,6 +85,55 @@ local BUBBLE_MAX = 520
 local BUBBLE_CAP = 720
 local function bubble_w() return math.max(120, math.min(BUBBLE_MAX, CONV_W - 24)) end
 
+-- A chat's look, as the Sessions view's (monitor.luau): wide (from 760
+-- pt, `overlay_wide`) each author's group starts with their avatar, the
+-- author line beside it and the group's bubbles under the name; the
+-- avatar's column is kept on every message of the group, so they line up.
+-- Under 760 pt the 8 pt dot stays, so a bubble's widest is the same rule
+-- at every width (model::bubble_max). Set by render (the size:
+-- theme.layout.avatar).
+local AVATAR = false
+local AV = 0
+-- Between two authors' groups 16 pt (the list's 4 and this), within a
+-- group the list's 4.
+local GROUP_AIR = 12
+
+-- An avatar's letters: the first letter or digit of the name's first two
+-- words, a word being a run of letters and digits ("orders-planner": OP,
+-- "frontend": F). ASCII letters in capitals, other scripts as written;
+-- punctuation, symbols and emoji are no letters ("🚀-launch": L), and a
+-- name without any leaves the disc empty. The name is data (a person's
+-- or an agent's): cut to two characters and drawn as text, never read as
+-- anything. Kept per name.
+local function letter(c)
+  if c < 128 then return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) end
+  return not ((c <= 0xBF) or (c >= 0x2000 and c <= 0x2BFF) or (c >= 0x3000 and c <= 0x303F) or (c >= 0xE000 and c <= 0xF8FF)
+    or (c >= 0xFE00 and c <= 0xFE0F) or (c >= 0x1F000 and c <= 0x1FAFF) or c >= 0xE0000)
+end
+local INITIALS = {}
+local function initials(name)
+  local got = INITIALS[name]
+  if got then return got end
+  local out, n, inword = "", 0, false
+  for _, c in utf8.codes(name) do
+    local l = letter(c)
+    if l and not inword then
+      out ..= string.upper(utf8.char(c))
+      n += 1
+      if n == 2 then break end
+    end
+    inword = l
+  end
+  INITIALS[name] = out
+  return out
+end
+
+-- The author's avatar: their letters (`on-author`) on their colour, round.
+local function avatar(r)
+  return column{ w = AV, h = AV, radius = "avatar", fill = r.who_color or "text-muted", justify = "center", align = "center", key = "board-avatar-" .. (r.id or ""),
+    text{ initials(r.who or ""), size = "caption", weight = "semibold", color = "on-author" } }
+end
+
 -- A team in "All teams": its colour and its threads' names (its summary in
 -- the tooltip), never a cut sentence.
 local function team_tag(r)
@@ -95,9 +144,10 @@ local function team_tag(r)
   }
 end
 
--- The author line, above the bubble: dot, name (mono, the thread's colour),
--- the role only when the name does not say it, "to" whom, the time. The
--- person's: on the right, "You" last.
+-- The author line, above the bubble: the dot (wide: the avatar beside the
+-- line takes its place), name (mono, the thread's colour), the role only
+-- when the name does not say it, "to" whom, the time. The person's: on the
+-- right, "You" last.
 local function author_line(r)
   local nw = math.max(60, math.min(260, CONV_W - 200))
   if r.side == "right" then
@@ -107,7 +157,7 @@ local function author_line(r)
       text{ "You", size = "sm", weight = "semibold", color = "text-bright" } }
   end
   return row{ gap = 8, w = "full", key = "board-author-" .. (r.id or ""),
-    column{ w = 8, h = 8, radius = "pill", fill = r.who_color or "text-muted" },
+    (not AVATAR) and column{ w = 8, h = 8, radius = "pill", fill = r.who_color or "text-muted" } or false,
     text{ r.who or "", size = "sm", mono = true, weight = "semibold", color = r.who_color or "text-bright", truncate = true, max_w = nw },
     nz(r.role) and badge{ r.role, tone = "purple", help = "The session that planned this team" } or false,
     nz(r.to) and text{ "to " .. r.to, size = "xs", color = "text-muted", truncate = true, max_w = nw } or false,
@@ -130,15 +180,30 @@ end
 
 -- A message: its author line (unless it follows the same author's), then
 -- its bubble, hugging its content up to the bubble's widest, on its side.
+-- The bubble is the Sessions view's: no outline, the bubble corner, the
+-- person's on `bubble-you` at the right, the others' on the raised fill
+-- (not `bubble-agent`: on the Board a green tint means done or decided,
+-- and that fill is a green). Its inset stays 12 x 8, the one the fold
+-- counts (model::chars_per_line). A group's first message has GROUP_AIR
+-- above it.
 local function bubble(r, kids, opts)
   opts = opts or {}
   local right = r.side == "right"
-  local box = { gap = 4, px = 12, py = 8, radius = "md", max_w = bubble_w(), key = "board-bubble-" .. (r.id or ""),
-    fill = opts.fill or (right and "surface-alt" or "surface"), border = opts.border or "elevated" }
+  local first = not r.cont
+  local box = { gap = 4, px = 12, py = 8, radius = "bubble", max_w = bubble_w(), key = "board-bubble-" .. (r.id or ""),
+    fill = opts.fill or (right and "bubble-you" or "elevated") }
   for _, k in ipairs(kids) do box[#box + 1] = k end
-  return column{ gap = 2, w = "full", py = r.cont and 0 or 4, key = "board-msg-" .. (r.id or ""),
-    (not r.cont) and author_line(r) or false,
-    row{ w = "full", justify = right and "end" or "start", px = right and 0 or 16, column(box) } }
+  local air = first and column{ h = GROUP_AIR } or false
+  if AVATAR and not right then
+    return column{ gap = 0, w = "full", key = "board-msg-" .. (r.id or ""), air,
+      row{ gap = 8, w = "full", align = "start",
+        first and avatar(r) or column{ w = AV },
+        column{ gap = 4, grow = 1, min_w = 0, first and author_line(r) or false, column(box) } } }
+  end
+  return column{ gap = 0, w = "full", key = "board-msg-" .. (r.id or ""), air,
+    column{ gap = 4, w = "full",
+      first and author_line(r) or false,
+      row{ w = "full", justify = right and "end" or "start", px = right and 0 or 16, column(box) } } }
 end
 
 local function questions(r, sb)
@@ -157,12 +222,14 @@ local function questions(r, sb)
   return column(out)
 end
 
+-- A note's tint by its kind (a handoff: the plain bubble). The tint, its
+-- icon and its label tell the kind, without an outline.
 local NOTE_LOOK = {
-  board_decision = { "green-tint", "green" }, board_warning = { "amber-tint", "amber" },
-  board_question = { "blue-tint", "blue" }, board_handoff = { "surface-alt", "elevated" }, conflict = { "red-tint", "red-border" },
+  board_decision = "green-tint", board_warning = "amber-tint",
+  board_question = "blue-tint", conflict = "red-tint",
 }
 -- A report's tint by its state: done green, blocked amber, failed red.
-local TINT = { green = { "green-tint", "green" }, amber = { "amber-tint", "amber" }, red = { "red-tint", "red-border" } }
+local TINT = { green = "green-tint", amber = "amber-tint", red = "red-tint" }
 
 -- A row as drawn now: a long text folded at this width (a view over the
 -- row: the data is not touched). CPL, characters a line of a bubble holds
@@ -189,27 +256,33 @@ local function rowview(r, sb)
     -- A finished test job of the plan's queue: sbxw's own line, centred,
     -- tinted by outcome (passed green, could not run amber, failed or timed
     -- out red), what it says first, then who asked, the commit, the time.
-    local t = TINT[r.tint or ""] or { "surface", "elevated" }
+    -- Its texts wrap at the pill's inner width (12 pt in each side; the
+    -- label beside its 12 pt icon), so they stay inside it at any width.
+    -- No outline: its tint and its icon tell the outcome.
+    local pill_w = math.max(160, math.min(560, CONV_W - 160))
     return row{ gap = 8, w = "full", justify = "center", wrap = true, py = 2, key = "board-msg-" .. (r.id or ""),
-      row{ gap = 8, px = 12, py = 4, radius = "md", fill = t[1], border = t[2], wrap = true, help = r.help, key = "board-test-" .. (r.id or ""),
-        max_w = math.max(160, math.min(560, CONV_W - 160)),
+      row{ gap = 8, px = 12, py = 4, radius = "bubble", fill = TINT[r.tint or ""] or "elevated", wrap = true, help = r.help, key = "board-test-" .. (r.id or ""),
+        max_w = pill_w,
         icon{ ICON[r.tone] or "info", size = 12, color = r.tone == "neutral" and "text-muted" or r.tone },
-        text{ r.label or "tests", size = "sm", weight = "semibold", color = "text-bright", key = "board-test-label-" .. (r.id or "") },
-        nz(r.meta) and text{ r.meta, size = "xs", color = "text-muted", wrap = true } or false },
+        text{ r.label or "tests", size = "sm", weight = "semibold", color = "text-bright", wrap = true, max_w = pill_w - 24 - 12 - 8, key = "board-test-label-" .. (r.id or "") },
+        nz(r.meta) and text{ r.meta, size = "xs", color = "text-muted", wrap = true, max_w = pill_w - 24 } or false },
       team_tag(r), when(r) }
   elseif r.type == "transition" then
     -- A bare change of state: the agent, an arrow, the new state, no bubble.
+    -- Wide, its dot in the avatars' column, so its name lines up with the
+    -- author lines'.
     local n = r.count or 1
-    return row{ gap = 8, w = "full", px = 4, key = "board-msg-" .. (r.id or ""),
+    local dot = column{ w = 8, h = 8, radius = "pill", fill = r.who_color or "text-muted" }
+    return row{ gap = 8, w = "full", px = AVATAR and 0 or 4, key = "board-msg-" .. (r.id or ""),
       help = n > 1 and (n .. " changes of state: " .. (r.trail or "") .. " (from " .. (r.first_when or "") .. ")") or nil,
-      column{ w = 8, h = 8, radius = "pill", fill = r.who_color or "text-muted" },
+      AVATAR and column{ w = AV, align = "center", dot } or dot,
       text{ r.who or "", size = "sm", mono = true, color = r.who_color or "text-muted", truncate = true, max_w = math.max(60, math.min(260, CONV_W - 220)) },
       icon{ "chevron-right", size = 12, color = "text-muted" },
       badge{ r.state.word, tone = r.state.tone },
       n > 1 and text{ "×" .. n, size = "xs", color = "text-muted" } or false,
       team_tag(r), when(r) }
   elseif r.type == "note" then
-    local look = NOTE_LOOK[r.look or r.kind] or { "surface", "elevated" }
+    local look = NOTE_LOOK[r.look or r.kind]
     local kids = {
       row{ gap = 8, wrap = true,
         kind_line(r.label, { icon = ICON[r.tone] or "info", icon_color = r.tone == "neutral" and "text-muted" or r.tone, color = "text-bright", weight = "semibold",
@@ -221,7 +294,7 @@ local function rowview(r, sb)
     }
     local files = r.files or {}
     if #files > 0 then kids[#kids + 1] = text{ table.concat(files, ", "), size = "xs", mono = true, color = "text-muted", wrap = true } end
-    return bubble(r, kids, { fill = look[1], border = look[2] })
+    return bubble(r, kids, { fill = look })
   elseif r.type == "card" then
     local chips = { gap = 4, wrap = true }
     for _, t in ipairs(r.threads or {}) do
@@ -240,7 +313,7 @@ local function rowview(r, sb)
         kids[#kids + 1] = column{ gap = 2, text{ t.name, size = "sm", mono = true, weight = "semibold", color = t.color }, words(t.goal or "", sb, { size = "sm" }) }
       end
     end
-    return bubble(r, kids, { fill = "surface-alt", border = "purple" })
+    return bubble(r, kids, { fill = "purple-tint" })
   elseif r.type == "status" then
     local kids = {}
     if r.state then
@@ -255,8 +328,7 @@ local function rowview(r, sb)
       if nz(r.text) then kids[#kids + 1] = r.side == "right" and text{ r.text, size = "sm", wrap = true, color = "text" } or words(r.text, sb, { size = "sm" }) end
     end
     kids[#kids + 1] = fold_button(r)
-    local t = TINT[r.tint or ""]
-    return bubble(r, kids, t and { fill = t[1], border = t[2] } or nil)
+    return bubble(r, kids, { fill = TINT[r.tint or ""] })
   elseif r.type == "question" then
     local kids = { kind_line(r.label or "", { color = r.tone == "neutral" and "text-bright" or r.tone, weight = "semibold" }) }
     if nz(r.text) then kids[#kids + 1] = r.side == "right" and text{ r.text, size = "sm", wrap = true, color = "text" } or words(r.text, sb, { size = "sm" }) end
@@ -279,7 +351,7 @@ local function rowview(r, sb)
       text{ table.concat(order, "   "), size = "sm", mono = true, color = "text-bright", wrap = true },
       nz(r.text) and words(r.text, sb, { size = "sm" }) or false,
       link({ label = "Plan dialog", what = "plan" }, "board-link-" .. r.id),
-    }, { fill = "surface-alt", border = "purple" })
+    }, { fill = "purple-tint" })
   elseif r.type == "commits" then
     local head = row{ gap = 8, w = "full", key = "board-msg-" .. r.id, px = 8, h = 28, radius = "xs",
       on = r.count > 1 and "expand" or "commit", arg = r.count > 1 and r.key or r.lines[1].hash, hover = "hover-subtle",
@@ -425,7 +497,7 @@ local function picker_menu(ui, ow, oh, wide)
   end
   local est = 8 + 58 * (#(ui.teams or {}) + 1) + ((p.more or 0) > 0 and 32 or 0) + 24
   local h = math.max(80, math.min(est, (oh or 600) - 24))
-  return column{ pin = { left = 0, top = 0 }, w = mw, key = "board-picker", fill = "surface", border = "elevated", radius = "md", pad = 4,
+  return column{ pin = { left = 0, top = 0 }, w = mw, key = "board-picker", fill = "surface", lift = "float", radius = "card", pad = 4,
     scroll{ h = h, key = "board-picker-scroll", column(list) } }
 end
 
@@ -446,7 +518,10 @@ local function filters(ui, wide)
 end
 
 local function conversation(ui, sb)
-  local list = { gap = 4, w = "full", px = 4, folds = true, key = "board-rows" }
+  -- 4 pt in at its ends too: a last bubble taller than the view never
+  -- fills it exactly, so Show less brings its top back (a row that fills
+  -- the view is one the scroll leaves where it is).
+  local list = { gap = 4, w = "full", px = 4, py = 4, folds = true, key = "board-rows" }
   if ui.capped then
     -- As many rows as one view draws: older ones through a filter or a search.
     list[#list + 1] = row{ w = "full", justify = "center", key = "board-capped", note("The newest " .. #(ui.rows or {}) .. " rows are drawn. A filter, a thread or a search finds earlier ones.", "text-muted") }
@@ -490,15 +565,32 @@ local function mon_link(t, ui, reveal)
   return ui.monitor and icon_link("inbox", "monitor", t, "board-mon-" .. t.name, t.name .. ": its session in Sessions", reveal) or false
 end
 
--- About how wide a chip draws (mono 11 pt name, 11 pt state, the two icons).
+-- A chip's state word sits at its right end, in a slot as wide as the
+-- widest word a thread's state has (model::state_word's: working,
+-- starting, blocked, done, failed, unknown), so a change of state moves
+-- nothing; and at least as wide as the two links that lie over it when
+-- shown, less the pressable's 8 pt inset, so they never cover the name.
+local STATE_WORDS = { "working", "starting", "blocked", "done", "failed", "unknown" }
+local function state_slot(ui)
+  local w = 0
+  for _, s in ipairs(STATE_WORDS) do w = math.max(w, measure(s, "caption", "normal", false)) end
+  return math.max(w, 20 + (ui.monitor and 20 or 0) - 8)
+end
+
+-- How wide a chip draws: its 1 pt ring, the pressable's 8 pt insets, the
+-- dot, the name as drawn (mono, caption, semibold, cut at 180 pt; 120
+-- narrow), and wide the state's slot.
 local function chip_w(t, ui, narrow)
-  local w = 8 + 8 + 6 + math.min(narrow and 120 or 180, ulen(t.name) * 6.8) + 6 + 4
-  if not narrow then w = w + ulen(t.state or "") * 6.2 + 6 + 20 + (ui.monitor and 20 or 0) end
+  local w = 1 + 8 + 8 + 4 + math.min(narrow and 120 or 180, measure(t.name, "caption", "semibold", true)) + 8 + 1
+  if not narrow then w = w + 4 + state_slot(ui) end
   return w
 end
 
 -- A chip: a 24 pt pill (the counters' height) whose 1 pt ring holds a
--- 22 pt pressable inside it.
+-- 22 pt pressable inside it: the dot, the name, the state at the right
+-- end. Its terminal and its session lie over that end when shown (under
+-- the pointer, with the keyboard), the state word giving way (`conceal`),
+-- as a sidebar line's + does: nothing moves.
 local function thread_chip(t, ui, narrow)
   local tone_c = t.tone == "neutral" and "text-muted" or t.tone
   return row{ key = "board-chip-" .. t.name, gap = 0, radius = "pill", h = 24, px = 0, hover_group = true, pad = 0,
@@ -507,11 +599,12 @@ local function thread_chip(t, ui, narrow)
       gap = 4, px = 8, h = 22, radius = "pill", hover = "hover-subtle",
       help = t.selected and "Every thread again" or ("Only " .. t.name .. " in the conversation (" .. t.state .. ")"),
       dot{ tone = t.tone },
-      text{ t.name, size = "xs", mono = true, weight = "semibold", color = t.color, truncate = true, max_w = narrow and 120 or 180 },
-      (not narrow) and text{ t.state, size = "xs", color = tone_c } or false },
+      text{ t.name, size = "xs", mono = true, weight = "semibold", color = t.color, truncate = true, max_w = narrow and 120 or 180, key = "board-name-" .. t.name },
+      (not narrow) and column{ w = state_slot(ui), align = "end",
+        text{ t.state, size = "xs", color = tone_c, conceal = true, key = "board-word-" .. t.name } } or false },
     -- Narrow: these two are in Details (a chip stays small).
-    (not narrow) and term_link(t, true) or false,
-    (not narrow) and mon_link(t, ui, true) or false,
+    (not narrow) and row{ pin = { right = 1, top = 2 }, gap = 0,
+      term_link(t, true), mon_link(t, ui, true) } or false,
   }
 end
 
@@ -531,6 +624,10 @@ end
 local function summary(s, ui, narrow, below)
   local c = s.counts or {}
   local head = { gap = 8, w = "full", wrap = true, key = "board-summary-team" }
+  -- The lead's session name is drawn as the thread chips' and the
+  -- conversation's names are, in monospace; the fallback is a sentence.
+  local lead_mono = nz(s.lead)
+  local lead_name = s.lead or "the sandbox's main session"
   -- The team's state is beside the picker, in the title (not twice), unless
   -- its word is too long for the title at this width: then first here.
   if below then head[#head + 1] = row{ h = 24, align = "center", key = "board-chip-state", state_badge(s, "board-team-state") } end
@@ -540,11 +637,13 @@ local function summary(s, ui, narrow, below)
       gap = 4, px = 8, h = 22, radius = "pill", hover = "hover-subtle",
       help = ui.thread == "lead" and "Every thread again" or ("Only the lead in the conversation" .. (nz(s.lead) and (": " .. s.lead) or "")),
       badge{ "lead", tone = "purple" },
-      text{ s.lead or "the sandbox's main session", size = "xs", color = "text-bright", truncate = true, max_w = narrow and 100 or 200 } } }
+      text{ lead_name, size = "xs", mono = lead_mono, color = "text-bright", truncate = true, max_w = narrow and 120 or 200 } } }
   -- As many chips as the line holds (two lines when narrow); the rest
   -- behind "+n", which opens Details (where every thread is listed and
-  -- pressable). A selected thread is always shown.
-  local room = (CONV_W - 24) * (narrow and 2 or 1) - 8 - math.min(narrow and 100 or 200, ulen(s.lead or "the sandbox's main session") * 6.8) - 60 - 70 - (below and (state_w(s) + 8) or 0)
+  -- pressable). A selected thread is always shown. The lead's name counts
+  -- as drawn (measured, in the monospace cell when it is a session's name;
+  -- narrow, it may take 120 pt as a thread chip's name does).
+  local room = (CONV_W - 24) * (narrow and 2 or 1) - 8 - math.min(narrow and 120 or 200, measure(lead_name, "caption", "normal", lead_mono)) - 60 - 70 - (below and (state_w(s) + 8) or 0)
   local used, hidden = 0, 0
   local threads = s.threads or {}
   for i, t in ipairs(threads) do
@@ -557,7 +656,7 @@ local function summary(s, ui, narrow, below)
     end
   end
   if hidden > 0 then
-    head[#head + 1] = row{ key = "board-chip-more", on = "expand", arg = "summary", h = 24, px = 8, radius = "pill", fill = "floor", border = "elevated", hover = "hover-subtle",
+    head[#head + 1] = row{ key = "board-chip-more", on = "expand", arg = "summary", h = 24, px = 8, radius = "pill", fill = "elevated", hover = "active-bg",
       help = hidden .. " more thread" .. (hidden == 1 and "" or "s") .. ": Details lists them all", text{ "+" .. hidden, size = "xs", weight = "semibold", color = "text-muted" } }
   end
   local links = { gap = 2, key = "board-links" }
@@ -654,7 +753,7 @@ local function fileview(f, sb)
       f.removed ~= nil and text{ "-" .. tostring(f.removed), size = "xs", mono = true, color = "red" } or false },
   }
   if f.open then
-    local d = { gap = 0, w = "full", key = "board-diff-" .. f.path, radius = "xs", fill = "floor", border = "elevated", pad = 4, clip = true }
+    local d = { gap = 0, w = "full", key = "board-diff-" .. f.path, radius = "sm", fill = "floor", pad = 4, clip = true }
     for _, g in ipairs(f.groups or {}) do
       local color, fill = "text", nil
       if g.kind == "add" then color, fill = "green", "green-tint"
@@ -727,6 +826,7 @@ return {
     CONV_W = ow - 24
     BUBBLE_MAX = wide and math.max(520, math.min(BUBBLE_CAP, math.floor(CONV_W * 0.62))) or 520
     CPL = math.max(16, math.floor((bubble_w() - 24) / CHAR_W))
+    AVATAR, AV = wide, theme.layout.avatar
     local sb = s and s.sandbox or true
     local picker = picker_button(ui, s, ow, wide)
     local _, beside = title_fit(s, ow, wide)
