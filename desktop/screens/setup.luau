@@ -425,8 +425,10 @@ local function secrets_tab(state, d)
   local sec = d.secrets or {}
   local gh = sec.github
   local out = { gap = SHORT and 12 or 16 }
-  if d.ssh then out[#out + 1] = ssh_card(d.ssh, d.ssh_run) end
+  -- Accounts first: the tab's main thing, its first row above the fold
+  -- of the least window too; the SSH card under it.
   out[#out + 1] = accounts_card(state, d.accounts)
+  if d.ssh then out[#out + 1] = ssh_card(d.ssh, d.ssh_run) end
 
   local services = {}
   for _, x in ipairs(sec.services or {}) do

@@ -1967,8 +1967,8 @@ not use accounts yet.
 | `voice_warm` | none | direct | Loads the models now |
 
 **SSH access to sandboxes** (`src/feat/ssh.rs`, its own small feature so
-that its busy state and failure stay out of the other dialogs): a card at
-the top of "Secrets and sign-in", from `data.ssh` (`GET /api/ssh`:
+that its busy state and failure stay out of the other dialogs): the card
+under Accounts in "Secrets and sign-in", from `data.ssh` (`GET /api/ssh`:
 `{configured, refresh_due, sbx, refreshed_at}`). While sbx 0.54 asks for
 it (`refresh_due`), the card says "sbx 0.54 asks to rewrite the SSH
 configuration" with `ssh-setup` ("Rewrite SSH configuration"), and

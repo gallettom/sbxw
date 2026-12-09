@@ -784,6 +784,23 @@ fn modal_content_stays_inside_the_modal_in_every_setup_section() {
     let (checked, bad) = check_modal_cases("setup");
     assert!(checked > 20, "{checked} elements checked");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // In the least window (720x480, short: `theme::layout::SHORT_H`) what
+    // the Secrets tab is for stays above the fold: the Accounts card's
+    // notice and its first account row (the claude.ai sign-in, always
+    // first) whole inside the body's view, without a scroll.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/setup/full.json");
+    let mut a = App::new(Args { fixture: Some(path.to_string().into()), ..Args::default() });
+    for i in crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": "open_modal", "args": { "screen": "setup", "arg": "secrets" } })).unwrap() {
+        a.run_intent("test", i);
+    }
+    let mut rt = rune::Runtime::new(a, view, (720.0, 480.0), rune::Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    crate::test_support::settle(&mut rt);
+    let (body, _) = rt.presented("setup-body").expect("Setup's body");
+    for (key, what) in [("accounts-next", "the Accounts card's notice"), ("account-claude-ai", "the first account row")] {
+        let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("720x480: {what} ({key}) is not drawn"));
+        assert!(r[1] >= body[1] - 0.5 && r[1] + r[3] <= body[1] + body[3] + 0.5, "720x480: {what} at {r:?} is not whole above the fold of the body {body:?}");
+    }
 }
 
 #[test]
