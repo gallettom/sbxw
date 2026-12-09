@@ -1570,6 +1570,9 @@ fn drops(n: &crate::luau::Node, out: &mut Vec<String>) {
 
 fn board(w: f32, h: f32) -> Runtime<App> {
     let mut rt = window(DRAG, w, h);
+    // The sidebar hidden: at 1284 pt beside it the Kanban is 944 wide, one column at a time.
+    rt.update(|s, _| s.toggle_sidebar());
+    settle(&mut rt);
     intent(&mut rt, "kanban_show", json!({ "sandbox": "web-app" }));
     rt
 }
@@ -1601,7 +1604,7 @@ fn card_key(rt: &Runtime<App>, num: &str) -> String {
 }
 
 fn lane_spot(rt: &Runtime<App>, col: &str) -> (f32, f32) {
-    let (r, _) = rt.presented(&format!("kanban-lane-{col}")).unwrap();
+    let (r, _) = rt.presented(&format!("kanban-lane-{col}")).unwrap_or_else(|| panic!("lane {col} not drawn (panel {:?}, dialog {:?}, overlay {:?})", rt.presented("kanban-panel").is_some(), rt.state.feats.dialog.as_ref().map(|d| d.title.clone()), rt.state.screen_data()["app"]["overlay"]));
     (r[0] + r[2] / 2.0, r[1] + r[3] - 12.0)
 }
 
@@ -1637,27 +1640,32 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     assert!(rt.presented("kanban-panel").is_none(), "a drag released on itself is no press");
     // Planned (a tracker's ticket) back to Backlog.
     let from = center(&rt, &card_key(&rt, "T-24"));
-    drag_to(&mut rt, from, lane_spot(&rt, "backlog"), true);
+    let spot = lane_spot(&rt, "backlog");
+    drag_to(&mut rt, from, spot, true);
     assert_eq!(column_of(&ui_now(&rt), "T-24"), "backlog");
     // Planned to In progress: the send's Confirm; Cancel calls nothing.
     let from = center(&rt, &card_key(&rt, "T-2"));
-    drag_to(&mut rt, from, lane_spot(&rt, "progress"), true);
+    let spot = lane_spot(&rt, "progress");
+    drag_to(&mut rt, from, spot, true);
     assert_eq!(rt.state.feats.dialog.as_ref().map(|d| d.title.clone()).as_deref(), Some("Send T-2 to web-app's lead?"));
     press(&mut rt, "cf-cancel");
     assert!(!marks_of(&ui_now(&rt), "T-2").contains(&"sent to the lead".to_string()));
     // Again, confirmed: it stays in Planned with the daemon's mark.
     let from = center(&rt, &card_key(&rt, "T-2"));
-    drag_to(&mut rt, from, lane_spot(&rt, "progress"), true);
+    let spot = lane_spot(&rt, "progress");
+    drag_to(&mut rt, from, spot, true);
     press(&mut rt, "cf-confirm");
     assert_eq!(column_of(&ui_now(&rt), "T-2"), "planned");
     assert!(marks_of(&ui_now(&rt), "T-2").contains(&"sent to the lead".to_string()));
     // Backlog to In progress: planned, then the Confirm; cancelled, it stays planned.
     let from = center(&rt, &card_key(&rt, "T-21"));
-    drag_to(&mut rt, from, lane_spot(&rt, "progress"), true);
+    let spot = lane_spot(&rt, "progress");
+    drag_to(&mut rt, from, spot, true);
     assert_eq!(rt.state.feats.dialog.as_ref().map(|d| d.title.clone()).as_deref(), Some("Send T-21 to web-app's lead?"));
     // A dialog open: a drag refused, as a press is.
     let from = center(&rt, &card_key(&rt, "T-20"));
-    drag_to(&mut rt, from, lane_spot(&rt, "backlog"), true);
+    let spot = lane_spot(&rt, "backlog");
+    drag_to(&mut rt, from, spot, true);
     assert_eq!(column_of(&ui_now(&rt), "T-20"), "planned", "under the Confirm nothing moves");
     press(&mut rt, "cf-cancel");
     assert_eq!(column_of(&ui_now(&rt), "T-21"), "planned");
@@ -1678,7 +1686,8 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     // Not draggable: no can_plan, a thread at work. Released on Planned: nothing.
     for num in ["T-22", "T-11"] {
         let from = center(&rt, &card_key(&rt, num));
-        drag_to(&mut rt, from, lane_spot(&rt, "planned"), false);
+        let spot = lane_spot(&rt, "planned");
+        drag_to(&mut rt, from, spot, false);
         assert!(rt.presented("drag-ghost").is_none(), "{num}: no drag");
         let to = lane_spot(&rt, "planned");
         rt.pointer_up(to.0, to.1);
@@ -1686,10 +1695,12 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     }
     // A column that does not take it (In test): nothing called.
     let from = center(&rt, &card_key(&rt, "T-2"));
-    drag_to(&mut rt, from, lane_spot(&rt, "test"), true);
+    let spot = lane_spot(&rt, "test");
+    drag_to(&mut rt, from, spot, true);
     // Escape while held: released over Backlog, nothing.
     let from = center(&rt, &card_key(&rt, "T-24"));
-    drag_to(&mut rt, from, lane_spot(&rt, "backlog"), false);
+    let spot = lane_spot(&rt, "backlog");
+    drag_to(&mut rt, from, spot, false);
     rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
     rt.frame(1.0 / 60.0);
     assert!(rt.presented("drag-ghost").is_none(), "Escape ends the drag at once");
@@ -1702,7 +1713,8 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     // Reduced motion: the drop lands at once, no ghost left the next frame.
     rt.set_system_reduced_motion(true);
     let from = center(&rt, &card_key(&rt, "T-20"));
-    drag_to(&mut rt, from, lane_spot(&rt, "planned"), false);
+    let spot = lane_spot(&rt, "planned");
+    drag_to(&mut rt, from, spot, false);
     let to = lane_spot(&rt, "planned");
     rt.pointer_up(to.0, to.1);
     rt.frame(1.0 / 60.0);

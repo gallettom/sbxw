@@ -1756,6 +1756,10 @@ fn standin(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u16,
                 card["column"] = "backlog".into();
                 card["can_plan"] = true.into();
                 card["can_unplan"] = false.into();
+                card["can"]["send"] = false.into();
+                card["can"]["send_why"] = "Not a planned ticket".into();
+                card["can"]["reorder"] = false.into();
+                card["can"]["reorder_why"] = "Only Planned has an order".into();
                 if let Some(m) = card["marks"].as_array_mut() {
                     m.retain(|x| x["id"] != "sent");
                 }
@@ -1822,6 +1826,11 @@ fn standin(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u16,
                 card["can_plan"] = false.into();
                 // An imported ticket can go back (the daemon's can_unplan).
                 card["can_unplan"] = (!card["origin"].is_null()).into();
+                // Planned with no thread: it can be sent to the lead and reordered.
+                card["can"]["send"] = true.into();
+                card["can"]["send_why"] = "".into();
+                card["can"]["reorder"] = true.into();
+                card["can"]["reorder_why"] = "".into();
                 if let Some(p) = column_mut(b, "planned") {
                     if let Some(cs) = p["cards"].as_array_mut() {
                         cs.push(card);
