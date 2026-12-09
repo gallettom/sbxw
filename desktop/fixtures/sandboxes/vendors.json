@@ -110,6 +110,7 @@
     "started_ms": 1763290000000,
     "origin": "tty",
     "answerable": true,
+    "title": "Move the billing reports to the new export format and keep the old links working",
     "ts": 1763290000000
    },
    {
@@ -120,6 +121,7 @@
     "started_ms": 1763290000000,
     "origin": "tty",
     "answerable": false,
+    "title": "Cache the search results",
     "ts": 1763290000001
    },
    {
@@ -140,6 +142,8 @@
     "started_ms": 1763290000000,
     "origin": "tty",
     "answerable": false,
+    "last_input": "Run the migration again\nwith the dry run flag first",
+    "last_input_from": "person",
     "ts": 1763290000003
    },
    {
@@ -150,6 +154,8 @@
     "started_ms": 1763290000000,
     "origin": "tty",
     "answerable": false,
+    "last_input": "Merge the reviewed branch",
+    "last_input_from": "injected",
     "ts": 1763290000004
    },
    {
@@ -160,6 +166,7 @@
     "started_ms": 1763290000000,
     "origin": "tty",
     "answerable": false,
+    "title": "Draft the onboarding checklist",
     "ts": 1763290000005
    },
    {

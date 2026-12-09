@@ -336,6 +336,99 @@ local function model_of(sb, data)
   return words, (sb.agent or "agent") .. ": " .. (id or name) .. by, vendor
 end
 
+-- The thread a session report stands for: its `thread`, else the worktree
+-- its cwd is in (/.sbxw-worktrees/<name>, a team's own excluded); nil for
+-- the main checkout's.
+local function thread_name(s)
+  local th = s.thread
+  if th == nil or th == "" then
+    th = s.cwd and string.match(s.cwd, "/%.sbxw%-worktrees/([^/]+)") or nil
+    if th and string.sub(th, 1, 5) == "team-" then th = nil end
+  end
+  return th
+end
+
+-- The session report a line stands for (GET /api/sessions): of that
+-- sandbox and thread ("main": the main checkout's), a live one before an
+-- exited one, then the latest.
+local function session_of(data, sandbox, id)
+  local best, best_live, best_ts = nil, false, -1
+  for _, s in ipairs(data.sessions or {}) do
+    if s.sandbox == sandbox and (thread_name(s) or "main") == id then
+      local live, ts = s.state ~= "exited", tonumber(s.ts) or 0
+      if best == nil or (live and not best_live) or (live == best_live and ts > best_ts) then
+        best, best_live, best_ts = s, live, ts
+      end
+    end
+  end
+  return best
+end
+
+-- Agent-made text, as data, on one line: control characters (a newline, a
+-- tab) become spaces, runs of spaces one; at most `max` characters. Nil
+-- when nothing is left. Drawn as plain text: never markup, never pills.
+local function one_line(t, max)
+  if type(t) ~= "string" then return nil end
+  t = (string.gsub(t, "%c", " "))
+  t = (string.gsub(t, "%s+", " "))
+  t = (string.gsub(t, "^ ", ""))
+  t = (string.gsub(t, " $", ""))
+  if t == "" then return nil end
+  local n = utf8.len(t)
+  if not n then return string.sub(t, 1, max) end
+  if n > max then t = string.sub(t, 1, utf8.offset(t, max + 1) - 1) .. "…" end
+  return t
+end
+
+-- What a session is about: its title (what Claude Code lists in /resume,
+-- one line, 120 characters at most), else the last thing the person typed
+-- in it (never what another session sent it); nil with neither. Second:
+-- true when the words are the person's input, not a title.
+local function title_of(s)
+  if not s then return nil, false end
+  local t = one_line(s.title, 120)
+  if t then return t, false end
+  if s.last_input_from == "person" then
+    local typed = one_line(s.last_input, 120)
+    if typed then return typed, true end
+  end
+  return nil, false
+end
+
+-- The head a session line always shows of its main text (its title, else
+-- its name or path): about six characters, or the whole text when shorter.
+-- What gives way first, in a narrow sidebar: the room a "+" or × keeps at
+-- rest (it then lies over the end of the text, on the line's face, only
+-- when shown: nothing moves), then the state word (the mark and its colour
+-- still say the state, the help has the word).
+local HEAD = 48
+
+-- The mark of the agent a sandbox runs (icons.rs), with who makes it: from
+-- the agent's name, else, when none is named, from the model's maker. An
+-- agent this list cannot place gets none, never a wrong one.
+local AGENT_MARKS = {
+  { "claude", "mark-claude", "Claude Code, by Anthropic" },
+  { "codex", "mark-openai", "Codex, by OpenAI" },
+  { "gemini", "mark-google-gemini", "Gemini CLI, by Google" },
+}
+local VENDOR_MARKS = {
+  ["vendor-anthropic"] = { "mark-claude", "A Claude model, by Anthropic" },
+  ["vendor-openai"] = { "mark-openai", "A model by OpenAI" },
+  ["vendor-google"] = { "mark-google-gemini", "A Gemini model, by Google" },
+}
+local function agent_mark(sb, vendor)
+  local a = string.lower(sb.agent or "")
+  if a == "" then
+    local v = vendor and VENDOR_MARKS[vendor]
+    if v then return v[1], v[2] end
+    return nil, nil
+  end
+  for _, k in ipairs(AGENT_MARKS) do
+    if string.find(a, k[1], 1, true) then return k[2], k[3] end
+  end
+  return nil, nil
+end
+
 -- The sandbox's network count as a bubble on the name's line: blue while
 -- sbx only reports hosts it refused, amber when it holds something until
 -- the person decides. Its tooltip says which.
@@ -386,6 +479,14 @@ local function item(sb, app, data)
   local st = state_of(sb, data)
   statuses[name] = sb.status
   local model, model_help, model_vendor = model_of(sb, data)
+  -- The agent's mark, at rest in the room the row's buttons keep.
+  local mark, mark_help = agent_mark(sb, model_vendor)
+  -- One session shown (no session lines under the row): its title, else
+  -- what the person last typed in it. Agent-made words: data.
+  local solo, solo_typed = nil, false
+  if #(((app.extras or {}).rows or {})[name] or {}) == 0 and #((gui and side and (side.others or {})[name]) or {}) == 0 then
+    solo, solo_typed = title_of(session_of(data, name, "main"))
+  end
 
   local menu_items = {}
   if running then
@@ -436,6 +537,8 @@ local function item(sb, app, data)
   local stopped = sb.status == "stopped"
   -- Start or stop, "+", and on a stopped sandbox a Remove (last).
   local buttons_w = (busy and 0 or 28) + (with_add and not busy and 28 or 0) + (stopped and 28 or 0)
+  -- Starting or stopping, with no button: the mark keeps a button's room.
+  if busy and mark then buttons_w = 28 end
   -- When what wants you is a request with words of its own ("asks you 1",
   -- "2 kits wait"), it takes the state word's place, as an amber badge that
   -- opens it: the same meaning, said precisely, in the same room.
@@ -506,6 +609,16 @@ local function item(sb, app, data)
       icon{ "eye", size = 12, color = "blue" } })
   end
 
+  -- The agent's mark, at rest, in the room the buttons keep (on the last
+  -- one's place); it gives way to them under the pointer and with the
+  -- keyboard in the row (`conceal`, the hover's motion; nothing moves), and
+  -- is left out on the selected row, where they show. Its words are in the
+  -- row's help: under the pointer it is gone. Before the buttons, so they
+  -- take the presses.
+  if mark and not selected then
+    table.insert(line2, row{ key = "agent-mark-" .. name, pin = { right = 5, top = 5 }, conceal = not busy or nil,
+      icon{ mark, size = 14 } })
+  end
   -- The row's two buttons, one text line tall: start or stop, and "+" (the
   -- agent's terminal in a new pane; a stopped sandbox starts first).
   if with_add and not busy and sb.unreachable_since == nil then
@@ -553,9 +666,11 @@ local function item(sb, app, data)
     key = "row-" .. name, on = "open", arg = name, on_space = "toggle", selected = selected, hover_group = true,
     -- The row, its sessions line and block are one hover zone (sessions_block).
     hover_zone = "sb:" .. name,
-    help = (gui and "Show its conversation. " or "") .. name .. ": " .. st.word .. ", " .. model,
+    help = (gui and "Show its conversation. " or "") .. name .. ": " .. st.word .. ", " .. model
+      .. (mark_help and (". " .. mark_help) or "")
+      .. (solo and ("\n" .. (solo_typed and "Last typed: " or "") .. solo) or ""),
     shortcuts = { { gui and "Show its conversation" or "Open its terminal", "Enter" }, { "Start or stop", "Space" } },
-    h = 52, w = "full", gap = 8, align = "stretch", radius = "sm",
+    h = solo and 70 or 52, w = "full", gap = 8, align = "stretch", radius = "sm",
     -- The focused pane's sandbox also rests on the hover tint (stronger
     -- under the pointer): said even when its edge is the amber notch.
     fill = selected and "elevated" or ((lit and lit.sandbox == name) and "hover-subtle" or nil),
@@ -570,6 +685,10 @@ local function item(sb, app, data)
       or false },
     column{ grow = 1, gap = 0, justify = "center",
       row(line1),
+      -- The session's title on a line of its own, between the name and the
+      -- state (the row 70 pt tall; 52 without one).
+      solo and row{ h = 20, w = "full",
+        text{ solo, key = "row-title-" .. name, size = "body", color = "text", truncate = true } } or false,
       row(line2),
     },
     column{ w = 0 },
@@ -621,14 +740,7 @@ local function thread_live(data, sb, thread)
     if t.name == thread and t.open == true then return true end
   end
   for _, s in ipairs(data.sessions or {}) do
-    if s.sandbox == sb.name and s.state ~= "exited" then
-      local th = s.thread
-      if th == nil or th == "" then
-        th = s.cwd and string.match(s.cwd, "/%.sbxw%-worktrees/([^/]+)") or nil
-        if th and string.sub(th, 1, 5) == "team-" then th = nil end
-      end
-      if th == thread then return true end
-    end
+    if s.sandbox == sb.name and s.state ~= "exited" and thread_name(s) == thread then return true end
   end
   return false
 end
@@ -658,26 +770,27 @@ end
 
 -- A path in about `room` points, its end (the worktree's own name) kept:
 -- whole when it fits, else "…/<last part>", else the last part cut in its
--- middle.
-local function middle(t, room)
-  -- The line's 13 pt text: about 7.8 pt a character.
-  local fit = math.floor(room / 7.8)
+-- middle. `cw`: a character's width (the line's 13 pt monospace: 7.8).
+local function middle(t, room, cw)
+  local fit = math.floor(room / (cw or 7.8))
   local n = utf8.len(t) or #t
   if n <= fit then return t end
   local last = string.match(t, "([^/]+)$") or t
   local m = utf8.len(last) or #last
   if m + 2 <= fit then return "…/" .. last end
-  -- The worktree's own name whole, when only it fits (the branch glyph
-  -- before it already says it is a worktree's path), or when it is short:
-  -- in a narrow sidebar "t1" beats "…/…".
-  fit = math.max(fit, 7)
-  if m <= fit then return last end
-  -- Short of room (a long state word and the "+"): still one middle cut,
-  -- never the whole name for `truncate` to cut again at its end.
+  -- The worktree's own name whole when it fits (the branch glyph before it
+  -- already says it is a worktree's path); in a narrow room, its head:
+  -- `truncate` cuts its end ("old-f…"), never down to "…" alone.
+  if m <= fit or fit < 7 then return last end
+  -- Else one middle cut, both ends kept, never cut again by `truncate`.
   local tail = math.ceil((fit - 1) * 0.5)
   return string.sub(last, 1, fit - 1 - tail) .. "…" .. string.sub(last, m - tail + 1)
 end
 
+-- A session line: its mark, then the session's title (what it is about)
+-- with its name or worktree path in caption size on a line below; with no
+-- title, the name or path on the one line, as before. Returns the line and
+-- its height.
 local function session_line(sb, e, data, base_model)
   local key = "extra-row-" .. sb.name .. "-" .. e.id
   if e.intent then extra_intents[sb.name .. "\n" .. e.id] = e.intent end
@@ -687,6 +800,7 @@ local function session_line(sb, e, data, base_model)
     or (e.tone == "red" and "broken") or ((tone == "muted") and "hollow") or "solid"
   if word == "working" then tone = "blue" end
   local done = word == "done"
+  local wants = e.tone == "amber"
   -- A live session no pane shows (starting, working, wants you, idle):
   -- a green "+" where the P chip would be opens it in a new pane. Done,
   -- failed or stopped ones get none (the line's press starts them again).
@@ -697,59 +811,148 @@ local function session_line(sb, e, data, base_model)
   -- live thread.
   local close = e.id ~= "main" and not plus and not thread_live(data, sb, e.id)
   if close then closable[sb.name .. "\n" .. e.id] = { sandbox = sb.name, thread = e.id } end
-  -- The room the P chip and the "+" or the × take, with their gaps.
-  local chips_w = (e.count and 32 or 0) + ((plus or close) and 32 or 0)
   local m = e.id ~= "main" and thread_model(data, sb.name, e.id) or nil
   local mw = m and (string.find(m, " ") and string.lower(m) or short_model(m)) or nil
   if mw == base_model then mw = nil end
-  -- The name first; the model only where it fits beside the name and word.
-  -- The line's text: the sidebar less its padding (24) and the card's 8 on
-  -- each side (16), the lead and mark columns with their gaps (36).
-  local room = ((data.app.sidebar or {}).w or 264) - 76 - chips_w
+  -- What the session is about. Agent-made words: data, drawn as plain text.
+  local title, typed = title_of(session_of(data, sb.name, e.id))
   -- A thread on its own worktree reads as the worktree's path (a branch
   -- glyph before it); its name too when the path does not end with it.
   local path, full = nil, nil
-  local label = name
-  if own then
-    path, full = worktree_path(sb, name, data)
-    local last = string.match(path, "([^/]+)$")
-    local both = last ~= name
-    -- The line's own room, as it is laid out: the sidebar less its
-    -- paddings (24 and 16), the lead and mark columns with their gaps (36),
-    -- then in the line the glyph and its gap (20), the gaps around the word
-    -- (16), and the P chip and the "+" or the × (`chips_w`); less the word and
-    -- the name before the path, as drawn (`measure`). One cut at most: the
-    -- label is made to fit, so `truncate` never cuts it a second time.
-    local line_room = ((data.app.sidebar or {}).w or 264) - 112 - chips_w
-    local weight = e.tone == "amber" and "semibold" or "normal"
-    local avail = line_room - measure(word, "caption", weight)
-      - (both and (measure(name .. " ·", "body", e.tone == "amber" and "medium" or "normal") + 8) or 0)
-    label = middle(path, avail)
-  end
-  -- GUI mode: the card it stands for adds its last status pill (not when
-  -- the word says the same) and its age, each only where it fits whole
-  -- after about eight characters of the name; the model comes after them.
-  local card = gui and card_of(sb.name, e.id) or nil
-  local pill, age = nil, nil
-  if card then
-    local left = room - est(word) - 8 - math.min(est(label), 58)
-    local cw = card.chip and string.match(card.chip, "^%[%[(.-)%]%]$")
-    if cw and string.lower(cw) ~= word and est(cw) + 20 <= left then
-      pill = card.chip
-      left = left - est(cw) - 20
-    end
-    if card.age and est(card.age) + 8 <= left then
-      age = card.age
-      left = left - est(card.age) - 8
-    end
-    room = room - (pill and (est(cw) + 20) or 0) - (age and (est(card.age) + 8) or 0)
-  end
-  if mw and est(label) + (own and 18 or 0) + est(word) + est(mw) + 16 > room then mw = nil end
-  local mark = done and icon{ "check", size = 12, color = "text-muted" } or rail(tone, shape, true)
-  local wants = e.tone == "amber"
+  if own then path, full = worktree_path(sb, name, data) end
+  local both = own and string.match(path, "([^/]+)$") ~= name
+  local main_weight = wants and "medium" or "normal"
+  local word_weight = wants and "semibold" or "normal"
+  local color = done and "text-muted" or (wants and "amber" or "text")
+  local word_c = done and "text-muted" or (word_color[tone] or "text-muted")
+  -- The line's text: the sidebar less its padding (24) and the card's 8 on
+  -- each side (16), the lead and mark columns with their gaps (36).
+  local text_w = ((data.app.sidebar or {}).w or 264) - 76
   local ssb, sid = shown_of()
   local shown = gui and ssb == sb.name and sid == e.id
-  local tip = name .. (word ~= "" and (": " .. word) or "") .. (m and (", " .. m) or "") .. (full and (", in " .. full) or "") .. (e.count and (". Shown in pane " .. e.count) or "")
+  local card = gui and card_of(sb.name, e.id) or nil
+  local bash = e.count and pane_is_bash(data.app, e.count)
+  local tip = (title and ((typed and "Last typed: " or "") .. title .. "\n") or "")
+    .. name .. (word ~= "" and (": " .. word) or "") .. (m and (", " .. m) or "") .. (full and (", in " .. full) or "") .. (e.count and (". Shown in pane " .. e.count) or "")
+  -- The "+" or ×: shown as the row's buttons are (under the pointer, with
+  -- the keyboard on it, on the line shown); in its own room (`hold`), or
+  -- over the end of the text, on the line's face. Nothing moves.
+  local function action(b, hold)
+    if hold then
+      b.reveal = not shown
+      return button(b)
+    end
+    return row{ pin = { right = 0, top = title and 0 or 2 }, reveal = not shown, gap = 0, radius = "xs",
+      fill = shown and "elevated" or "hover-subtle", column{ w = 4 }, button(b) }
+  end
+  local function actions(hold)
+    return plus and action({ icon = "plus", compact = true, tone = "green", on = "session_spare", arg = sb.name .. "\n" .. e.id,
+        key = "session-add-" .. sb.name .. "-" .. e.id, tab_stop = false, help = "Open " .. name .. " in a new pane" }, hold) or false,
+      -- A Tab stop, so the keyboard reaches it (reaching it lights the
+      -- line). The words are the Threads panel's and the pane bar's.
+      close and action({ icon = "close", compact = true, tone = "red", on = "close_thread", arg = sb.name .. "\n" .. e.id,
+        key = "thread-close-" .. sb.name .. "-" .. e.id,
+        help = own and "Close this thread: stop it, remove its worktree, and its branch" or "Close this session: stop it; the main checkout stays as it is" }, hold) or false
+  end
+  -- GUI mode: the card it stands for adds its last status pill (not when
+  -- the word says the same) and its age, each only where it fits whole in
+  -- `left`; returns them and what is left.
+  local function card_bits(left)
+    local pill, age = nil, nil
+    if card then
+      local cw = card.chip and string.match(card.chip, "^%[%[(.-)%]%]$")
+      if cw and string.lower(cw) ~= word and est(cw) + 20 <= left then
+        pill = card.chip
+        left = left - est(cw) - 20
+      end
+      if card.age and est(card.age) + 8 <= left then
+        age = card.age
+        left = left - est(card.age) - 8
+      end
+    end
+    return pill, age, left
+  end
+  local mark = done and icon{ "check", size = 12, color = "text-muted" } or rail(tone, shape, true)
+  local h, content
+  if title then
+    -- Two lines. The first: the title alone, the whole width (its "+" or ×
+    -- lies over its end when shown). The second, in caption size: the name
+    -- or the worktree's path cut in its middle, then the state word in its
+    -- colour, the model, the age and the pane chip. The state word gives
+    -- way before the head of the name does (the mark still says it).
+    h = 44
+    local cw = measure("0", "caption", "normal", true)
+    local chip_w = e.count and (measure("P" .. e.count, "caption", "medium") + 18) or 0
+    local left = text_w - (own and 16 or 0) - (both and (measure(name .. " ·", "caption") + 4) or 0) - chip_w - (bash and 16 or 0) - 4
+    local wb = word ~= "" and (measure(word, "caption", word_weight) + 4) or 0
+    local nhead = math.min(HEAD, own and measure(string.match(path, "([^/]+)$") or path, "caption", "normal", true) or measure(name, "caption"))
+    local show_word = word ~= "" and left - wb >= nhead
+    left = left - (show_word and wb or 0)
+    local label = own and middle(path, left, cw) or name
+    -- After the whole name: the pill and the age (GUI), then the model,
+    -- each only where it fits whole.
+    local pill, age, rest = card_bits(left - measure(label, "caption", "normal", own or nil))
+    if mw and measure(mw, "caption") + 4 > rest then mw = nil end
+    content = column{ grow = 1, gap = 2,
+      row{ key = "line-a-" .. sb.name .. "-" .. e.id, gap = 8, w = "full", h = 24,
+        text{ title, key = "line-text-" .. sb.name .. "-" .. e.id, size = "body", weight = main_weight, color = color, truncate = true },
+        spacer{},
+        actions(false),
+      },
+      row{ key = "line-b-" .. sb.name .. "-" .. e.id, gap = 4, w = "full", h = 18,
+        own and icon{ "branch", size = 12, color = "text-muted" } or false,
+        both and text{ name .. " ·", size = "caption", color = "text-muted" } or false,
+        text{ label, key = "line-name-" .. sb.name .. "-" .. e.id, size = "caption", mono = own or nil, color = "text-muted", truncate = true },
+        show_word and text{ word, size = "caption", weight = word_weight, color = word_c, key = "line-word-" .. sb.name .. "-" .. e.id } or false,
+        pill and text{ pill, size = "caption", pills = sb.name, key = "line-pill-" .. sb.name .. "-" .. e.id } or false,
+        mw and text{ mw, size = "caption", color = vendor_of(m, sb.agent) or "text-muted", truncate = true, key = "model-" .. sb.name .. "-" .. e.id } or false,
+        spacer{},
+        age and text{ age, size = "caption", color = "text-muted", tabular = true, key = "line-age-" .. sb.name .. "-" .. e.id } or false,
+        bash and icon{ "prompt", size = 12, color = "text-muted", help = "Pane " .. e.count .. " shows a shell" } or false,
+        e.count and badge{ "P" .. e.count, tone = "blue", help = "Shown in pane " .. e.count .. " (" .. (data.app.platform == "macos" and "⌘" or "Ctrl+") .. e.count .. " focuses it)" } or false,
+      },
+    }
+  else
+    -- One line, as before: the name, or the worktree's path after the
+    -- branch glyph, then the state word.
+    h = 28
+    -- Before the text, on its own worktree: the glyph and its gap (20), the
+    -- name before a path that does not end with it.
+    local lead_w = own and (20 + (both and (measure(name .. " ·", "body", main_weight) + 8) or 0)) or 0
+    local word_w = word ~= "" and (measure(word, "caption", word_weight) + 8) or 0
+    local act_w = (plus or close) and 32 or 0
+    -- The text's room: less the spacer's gap (8) and the P chip (32).
+    local room = text_w - lead_w - 8 - (e.count and 32 or 0)
+    local head = math.min(HEAD, own and measure(string.match(path, "([^/]+)$") or path, "body", main_weight, true) or measure(name, "body", main_weight))
+    -- The "+" or × keeps its room while the head and the word still fit
+    -- beside it; the word stays while the head fits beside it.
+    local hold = room - word_w - act_w >= head
+    local show_word = word ~= "" and room - word_w >= head
+    room = room - (show_word and word_w or 0) - (hold and act_w or 0)
+    -- One cut at most: the path is made to fit its room (`middle`), so
+    -- `truncate` never cuts it a second time while the room holds its head.
+    local label = own and middle(path, room) or name
+    local pill, age
+    pill, age, room = card_bits(room - math.min(est(label), 58))
+    room = room + math.min(est(label), 58)
+    -- The model only where it fits whole beside the whole text.
+    if mw and measure(label, "body", main_weight, own or nil) + measure(mw, "caption") + 8 > room then mw = nil end
+    content = row{ gap = 8, grow = 1,
+      own and icon{ "branch", size = 12, color = "text-muted" } or false,
+      -- On its own worktree: the path in monospace, the name before it when
+      -- the path does not end with it.
+      both and text{ name .. " ·", size = "body", weight = main_weight, color = color } or false,
+      text{ label, key = "line-text-" .. sb.name .. "-" .. e.id, size = "body", mono = own or nil, weight = main_weight, color = color, truncate = true },
+      show_word and text{ word, size = "caption", weight = word_weight, color = word_c, key = "line-word-" .. sb.name .. "-" .. e.id } or false,
+      pill and text{ pill, size = "caption", pills = sb.name, key = "line-pill-" .. sb.name .. "-" .. e.id } or false,
+      mw and text{ mw, size = "caption", color = vendor_of(m, sb.agent) or "text-muted", truncate = true, key = "model-" .. sb.name .. "-" .. e.id } or false,
+      spacer{},
+      age and text{ age, size = "caption", color = "text-muted", tabular = true, key = "line-age-" .. sb.name .. "-" .. e.id } or false,
+      bash and icon{ "prompt", size = 12, color = "text-muted", help = "Pane " .. e.count .. " shows a shell" } or false,
+      e.count and badge{ "P" .. e.count, tone = "blue", help = "Shown in pane " .. e.count .. " (" .. (data.app.platform == "macos" and "⌘" or "Ctrl+") .. e.count .. " focuses it)" } or false,
+      actions(hold),
+    }
+  end
   -- The press: in TUI its extra (opens or starts its terminal); in GUI its
   -- conversation, or, with none in Sessions, its terminal in TUI.
   local on, arg = e.intent and "extra" or nil, e.intent and (sb.name .. "\n" .. e.id) or nil
@@ -760,42 +963,21 @@ local function session_line(sb, e, data, base_model)
     on = "to_terminal"
     tip = "No conversation in Sessions: opens its terminal (TUI). " .. tip
   end
-  return row{ key = key, h = 28, gap = 8, w = "full", align = "stretch", radius = "sm", hover = shown and "elevated" or "hover-subtle",
+  return row{ key = key, h = h, gap = 8, w = "full", align = "stretch", radius = "sm", hover = shown and "elevated" or "hover-subtle",
     selected = shown or nil, fill = shown and "elevated" or nil, hover_group = true,
     on = on, arg = arg,
     help = tip,
     hover_zone = "sb:" .. sb.name,
     -- The session the focused pane shows: a 2 pt bar in its colour, in the
-    -- 12 pt the line always keeps before its mark.
+    -- 8 pt lead column the line always keeps before its mark.
     -- In GUI mode (no terminal shows), the same bar marks the conversation shown.
     column{ w = 8, py = 4, align = "start",
       ((lit and lit.sandbox == sb.name and (lit.thread or "main") == e.id)
         and column{ key = "lit-line-" .. sb.name .. "-" .. e.id, w = 2, h = "full", radius = "mark", fill = lit.color })
       or (shown and shown_bar("shown-line-" .. sb.name .. "-" .. e.id, sb.name, 2)) or false },
     column{ py = done and 8 or 4, w = 12, align = done and "center" or "start", mark },
-    row{ grow = 1, gap = 8,
-      own and icon{ "branch", size = 12, color = "text-muted" } or false,
-      -- On its own worktree: the path in monospace, the name before it when
-      -- the path does not end with it.
-      (own and string.match(path, "([^/]+)$") ~= name) and text{ name .. " ·", size = "body", weight = wants and "medium" or "normal", color = done and "text-muted" or (wants and "amber" or "text") } or false,
-      text{ label, size = "body", mono = own or nil, weight = wants and "medium" or "normal", color = done and "text-muted" or (wants and "amber" or "text"), truncate = true },
-      word ~= "" and text{ word, size = "caption", weight = wants and "semibold" or "normal", color = done and "text-muted" or (word_color[tone] or "text-muted") } or false,
-      pill and text{ pill, size = "caption", pills = sb.name, key = "line-pill-" .. sb.name .. "-" .. e.id } or false,
-      mw and text{ mw, size = "caption", color = vendor_of(m, sb.agent) or "text-muted", truncate = true, key = "model-" .. sb.name .. "-" .. e.id } or false,
-      spacer{},
-      age and text{ age, size = "caption", color = "text-muted", tabular = true, key = "line-age-" .. sb.name .. "-" .. e.id } or false,
-      (e.count and pane_is_bash(data.app, e.count)) and icon{ "prompt", size = 12, color = "text-muted", help = "Pane " .. e.count .. " shows a shell" } or false,
-      e.count and badge{ "P" .. e.count, tone = "blue", help = "Shown in pane " .. e.count .. " (" .. (data.app.platform == "macos" and "⌘" or "Ctrl+") .. e.count .. " focuses it)" } or false,
-      plus and button{ icon = "plus", compact = true, tone = "green", on = "session_spare", arg = sb.name .. "\n" .. e.id,
-        key = "session-add-" .. sb.name .. "-" .. e.id, tab_stop = false, reveal = not shown, help = "Open " .. name .. " in a new pane" } or false,
-      -- Shown as the "+" is, its room kept; a Tab stop, so the keyboard
-      -- reaches it (reaching it lights the line). The words are the Threads
-      -- panel's and the pane bar's.
-      close and button{ icon = "close", compact = true, tone = "red", on = "close_thread", arg = sb.name .. "\n" .. e.id,
-        key = "thread-close-" .. sb.name .. "-" .. e.id, reveal = not shown,
-        help = own and "Close this thread: stop it, remove its worktree, and its branch" or "Close this session: stop it; the main checkout stays as it is" } or false,
-    },
-  }
+    content,
+  }, h
 end
 
 -- GUI mode: a session no line of the threads feature stands for (a
@@ -922,8 +1104,9 @@ local function sessions_block(sb, app, data, state, into, base_model)
         local key = sb.name .. "/" .. g[1]
         local shown, more = paged(g[2], { page = 40, pages = ((state.line_pages or {})[key]) or 1, key = "sessions-more-" .. sb.name .. "-" .. (g[1] == "Own worktree" and "own" or (g[1] == "Ended" and "ended" or "main")), on = "more_lines", arg = key, what = "sessions" })
         for _, e in ipairs(shown) do
-          table.insert(block, session_line(sb, e, data, base_model))
-          h = h + 28
+          local line, lh = session_line(sb, e, data, base_model)
+          table.insert(block, line)
+          h = h + lh
         end
         if more then
           table.insert(block, more)
