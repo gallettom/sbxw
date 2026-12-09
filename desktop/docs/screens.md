@@ -162,7 +162,7 @@ Text. Positional: the string (a number is shown as its digits).
 | `color` | colour | `text` |
 | `size` | number or text size | 13 (`body`). `read` (15) for what is read at length: the conversation, a dialog's or a card's sentences |
 | `weight` | `normal`, `medium`, `semibold`, `bold`, or 100 to 900 | `normal` |
-| `mono` | bool | false. The terminal's font, for what is code: a path, a command, an id, a key, a hash. Everything else is Inter, the app's face (bundled by Rune); `mono` also keeps a wrapped text monospace |
+| `mono` | bool | false. The terminal's font, for what is code: a path, a command, an id, a key, a hash. Everything else is Inter, the app's face (bundled by Rune); `mono` also keeps a wrapped text monospace. On a line that also holds Inter text (a text, a badge, a label), one line of it draws on Inter's baseline; beside icons or dots alone it keeps its own |
 | `tabular` | bool | false. Figures of one width (Inter's tabular numbers): counts, sizes and times that line up in a column, without the monospace face |
 | `wrap` | bool | false: one line. A wrapped text is a sentence or more: Inter at the reading line height (1.5, `theme.line_height_read`), as Markdown and the core dialogs' sentences are; `SBXW_DESKTOP_PROSE=mono` keeps everything monospace, the old look |
 | `truncate` | bool | false. One line cut with an ellipsis when it does not fit (give it `grow = 1` in a row) |
