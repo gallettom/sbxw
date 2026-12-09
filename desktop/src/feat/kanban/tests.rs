@@ -2,8 +2,9 @@
 //! ticket panel, the form (paths only from the core, the guardrails), delete
 //! through one Confirm, "Send to the lead" as one Confirm and one fixed line
 //! (refused under a dialog or a Jarvis proposal, held for a session asked
-//! something), moves only inside Planned, hostile text that makes no
-//! control, nothing outside the overlay at any width, the render budget.
+//! something), moves only inside Planned, a card dragged where its button
+//! moves it and nowhere else, hostile text that makes no control, nothing
+//! outside the overlay at any width, the render budget.
 
 use super::*;
 use crate::shell::{view, App, Args};
@@ -852,9 +853,15 @@ fn backlog_comes_first_and_an_imported_card_shows_its_issue_key() {
     assert!(card_of(&v, "T-1")["origin"].is_null());
 }
 
+/// Moves between columns post their routes, each only where the daemon's
+/// `can_plan`, `can.send` and `can_unplan` say: Move to Planned, Move to
+/// Backlog, Send to the lead given the ticket (the panel's Confirm word for
+/// word), a place before or after a card of its priority. The card view says
+/// where a card drags (`drag`, `to`, `order`) and, drawn mid-drag, only those
+/// targets take it. drag.json is backlog.json with two more Planned cards.
 #[test]
-fn move_to_planned_posts_plan_and_is_refused_without_can_plan() {
-    let mut d = data_of(BACKLOG, 1260.0);
+fn moves_between_columns_post_their_routes_only_where_the_daemon_lets_them() {
+    let mut d = data_of(DRAG, 1260.0);
     let mut st = State::default();
     let v = show(&mut st, &mut d, "web-app");
     let out = st.act(&Ctx { data: &d }, &asked("kanban_plan", json!({ "id": card_id(&v, "T-20") }))).unwrap();
@@ -873,6 +880,120 @@ fn move_to_planned_posts_plan_and_is_refused_without_can_plan() {
     assert_eq!(panel["plan"], true);
     let out = st.act(&Ctx { data: &d }, &asked("kanban_plan", json!({ "id": "" }))).unwrap();
     assert!(matches!(out.as_slice(), [Action::Call(c)] if c.path == "/api/tickets/web-app/21/plan"));
+    // ── Dragging: what each drop calls ──
+    {
+    let mut d = data_of(DRAG, 1284.0);
+    let mut st = State::default();
+    let v = show(&mut st, &mut d, "web-app");
+    // What can be dragged, and where to.
+    let open = card_of(&v, "T-20");
+    assert_eq!(open["drag"], format!("backlog|{}", open["id"].as_str().unwrap()));
+    assert_eq!(open["to"], json!({ "planned": true, "progress": true, "backlog": false }));
+    for num in ["T-22", "T-23", "T-11"] {
+        assert!(card_of(&v, num)["drag"].is_null(), "{num}: no can_plan, or a thread at work");
+    }
+    let imported = card_of(&v, "T-24");
+    assert_eq!(imported["to"]["backlog"], true, "a tracker's ticket the daemon lets back");
+    assert_eq!(card_of(&v, "T-2")["to"]["backlog"], false, "can_unplan absent: never to Backlog");
+    assert_eq!(card_of(&v, "T-2")["to"]["progress"], true);
+    assert_eq!(card_of(&v, "T-2")["order"], card_of(&v, "T-24")["order"], "same priority: one order group");
+    assert_ne!(card_of(&v, "T-1")["order"], card_of(&v, "T-2")["order"]);
+    // The sent mark is the daemon's, drawn as any mark.
+    assert!(marks_of(&v, "T-25").contains(&"sent to the lead".to_string()));
+    // Move to Backlog: the panel's button only where can_unplan says so.
+    run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-2") }));
+    assert_eq!(ui_of(&st, &d)["ticket"]["unplan"], false);
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_unplan", json!({ "id": "" }))).is_err());
+    run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-24") }));
+    assert_eq!(ui_of(&st, &d)["ticket"]["unplan"], true);
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_unplan", json!({ "id": "" }))).unwrap();
+    assert!(matches!(out.as_slice(), [Action::Call(c)] if c.path == "/api/tickets/web-app/24/unplan"));
+    let (v2, _) = drive(&mut st, &mut d, out);
+    assert_eq!(column_of(&v2, "T-24"), "backlog", "the stand-in moved it back");
+    assert_eq!(card_of(&v2, "T-24")["to"]["planned"], true, "and it can be planned again");
+    // Send to the lead, given the ticket: the panel's Confirm, word for word.
+    run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-2") }));
+    let panel = confirm_of(&st.act(&Ctx { data: &d }, &asked("kanban_send", json!({}))).unwrap());
+    run(&mut st, &mut d, "kanban_key", json!({ "key": "escape" }));
+    let dropped = confirm_of(&st.act(&Ctx { data: &d }, &asked("kanban_send", json!({ "id": card_id(&v, "T-2") }))).unwrap());
+    assert_eq!((&dropped.title, &dropped.lines, dropped.preview.as_ref().map(|p| &p.text), &dropped.call.path), (&panel.title, &panel.lines, panel.preview.as_ref().map(|p| &p.text), &panel.call.path));
+    // Its refusals hold for a drop too.
+    d["app"]["covered_top"] = true.into();
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_send", json!({ "id": card_id(&v, "T-2") }))).is_err());
+    d["app"]["covered_top"] = false.into();
+    // Confirmed (the stand-in answers): the card stays in Planned, marked.
+    let (v3, _) = drive(&mut st, &mut d, vec![Action::Call(dropped.call.clone())]);
+    assert_eq!(column_of(&v3, "T-2"), "planned");
+    assert!(marks_of(&v3, "T-2").contains(&"sent to the lead".to_string()));
+    // A place before or after a card of the same priority.
+    let out = st.act(&Ctx { data: &d }, &asked("kanban_move", json!({ "id": card_id(&v3, "T-25"), "to": "before", "ref": card_id(&v3, "T-2") }))).unwrap();
+    assert!(matches!(out.as_slice(), [Action::Call(c)] if c.path == "/api/tickets/web-app/25/move" && c.body == json!({ "to": "before", "ref": 2 })), "{out:?}");
+    let (v4, _) = drive(&mut st, &mut d, out);
+    assert_eq!(planned_order(&v4), ["T-1", "T-3", "T-25", "T-2", "T-11"]);
+    // Its own place: nothing to call. Another priority, or itself: refused.
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_move", json!({ "id": card_id(&v4, "T-25"), "to": "before", "ref": card_id(&v4, "T-2") }))).unwrap().is_empty());
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_move", json!({ "id": card_id(&v4, "T-2"), "to": "after", "ref": card_id(&v4, "T-1") }))).is_err());
+    assert!(st.act(&Ctx { data: &d }, &asked("kanban_move", json!({ "id": card_id(&v4, "T-2"), "to": "after", "ref": card_id(&v4, "T-2") }))).is_err());
+    // An older daemon refuses the move: its reason shows, the board read again.
+    let c = Call::post("/api/tickets/web-app/2/move", json!({ "to": "after", "ref": 25 }), "move the ticket").tag("kb-move");
+    let out = st.on_answer(&Ctx { data: &d }, &c, Ok((400, json!({ "ok": false, "error": "unknown move 'after'" }))));
+    assert!(out.iter().any(|a| matches!(a, Action::Notice { error: true, text, .. } if text.contains("unknown move"))), "{out:?}");
+    assert!(out.iter().any(|a| matches!(a, Action::Call(c) if c.tag.starts_with("kb-board:"))));
+    }
+    // Backlog straight to In progress: planned, then the send's own intent.
+    {
+    let mut d = data_of(DRAG, 1284.0);
+    let mut st = State::default();
+    let v = show(&mut st, &mut d, "web-app");
+    let id = card_id(&v, "T-21");
+    let (v2, out) = run(&mut st, &mut d, "kanban_plan", json!({ "id": id, "send": true }));
+    assert_eq!(column_of(&v2, "T-21"), "planned");
+    let asks: Vec<&J> = out.iter().filter_map(|a| if let Action::Intent { name, args } = a { (name == "kanban_send").then_some(args) } else { None }).collect();
+    assert_eq!(asks, [&json!({ "id": id })], "{out:?}");
+    let c = confirm_of(&st.act(&Ctx { data: &d }, &asked("kanban_send", asks[0].clone())).unwrap());
+    assert_eq!(c.title, "Send T-21 to web-app's lead?");
+    // Nothing asked twice: the next board read is quiet.
+    let read = st.read_board();
+    let (_, again) = drive(&mut st, &mut d, vec![read]);
+    assert!(!again.iter().any(|a| matches!(a, Action::Intent { .. })));
+    // A plan refused: its reason, no Confirm.
+    let c = Call::post("/api/tickets/web-app/20/plan", json!({}), "plan").tag("kb-plan-send");
+    st.planning = Some(card_id(&v, "T-20"));
+    let out = st.on_answer(&Ctx { data: &d }, &c, Ok((409, json!({ "ok": false, "error": "closed upstream" }))));
+    assert!(out.iter().any(|a| matches!(a, Action::Notice { error: true, .. })));
+    let (_, after) = drive(&mut st, &mut d, out);
+    assert!(!after.iter().any(|a| matches!(a, Action::Intent { .. })), "{after:?}");
+    }
+    // Drawn mid-drag.
+    {
+    let n = drawn_dragging(1284.0, "T-20", Some(("planned", "after")));
+    let mut ds = vec![];
+    drops(&n, &mut ds);
+    assert_eq!(ds, ["planned", "progress"], "a Backlog card: Planned and In progress");
+    let lane = find_by_key(&n, "kanban-lane-planned").unwrap();
+    assert!(lane.style.border.is_some() && lane.style.fill != find_by_key(&n, "kanban-lane-progress").unwrap().style.fill, "accepting lanes marked, the one under the pointer tinted");
+    assert!(find_by_key(&n, "kanban-lane-test").unwrap().style.border.is_none(), "the others quiet");
+    // A Planned card of no priority: its group's cards and the columns it may reach.
+    let n = drawn_dragging(1284.0, "T-24", Some(("T-2", "before")));
+    let mut ds = vec![];
+    drops(&n, &mut ds);
+    let v = show(&mut State::default(), &mut data_of(DRAG, 1284.0), "web-app");
+    let mut want = vec!["backlog".to_string(), card_id(&v, "T-2"), card_id(&v, "T-25"), "progress".to_string()];
+    want.sort();
+    ds.sort();
+    assert_eq!(ds, want);
+    assert!(find_by_key(&n, "kanban-insert").is_some(), "the insertion mark before T-2");
+    // Its own place (after T-2 is where T-24 is): no mark.
+    assert!(find_by_key(&drawn_dragging(1284.0, "T-24", Some(("T-2", "after"))), "kanban-insert").is_none());
+    // The dragged card is drawn faded where it was.
+    let me = find_by_key(&n, &card_id(&v, "T-24")).unwrap();
+    assert_eq!(me.style.opacity, Some(crate::theme::drag::SOURCE));
+    // Narrow: no column takes a drop, the order group still does.
+    let n = drawn_dragging(860.0, "T-24", None);
+    let mut ds = vec![];
+    drops(&n, &mut ds);
+    assert!(!ds.iter().any(|d| ["backlog", "planned", "progress"].contains(&d.as_str())), "{ds:?}");
+    }
 }
 
 fn ui_of(st: &State, d: &J) -> J {
@@ -1423,99 +1544,7 @@ fn planned_order(v: &J) -> Vec<String> {
     col(v, "planned")["cards"].as_array().unwrap().iter().map(|c| c["num"].as_str().unwrap().to_string()).collect()
 }
 
-/// Where a card may be dropped is the daemon's `can` (and `can_unplan`) as
-/// the card view says it; the moves a drop runs are the buttons' intents,
-/// given the ticket: Move to Planned, Move to Backlog (only a tracker's
-/// ticket the daemon marks), Send to the lead (its one Confirm, the panel's),
-/// and a place before or after a card of the same priority.
-#[test]
-fn a_card_drags_only_where_the_daemon_lets_it_and_each_drop_is_a_button_s_intent() {
-    let mut d = data_of(DRAG, 1284.0);
-    let mut st = State::default();
-    let v = show(&mut st, &mut d, "web-app");
-    // What can be dragged, and where to.
-    let open = card_of(&v, "T-20");
-    assert_eq!(open["drag"], format!("backlog|{}", open["id"].as_str().unwrap()));
-    assert_eq!(open["to"], json!({ "planned": true, "progress": true, "backlog": false }));
-    for num in ["T-22", "T-23", "T-11"] {
-        assert!(card_of(&v, num)["drag"].is_null(), "{num}: no can_plan, or a thread at work");
-    }
-    let imported = card_of(&v, "T-24");
-    assert_eq!(imported["to"]["backlog"], true, "a tracker's ticket the daemon lets back");
-    assert_eq!(card_of(&v, "T-2")["to"]["backlog"], false, "can_unplan absent: never to Backlog");
-    assert_eq!(card_of(&v, "T-2")["to"]["progress"], true);
-    assert_eq!(card_of(&v, "T-2")["order"], card_of(&v, "T-24")["order"], "same priority: one order group");
-    assert_ne!(card_of(&v, "T-1")["order"], card_of(&v, "T-2")["order"]);
-    // The sent mark is the daemon's, drawn as any mark.
-    assert!(marks_of(&v, "T-25").contains(&"sent to the lead".to_string()));
-    // Move to Backlog: the panel's button only where can_unplan says so.
-    run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-2") }));
-    assert_eq!(ui_of(&st, &d)["ticket"]["unplan"], false);
-    assert!(st.act(&Ctx { data: &d }, &asked("kanban_unplan", json!({ "id": "" }))).is_err());
-    run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-24") }));
-    assert_eq!(ui_of(&st, &d)["ticket"]["unplan"], true);
-    let out = st.act(&Ctx { data: &d }, &asked("kanban_unplan", json!({ "id": "" }))).unwrap();
-    assert!(matches!(out.as_slice(), [Action::Call(c)] if c.path == "/api/tickets/web-app/24/unplan"));
-    let (v2, _) = drive(&mut st, &mut d, out);
-    assert_eq!(column_of(&v2, "T-24"), "backlog", "the stand-in moved it back");
-    assert_eq!(card_of(&v2, "T-24")["to"]["planned"], true, "and it can be planned again");
-    // Send to the lead, given the ticket: the panel's Confirm, word for word.
-    run(&mut st, &mut d, "kanban_open", json!({ "id": card_id(&v, "T-2") }));
-    let panel = confirm_of(&st.act(&Ctx { data: &d }, &asked("kanban_send", json!({}))).unwrap());
-    run(&mut st, &mut d, "kanban_key", json!({ "key": "escape" }));
-    let dropped = confirm_of(&st.act(&Ctx { data: &d }, &asked("kanban_send", json!({ "id": card_id(&v, "T-2") }))).unwrap());
-    assert_eq!((&dropped.title, &dropped.lines, dropped.preview.as_ref().map(|p| &p.text), &dropped.call.path), (&panel.title, &panel.lines, panel.preview.as_ref().map(|p| &p.text), &panel.call.path));
-    // Its refusals hold for a drop too.
-    d["app"]["covered_top"] = true.into();
-    assert!(st.act(&Ctx { data: &d }, &asked("kanban_send", json!({ "id": card_id(&v, "T-2") }))).is_err());
-    d["app"]["covered_top"] = false.into();
-    // Confirmed (the stand-in answers): the card stays in Planned, marked.
-    let (v3, _) = drive(&mut st, &mut d, vec![Action::Call(dropped.call.clone())]);
-    assert_eq!(column_of(&v3, "T-2"), "planned");
-    assert!(marks_of(&v3, "T-2").contains(&"sent to the lead".to_string()));
-    // A place before or after a card of the same priority.
-    let out = st.act(&Ctx { data: &d }, &asked("kanban_move", json!({ "id": card_id(&v3, "T-25"), "to": "before", "ref": card_id(&v3, "T-2") }))).unwrap();
-    assert!(matches!(out.as_slice(), [Action::Call(c)] if c.path == "/api/tickets/web-app/25/move" && c.body == json!({ "to": "before", "ref": 2 })), "{out:?}");
-    let (v4, _) = drive(&mut st, &mut d, out);
-    assert_eq!(planned_order(&v4), ["T-1", "T-3", "T-25", "T-2", "T-11"]);
-    // Its own place: nothing to call. Another priority, or itself: refused.
-    assert!(st.act(&Ctx { data: &d }, &asked("kanban_move", json!({ "id": card_id(&v4, "T-25"), "to": "before", "ref": card_id(&v4, "T-2") }))).unwrap().is_empty());
-    assert!(st.act(&Ctx { data: &d }, &asked("kanban_move", json!({ "id": card_id(&v4, "T-2"), "to": "after", "ref": card_id(&v4, "T-1") }))).is_err());
-    assert!(st.act(&Ctx { data: &d }, &asked("kanban_move", json!({ "id": card_id(&v4, "T-2"), "to": "after", "ref": card_id(&v4, "T-2") }))).is_err());
-    // An older daemon refuses the move: its reason shows, the board read again.
-    let c = Call::post("/api/tickets/web-app/2/move", json!({ "to": "after", "ref": 25 }), "move the ticket").tag("kb-move");
-    let out = st.on_answer(&Ctx { data: &d }, &c, Ok((400, json!({ "ok": false, "error": "unknown move 'after'" }))));
-    assert!(out.iter().any(|a| matches!(a, Action::Notice { error: true, text, .. } if text.contains("unknown move"))), "{out:?}");
-    assert!(out.iter().any(|a| matches!(a, Action::Call(c) if c.tag.starts_with("kb-board:"))));
-}
 
-/// Backlog straight to In progress: planned first, then "Send to the lead"
-/// asked through its own intent (one Confirm); cancelled, the ticket stays
-/// planned. A plan refused asks nothing.
-#[test]
-fn backlog_to_in_progress_plans_then_asks_the_send_confirm() {
-    let mut d = data_of(DRAG, 1284.0);
-    let mut st = State::default();
-    let v = show(&mut st, &mut d, "web-app");
-    let id = card_id(&v, "T-21");
-    let (v2, out) = run(&mut st, &mut d, "kanban_plan", json!({ "id": id, "send": true }));
-    assert_eq!(column_of(&v2, "T-21"), "planned");
-    let asks: Vec<&J> = out.iter().filter_map(|a| if let Action::Intent { name, args } = a { (name == "kanban_send").then_some(args) } else { None }).collect();
-    assert_eq!(asks, [&json!({ "id": id })], "{out:?}");
-    let c = confirm_of(&st.act(&Ctx { data: &d }, &asked("kanban_send", asks[0].clone())).unwrap());
-    assert_eq!(c.title, "Send T-21 to web-app's lead?");
-    // Nothing asked twice: the next board read is quiet.
-    let read = st.read_board();
-    let (_, again) = drive(&mut st, &mut d, vec![read]);
-    assert!(!again.iter().any(|a| matches!(a, Action::Intent { .. })));
-    // A plan refused: its reason, no Confirm.
-    let c = Call::post("/api/tickets/web-app/20/plan", json!({}), "plan").tag("kb-plan-send");
-    st.planning = Some(card_id(&v, "T-20"));
-    let out = st.on_answer(&Ctx { data: &d }, &c, Ok((409, json!({ "ok": false, "error": "closed upstream" }))));
-    assert!(out.iter().any(|a| matches!(a, Action::Notice { error: true, .. })));
-    let (_, after) = drive(&mut st, &mut d, out);
-    assert!(!after.iter().any(|a| matches!(a, Action::Intent { .. })), "{after:?}");
-}
 
 /// The screen with a drag under way, at width `w`.
 fn drawn_dragging(w: f64, num: &str, over: Option<(&str, &str)>) -> crate::luau::Node {
@@ -1536,40 +1565,6 @@ fn drops(n: &crate::luau::Node, out: &mut Vec<String>) {
     n.children.iter().for_each(|c| drops(c, out));
 }
 
-/// Drawn mid-drag: the columns that take the card marked (and only they take
-/// it), the one under the pointer tinted, an insertion mark only between
-/// cards of its order group and never at its own place; under 900 pt only
-/// Planned's reordering.
-#[test]
-fn mid_drag_only_the_targets_the_daemon_allows_take_the_card() {
-    let n = drawn_dragging(1284.0, "T-20", Some(("planned", "after")));
-    let mut ds = vec![];
-    drops(&n, &mut ds);
-    assert_eq!(ds, ["planned", "progress"], "a Backlog card: Planned and In progress");
-    let lane = find_by_key(&n, "kanban-lane-planned").unwrap();
-    assert!(lane.style.border.is_some() && lane.style.fill != find_by_key(&n, "kanban-lane-progress").unwrap().style.fill, "accepting lanes marked, the one under the pointer tinted");
-    assert!(find_by_key(&n, "kanban-lane-test").unwrap().style.border.is_none(), "the others quiet");
-    // A Planned card of no priority: its group's cards and the columns it may reach.
-    let n = drawn_dragging(1284.0, "T-24", Some(("T-2", "before")));
-    let mut ds = vec![];
-    drops(&n, &mut ds);
-    let v = show(&mut State::default(), &mut data_of(DRAG, 1284.0), "web-app");
-    let mut want = vec!["backlog".to_string(), card_id(&v, "T-2"), card_id(&v, "T-25"), "progress".to_string()];
-    want.sort();
-    ds.sort();
-    assert_eq!(ds, want);
-    assert!(find_by_key(&n, "kanban-insert").is_some(), "the insertion mark before T-2");
-    // Its own place (after T-2 is where T-24 is): no mark.
-    assert!(find_by_key(&drawn_dragging(1284.0, "T-24", Some(("T-2", "after"))), "kanban-insert").is_none());
-    // The dragged card is drawn faded where it was.
-    let me = find_by_key(&n, &card_id(&v, "T-24")).unwrap();
-    assert_eq!(me.style.opacity, Some(crate::theme::drag::SOURCE));
-    // Narrow: no column takes a drop, the order group still does.
-    let n = drawn_dragging(860.0, "T-24", None);
-    let mut ds = vec![];
-    drops(&n, &mut ds);
-    assert!(!ds.iter().any(|d| ["backlog", "planned", "progress"].contains(&d.as_str())), "{ds:?}");
-}
 
 // In the whole window: a pointer drag, from the press to the stand-in.
 
@@ -1610,6 +1605,11 @@ fn lane_spot(rt: &Runtime<App>, col: &str) -> (f32, f32) {
     (r[0] + r[2] / 2.0, r[1] + r[3] - 12.0)
 }
 
+/// A pointer drag, from the press to the stand-in's answer, for each move:
+/// a press without movement still opens the card; Planned's insertion mark;
+/// the send's Confirm (Cancel calls nothing); a drag refused under a dialog,
+/// on a column that does not take the card, for a card that does not drag;
+/// Escape puts it back; under reduced motion the drop lands at once.
 #[test]
 fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     let mut rt = board(1284.0, 816.0);
@@ -1671,10 +1671,8 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     let order = planned_order(&ui_now(&rt));
     let at = |n: &str| order.iter().position(|o| o == n).unwrap();
     assert_eq!(at("T-25") + 1, at("T-2"), "{order:?}");
-}
-
-#[test]
-fn a_drag_refused_does_nothing_and_escape_puts_the_card_back() {
+    // Refused drags, Escape, reduced motion: a fresh board.
+    {
     let mut rt = board(1284.0, 816.0);
     let before = ui_now(&rt)["columns"].clone();
     // Not draggable: no can_plan, a thread at work. Released on Planned: nothing.
@@ -1711,4 +1709,6 @@ fn a_drag_refused_does_nothing_and_escape_puts_the_card_back() {
     assert!(rt.presented("drag-ghost").is_none());
     settle(&mut rt);
     assert_eq!(column_of(&ui_now(&rt), "T-20"), "planned");
+    }
 }
+
