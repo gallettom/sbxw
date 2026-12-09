@@ -45,7 +45,7 @@ pub struct TicketsNudge {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n: Option<u32>,
     /// `created`, `edited`, `file`, `moved`, `deleted`, `followed`, `sent`,
-    /// `planned`, `source` (a tracker source changed), `synced`.
+    /// `planned`, `unplanned`, `source` (a tracker source changed), `synced`.
     pub what: &'static str,
 }
 
@@ -334,6 +334,21 @@ impl App {
         let s = sb.to_string();
         self.tickets_update(&s, Some(n), "planned", |b| b.plan(n, now_ms()).map(|_| ()))?;
         tracing::info!("tickets: {} moved from Backlog to Planned in {s}", tickets::num(n));
+        self.tracker_column_check(&s);
+        self.ticket_view(sb, n).ok_or_else(|| "the ticket went".into())
+    }
+
+    /// The person moves an imported Planned ticket back to Backlog (no link,
+    /// no thread, not proposed: `tickets::unplan_refusal`): from then no
+    /// agent sees it and no plan takes it. Only the UI's route calls this.
+    /// The tracker is checked as for a plan; Backlog has no state label, so
+    /// nothing new is written and the issue keeps its last label and comment.
+    pub fn ticket_unplan(&self, sb: &SandboxRef, n: u32) -> Result<Value, String> {
+        let s = sb.to_string();
+        let plans = self.plans_of(Some(&s));
+        let by: HashMap<&str, &Plan> = plans.iter().map(|p| (p.id.as_str(), p)).collect();
+        self.tickets_update(&s, Some(n), "unplanned", |b| b.unplan(n, &by, now_ms()).map(|_| ()))?;
+        tracing::info!("tickets: {} moved from Planned back to Backlog in {s}", tickets::num(n));
         self.tracker_column_check(&s);
         self.ticket_view(sb, n).ok_or_else(|| "the ticket went".into())
     }

@@ -925,6 +925,23 @@ pub mod dot {
     pub const TARGET: f32 = 12.0;
 }
 
+/// Dragging an element of a screen to a drop target (`drag`, `drop` and
+/// `on_drop` in docs/screens.md; screen.rs): `THRESHOLD` the pointer's
+/// travel (points) before a press becomes a drag, so a press that does not
+/// move still presses (the pane bars' own drag uses the same distance);
+/// `OFFSET` where the copy that follows the pointer (opaque, lifted as a
+/// menu) hangs, below and right of it, as the pane bars' chip does, so the
+/// pointer and an insertion mark on its left stay in view; `SOURCE` the
+/// opacity the screen gives the dragged element's place while it is away;
+/// `MARK` the thickness of an insertion mark between two items (in
+/// `accent`). Nothing of a drag moves at rest, and a drop lands at once.
+pub mod drag {
+    pub const THRESHOLD: f32 = 4.0;
+    pub const OFFSET: f32 = 14.0;
+    pub const SOURCE: f32 = 0.4;
+    pub const MARK: f32 = 2.0;
+}
+
 /// Where a float grows from as it appears: a float that drops from its
 /// trigger grows from its top, one that rises (a toast, the status bar's
 /// popovers) from its bottom.
@@ -1113,6 +1130,7 @@ pub fn to_json() -> serde_json::Value {
         "icon": { "sm": icon::SMALL, "md": icon::MEDIUM, "lg": icon::LARGE, "mark": icon::MARK },
         "stroke": { "hairline": stroke::HAIRLINE, "focused": stroke::FOCUSED, "state": stroke::STATE },
         "tree": { "line": tree::LINE, "elbow": tree::ELBOW, "lead": tree::LEAD },
+        "drag": { "threshold": drag::THRESHOLD, "offset": drag::OFFSET, "source": drag::SOURCE, "mark": drag::MARK },
         "layout": {
             "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W,
             "pane_bar_h": layout::PANE_BAR_H, "traffic_lights_w": layout::TRAFFIC_LIGHTS_W,
@@ -1570,6 +1588,10 @@ pub const PAIRS: &[(&str, &str, Need)] = &[
     ("focus", "surface", Need::Mark),
     ("focus", "elevated", Need::Mark),
     ("focus", "floor", Need::Mark),
+    // A drag over a screen (screen.rs `drag`): the insertion mark and the
+    // edge of a target that takes the drop, on a column's floor and on the
+    // tint of the target under the pointer (the Kanban's columns).
+    ("focus", "accent-tint", Need::Mark),
     // The status bar: numbers, words and their icons on its ground.
     ("text", "status-bar", Need::Text),
     ("text-muted", "status-bar", Need::Text),

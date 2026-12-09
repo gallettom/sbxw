@@ -67,7 +67,7 @@ async fn the_ui_writes_tickets_with_its_token_and_agents_only_read_their_own() {
     assert!(!v["text"].as_str().unwrap().contains("Export"), "{v}");
     let (s, _) = call(agent_router(app.clone()), post("/api/tickets/read", Some(&beta), json!({ "id": "T-1", "sandbox": "alpha" }))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "beta has no T-1");
-    for path in ["/api/tickets/alpha/1/plan", "/api/tickets/alpha/source", "/api/tickets/alpha/source/remove", "/api/tickets/alpha/source/refresh", "/api/tickets/alpha", "/api/tickets/alpha/1/edit", "/api/tickets/alpha/1/delete", "/api/tickets/alpha/1/move", "/api/tickets/alpha/1/send", "/api/tickets/alpha/1/files", "/api/tickets/alpha/1/summary", "/api/tickets/alpha/1/summary/decline", "/api/relay/r-1/publish"] {
+    for path in ["/api/tickets/alpha/1/plan", "/api/tickets/alpha/1/unplan", "/api/tickets/alpha/source", "/api/tickets/alpha/source/remove", "/api/tickets/alpha/source/refresh", "/api/tickets/alpha", "/api/tickets/alpha/1/edit", "/api/tickets/alpha/1/delete", "/api/tickets/alpha/1/move", "/api/tickets/alpha/1/send", "/api/tickets/alpha/1/files", "/api/tickets/alpha/1/summary", "/api/tickets/alpha/1/summary/decline", "/api/relay/r-1/publish"] {
         let (s, _) = call(agent_router(app.clone()), post(path, Some(&alpha), json!({ "title": "x", "to": "up" }))).await;
         assert!(s == StatusCode::NOT_FOUND || s == StatusCode::METHOD_NOT_ALLOWED, "{path}: {s}");
     }
@@ -76,6 +76,33 @@ async fn the_ui_writes_tickets_with_its_token_and_agents_only_read_their_own() {
     let (s, v) = call(signed_in(app.clone()), post("/api/tickets/alpha/1/edit", None, json!({ "title": "Export as PDF, A4" }))).await;
     assert_eq!((s, v["ticket"]["title"].as_str()), (StatusCode::OK, Some("Export as PDF, A4")));
     assert_eq!(call(signed_in(app.clone()), post("/api/tickets/alpha/1/move", None, json!({ "to": "top" }))).await.0, StatusCode::OK);
+    // A placed move: just before or after another Planned ticket of its priority.
+    call(signed_in(app.clone()), post("/api/tickets/alpha", None, json!({ "title": "Second", "priority": "p1" }))).await;
+    call(signed_in(app.clone()), post("/api/tickets/alpha", None, json!({ "title": "Third" }))).await;
+    let order = || async {
+        let (_, b) = call(signed_in(app.clone()), get("/api/tickets?sandbox=alpha")).await;
+        b["board"]["columns"][1]["cards"].as_array().unwrap().iter().map(|c| c["num"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(order().await, ["T-1", "T-2", "T-3"]);
+    assert_eq!(call(signed_in(app.clone()), post("/api/tickets/alpha/2/move", None, json!({ "to": "before", "ref": 1 }))).await.0, StatusCode::OK);
+    assert_eq!(order().await, ["T-2", "T-1", "T-3"]);
+    assert_eq!(call(signed_in(app.clone()), post("/api/tickets/alpha/2/move", None, json!({ "to": "after", "ref": "T-1" }))).await.0, StatusCode::OK);
+    assert_eq!(order().await, ["T-1", "T-2", "T-3"]);
+    for (body, why) in [
+        (json!({ "to": "after", "ref": 3 }), "another priority"),
+        (json!({ "to": "after", "ref": 2 }), "beside itself"),
+        (json!({ "to": "before", "ref": 9 }), "no ticket T-9"),
+        (json!({ "to": "before" }), "needs ref"),
+        (json!({ "to": "before", "ref": [1] }), "ref is a ticket number"),
+        (json!({ "to": "sideways" }), "to is up, down"),
+    ] {
+        let (s, v) = call(signed_in(app.clone()), post("/api/tickets/alpha/2/move", None, body.clone())).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {v}");
+        assert!(v["error"].as_str().unwrap().contains(why), "{body}: {v}");
+    }
+    assert_eq!(order().await, ["T-1", "T-2", "T-3"], "refused: nothing moved");
+    let (s, v) = call(signed_in(app.clone()), post("/api/tickets/alpha/2/unplan", None, json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "the person's own ticket has no Backlog: {v}");
     let (s, v) = call(signed_in(app.clone()), post("/api/tickets/alpha/1/send", None, json!({ "text": "rm -rf /" }))).await;
     assert_eq!(s, StatusCode::CONFLICT, "no session open: {v}");
     let (s, v) = call(signed_in(app.clone()), post("/api/tickets/alpha/1/delete", None, json!({}))).await;
@@ -112,7 +139,17 @@ async fn the_source_routes_and_the_person_s_plan_route() {
     assert_eq!(backlog["cards"][0]["origin"]["key"], "acme/web#4");
     let (s, v) = call(signed_in(app.clone()), post("/api/tickets/web/2/plan", None, json!({}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["ticket"]["card"]["column"], "planned");
+    assert_eq!((v["ticket"]["card"]["column"].as_str(), v["ticket"]["card"]["can_unplan"].as_bool()), (Some("planned"), Some(true)));
+    // Unplan: back to Backlog, the person's route only; once there, refused.
+    let (s, v) = call(signed_in(app.clone()), post("/api/tickets/web/2/unplan", None, json!({}))).await;
+    assert_eq!((s, v["ticket"]["card"]["column"].as_str(), v["ticket"]["card"]["can_plan"].as_bool()), (StatusCode::OK, Some("backlog"), Some(true)), "{v}");
+    let (s, v) = call(signed_in(app.clone()), post("/api/tickets/web/2/unplan", None, json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("T-2 is already in Backlog"), "{v}");
+    let (s, _) = call(signed_in(app.clone()), post("/api/tickets/web/1/unplan", None, json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "the person's own ticket");
+    let (s, v) = call(signed_in(app.clone()), post("/api/tickets/web/2/plan", None, json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 
     // "Agents may ask questions on the issue": kept with the source, off by default.
     assert_eq!(v["ticket"]["summary"], Value::Null);

@@ -1479,7 +1479,7 @@ impl App {
             }
             self.push_data();
         }
-        // The keyboard's line follows Rune's focus as it is now (a redraw,
+        // The keys border follows Rune's focus as it is now (a redraw,
         // no push: the screens do not show it).
         let line = self.keyboard_pane(tx.focused()).map(|i| self.panes[i].uid);
         let moved = std::mem::replace(&mut self.keys_line, line) != line;
@@ -1734,7 +1734,7 @@ impl App {
         (self.window_focused && self.terminal_may_take_keys(rune_focus) && rune_focus == Some(t.key("grid").as_str()) && self.shown().contains(&i) && live).then_some(i)
     }
 
-    /// Pane `i` draws the keyboard's line: the last poll found the keys go
+    /// Pane `i` draws the keys border: the last poll found the keys go
     /// to it, and nothing has closed the way since (a dialog opened by this
     /// frame's intent hides it at once, before the next poll).
     pub fn keys_line_on(&self, i: usize) -> bool {
@@ -4220,7 +4220,6 @@ fn pane_view(s: &App, i: usize) -> El {
     // soft edge, so the one outline in the pane area is the focused pane's.
     // The 2 pt top line is a grouped pane's group colour (the web UI's), so
     // panes of one piece of work read together.
-    let bw = if focused { theme::stroke::FOCUSED } else { 0.0 };
     let md = theme::radius("md").unwrap();
     let corners = if joined_pane(s) == Some(uid) && uid != 0 { [0.0, md, md, md] } else { [md; 4] };
     calm(col())
@@ -4263,7 +4262,7 @@ fn pane_view(s: &App, i: usize) -> El {
         .child(top_line(format!("pane-{}-accent", i + 1), theme::hex(s.pane_line(i)), theme::hex(bar_ground), tab_foot(s, uid)).paint_order(LINE_ORDER))
         .child(bar)
         .child(body)
-        .children(s.keys_line_on(i).then(|| keys_line(i + 1, theme::hex(s.pane_focus_color(i)), bw)))
+        .children(s.keys_line_on(i).then(|| keys_frame(i + 1, theme::hex(s.pane_focus_color(i)), corners)))
         .children((s.rects.pane_drop == Some(i)).then(|| {
             let label = match s.pane_drop_refusal(i) {
                 Some(why) => why,
@@ -4278,20 +4277,21 @@ fn pane_view(s: &App, i: usize) -> El {
         .children(focused.then(|| focus_frame(i + 1, theme::hex(s.pane_focus_color(i)), corners)))
 }
 
-/// The keyboard's line: on the pane whose terminal receives what the
-/// person types ([`App::keyboard_pane`]), centred on its bottom edge, half
-/// its inner width, `focus::W` (2 pt) thick, in `color` (the pane's focus
-/// colour). Pinned just inside the frame (`inset`: the border's width), out
-/// of the flow: the terminal's grid keeps its rows and columns, and its last
-/// row stays clear (the terminal's own `PAD` lies under the line). A mark,
-/// no control: presses go through to the pane.
-pub(crate) fn keys_line(n: usize, color: rune::Color, inset: f32) -> El {
-    row()
-        .key(format!("pane-{n}-keys-band"))
-        .pin(Some(inset), None, Some(inset), Some(inset))
-        .h(theme::focus::W)
-        .justify_center()
-        .child(el().key(format!("pane-{n}-keys")).w_frac(0.5).h_full().radius(theme::focus::W / 2.0).fill(color))
+/// Where typing goes: on the pane whose terminal receives what the person
+/// types ([`App::keyboard_pane`]), its border at full strength,
+/// `stroke::FOCUSED` on its sides and foot in `color` (the pane's focus
+/// colour), over the hairline [`focus_frame`] that marks the last focused
+/// pane. Pinned to the pane's edges, out of the flow: the terminal keeps
+/// every row and column. A mark, no control: presses go through to the
+/// pane. It lands at once, as the focus frame does.
+pub(crate) fn keys_frame(n: usize, color: rune::Color, corners: [f32; 4]) -> El {
+    let w = theme::stroke::FOCUSED;
+    el().key(format!("pane-{n}-keys"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .corners(corners)
+        .border_sides([0.0, w, w, w], color)
+        .transition(theme::still())
+        .paint_order(FOCUS_ORDER)
 }
 
 /// Where a pane's marks paint among its children, over its bar and its
@@ -4302,8 +4302,10 @@ pub(crate) const FOCUS_ORDER: i16 = 1;
 pub(crate) const LINE_ORDER: i16 = 2;
 pub(crate) const DROP_ORDER: i16 = 3;
 
-/// The focused pane's border: `stroke::FOCUSED` on its sides and foot in
-/// `color` (its focus colour), following `corners` (the pane's own); its top
+/// The focused pane's border: `stroke::HAIRLINE` on its sides and foot in
+/// `color` (its focus colour), following `corners` (the pane's own), the
+/// quiet state: the last focused pane, the keyboard elsewhere; while typing
+/// goes to its terminal [`keys_frame`] draws it at full strength. Its top
 /// is the pane's top line, in the same colour while the pane has the focus
 /// (`App::pane_line`), which opens under the current page's tab. A frame's
 /// own border draws under its children, so the bar's tint and the
@@ -4312,7 +4314,7 @@ pub(crate) const DROP_ORDER: i16 = 3;
 /// A mark, no control: presses and dropped files go through to the pane. It
 /// lands at once as the focus moves, as the lit rows do.
 pub(crate) fn focus_frame(n: usize, color: rune::Color, corners: [f32; 4]) -> El {
-    let w = theme::stroke::FOCUSED;
+    let w = theme::stroke::HAIRLINE;
     el().key(format!("pane-{n}-focus"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .corners(corners)
@@ -5698,7 +5700,7 @@ mod tests {
         // tile lies on a square, opaque ground of the floor, as big as it,
         // that holds no focus.
         let els = rt.elements();
-        let gi = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("overlay-ground-commits")).expect("the overlay's ground");
+        let gi = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("overlay-ground")).expect("the overlay's ground");
         let g = &els[gi];
         assert!(g.rect.iter().zip(over).all(|(a, b)| (a - b).abs() < 1.0) && g.radius == 0.0 && g.fill == c("floor") && g.opacity > 0.99 && !g.focusable, "the ground: {:?} r {} {:?} at {}", g.rect, g.radius, g.fill, g.opacity);
         assert!(els.iter().any(|e| !e.exiting && e.key.as_deref() == Some("overlay-commits") && e.parent == Some(gi)), "the tile lies on its ground");
@@ -5744,12 +5746,41 @@ mod tests {
         rt.frame(0.05);
         tap(&mut rt, "overlay-close");
         assert!(rt.state.feats.overlay.is_none(), "its × closes it");
-        // One at a time: another overlay replaces it.
+        // One at a time: another overlay replaces it. Through the switch the
+        // pane area stays covered at every frame: an opaque element of the
+        // floor, drawn over the panes, as big as the overlay (the Dashboard's
+        // Conversation to Kanban showed the terminals for a few frames).
+        // The first open over the panes keeps its one soft fade.
         tap(&mut rt, "rail-commits");
-        tap(&mut rt, "rail-worktrees");
+        let ground = |rt: &rune::Runtime<App>| rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some("overlay-ground")).map_or(0.0, |e| e.opacity);
+        let first = ground(&rt);
+        assert!(first < 0.99, "the first open fades in: at {first}");
         for _ in 0..10 {
             rt.frame(0.05);
         }
+        assert!(ground(&rt) > 0.99, "then it is opaque");
+        let covered = |rt: &rune::Runtime<App>, when: &str| {
+            let els = rt.elements();
+            let pane = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("pane-1")).expect("the pane");
+            let cover = els.iter().enumerate().skip(pane + 1).filter(|(_, e)| e.fill == c("floor") && e.rect[0] <= area[0] + 1.0 && e.rect[1] <= area[1] + 1.0 && e.rect[0] + e.rect[2] >= area[0] + area[2] - 1.0 && e.rect[1] + e.rect[3] >= area[1] + area[3] - 1.0).map(|(_, e)| e.opacity).fold(0.0f32, f32::max);
+            assert!(cover > 0.99, "{when}: the panes show through: the best cover is at {cover}");
+        };
+        covered(&rt, "commits up");
+        tap(&mut rt, "rail-worktrees");
+        for i in 0..40 {
+            covered(&rt, &format!("frame {i} of the switch"));
+            rt.frame(1.0 / 60.0);
+        }
+        // The same under reduced motion, and back.
+        rt.set_system_reduced_motion(true);
+        rt.frame(1.0 / 60.0);
+        tap(&mut rt, "rail-commits");
+        for i in 0..40 {
+            covered(&rt, &format!("reduced motion, frame {i} of the switch"));
+            rt.frame(1.0 / 60.0);
+        }
+        rt.set_system_reduced_motion(false);
+        tap(&mut rt, "rail-worktrees");
         assert_eq!(rt.state.feats.overlay.as_ref().map(|o| o.0.as_str()), Some("worktrees"));
         assert!(rt.presented("overlay-commits").is_none() && rt.presented("overlay-worktrees").is_some(), "one at a time");
         // MCP servers, Skills and Kits are overlays too (the configure zone):

@@ -563,7 +563,7 @@ impl PageWin {
         (self.focused_window && self.terminal_may_take_keys(focus) && focus == Some(t.key("grid").as_str()) && live).then_some(p.focused)
     }
 
-    /// Pane `i` draws the keyboard's line (the last poll's finding, while
+    /// Pane `i` draws the keys border (the last poll's finding, while
     /// the way is still open).
     pub fn keys_line_on(&self, i: usize) -> bool {
         self.focused_window && !self.covered() && self.page.as_ref().is_some_and(|p| p.focused == i && p.panes.get(i).is_some_and(|x| self.keys_line == Some(x.uid)))
@@ -919,7 +919,6 @@ fn pane_view(s: &PageWin, p: &WinPage, i: usize) -> El {
     // edge, their top line a grouped pane's group colour.
     let mark = group.map(theme::hex).unwrap_or_else(|| c("accent"));
     let line = if focused { mark } else { group.map(theme::hex).unwrap_or_else(|| c("border")) };
-    let bw = if focused { theme::stroke::FOCUSED } else { 0.0 };
     let md = theme::radius("md").unwrap();
     super::calm(col())
         .key(format!("pane-{n}"))
@@ -952,7 +951,7 @@ fn pane_view(s: &PageWin, p: &WinPage, i: usize) -> El {
         .child(el().key(format!("pane-{n}-accent")).h(JOIN_W).w_full().fill(line).paint_order(super::LINE_ORDER))
         .child(bar)
         .child(body)
-        .children(s.keys_line_on(i).then(|| super::keys_line(n, mark, bw)))
+        .children(s.keys_line_on(i).then(|| super::keys_frame(n, mark, [md; 4])))
         // Last, so it never moves the children before it (shell.rs).
         .children(focused.then(|| super::focus_frame(n, mark, [md; 4])))
 }
