@@ -94,6 +94,7 @@ unchanged.
 | `theme` | The theme drawn: `dark` or `graphite` |
 | `sidebar` | `w` (its width in points, which the person drags, 200 to 420) and `shown` (Cmd/Ctrl+B hides it) |
 | `hover_zone` | The [hover zone](#hover-zones) the pointer rests in (this screen's), or nil |
+| `drag` | A drag of this screen under way ([Dragging](#dragging)): `drag` (what the dragged element carries), `over` (the name of the `drop` target under the pointer, or nil), `at` (`before` or `after`: the half of that target the pointer is in, or nil); nil when nothing is dragged |
 | `sidebar_menu` | A menu of the sandbox list (a row's ⋯) is open: the list holds its order until it shuts |
 | `covered` | Something sits over the view drawn in the pane area: the core's dialog, a modal, Jarvis's proposal, the palette, or an overlay drawn over the base view (read only, `App::covered`). What the BASE view reads: Sessions draws its send controls disabled then, and its Rust refuses to send whatever the screen draws |
 | `covered_top` | Something sits over whatever view is on top: the core's dialog, a modal, Jarvis's proposal or the palette, never an overlay (read only, `App::covered_top`). What an OVERLAY reads for its own actions: Canvas (Ask, Send, its files) is drawn over the Sessions base in GUI and must not take the base's `covered` for its own. The core's dictation uses the same split: `covered` for the Sessions composer, `covered_top` for a field of an overlay or a panel (Requests, Jarvis) |
@@ -193,6 +194,8 @@ Children side by side. Children are centred vertically.
 | `hover_group` | bool | Its `reveal` children show, and its `conceal` children give way, while it is hovered or the keyboard focus is in it |
 | `hover_zone` | string | `row`/`column`: one hover zone with every element of this screen that names the same zone, even apart in the tree (a row and the block under it). The core tells the screen where the pointer rests in `data.app.hover_zone` ([Hover zones](#hover-zones)) |
 | `group` | `list` | Its pressable children (with `on`) are one list: Up and Down move the keyboard between them |
+| `drag` | string (1 to 200 bytes) | `row`/`column`: the pointer can drag it, carrying this string ([Dragging](#dragging)). A press without movement is still its press (`on`) |
+| `drop`, `on_drop` | string, action name | `row`/`column`: a drop target named `drop`; a dragged element released over it calls `on_drop` with the name as `arg` and `{ drag, at }` as `value`. Always together |
 | `selected` | bool | With `on`: the selected item (screen readers say so) |
 | `keep_focus` | bool | With `on`: a press leaves the keyboard focus where it is (the rows of a completion list, under a field that keeps the keyboard) |
 | `selection_group` | bool | false. The `selectable` texts inside are one selection of their own, in order: a drag crosses from one into the next, Cmd+C copies them joined by new lines (Sessions' conversation). Every screen is already one (below); a group inside it keeps its own selection |
@@ -842,6 +845,7 @@ Every event calls an action of the screen: **`action(state, arg, value)`**.
 | `menu`, `select` | pick | its `arg` | the item's id |
 | `checkbox` | press | its `arg` | the new bool |
 | `markdown` with `on` | a link pressed | its `arg` | the link's URL |
+| `row` / `column` with `drop` | `on_drop`: a dragged element released over it | its `drop` name | `{ drag = <the dragged element's string>, at = "before" or "after" }` |
 
 An action may change `state` (the screen renders again) and may **return**:
 nothing, one intent, or a list of intents. Anything else is an error. A
@@ -964,6 +968,43 @@ keep a press (a disclosure line) and the keyboard (the selected row) doing
 the same. The sandbox list opens a sandbox's sessions on its zone (its row,
 the sessions line and block, `sb:<name>`).
 
+### Dragging
+
+A `row` or `column` with `drag = "<payload>"` can be dragged by the pointer;
+one with `drop = "<name>", on_drop = "<action>"` takes a drop. The core does
+the pointer's part; the screen only says what can be dragged, what takes it,
+and draws the marks from `data.app.drag` (`screen.rs`, "Dragging").
+
+- **A press stays a press** until the pointer travels
+  `theme.drag.threshold` (4 pt): released before, the element's `on` runs as
+  always. Past it the drag starts: the press is not sent, a copy of the
+  element (the ghost, at `theme.drag.ghost` opacity, lifted, hidden from
+  screen readers) follows the pointer where it took the element, and the
+  screen renders again with `data.app.drag`.
+- **The target under the pointer** is the innermost `drop` whose box holds it,
+  inside the scroll viewport it sits in (a card scrolled out of its column
+  takes nothing); `at` is the half of it the pointer is in. The screen renders
+  again only when the target or the half changes, not on every move.
+- **A release over a target** calls its `on_drop(state, name, { drag, at })`.
+  The action returns intents as a press's does, through the same checks.
+  Released anywhere else, Escape while held, or something opened over the
+  view meanwhile (`data.app.covered_top`): nothing is called, and the ghost
+  goes.
+- **Refused where a press is.** A drag cannot start under a dialog, a modal,
+  Jarvis's proposal or a panel's scrim (they take the press), nor while
+  `covered_top` is true.
+- **Nothing animates.** The ghost goes the frame the drag ends, under reduced
+  motion as always; what moved shows when the screen renders the new data.
+- **Draw the marks from tokens.** The built-in Kanban marks a target that
+  takes the dragged element with a `focus` border, the one under the pointer
+  with an `accent-tint` fill, an insertion place with a `focus` bar
+  `theme.drag.mark` tall, and the dragged element where it was at
+  `theme.drag.source` opacity (`focus` reads at 3:1 on `floor` and on
+  `accent-tint`: `theme::tests::contrast_of_every_pair_used`). The cursor
+  is a grab hand over a draggable element (the Mac only).
+- **Every drag needs a button.** A drag is the pointer's way; the same move
+  must be a button or a key (the keyboard and screen readers never drag).
+
 ## Theme
 
 The global `theme` (read only) is the app's design tokens (the dark
@@ -1001,6 +1042,7 @@ switch every screen is loaded again and renders with the new values. So:
 | `theme.space` | `xxs` 2, `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24, `xxl` 32, `xxxl` 40 |
 | `theme.line_height` | 1.4 (a multiple of the size): one-line text and lists |
 | `theme.line_height_read` | 1.5: wrapped text, Markdown, a textarea |
+| `theme.drag` | `threshold` 4 (points the pointer travels before a press becomes a drag), `ghost` 0.92 (the ghost's opacity), `source` 0.4 (the dragged element where it was), `mark` 2 (an insertion bar's thickness) |
 | `theme.stroke` | `hairline` 1 (a field's edge), `focused` 1.5 (the pane that has the keyboard), `state` 3 (a state's edge, as the top bar's notice has) |
 | `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold), `avatar` 28 (an author's avatar beside their author line) |
 
@@ -3024,8 +3066,8 @@ the issue in the browser through `kanban_issue`: the url stays in Rust and
 opens only when it is http or https (`markdown::safe_url`); any other is
 shown as the key alone, disabled. A Backlog card with `can_plan` has one
 action, "Move to Planned" (`kanban-row-<key>-plan`, `kanban_plan`, posts
-`/plan`): the one way out of Backlog, the person's; there is no drag and no
-automatic move. The mark `closed-upstream` is a quiet "closed upstream"
+`/plan`): the one way out of Backlog, the person's (a button or a drag,
+below); there is no automatic move. The mark `closed-upstream` is a quiet "closed upstream"
 (text, not a pill): its issue was closed, or lost the sync label, in the
 tracker, and the work here goes on. An imported ticket's title,
 description and files are read-only (no edit, delete or file removal, each
@@ -3034,6 +3076,48 @@ Merged) stay the person's. Its panel has one line
 (`kanban-imported`) saying its words are edited in the tracker, and "Open in
 GitHub" (`kanban-issue`); a Backlog ticket's panel also has "Move to
 Planned" (`kanban-plan`). A ticket the person creates goes to Planned.
+An imported Planned ticket with no thread that the daemon marks
+`can_unplan` has "Move to Backlog" (`kanban-unplan`, `kanban_unplan`, posts
+`/unplan`) beside its Planned controls; `can_unplan` absent is false: no
+button, no drag to Backlog.
+
+**Drag and drop.** A card moves by the pointer where a button already moves
+it ([Dragging](#dragging)); the card view says whether it drags (`drag`, its
+payload `<column>|<key>`, nil for a card with a thread, one in In progress
+or later, or a Backlog card without `can_plan`), which columns take it
+(`to`: `planned`, `progress`, `backlog`, from the daemon's `can_plan`,
+`can.send` and `can_unplan`) and its order group in Planned (`order`: its
+sandbox and priority, for a card with no thread that may be reordered).
+The drops run the buttons' intents:
+
+- a Backlog card on Planned: `kanban_plan {id}`;
+- a Backlog card on In progress: `kanban_plan {id, send = true}`, then, once
+  the board shows it in Planned, `kanban_send {id}` as its own intent (one
+  Confirm); Cancel leaves it in Planned;
+- a Planned card on In progress: `kanban_send {id}`, the same Confirm as the
+  panel's Send to the lead, with the same refusals; Cancel calls nothing. Sent,
+  the card stays in Planned with the daemon's mark "sent to the lead" (blue,
+  `marks[]` id `sent`, drawn as any mark); In progress holds only threads at
+  work;
+- a Planned card with `can_unplan` on Backlog: `kanban_unplan {id}`;
+- a Planned card before or after another of its order group:
+  `kanban_move {id, to = "before"|"after", ref}`, posting `/move`
+  `{"to", "ref": <n>}`; the insertion mark (`kanban-insert`) shows only
+  there, never at its own place.
+
+Mid-drag the columns that take the card have a `focus` border, the one
+under the pointer an `accent-tint` fill, the others stay as they are; the
+card stays where it was, faded. A drop anywhere else does nothing; a
+refusal of the daemon (another priority, a thread, an older daemon that
+does not know `before`/`after` or `/unplan`) shows as the Kanban's error
+notice and the board is read again, the card where it was. The drag is
+refused where a press is (a dialog, a modal, Jarvis's proposal, the panel's
+scrim, `covered_top`). Narrow (one column at a time: under 900 pt, 1,080 pt
+with Backlog) a drag only reorders inside Planned; the panel's buttons move
+a card between columns. A column does not scroll by itself while a card is
+dragged near its edge. Fixture: `fixtures/kanban/drag.json` (written by
+`backlog.py`): T-24 an imported Planned ticket with `can_unplan`, T-25 a
+Planned ticket already sent to the lead.
 
 **A ticket's picture opened large.** A preview is pressable
 (`kanban-pic-<file>`, a hover, "Show the picture"). The press is
@@ -3113,15 +3197,16 @@ offered for its issue, T-4 the person's own with a round that is not.
 | `kanban_new`, `kanban_edit`, `kanban_form`, `kanban_attach`, `kanban_paste`, `kanban_unattach`, `kanban_save`, `kanban_cancel` | | The form |
 | `kanban_delete` | | **Approval**: one Confirm naming the ticket and its files' count and size |
 | `kanban_remove_file` | `file` | **Approval**: one Confirm naming the file |
-| `kanban_move`, `kanban_priority`, `kanban_validate` | `to`; `priority`; `on` | Planned's order (refused for a card with a thread), the priority, validated on your machine (merged only) |
-| `kanban_send` | | **Approval**: one Confirm naming the sandbox's lead, the fixed line in full; refused under a dialog or a menu, a Jarvis proposal, or with no session open; a session asked something gets it once answered |
+| `kanban_move`, `kanban_priority`, `kanban_validate` | `to`, `id?`, `ref?`; `priority`; `on` | Planned's order (refused for a card with a thread; `to` `up`, `down`, `top`, `bottom`, or `before`/`after` the card `ref` of the same priority, a drop), the priority, validated on your machine (merged only). `id`: the card moved (empty: the open ticket's) |
+| `kanban_send` | `id?` | **Approval**: one Confirm naming the sandbox's lead, the fixed line in full; refused under a dialog or a menu, a Jarvis proposal, or with no session open; a session asked something gets it once answered. `id`: the card sent (a drop; empty: the open ticket) |
 | `kanban_file` | `file`, `open?` | Saves a file to Downloads and shows it (`open`: opens it, after a Confirm and the core's check) |
 | `kanban_link` | `what` | terminal, monitor, commits, worktrees, plan |
 | `kanban_refresh` | | Reads again |
 | `kanban_issue` | `id?` | Opens an imported card's issue in the browser (http or https only; empty: the open ticket's) |
 | `kanban_picture`, `kanban_picture_close` | `file`; | Opens a picture of the open ticket large in `kanban-picture`, read again; closes it (direct: only a view) |
 | `kanban_not_fetched` | `index` | Opens the link of an issue's file that was not fetched (http or https only) |
-| `kanban_plan` | `id?` | Moves a Backlog ticket with `can_plan` to Planned (posts `/plan`) |
+| `kanban_plan` | `id?`, `send?` | Moves a Backlog ticket with `can_plan` to Planned (posts `/plan`); `send`: then asks `kanban_send` for it (a drop on In progress) |
+| `kanban_unplan` | `id?` | Moves an imported Planned ticket with `can_unplan` and no thread back to Backlog (posts `/unplan`) |
 | `kanban_source_open`, `kanban_source_field`, `kanban_source_cancel` | ; `tracker?`, `repo?`, `label?`, `auto_close?`; | The source dialog |
 | `kanban_source_refresh` | | Syncs the sandbox shown now (posts `/source/refresh`) |
 | `kanban_source_save` | | **Approval**: one Confirm saying what sbxw imports and writes to the tracker; posts `/source` |
