@@ -104,11 +104,12 @@ impl Rig {
         self.rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap().last_good.clone().expect("the list drawn")
     }
 
-    /// The marks the list draws, by key.
+    /// What the list marks as the focused pane's, named as its marks were
+    /// (`lit-row-<name>`, `lit-line-<name>-<id>`): the rows and session lines
+    /// resting on the hover ground (`hover-subtle`), the only ones that do at
+    /// rest (sandboxes.luau: no bar, the ground and the pane chip).
     fn lit(&self) -> Vec<String> {
-        let mut v = vec![];
-        keys(&self.list(), "lit-", &mut v);
-        v
+        lit_in(&self.list())
     }
 
     /// The sandbox rows marked.
@@ -158,10 +159,31 @@ use crate::test_support::find_by_key_of as find;
 
 const A: Mode = Mode::Agent;
 
-/// Rule: the focused pane's row, and only it, is marked in the pane's
-/// colour: it follows the focus, is a mark and no control, stays inside its
-/// row at the narrowest list, does not move the name beside it, and a
-/// hostile sandbox name makes no control. One block per rig.
+/// The rows and session lines of `list` on the hover ground, by the marks' names.
+fn lit_in(list: &Node) -> Vec<String> {
+    fn walk(n: &Node, ground: Option<u32>, v: &mut Vec<String>) {
+        if let Some(k) = &n.key {
+            if n.style.fill.is_some() && n.style.fill == ground && !n.selected {
+                if let Some(r) = k.strip_prefix("row-") {
+                    v.push(format!("lit-row-{r}"));
+                } else if let Some(r) = k.strip_prefix("extra-row-") {
+                    v.push(format!("lit-line-{r}"));
+                }
+            }
+        }
+        for c in &n.children {
+            walk(c, ground, v);
+        }
+    }
+    let mut v = vec![];
+    walk(list, theme::color_value("hover-subtle"), &mut v);
+    v
+}
+
+/// Rule: the focused pane's row, and only it, is marked: it rests on the
+/// hover ground (the pane's colour is its border's), follows the focus, at
+/// the narrowest list too, does not move the name beside it, and a hostile
+/// sandbox name marks its own row alone. One block per rig.
 #[test]
 fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
     let mut bad = vec![];
@@ -173,7 +195,6 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         // cobalt has no workspace: the accent, as the pane's border.
         let accent = theme::color_value("accent").unwrap();
         assert_eq!(r.rt.state.pane_focus_color(0), accent);
-        assert_eq!(find(&r.list(), "lit-row-cobalt").unwrap().style.fill, Some(accent));
         // The pane's border: on the focused pane alone, drawn over its bar
         // and its terminal (what is at its side and its foot is the border),
         // its top the top line in the same colour.
@@ -199,14 +220,10 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         assert_eq!(r.lit(), ["lit-row-ember"], "pane 2 focused: its row, and only it");
         assert_eq!(frames(&r), [2], "the border moved to pane 2");
         assert_ne!(r.rt.state.pane_line(0), accent, "pane 1's line is the neutral one again");
-        // ember's workspace gives it a group colour: the pane's border and the mark take it.
+        // ember's workspace gives it a group colour: the pane's border takes it.
         let c = r.rt.state.group_colors()["ember"];
         assert_eq!(r.rt.state.pane_focus_color(1), c);
-        assert_eq!(find(&r.list(), "lit-row-ember").unwrap().style.fill, Some(c));
-        // A mark only: no control, nothing a press would run.
-        let list = r.list();
-        let n = find(&list, "lit-row-ember").unwrap();
-        assert!(n.on.is_none() && n.children.is_empty());
+        assert_eq!(find(&r.list(), "row-cobalt").unwrap().style.fill, None, "cobalt's row is back on the ground");
         // A press in pane 3 (the core's focus follows it): the mark follows too.
         r.press("pane-3");
         assert_eq!(r.rt.state.focused, 2);
@@ -215,9 +232,9 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
     bad.extend(crate::test_support::row("at_the_narrowest_list_the_mark_stays_inside_its_row", || {
         let r = rig(&[("ember", None, A), ("atlas-web", Some("search"), A)], 4, Some(layout::SIDEBAR_MIN));
         let (row, _) = r.rt.presented("row-ember").expect("the row");
-        let (bar, _) = r.rt.presented("lit-row-ember").expect("the mark");
-        assert!(bar[2] > 0.0 && bar[3] > 0.0, "drawn: {bar:?}");
-        assert!(bar[0] >= row[0] && bar[0] + bar[2] <= row[0] + row[2] && bar[1] >= row[1] && bar[1] + bar[3] <= row[1] + row[3] + 0.5, "{bar:?} in {row:?}");
+        let (side, _) = r.rt.presented("sidebar").expect("the sidebar");
+        assert_eq!(r.lit(), ["lit-row-ember"], "marked at the narrowest list");
+        assert!(row[0] >= side[0] && row[0] + row[2] <= side[0] + side[2] + 0.5, "its ground inside the list: {row:?} in {side:?}");
     }));
     bad.extend(crate::test_support::row("the_mark_beside_the_name_does_not_move_the_name", || {
         let mut r = rig(&[("cobalt", None, A), ("fjord", None, A)], 4, None);
@@ -237,11 +254,8 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         a.focused = 0;
         a.push_data();
         let list = a.screens.iter().find(|s| s.name == "sandboxes").unwrap().last_good.clone().unwrap();
-        let mark = find(&list, &format!("lit-row-{hostile}")).expect("its mark, under its own key");
-        assert!(mark.on.is_none() && mark.children.is_empty(), "a mark, no control");
-        let mut lit = vec![];
-        keys(&list, "lit-", &mut lit);
-        assert_eq!(lit, [format!("lit-row-{hostile}")], "cobalt's row is not marked");
+        assert_eq!(lit_in(&list), [format!("lit-row-{hostile}")], "its own row marked, cobalt's not");
+        assert_eq!(find(&list, &format!("row-{hostile}")).unwrap().on.as_deref(), Some("open"), "the row's own press, nothing the name made");
     }));
     bad.extend(crate::test_support::row("the_pane_whose_terminal_takes_the_keys_alone_shows_the_line_and_it_follows_the_keyboard", || {
         let mut r = rig(&[("cobalt", None, A), ("ember", None, A), ("fjord", None, A)], 4, None);
@@ -382,15 +396,12 @@ fn a_sandbox_in_two_panes_marks_and_focuses_the_session_shown() {
     let mut bad = vec![];
     bad.extend(crate::test_support::row("a_sandbox_in_two_panes_marks_its_row_and_the_session_line_of_the_focused_one", || {
         let c = r.rt.state.group_colors()["atlas-web"];
-        // The main session's pane focused: the line "main"; the row's edge is
-        // its amber notch (a session wants you), the row on the hover tint.
-        assert_eq!(r.lit(), ["lit-line-atlas-web-main"]);
-        let list = r.list();
-        assert_eq!(find(&list, "row-atlas-web").unwrap().style.fill, theme::color_value("hover-subtle"));
-        assert_eq!(find(&r.list(), "lit-line-atlas-web-main").unwrap().style.fill, Some(c));
+        // The main session's pane focused: the row and the line "main" on
+        // the hover ground (a session wants you: the row keeps its word).
+        assert_eq!(r.lit(), ["lit-row-atlas-web", "lit-line-atlas-web-main"]);
         // The thread's pane focused: the same row, the thread's line instead.
         r.focus(1);
-        assert_eq!(r.lit(), ["lit-line-atlas-web-search"]);
+        assert_eq!(r.lit(), ["lit-row-atlas-web", "lit-line-atlas-web-search"]);
         assert_eq!(r.rt.state.pane_focus_color(1), c, "both panes of the group in its colour");
         // From pane 3, the row leads to the pane of its main session.
         r.focus(2);
@@ -405,7 +416,7 @@ fn a_sandbox_in_two_panes_marks_and_focuses_the_session_shown() {
         assert_eq!(r.rt.state.focused, 1, "the thread's pane");
         assert_eq!(r.opened(), n0, "nothing opened");
         assert_eq!(r.shows(2).0.as_deref(), Some("cobalt"));
-        assert_eq!(r.lit(), ["lit-line-atlas-web-search"]);
+        assert_eq!(r.lit(), ["lit-row-atlas-web", "lit-line-atlas-web-search"]);
     }));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

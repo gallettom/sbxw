@@ -1951,9 +1951,11 @@ mod tests {
     }
 
     /// Over every group tint (every hue the web UI's hash can give, and the
-    /// chats' colour), what the list draws there stays readable: the row's
-    /// words and the group's label 4.5:1, the rails and the group's square
-    /// 3:1; on the header's hover tint too. Prints the worst of each.
+    /// chats' colour), what is drawn there stays readable: words and the
+    /// group's label 4.5:1, the state marks 3:1; on the hover tint too. On
+    /// the sidebar's grounds (`bg`, the hover ground, the selected one), for
+    /// every hue: the tree's line 3:1, the label as text 4.5:1, every state
+    /// dot 3:1, the working one at its pulse's faintest. Prints the worst.
     #[test]
     fn text_and_rails_read_on_every_group_tint() {
         for m in MODES {
@@ -1979,15 +1981,29 @@ mod tests {
             for m in ["green", "blue", "amber", "red", "text-muted"] {
                 note(&format!("`{m}` on a tint (rail)"), contrast(color_value(m).unwrap(), tint), 3.0);
             }
-            // A sandbox with several sessions in its group (sandboxes.luau): its bar, the group's colour, on the tint.
-            note("a sandbox's session bar on its group's tint (mark)", contrast(g, tint), 3.0);
             note("group label on its tint (text)", contrast(label, tint), 4.5);
             note("group label on its hover tint (text)", contrast(label, hover), 4.5);
-            note("group square on its tint (mark)", contrast(g, tint), 3.0);
             note("`text-muted` chevron on the hover tint (mark)", contrast(color_value("text-muted").unwrap(), hover), 3.0);
+            // The sidebar (sandboxes.luau): no tint, the tree on its grounds.
+            for ground in ["bg", "hover-subtle", "elevated"] {
+                let gr = color_value(ground).unwrap();
+                note(&format!("the tree's line, a group's colour, on `{ground}` (mark)"), contrast(g, gr), 3.0);
+                note(&format!("a group's label on `{ground}` (text)"), contrast(label, gr), 4.5);
+            }
             // The bubble's number on its fill, and the selected row over a tint (opaque).
             note("`bg` on `blue` (the bubble)", contrast(color_value("bg").unwrap(), color_value("blue").unwrap()), 4.5);
             note("`bg` on `amber` (the bubble)", contrast(color_value("bg").unwrap(), color_value("amber").unwrap()), 4.5);
+        }
+        // The state dots (sandboxes.luau `state_dot`) on the sidebar's grounds:
+        // working blue (pulsing: at its faintest, `pulse::LOW`, over the
+        // ground), wants you amber, failed red, idle green, stopped muted.
+        for ground in ["bg", "hover-subtle", "elevated"] {
+            let gr = color_value(ground).unwrap();
+            let blue = over(color_value("blue").unwrap(), pulse::LOW, gr);
+            note(&format!("the working dot at its faintest on `{ground}` (mark)"), contrast(blue, gr), 3.0);
+            for m in ["amber", "red", "green", "text-muted"] {
+                note(&format!("the `{m}` dot on `{ground}` (mark)"), contrast(color_value(m).unwrap(), gr), 3.0);
+            }
         }
         // An ungrouped sandbox with several sessions and no colour: its block is `surface-alt`.
         let alt = color_value("surface-alt").unwrap();

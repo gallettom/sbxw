@@ -4,6 +4,9 @@
 //! the floats' motion: whole the frame it opens under Reduce Motion, a fade
 //! and a growth otherwise, and no frame asked for once it rests; and a
 //! hover group whose `conceal` mark gives way to the pointer and the focus.
+//! And the working dot's pulse (`dot{ pulse = true }`): the window wakes
+//! for it at `theme::pulse::FPS` only while one is drawn, never under
+//! Reduce Motion.
 
 use crate::shell::{view, App, Args};
 use crate::test_support::settle;
@@ -21,10 +24,13 @@ return {
       row{ key = "grp", hover_group = true, gap = 8,
         text{ "Label", key = "grp-label" },
         text{ "M", key = "grp-mark", conceal = true },
-        button{ "Go", on = "bump", key = "grp-go", reveal = true } } }
+        button{ "Go", on = "bump", key = "grp-go", reveal = true } },
+      state.pulse and dot{ tone = "blue", pulse = true, key = "pulse" } or false,
+      button{ "Pulse", on = "pulse", key = "pulse-on" } }
   end,
   actions = { bump = function(state) state.n = (state.n or 0) + 1 end,
               stop = function(state) state.busy = false end,
+              pulse = function(state) state.pulse = not state.pulse end,
               pick = function() end },
 }
 "#;
@@ -111,6 +117,19 @@ fn frames_are_asked_for_only_while_a_busy_button_is_drawn() {
     press(&mut rt, "stop");
     assert_eq!(spinning(&rt), 0);
     assert!(!rt.frame(0.05), "idle again: nothing asks for a frame");
+    // No working dot drawn: nothing wakes the window.
+    assert_eq!(rt.wake_deadline(), None, "no pulse, no wake");
+    // A working dot: no frame asked for, a wake at the pulse's rate.
+    press(&mut rt, "pulse-on");
+    assert_eq!(spinning(&rt), 1, "the dot pulses");
+    assert!(!rt.frame(0.05), "the pulse asks for no frame of its own");
+    let due = rt.wake_deadline().expect("the pulse wakes the window") - rt.t;
+    assert!((due - 1.0 / f64::from(crate::theme::pulse::FPS)).abs() < 1e-3, "at its rate: in {due} s");
+    // The dot gone: no wake.
+    press(&mut rt, "pulse-on");
+    rt.frame(0.05);
+    assert_eq!(spinning(&rt), 0);
+    assert_eq!(rt.wake_deadline(), None, "the dot gone, no wake");
 }
 
 #[test]
@@ -120,6 +139,12 @@ fn under_reduced_motion_the_ring_rests_and_a_menu_lands_at_once() {
     assert!(info(&rt, "work").opacity > 0.99);
     assert_eq!(spinning(&rt), 1);
     assert!(rt.elements().iter().filter(|e| e.loop_phase.is_some()).all(|e| e.loop_phase == Some(0.0)));
+    // A working dot under Reduce Motion: drawn whole, still, and no wake.
+    press(&mut rt, "stop");
+    press(&mut rt, "pulse-on");
+    assert!(info(&rt, "pulse").opacity > 0.99, "the dot whole");
+    assert!(!rt.frame(0.05));
+    assert_eq!(rt.wake_deadline(), None, "Reduce Motion: the pulse never wakes the window");
     // A float (theme::Appear): one frame after the press, the menu's list
     // is whole under Reduce Motion (no fade, no growth toward its button)
     // and still fading in otherwise; once it rests, nothing asks for a frame

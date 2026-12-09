@@ -5491,8 +5491,10 @@ mod tests {
     /// A thread on its own worktree, its 13-character name, its state word
     /// and the "+" on its line, at the sidebar's normal width (264): the
     /// path relative to the repository when it fits, else "…/<name>", else
-    /// the name whole, a middle cut only for a long name; never cut twice;
-    /// the word always whole (STATUSBAR.md's rule, with the "+" present).
+    /// the name whole, a middle cut only for a long name; never cut twice.
+    /// The state is the line's dot, and its word in the line's help; only a
+    /// failure keeps its word on the line, always whole (STATUSBAR.md's
+    /// rule), which gives the name the word's room in every other state.
     /// With a title (GET /api/sessions), else the person's last input
     /// (never another session's), that one line of plain text takes line 1
     /// and the path goes to line 2 with the state word; with neither, the
@@ -5510,7 +5512,16 @@ mod tests {
         }
         let dir = std::env::temp_dir().join("sbxw-no-overrides");
         let fx = crate::fixture::Fixture::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/sandboxes/basic.json")).unwrap();
-        for (w, thread, word, tone) in [(264.0f32, "checkout-copy", "working", "green"), (264.0, "checkout-copy", "wants you", "amber"), (264.0, "a-really-long-thread-name", "working", "green"), (300.0, "checkout-copy", "working", "green"), (320.0, "checkout-copy", "wants you", "amber")] {
+        for (w, thread, word, tone) in [
+            (264.0f32, "checkout-copy", "working", "green"),
+            (264.0, "checkout-copy", "wants you", "amber"),
+            (264.0, "a-really-long-thread-name", "working", "green"),
+            (300.0, "checkout-copy", "working", "green"),
+            (320.0, "checkout-copy", "wants you", "amber"),
+            (264.0, "checkout-copy", "failed", "red"),
+            (264.0, "a-really-long-thread-name", "failed", "red"),
+        ] {
+            let said = tone == "red";
             let mut data = fx.screen_data(&crate::fixture::AppView::default());
             let name = data["sandboxes"][0]["name"].as_str().unwrap().to_string();
             let ws = data["sandboxes"][0]["workspace"].as_str().unwrap().to_string();
@@ -5525,23 +5536,42 @@ mod tests {
             assert!(s.error.is_none(), "{:?}", s.error);
             let n = s.last_good.clone().unwrap();
             let line = find(&n, &format!("extra-row-{name}-{thread}")).expect("the line");
-            assert!(find(line, &format!("session-add-{name}-{thread}")).is_some(), "the + is there");
             let mut t = vec![];
             texts(line, &mut t);
             let label = t[0].clone();
-            assert!(t.iter().any(|x| x == word), "{word} shown whole: {t:?}");
             assert!(label.matches('…').count() <= 1, "cut once at most: {label}");
-            // The + takes no room from the text: it lies over the line's end,
-            // shown under the pointer or with the keyboard on the line.
-            let act = find(line, &format!("line-act-{name}-{thread}")).expect("the + over the line's end");
-            assert!(act.reveal && act.style.pin.is_some(), "{w}: the + lies over the line's end when shown");
-            // The line as laid out: the sidebar less its padding and the card
-            // (40), the lead and mark columns (36), the glyph (20) and the
-            // gaps (16); the path in monospace, "wants you" in semibold.
-            let room = w - 40.0 - 36.0 - 20.0 - 16.0;
+            // The state: the dot always, the word in the help always, on the
+            // line only for a failure.
+            let dot = find(line, &format!("line-dot-{name}-{thread}")).expect("the dot");
+            assert_eq!(dot.pulse, word == "working", "{word}: only a working dot pulses");
+            let shape = match word { "working" => "solid", "wants you" => "target", _ => "broken" };
+            assert_eq!(dot.dot_shape.as_deref().unwrap_or("solid"), shape, "{word}: its shape, told apart without colour");
+            assert!(line.help.as_deref().unwrap_or_default().contains(&format!(": {word}")), "{word} in the help: {:?}", line.help);
+            assert_eq!(t.iter().any(|x| x == word), said, "{word} on the line only for a failure: {t:?}");
+            assert_eq!(find(line, &format!("line-word-{name}-{thread}")).is_some(), said, "{word}");
+            // The + (a session to open again) takes no room from the text: it
+            // lies over the line's end, shown under the pointer or with the
+            // keyboard on the line. A failed one has none.
+            assert_eq!(find(line, &format!("session-add-{name}-{thread}")).is_some(), !said, "{word}: the +");
+            let act = find(line, &format!("line-act-{name}-{thread}"));
+            if !said {
+                let act = act.expect("the + over the line's end");
+                assert!(act.reveal && act.style.pin.is_some(), "{w}: the + lies over the line's end when shown");
+            }
+            // The line as laid out: the text column the screen gives (the
+            // sidebar less its padding, the tree's two leads, the dot's column
+            // and the gaps: 80), less the glyph (20) and the spacer's gap (8);
+            // the path in monospace, the word (a failure's) after it.
             let mono = |t: &str| rune::text::measure(t, &[], crate::screen::body(theme::font_size::BODY, 400.0).mono(), None).0;
-            let ww = bar::measure(word, theme::font_size::CAPTION, if word == "wants you" { 600.0 } else { 400.0 });
-            let whole_fits = mono(thread) + ww <= room;
+            let ww = if said { bar::measure(word, theme::font_size::CAPTION, 400.0) + 8.0 } else { 0.0 };
+            let room = w - 80.0 - 20.0 - 8.0 - ww;
+            if w == 264.0 && !said {
+                // The room the word took (main: 264 less 112 less "working")
+                // is the name's now.
+                let before = w - 112.0 - bar::measure(word, theme::font_size::CAPTION, if word == "wants you" { 600.0 } else { 400.0 });
+                assert!(room - before >= 45.0, "{word}: the name's room at 264, {room} pt, was {before}");
+            }
+            let whole_fits = mono(thread) <= room;
             if whole_fits {
                 assert!(label == thread || label == format!("…/{thread}") || label == format!(".sbxw-worktrees/{thread}"), "{w}: the name whole: {label}");
             } else {
@@ -5549,16 +5579,11 @@ mod tests {
                 let (a, b) = label.split_once('…').unwrap_or_else(|| panic!("{w} {word}: {label} not cut, {} pt", mono(&label)));
                 assert!(thread.starts_with(a) && thread.ends_with(b) && a.len() >= 3 && b.len() >= 3, "{w}: {label}");
             }
-            let used = mono(&label) + ww;
+            let used = mono(&label);
             assert!(used <= room + 1.0, "{label} + {word}: {used} pt in {room}");
-            // What the + would cover gives way under the pointer (`conceal`):
-            // the word, where it reaches the +'s place, the line's last 28 pt.
-            let word_n = find(line, &format!("line-word-{name}-{thread}")).expect("the word");
-            let (end, limit) = (20.0 + mono(&label) + 8.0 + ww, w - 76.0 - 28.0);
-            if end > limit + 4.0 {
-                assert!(word_n.conceal, "{w}: {word} ends at {end}, under the + (from {limit}): it gives way");
-            } else if end < limit - 4.0 {
-                assert!(!word_n.conceal, "{w}: {word} ends at {end}, before the + (from {limit}): it stays");
+            // With no + on the line, nothing gives way under the pointer.
+            if act.is_none() {
+                assert!(find(line, &format!("line-word-{name}-{thread}")).is_none_or(|w| !w.conceal), "{w}: {word} stays");
             }
         }
         // The line shown (GUI mode), where the + is drawn at rest: there it
@@ -5584,7 +5609,7 @@ mod tests {
             assert!(find(line, &format!("line-act-{name}-{thread}")).is_none(), "the line shown: the + in its own room");
             let add = find(line, &format!("session-add-{name}-{thread}")).expect("the + is there");
             assert!(!add.reveal && add.style.pin.is_none(), "the line shown: the + drawn at rest, in the line's flow");
-            assert!(find(line, &format!("line-word-{name}-{thread}")).is_some_and(|w| !w.conceal), "the line shown: nothing gives way to the +");
+            assert!(find(line, &format!("line-dot-{name}-{thread}")).is_some_and(|d| !d.conceal), "the line shown: nothing gives way to the +");
         }
         let thread = "checkout-copy";
         for (fields, main) in [
@@ -5622,7 +5647,8 @@ mod tests {
                     let b = below.unwrap_or_else(|| panic!("{fields}: a line 2"));
                     let path = find(b, &format!("line-name-{name}-{thread}")).expect("the path on line 2").text.clone();
                     assert!(path.ends_with(thread), "{fields}: the worktree's path below: {path}");
-                    assert!(find(b, &format!("line-word-{name}-{thread}")).is_some_and(|w| w.text == "working"), "{fields}: the state word on line 2");
+                    assert!(find(b, &format!("line-word-{name}-{thread}")).is_none(), "{fields}: no word on line 2, working is the dot's");
+                    assert!(find(line, &format!("line-dot-{name}-{thread}")).is_some(), "{fields}: the dot");
                 }
                 None => {
                     assert!(below.is_none(), "{fields}: one line, as before");

@@ -2697,19 +2697,18 @@ end, actions = { x = function() end } }"#).unwrap();
         assert!(press(&mut s, &format!("sessions-ended-{name}")).is_empty());
         assert!(find(s.last_good.as_ref().unwrap(), &format!("extra-row-{name}-t3")).is_some(), "open on a press");
         // The presses.
-        assert!(find(s.last_good.as_ref().unwrap(), &format!("shown-line-{name}-t1")).is_some(), "the line shown carries the bar");
+        assert!(find(s.last_good.as_ref().unwrap(), &format!("extra-row-{name}-t1")).is_some_and(|l| l.selected && l.style.fill == theme::color_value("elevated")), "the line shown is selected, on its ground");
         assert_eq!(asked(&press(&mut s, &format!("extra-row-{name}-t2"))), [format!("select {name}"), r#"monitor_select {"key":"k-t2"}"#.into()]);
-        // Sessions shows t2 then (the feature's next data): the bar moves with it.
+        // Sessions shows t2 then (the feature's next data): the ground moves with it.
         let mut d2 = data.clone();
         d2["monitor_side"]["shown"] = serde_json::json!({ "key": "k-t2", "sandbox": name, "id": "t2" });
         s.set_data(d2);
         let n2 = s.last_good.clone().unwrap();
-        assert!(find(&n2, &format!("shown-line-{name}-t2")).is_some() && find(&n2, &format!("shown-line-{name}-t1")).is_none(), "the bar on t2 alone");
         assert!(find(&n2, &format!("extra-row-{name}-t2")).unwrap().selected && !find(&n2, &format!("extra-row-{name}-t1")).unwrap().selected);
         let mut d3 = data.clone();
         d3["monitor_side"]["shown"] = serde_json::json!({ "key": "k-bg", "sandbox": name, "id": "k-bg" });
         s.set_data(d3);
-        assert!(find(s.last_good.as_ref().unwrap(), "shown-line-k-bg").is_some(), "another line carries it too");
+        assert!(find(s.last_good.as_ref().unwrap(), "side-line-k-bg").is_some_and(|l| l.selected), "another line carries it too");
         s.set_data(data.clone());
         assert_eq!(asked(&press(&mut s, &format!("row-{name}"))), [format!("select {name}"), format!(r#"monitor_select {{"sandbox":"{name}"}}"#)]);
         assert_eq!(asked(&press(&mut s, "side-line-k-bg")), [format!("select {name}"), r#"monitor_select {"key":"k-bg"}"#.into()]);
@@ -2739,7 +2738,7 @@ end, actions = { x = function() end } }"#).unwrap();
         s.set_data(d1);
         let n = s.last_good.clone().unwrap();
         assert!(find(&n, &format!("row-{name}")).unwrap().selected, "the row of the conversation shown");
-        assert!(find(&n, &format!("shown-row-{name}")).is_some(), "and its bar");
+        assert_eq!(find(&n, &format!("row-{name}")).unwrap().style.fill, theme::color_value("elevated"), "and its ground");
     }
 
     /// The model's words take their maker's colour (user, macOS: "opus 5.5
@@ -2902,7 +2901,7 @@ end, actions = { x = function() end } }"#).unwrap();
         let mut items = vec![];
         list_items(list, &mut items);
         assert!(items.iter().filter(|k| k.starts_with("row-")).count() >= 10, "{items:?}");
-        // Each group is its own tinted block; ungrouped rows are on the plain ground.
+        // Each group is its own block; it and the ungrouped rows on the sidebar's ground.
         // (The tint needs data.app.groups, which the shell fills: see the shots.)
         assert!(find(&n, "block-Chats").is_some(), "the Chats block");
         assert!(find(&n, "block-ungrouped").is_some_and(|b| b.style.fill.is_none()), "ungrouped rows are not");
