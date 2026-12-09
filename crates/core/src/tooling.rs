@@ -190,7 +190,18 @@ pub fn relay_guidance() -> String {
          each, no secrets, tokens or personal data on screen, about 12 per round\n\
          (24 at most). Give the same `screen` key to the same screen in every round\n\
          so before and after line up. When sbxw types that a canvas review round is\n\
-         ready, read it with **`canvas_read`** and work on the remarks.\n"
+         ready, read it with **`canvas_read`** and work on the remarks.\n\
+         \n\
+         ## Saying what you are doing\n\
+         \n\
+         The person follows this session in sbxw's Monitor, on this machine or on\n\
+         their phone. It shows your messages and your tool calls, never your\n\
+         thinking, so a long run of tool calls with no message looks silent to\n\
+         them. Before you start a piece of work, say in a line what you are about\n\
+         to do; a brief update while you work helps them follow along. Close with\n\
+         a short recap that stands on its own: what you did, what you found and\n\
+         what you need from them, so that someone who reads only your last message\n\
+         has the full picture.\n"
     )
 }
 

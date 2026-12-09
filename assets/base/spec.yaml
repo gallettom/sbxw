@@ -98,3 +98,14 @@ capabilities:
           (24 at most). Give the same `screen` key to the same screen in every round
           so before and after line up. When sbxw types that a canvas review round is
           ready, read it with **`canvas_read`** and work on the remarks.
+
+          ## Saying what you are doing
+
+          The person follows this session in sbxw's Monitor, on this machine or on
+          their phone. It shows your messages and your tool calls, never your
+          thinking, so a long run of tool calls with no message looks silent to
+          them. Before you start a piece of work, say in a line what you are about
+          to do; a brief update while you work helps them follow along. Close with
+          a short recap that stands on its own: what you did, what you found and
+          what you need from them, so that someone who reads only your last message
+          has the full picture.
