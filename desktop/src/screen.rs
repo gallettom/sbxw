@@ -881,7 +881,23 @@ pub fn status_dot(tone_name: &str, shape: &str, pulse: bool) -> El {
         _ => el().w(theme::dot::SIZE).h(theme::dot::SIZE).radius(theme::corner::PILL).fill(ink),
     };
     let e = e.a11y_hidden();
-    if pulse { e.looping(rune::LoopSpec::opacity(theme::pulse::PERIOD as f64, 0.0, 1.0, theme::pulse::LOW)) } else { e }
+    if pulse { e.looping(rune::LoopSpec::cycle(pulse_cycle())) } else { e }
+}
+
+/// The pulse as Rune's wall-clock cycle: an eased curve from whole down to
+/// `theme::pulse::LOW` and back (a cosine in eight steps, drawn linearly
+/// between them), every dot in phase with the others, and while only
+/// cycles move the window wakes `theme::pulse::FPS` times a second instead
+/// of every display frame. Reduced motion holds it whole (`still`).
+pub fn pulse_cycle() -> rune::Cycle {
+    static STOPS: std::sync::OnceLock<Vec<(f32, f32)>> = std::sync::OnceLock::new();
+    let stops = STOPS.get_or_init(|| {
+        (0..=8).map(|i| {
+            let x = i as f32 / 8.0;
+            (x, theme::pulse::LOW + (1.0 - theme::pulse::LOW) * (0.5 + 0.5 * (std::f32::consts::TAU * x).cos()))
+        }).collect()
+    });
+    rune::Cycle { period: theme::pulse::PERIOD, phase: 0.0, stops, still: 1.0, fps: theme::pulse::FPS }
 }
 
 pub fn tone(name: &str) -> (u32, u32) {

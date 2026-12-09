@@ -895,12 +895,15 @@ pub mod motion {
 
 /// The one motion at rest: a session at work. Its state dot's opacity
 /// eases from whole down to `LOW` and back over `PERIOD` seconds
-/// (screen.rs `status_dot`, `dot{ pulse = true }`); whole under reduced
-/// motion. `LOW` keeps the blue dot at 3:1 on every ground it sits on
-/// (`theme::tests::text_and_rails_read_on_every_group_tint`).
+/// (screen.rs `status_dot`, `dot{ pulse = true }`), drawn at most `FPS`
+/// times a second (the window wakes no more often while only pulses move:
+/// on macOS each of those frames redraws the whole window); whole under
+/// reduced motion. `LOW` keeps the blue dot at 3:1 on every ground it sits
+/// on (`theme::tests::text_and_rails_read_on_every_group_tint`).
 pub mod pulse {
     pub const PERIOD: f32 = 1.8;
     pub const LOW: f32 = 0.65;
+    pub const FPS: f32 = 10.0;
 }
 
 /// The sidebar's tree (sandboxes.luau): what belongs together hangs from
