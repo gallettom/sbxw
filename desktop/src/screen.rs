@@ -893,7 +893,7 @@ pub fn view_slot<S: Host>(s: &ScreenState) -> (El, Vec<El>, Option<El>) {
 fn build_view<S: Host>(s: &ScreenState, slot: bool) -> (El, Vec<El>, Option<El>) {
     crate::perf::add(crate::perf::C::PanelBuilds, 1);
     let name: Rc<str> = s.name.as_str().into();
-    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0, framed: 0 };
+    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0, framed: 0, line: None };
     // The top bar is one line: what the core adds goes beside it, not under it.
     let mut panel = if s.name == "topbar" { row().items_center() } else { col() }.key(format!("screen-{}", s.name)).w_full().h_full().min_h(0.0).gap(8.0);
     // One selection per screen, as a web page: a drag crosses from one of its
@@ -1094,6 +1094,10 @@ struct Build<'a> {
     /// `frame` boxes around the node being built: a field inside one draws
     /// bare (the frame is its ground, edge and ring).
     framed: u32,
+    /// The line the node being built is on, when it is on one ([`line_in`]),
+    /// and whether that line holds text in the UI face ([`line_has_ui`]):
+    /// a monospace text on such a line draws on the UI face's baseline.
+    line: Option<bool>,
 }
 
 /// The items of a list group, in reading order: rows and columns with `on`,
@@ -1312,6 +1316,37 @@ pub fn paint_shape(p: &crate::luau::Paint) -> rune::Shape {
     sh
 }
 
+/// The line `n` and its children are on, given the line around it: a row
+/// starts one, or is part of the one it is on; a column of one child (a
+/// slot, a chip's state word) stays on its line; a column of more is a
+/// block of lines, and a list, a scroll or a split a block of its own.
+/// `Some(true)`: the line holds text in the UI face ([`line_has_ui`]).
+fn line_in(n: &Node, outer: Option<bool>) -> Option<bool> {
+    match n.kind {
+        Kind::Row => Some(outer.unwrap_or_else(|| line_has_ui(n))),
+        Kind::Column if n.children.len() == 1 => outer,
+        Kind::Text => outer,
+        _ => None,
+    }
+}
+
+/// Whether a row's line holds text in the UI face, beside which a
+/// monospace text takes the UI face's baseline: a text, a badge, a
+/// button's, a box's or a menu's label, a field, not in monospace, on the
+/// row or on the rows and one-child columns inside it. A pinned child
+/// floats over the line, not on it. Icons and dots are not text: beside
+/// them alone, a monospace text keeps its own baseline, where it sits on
+/// their middle.
+fn line_has_ui(n: &Node) -> bool {
+    n.children.iter().filter(|c| c.style.pin.is_none()).any(|c| match c.kind {
+        Kind::Row => line_has_ui(c),
+        Kind::Column => c.children.len() == 1 && line_has_ui(c),
+        Kind::Text | Kind::Badge | Kind::Button | Kind::Checkbox | Kind::Menu => !c.style.mono && !c.text.trim().is_empty(),
+        Kind::Select | Kind::Input | Kind::Textarea | Kind::Markdown => !c.style.mono,
+        _ => false,
+    })
+}
+
 /// The least width a field keeps beside other things on its row (points).
 pub const INPUT_MIN: f32 = 160.0;
 
@@ -1393,10 +1428,14 @@ impl Build<'_> {
         let st = &n.style;
         let key = key_of(n);
         let name = self.name.clone();
+        let outer = self.line;
+        self.line = line_in(n, outer);
         let e = match n.kind {
             Kind::Text => {
                 // `pills`: markers drawn as keyword pills; still one text element.
                 let vocab = st.pills.as_deref().filter(|_| n.text.contains("[[")).and_then(crate::emphasis::for_screen);
+                let pills = vocab.is_some();
+                let style = text_style(st, 13.0, 400.0);
                 let mut t = match vocab {
                     Some(v) => {
                         let (mut content, mut spans) = (String::new(), vec![]);
@@ -1406,8 +1445,22 @@ impl Build<'_> {
                     }
                     None => text(n.text.clone()),
                 }
-                .font(text_style(st, 13.0, 400.0))
+                .font(style)
                 .color(hex(st.color.unwrap_or(theme::color_value("text").unwrap())));
+                // One line of monospace text on a line that holds UI text
+                // (Build::line) draws on the UI face's baseline
+                // (theme::on_ui_baseline): one baseline per line. Its box
+                // keeps its height, so nothing moves in layout. Beside an
+                // icon or a dot alone it keeps its own, where its letters
+                // sit on their middle (the shift would put them 1.25 pt
+                // under it). Not with pills (their capsules follow the
+                // line box), with padding or a least or most height of its
+                // own (the box would change), or over more than one line.
+                if st.mono && self.line == Some(true) && !pills && !st.wrap && !n.text.contains('\n') && st.pad.is_none() && st.py.is_none() && st.min_h.is_none() && st.max_h.is_none() {
+                    if let Some((on_ui, h)) = theme::on_ui_baseline(style) {
+                        t = t.font(on_ui).h(h);
+                    }
+                }
                 if st.wrap {
                     t = t.wrap();
                 }
@@ -1792,6 +1845,7 @@ impl Build<'_> {
                 el().w_full().h(4.0).radius(theme::corner::PILL).fill(c("elevated")).child(el().w_frac(v).h_full().radius(theme::corner::PILL).fill(hex(fg)))
             }
         };
+        self.line = outer;
         // Shown only while the nearest hover group is hovered or focused
         // (`reveal`), or only while it is not (`conceal`). Rune hit-tests at
         // the hovered level: a revealed node takes a press before it is
@@ -2340,6 +2394,111 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
         assert_eq!(crate::picture::shown("shot-1").map(|x| x.1), Some((40, 20)));
         crate::picture::forget("shot-1");
         assert!(crate::picture::shown("shot-1").is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// One line, one baseline: a monospace text on a line that holds UI
+    /// text draws on the UI face's baseline ([`theme::on_ui_baseline`]).
+    /// At every size of the type scale and weight, its "H" ends where
+    /// Inter's does, within 1/4 pt as the renderer draws it; its box keeps
+    /// its height and its width; its descenders stay inside the box; at the
+    /// device's own rounding (1 and 2 pixels a point, as Parley lays lines
+    /// out), within a pixel. Which texts take it ([`line_in`]): those
+    /// beside a text, a badge or a label on their line, through the rows
+    /// and one-child columns inside it; not those beside icons and dots
+    /// alone, in a block of lines, or under a pinned text.
+    #[test]
+    fn monospace_on_a_line_with_ui_text_takes_its_baseline() {
+        let families = theme::families();
+        let _scope = rune::text::with_families(families.0, families.1);
+        let end = |text: &str, s: TextStyle| {
+            let i = rune::text::ink(text, s).unwrap_or_else(|| panic!("no ink for {text}"));
+            i.bounds[1] + i.bounds[3]
+        };
+        let mut systems: Vec<(f32, rune::text::TextSystem)> = [1.0, 2.0].into_iter().map(|k| (k, rune::text::TextSystem::new(&[], families))).collect();
+        let (mut bad, mut moved, mut report) = (vec![], 0, vec![]);
+        for &size in theme::font_size::ALL {
+            for weight in [400.0, 600.0] {
+                let ui = body(size, weight);
+                let mono = ui.mono();
+                let lh = ui.line_px();
+                let (on_ui, h) = theme::on_ui_baseline(mono).unwrap_or((mono, lh));
+                if on_ui != mono {
+                    moved += 1;
+                }
+                let (a, b) = (end("H", ui), end("H", on_ui));
+                report.push(format!("{size} pt {weight}: {:.2} pt lower", (on_ui.line_px() - lh) / 2.0));
+                if (a - b).abs() > 0.25 {
+                    bad.push(format!("{size} pt {weight}: Inter's H ends at {a:.2} pt, the monospace one at {b:.2}"));
+                }
+                if h != lh {
+                    bad.push(format!("{size} pt {weight}: the box is {h} pt tall, not {lh}"));
+                }
+                let w = |s| rune::text::measure("api-routes", &[], s, None).0;
+                if w(on_ui) != w(mono) {
+                    bad.push(format!("{size} pt {weight}: {} pt wide, not {}", w(on_ui), w(mono)));
+                }
+                let low = end("gjpqy_", on_ui);
+                if low > h + 0.01 {
+                    bad.push(format!("{size} pt {weight}: the descenders end at {low:.2} pt, under the {h} pt box"));
+                }
+                for (k, t) in systems.iter_mut() {
+                    let base = |t: &mut rune::text::TextSystem, s| t.layout_rich("H", &[], s, *k, None).get(0).map(|l| l.metrics().baseline).unwrap_or(0.0);
+                    let (bi, bm) = (base(t, ui), base(t, on_ui));
+                    report.push(format!("  at {k}x: Inter's baseline at {bi} px, the monospace one at {bm}"));
+                    if (bi - bm).abs() > 1.0 {
+                        bad.push(format!("{size} pt {weight} at {k}x: Inter's baseline at {bi} px, the monospace one at {bm}"));
+                    }
+                }
+            }
+        }
+        println!("{}", report.join("\n"));
+        assert!(bad.is_empty(), "monospace text is off the UI baseline:\n{}", bad.join("\n"));
+        // Where the monospace face sits otherwise than Inter (Liberation
+        // Mono here), the shift is drawn at every size.
+        let at_body = body(theme::font_size::BODY, 400.0);
+        if (end("H", at_body) - end("H", at_body.mono())).abs() >= 0.25 {
+            assert_eq!(moved, theme::font_size::ALL.len() * 2, "a size the shift left out");
+        }
+
+        let dir = tmp("lines");
+        std::fs::write(dir.join("x.luau"), r#"return { render = function()
+  return column{
+    row{ icon{ "copy", size = 12 }, text{ "beside an icon", mono = true } },
+    row{ dot{ tone = "green" }, text{ "a chip's name", mono = true }, column{ w = 60, text{ "done" } } },
+    row{ text{ "an author", mono = true }, badge{ "lead" }, row{ column{ w = 8, h = 8 }, text{ "a team tag", mono = true } } },
+    row{ dot{ tone = "blue" }, text{ "under a pinned text", mono = true }, row{ pin = { right = 0, top = 0 }, text{ "over" } } },
+    row{ icon{ "folder" }, column{ text{ "Title" }, text{ "in a block", mono = true } } },
+    row{ text{ "beside an icon button", mono = true }, button{ icon = "copy", on = "x" } },
+    row{ text{ "beside a labelled button", mono = true }, button{ "Allow", on = "x" } },
+    text{ "on no line", mono = true },
+  }
+end, actions = { x = function() end } }"#).unwrap();
+        let s = ScreenState::new("x", &dir, J::Null);
+        assert!(s.error.is_none(), "{:?}", s.error);
+        fn walk(n: &Node, outer: Option<bool>, out: &mut Vec<(String, bool)>) {
+            let line = line_in(n, outer);
+            if n.kind == Kind::Text && n.style.mono {
+                out.push((n.text.clone(), line == Some(true)));
+            }
+            for c in &n.children {
+                walk(c, line, out);
+            }
+        }
+        let mut got = vec![];
+        walk(s.last_good.as_ref().expect("drawn"), None, &mut got);
+        let want = [
+            ("beside an icon", false),
+            ("a chip's name", true),
+            ("an author", true),
+            ("a team tag", true),
+            ("under a pinned text", false),
+            ("in a block", false),
+            ("beside an icon button", false),
+            ("beside a labelled button", true),
+            ("on no line", false),
+        ];
+        assert_eq!(got, want.map(|(t, b)| (t.to_string(), b)).to_vec());
         std::fs::remove_dir_all(&dir).ok();
     }
 

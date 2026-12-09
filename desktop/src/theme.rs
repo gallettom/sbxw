@@ -1108,6 +1108,42 @@ pub fn as_prose(t: rune::TextStyle) -> rune::TextStyle {
     }
 }
 
+/// How far (points) the monospace face draws a line's glyphs above where
+/// the UI face puts its baseline, at `size` in a line box `lh` tall: the
+/// bottom of an "H" in each face as the renderer draws it
+/// (`rune::text::ink`: the same fonts and fallbacks, within 1/8 pt). A
+/// box places its baseline by the face's own ascent and descent, so in a
+/// row of Inter and mono texts the mono one reads higher: about 0.1 em
+/// with Liberation Mono beside Inter. The Mac's monospace faces sit
+/// otherwise, which is why this is measured, not a token. 0 under
+/// `SBXW_DESKTOP_PROSE=mono`, where one face fills both slots.
+pub fn mono_rise(size: f32, lh: f32) -> f32 {
+    if !prose_sans() || size <= 0.0 {
+        return 0.0;
+    }
+    let ui = rune::TextStyle::new(size, 400.0).lh(lh);
+    let bottom = |s: rune::TextStyle| rune::text::ink("H", s).map(|i| i.bounds[1] + i.bounds[3]);
+    match (bottom(ui), bottom(ui.mono())) {
+        (Some(a), Some(b)) => (a - b).clamp(-size / 4.0, size / 4.0),
+        _ => 0.0,
+    }
+}
+
+/// A single line of monospace text on the UI face's baseline, so a line
+/// that mixes the faces has one baseline (a thread's name in mono beside
+/// its state in Inter): `style` with its line height grown by twice
+/// [`mono_rise`], and the height its box keeps (`style`'s own line
+/// height). Rune draws a text's lines from the top of its box, so the
+/// taller line moves the glyphs down by the rise while the box, its hit
+/// area and its width stay as they were. None when under 1/8 pt would
+/// move. Screens draw it on lines that hold UI text only (`screen::line_in`;
+/// checked by `screen::tests::monospace_on_a_line_with_ui_text_takes_its_baseline`).
+pub fn on_ui_baseline(style: rune::TextStyle) -> Option<(rune::TextStyle, f32)> {
+    let lh = style.line_px();
+    let rise = mono_rise(style.size, lh);
+    (rise.abs() >= 0.125).then(|| (style.lh(lh + 2.0 * rise), lh))
+}
+
 /// Long prose: Jarvis's answers and Markdown in screens (Help), a wrapped
 /// `text` in a screen (explanations, descriptions), a core dialog's
 /// sentences, the empty pane's line: Inter with the reading line height
