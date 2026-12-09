@@ -3,9 +3,11 @@
 -- pins, notes and pictures never run this file. Everything here comes from
 -- data.canvas_ui, built by the feature (src/feat/canvas/). Texts from an
 -- agent are drawn as text only.
+-- The chrome is on the new scale (the head, the toolbars, the banners above
+-- the surface, the remarks' list and the empty state); the surface is not.
 
 local function note(t, color)
-  return text{ t, size = "sm", color = color or "text-muted", wrap = true }
+  return text{ t, size = "caption", color = color or "text-muted", wrap = true }
 end
 
 -- The view's width: its own window's when it has one (ui.win_w), else the
@@ -39,7 +41,7 @@ local function pickers(data, ui)
   return row{ key = "title-slot", gap = 8,
     select{ id = "canvas-sandbox", value = ui.sandbox or "", on = "sandbox", scope = "sandbox", placeholder = "Pick a sandbox" },
     menu{ label, id = "canvas-pick", items = ui.canvases or {}, on = "pick", icon = "canvas", help = cur.title },
-    storage_in_title(data) and text{ ui.storage or "", size = "xs", color = "text-muted", key = "canvas-storage", truncate = true } or false,
+    storage_in_title(data) and text{ ui.storage or "", size = "caption", color = "text-muted", tabular = true, key = "canvas-storage", truncate = true } or false,
   }
 end
 
@@ -53,10 +55,10 @@ local TOOLS = {
 
 -- While Add example is chosen: what it does and how, above the surface.
 local function example_hint()
-  return row{ gap = 8, w = "full", key = "canvas-asset-hint", px = 8, py = 8, radius = "xs", fill = "elevated", align = "center",
+  return row{ gap = 8, w = "full", key = "canvas-asset-hint", px = 12, py = 8, radius = "sm", fill = "elevated", align = "center",
     icon{ "image", size = 14, color = "blue" },
     text{ "Add a picture of yours (a mock-up, a reference) as an example for the agent: press where it goes, then pick the file. Or drop one here, or paste it (⌘V). It is numbered (Example 1) and sent with your remarks.",
-      size = "sm", color = "text", wrap = true, grow = 1 },
+      color = "text", wrap = true, grow = 1 },
     button{ "Pick a file…", icon = "image", key = "canvas-asset-pick", on = "asset", dense = true, help = "Opens the file dialog (PNG, JPEG or WebP)" } }
 end
 
@@ -68,7 +70,7 @@ local function toolbar(ui, wide)
       variant = on_it and "neutral" or "ghost", color = on_it and "text-bright" or "text-muted", help = t[4], keys = { t[5] } }
   end
   out[#out + 1] = spacer{}
-  out[#out + 1] = text{ ui.zoom or "", size = "xs", color = "text-muted", key = "canvas-zoom-readout", help = "The zoom: 100% shows one CSS pixel of a shot per point" }
+  out[#out + 1] = text{ ui.zoom or "", size = "caption", color = "text-muted", tabular = true, key = "canvas-zoom-readout", help = "The zoom: 100% shows one CSS pixel of a shot per point" }
   out[#out + 1] = button{ icon = "minus", key = "canvas-zoom-out", on = "zoom", arg = "out", variant = "ghost", dense = true, help = "Zoom out (pinch, or ⌘ and scroll)" }
   out[#out + 1] = button{ icon = "plus", key = "canvas-zoom-in", on = "zoom", arg = "in", variant = "ghost", dense = true, help = "Zoom in" }
   out[#out + 1] = button{ icon = "fit", key = "canvas-zoom-fit", on = "zoom", arg = "fit", variant = "ghost", dense = true, help = "Every shot in view" }
@@ -91,11 +93,11 @@ end
 local function diagram_bar(ui, wide)
   local d = ui.diagram
   if not d then return false end
-  local out = { gap = 4, w = "full", key = "canvas-diagram-bar", px = 8, py = 4, radius = "xs", fill = "elevated" }
+  local out = { gap = 4, w = "full", key = "canvas-diagram-bar", px = 12, py = 4, radius = "sm", fill = "elevated" }
   local off = d.idle or d.busy
   out[#out + 1] = row{ gap = 4, w = "full", align = "center",
     icon{ "canvas", size = 14, color = "purple" },
-    text{ d.idle and "Diagrams" or (d.selected or ("Diagram · " .. (d.title or ""))), size = "sm", color = "text-bright", truncate = true, grow = 1, key = "canvas-diagram-name" },
+    text{ d.idle and "Diagrams" or (d.selected or ("Diagram · " .. (d.title or ""))), color = "text-bright", truncate = true, grow = 1, key = "canvas-diagram-name" },
     button{ wide and "Add node" or nil, icon = "plus", key = "canvas-diagram-add", on = "diagram", arg = "add", dense = true, variant = "ghost", disabled = off,
       help = "Add a node to this diagram (or double click its ground where it goes)" },
     button{ wide and "Lay out again" or nil, icon = "grid", key = "canvas-diagram-relayout", on = "diagram", arg = "relayout", dense = true, variant = "ghost",
@@ -105,11 +107,11 @@ local function diagram_bar(ui, wide)
     button{ "Redo", key = "canvas-diagram-redo", on = "diagram", arg = "redo", dense = true, variant = "ghost", disabled = not d.redo, help = "Redo (⇧⌘Z)" } }
   out[#out + 1] = row{ gap = 8, w = "full",
     -- One line whatever is selected: the surface below never moves.
-    text{ d.hint or "", size = "xs", color = "text-muted", truncate = true, grow = 1, help = d.hint },
-    text{ d.status or "", size = "xs", color = "text-muted", key = "canvas-diagram-status" } }
+    text{ d.hint or "", size = "caption", color = "text-muted", truncate = true, grow = 1, help = d.hint },
+    text{ d.status or "", size = "caption", color = "text-muted", key = "canvas-diagram-status" } }
   if d.conflict then
     out[#out + 1] = column{ gap = 8, w = "full", key = "canvas-diagram-conflict",
-      text{ d.conflict, size = "sm", color = "amber", wrap = true },
+      text{ d.conflict, color = "amber", wrap = true },
       row{ gap = 8,
         button{ "Reload", key = "canvas-diagram-reload", on = "diagram", arg = "reload", dense = true, help = "Take the newer version; undo brings your change back" },
         button{ "Reapply my change", key = "canvas-diagram-reapply", on = "diagram", arg = "reapply", dense = true, variant = "primary", help = "Save your version over the newer one" } } }
@@ -124,30 +126,30 @@ local function ask_block(ui, data, pick)
   return column{ gap = 8, w = "full", key = "canvas-ask",
     note("Shots come from the agent: it takes screenshots of the app it works on and adds them with its canvas_add_shots tool. You can ask it here; the prompt goes only after you press Ask and confirm."),
     textarea{ id = "canvas-ask-text", value = (ui.ask or {}).text or "", rows = 4, on = "ask_text", tone = "compose" },
-    (pick and #sessions > 1) and select{ id = "canvas-ask-session", value = s.session or "", items = sessions, on = "session" } or false,
+    (pick and #sessions > 1) and select{ id = "canvas-ask-session", value = s.session or "", items = sessions, on = "session", large = true } or false,
     row{ gap = 8, w = "full",
-      button{ "Ask the agent for screenshots", icon = "send", key = "canvas-ask-go", on = "ask", variant = "primary", disabled = not s.ask_ok,
+      button{ "Ask the agent for screenshots", icon = "send", key = "canvas-ask-go", on = "ask", variant = "primary", disabled = not s.ask_ok, large = true,
         help = s.ask_ok and ("Types this prompt into " .. (s.to or "the session") .. " after one confirmation") or (s.ask_why or "") },
-      text{ s.to or "", size = "xs", color = "text-muted", truncate = true, grow = 1 } },
+      text{ s.to or "", size = "caption", color = "text-muted", truncate = true, grow = 1 } },
     -- A disabled Ask says why, on screen (a tooltip alone is not seen).
-    (not s.ask_ok and s.ask_why) and text{ s.ask_why, size = "xs", color = "text-muted", wrap = true, key = "canvas-ask-why" } or false }
+    (not s.ask_ok and s.ask_why) and text{ s.ask_why, size = "caption", color = "text-muted", wrap = true, key = "canvas-ask-why" } or false }
 end
 
 -- A request sent from this canvas: it waits for the agent's shots (the
 -- first one to land ends it), with a way to stop waiting.
 local function asked_block(ui)
-  return row{ gap = 8, w = "full", key = "canvas-asked", px = 8, py = 8, radius = "xs", fill = "elevated", align = "center",
+  return row{ gap = 8, w = "full", key = "canvas-asked", px = 12, py = 8, radius = "sm", fill = "elevated", align = "center",
     icon{ "history", size = 14, color = "blue" },
-    text{ ui.asked.line, size = "sm", color = "text-bright", wrap = true, grow = 1, key = "canvas-asked-line" },
+    text{ ui.asked.line, color = "text-bright", wrap = true, grow = 1, key = "canvas-asked-line" },
     button{ "Stop waiting", key = "canvas-asked-cancel", on = "ask_cancel", dense = true, variant = "ghost",
       help = "The agent's shots then go where they used to: its latest canvas, or a new one" } }
 end
 
 local function remark(d)
-  local head = row{ gap = 8, w = "full", key = "canvas-row-" .. d.key, on = "select", arg = d.key, hover = "hover-subtle", radius = "xs", px = 4, py = 2,
+  local head = row{ gap = 8, w = "full", key = "canvas-row-" .. d.key, on = "select", arg = d.key, hover = "hover-subtle", radius = "sm", px = 8, py = 2,
     fill = d.selected and "active-bg" or nil, help = "Show it on the canvas",
     icon{ d.kind == "pin" and "pin" or (d.kind == "note" and "note" or "image"), size = 12, color = d.kind == "pin" and "green" or (d.kind == "note" and "amber" or "blue") },
-    text{ d.label, size = "sm", color = "text-bright", truncate = true, grow = 1 },
+    text{ d.label, color = "text-bright", truncate = true, grow = 1 },
     d.look and badge{ "look", tone = "amber", help = "Its name or folder looks like a secret: the send asks you to look first" } or false,
     button{ icon = "trash", key = "canvas-remove-" .. d.key, on = "remove", arg = d.key, variant = "ghost", dense = true, tab_stop = false, help = "Remove it (it was not sent)" } }
   if d.kind == "asset" then return head end
@@ -166,20 +168,20 @@ local function side(ui, data)
   end
   for _, d in ipairs(draft) do out[#out + 1] = remark(d) end
   local hist = ui.history or {}
-  if #hist > 0 then
-    out[#out + 1] = divider{}
-    out[#out + 1] = text{ "Sent rounds", weight = "semibold", color = "text-bright" }
-    for _, h in ipairs(hist) do
-      local items = { gap = 4, w = "full", key = "canvas-review-" .. h.n, text{ h.line, size = "xs", color = "text-muted", wrap = true } }
-      for _, it in ipairs(h.items or {}) do
-        items[#items + 1] = column{ gap = 2, w = "full", px = 8, py = 4, radius = "xs", fill = "elevated", key = "canvas-row-sent-" .. it.key, on = "select", arg = it.key, help = "Show it on the canvas",
-          text{ it.label, size = "xs", color = "text-muted", truncate = true },
-          it.text ~= "" and text{ it.text, size = "sm", color = "text", wrap = true } or false }
-      end
-      out[#out + 1] = column(items)
+  if #hist == 0 then return column(out) end
+  -- The sent rounds: a section of their own, 24 pt under the new remarks
+  -- (air and its title set it apart, no line).
+  local sent = { gap = 12, w = "full", text{ "Sent rounds", weight = "semibold", color = "text-bright" } }
+  for _, h in ipairs(hist) do
+    local items = { gap = 4, w = "full", key = "canvas-review-" .. h.n, text{ h.line, size = "caption", color = "text-muted", wrap = true } }
+    for _, it in ipairs(h.items or {}) do
+      items[#items + 1] = column{ gap = 2, w = "full", px = 12, py = 8, radius = "sm", fill = "elevated", hover = "hover-subtle", key = "canvas-row-sent-" .. it.key, on = "select", arg = it.key, help = "Show it on the canvas",
+        text{ it.label, size = "caption", color = "text-muted", truncate = true },
+        it.text ~= "" and text{ it.text, color = "text", wrap = true } or false }
     end
+    sent[#sent + 1] = column(items)
   end
-  return column(out)
+  return column{ gap = 24, w = "full", column(out), column(sent) }
 end
 
 local function sendbar(ui)
@@ -187,9 +189,9 @@ local function sendbar(ui)
   local sessions = s.sessions or {}
   return column{ gap = 8, w = "full", key = "canvas-sendbar",
     #sessions > 1 and select{ id = "canvas-session", value = s.session or "", items = sessions, on = "session" } or false,
-    button{ s.label or "Send remarks", icon = "send", key = "canvas-send", on = "send", variant = "primary", disabled = not s.ok,
+    button{ s.label or "Send remarks", icon = "send", key = "canvas-send", on = "send", variant = "primary", disabled = not s.ok, large = true,
       help = s.ok and ("Sends " .. tostring(s.new or 0) .. " new remark(s) after one confirmation") or (s.why or "") },
-    (not s.ok and s.why) and text{ s.why, size = "xs", color = "text-muted", wrap = true } or false }
+    (not s.ok and s.why) and text{ s.why, size = "caption", color = "text-muted", wrap = true } or false }
 end
 
 return {
@@ -206,12 +208,16 @@ return {
         button{ "Cancel", key = "canvas-rename-cancel", on = "rename_close", variant = "ghost" } }
     end
     if not ui.current then
-      head[#head + 1] = scroll{ key = "canvas-empty-scroll", column{ gap = 12, w = "full", py = 24, key = "canvas-empty",
-        text{ ui.empty == "loading" and "Reading the canvas…" or "No canvas for this sandbox yet", weight = "semibold", color = "text-bright" },
-        note("A canvas collects screenshots of the app an agent works on. Zoom and move over them, pin remarks on a point, add notes and example pictures, then send your remarks: the agent reads them with its canvas_read tool."),
-        row{ gap = 8, button{ "New canvas", icon = "plus", key = "canvas-new", on = "pick", arg = "new", disabled = (ui.sandbox or "") == "" },
-          (ui.sandbox or "") == "" and text{ "Pick a sandbox first, in the title", size = "xs", color = "text-muted", key = "canvas-new-why" } or false },
-        ask_block(ui, data, true) } }
+      -- The empty state, a centred column with air as the panels' are: its
+      -- title, what a canvas is at the reading size, New canvas, then the
+      -- ask, aligned on one left edge (the ask is a form).
+      head[#head + 1] = scroll{ key = "canvas-empty-scroll", column{ px = 24, py = 40, w = "full", align = "center", key = "canvas-empty",
+        column{ gap = 16, w = "full", max_w = 560,
+          text{ ui.empty == "loading" and "Reading the canvas…" or "No canvas for this sandbox yet", size = "title", weight = "semibold", color = "text-bright" },
+          text{ "A canvas collects screenshots of the app an agent works on. Zoom and move over them, pin remarks on a point, add notes and example pictures, then send your remarks: the agent reads them with its canvas_read tool.", size = "read", color = "text-muted", wrap = true },
+          row{ gap = 8, button{ "New canvas", icon = "plus", key = "canvas-new", on = "pick", arg = "new", disabled = (ui.sandbox or "") == "", large = true },
+            (ui.sandbox or "") == "" and text{ "Pick a sandbox first, in the title", size = "caption", color = "text-muted", key = "canvas-new-why" } or false },
+          ask_block(ui, data, true) } } }
       head.h = "full"
       return column(head)
     end
@@ -223,7 +229,7 @@ return {
         { id = "7", label = "Delete canvases older than 7 days…" },
         { id = "30", label = "Delete canvases older than 30 days…" },
         { id = "90", label = "Delete canvases older than 90 days…" } } },
-      (not storage_in_title(data)) and text{ ui.storage or "", size = "xs", color = "text-muted", truncate = true, key = "canvas-storage-line" } or false }
+      (not storage_in_title(data)) and text{ ui.storage or "", size = "caption", color = "text-muted", tabular = true, truncate = true, key = "canvas-storage-line" } or false }
     local surface = column{ grow = 1, h = "full", min_w = 0, min_h = 0, gap = 8, key = "canvas-surface-col",
       toolbar(ui, wide),
       ui.asked and asked_block(ui) or (ui.empty == "shots" and ask_block(ui, data, false)) or false,
