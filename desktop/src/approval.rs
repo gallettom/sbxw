@@ -803,7 +803,7 @@ pub fn copy_offer_view<S: 'static>(o: &CopyOffer, copy: impl Fn(&mut S, &mut Tx)
                 .gap(crate::theme::spacing::SM)
                 .child(rune::el().grow(1.0))
                 .child(button("copy-offer-dismiss", "Dismiss", false).on_press(dismiss))
-                .child(button("copy-offer-copy", "Copy", true).on_press_tx(copy)),
+                .child(button("copy-offer-copy", "Copy", true).on_press(copy)),
         )
 }
 
