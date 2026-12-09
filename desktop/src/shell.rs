@@ -2645,6 +2645,10 @@ fn view_inner(s: &App, cx: &mut Cx<App>) -> El {
         // Escape closes the top-most thing even while a control inside it
         // has the keyboard (Rune would only take the focus off it).
         .on_key(|s: &mut App, ev: &KeyEvent, _tx: &mut Tx| ev.key == Key::Escape && ev.mods == rune::Mods::default() && s.escape())
+        // A dictation's Escape too when a field has the keyboard: Rune now
+        // hands it the focus when the pressed mic leaves the tree, and a
+        // field keeps Escape for its blur (it reaches no `on_key`).
+        .on_key_preview(|s: &mut App, ev: &KeyEvent, _tx: &mut Tx| ev.key == Key::Escape && ev.mods == rune::Mods::default() && s.dictation.on.is_some() && s.escape())
         .on_window_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
             s.window_focused = focused;
             // A key held while the window loses focus never comes up here.
