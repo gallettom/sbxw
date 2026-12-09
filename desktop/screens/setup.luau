@@ -72,24 +72,26 @@ end
 
 local function trim(v) return (string.gsub(v or "", "^%s*(.-)%s*$", "%1")) end
 
+-- A card's sentences, at the reading size.
 local function note(t, color)
-  return text{ t, wrap = true, size = "sm", color = color or "text-muted" }
+  return text{ t, wrap = true, size = "read", color = color or "text-muted" }
 end
 
+-- A card's title (the dialogs' one rhythm: a section title over its
+-- fields), and the card: a quiet ground on the dialog's, no outline.
 local function title(t, extra)
   return row{ w = "full", gap = 8,
-    text{ t, weight = "semibold", color = "text-bright" },
+    text{ t, size = "title", weight = "semibold", color = "text-bright" },
     extra or false,
   }
 end
 
 local function card(children)
   children.w = "full"
-  children.gap = children.gap or 8
-  children.pad = 12
-  children.radius = "md"
-  children.border = "border"
-  children.fill = "surface"
+  children.gap = children.gap or 12
+  children.pad = 16
+  children.radius = "card"
+  children.fill = "surface-alt"
   return column(children)
 end
 
@@ -97,9 +99,11 @@ local function pill(on, yes, no)
   return badge{ on and yes or no, tone = on and "green" or "neutral" }
 end
 
+-- A field: its label in one column at the left (every field of a form
+-- starts at one x), the control beside it.
 local function field(label, child)
-  return row{ w = "full", gap = 8,
-    text{ label, size = "sm", color = "text-muted", w = 96, wrap = true },
+  return row{ w = "full", gap = 12,
+    text{ label, color = "text-muted", w = 96, wrap = true },
     column{ grow = 1, child },
   }
 end
@@ -373,7 +377,7 @@ local function accounts_card(state, acc)
   return card{ key = "accounts",
     title("Accounts", pill(#stored > 0, #all .. " accounts", "1 account")),
     note("The model accounts sbxw knows, in your order. The claude.ai sign-in is sbx's own and always first. An account's secret (an API key, a Bedrock API key, a gateway's token) is kept in the macOS Keychain, or named by a 1Password or AWS Secrets Manager reference: sbxw never stores it and never shows it again. A Google Vertex AI account keeps no secret here."),
-    text{ "Sandboxes do not use these accounts yet. Choosing an account for a sandbox comes next.", wrap = true, size = "sm", color = "text", key = "accounts-next" },
+    text{ "Sandboxes do not use these accounts yet. Choosing an account for a sandbox comes next.", wrap = true, size = "read", color = "text", key = "accounts-next" },
     list(rows),
     column(form),
   }
@@ -415,7 +419,7 @@ end
 local function secrets_tab(state, d)
   local sec = d.secrets or {}
   local gh = sec.github
-  local out = { gap = 12 }
+  local out = { gap = 16 }
   if d.ssh then out[#out + 1] = ssh_card(d.ssh, d.ssh_run) end
   out[#out + 1] = accounts_card(state, d.accounts)
 
@@ -504,7 +508,7 @@ end
 
 local function hosts_tab(state, d)
   local hs = d.hosts or {}
-  local out = { gap = 12 }
+  local out = { gap = 16 }
   local rows = {}
   for _, h in ipairs(hs.hosts or {}) do
     local tone, word = link_label(h)
@@ -527,7 +531,7 @@ local function hosts_tab(state, d)
     note("Other machines sbxw runs sandboxes on, over SSH. Saved in ~/.sbxw/hosts.toml, the file sbxw host edits too."),
     #rows > 0 and list(rows) or note("No remote host yet. Add one below."),
     row{ w = "full", spacer{}, button{ "Read hosts.toml again", icon = "reload", variant = "ghost", on = "hosts_reload" } },
-    hs.provision and column{ w = "full", gap = 4, pad = 8, radius = "sm", fill = "bg", key = "provision",
+    hs.provision and column{ w = "full", gap = 8, pad = 12, radius = "card", fill = "bg", key = "provision",
       row{ w = "full", note("To install sbx on " .. hs.provision.host .. ", run this in a terminal on this machine (sudo is asked there, never here):"),
         spacer{}, button{ icon = "close", variant = "ghost", on = "provision_close", help = "Hide" } },
       text{ hs.provision.command, mono = true, wrap = true, size = "sm" },
@@ -577,7 +581,7 @@ end
 -- ── Voice ───────────────────────────────────────────────────────────────
 local function voice_tab(state, d)
   local v = d.voice
-  local out = { gap = 12 }
+  local out = { gap = 16 }
   if not v then
     out[#out + 1] = note("Asking the daemon about the voice…")
     return out
@@ -685,7 +689,7 @@ return {
     local body = BODY[tab](state, d)
     body.key = "setup-body"
     local err = (d.errors or {})[tab]
-    return column{ w = "full", h = "full", gap = 8,
+    return column{ w = "full", h = "full", gap = 12,
       row(tabs),
       divider{},
       err and row{ w = "full", gap = 8, key = "setup-error",

@@ -6,7 +6,7 @@
 local chosen_now = nil
 
 local function note(t, color)
-  return text{ t, size = "sm", color = color or "text-muted", wrap = true }
+  return text{ t, color = color or "text-muted", wrap = true }
 end
 
 local function list(data)
@@ -28,11 +28,11 @@ local function list(data)
     local meta = {}
     if tp.size and tp.size ~= "" then table.insert(meta, tp.size) end
     if tp.created and tp.created ~= "" then table.insert(meta, tp.created) end
-    table.insert(out, row{ gap = 8, w = "full", px = 8, py = 4, radius = "sm", fill = "surface-alt", key = "tpl-" .. tp.tag,
+    table.insert(out, row{ gap = 8, w = "full", px = 12, py = 4, radius = "sm", fill = "surface-alt", hover = "hover-subtle", key = "tpl-" .. tp.tag,
       text{ tp.tag, mono = true, color = "text-bright", truncate = true },
       tp.configured and badge{ "in use", tone = "green", help = "sbxw.toml's template: new sandboxes start from it" } or false,
       tp.auto and badge{ "automatic", tone = "blue", help = "Kept by sbxw for template = \"auto\"" } or false,
-      text{ table.concat(meta, " · "), size = "sm", color = "text-muted", truncate = true, grow = 1 },
+      text{ table.concat(meta, " · "), size = "caption", color = "text-muted", truncate = true, grow = 1 },
       button{ "Remove", icon = "trash", variant = "ghost", on = "remove", arg = tp.tag, key = "tpl-rm-" .. tp.tag, help = "Remove this template" },
     })
   end
@@ -58,34 +58,35 @@ return {
     else
       du_text = du.text or "Loading…"
     end
-    return column{ gap = 12, w = "full", h = "full",
+    -- The dialogs' one rhythm: the head, what it is for, its sections.
+    return column{ gap = 16, w = "full", h = "full",
       row{ w = "full", gap = 8,
         icon{ "copy", size = 14, color = "text-muted" },
-        text{ "Templates", size = "lg", weight = "semibold", color = "text-bright" },
+        text{ "Templates", size = "heading", weight = "semibold", color = "text-bright" },
         spacer{},
         button{ icon = "close", variant = "ghost", on = "close", key = "tpl-close", help = "Close" },
       },
-      scroll{ gap = 12,
-        note("A template is a saved sandbox: new sandboxes can start from it (sbxw.toml's `template`). Saving takes the sandbox's secrets out first and can take minutes."),
+      scroll{ gap = 16,
+        text{ "A template is a saved sandbox: new sandboxes can start from it (sbxw.toml's `template`). Saving takes the sandbox's secrets out first and can take minutes.", size = "read", color = "text-muted", wrap = true },
         list(data),
-        column{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "surface-alt",
-          text{ "Save a sandbox as a template", weight = "semibold", color = "text-bright" },
+        column{ gap = 12, w = "full", pad = 16, radius = "card", fill = "surface-alt",
+          text{ "Save a sandbox as a template", size = "title", weight = "semibold", color = "text-bright" },
           row{ gap = 8, w = "full",
-            select{ id = "tpl-sandbox", items = items, value = chosen, on = "pick", placeholder = "No sandbox" },
-            column{ grow = 1, min_w = 0, input{ id = "tpl-tag", value = state.tag, placeholder = "tag, e.g. web-base", on = "tag", on_submit = "save" } },
-            button{ saving and "Saving…" or "Save", icon = "check", variant = "primary", on = "save", busy = saving ~= nil, disabled = saving == nil and chosen == nil, key = "tpl-save" },
+            select{ id = "tpl-sandbox", items = items, value = chosen, on = "pick", placeholder = "No sandbox", large = true },
+            column{ grow = 1, min_w = 0, input{ id = "tpl-tag", value = state.tag, placeholder = "tag, e.g. web-base", on = "tag", on_submit = "save", large = true } },
+            button{ saving and "Saving…" or "Save", icon = "check", variant = "primary", on = "save", busy = saving ~= nil, disabled = saving == nil and chosen == nil, key = "tpl-save", large = true },
           },
           saving and note("Saving " .. saving.sandbox .. " as " .. saving.tag .. ": this can take minutes.") or false,
         },
         column{ gap = 8, w = "full",
           row{ gap = 8, w = "full",
-            text{ "Disk usage", weight = "semibold", color = "text-bright" },
+            text{ "Disk usage", size = "title", weight = "semibold", color = "text-bright" },
             spacer{},
             checkbox{ "Every item", value = state.verbose, on = "verbose", key = "tpl-verbose" },
             button{ icon = "reload", variant = "ghost", on = "df", key = "tpl-df", help = "Read again" },
           },
-          column{ w = "full", pad = 8, radius = "sm", fill = "bg", border = "border",
-            text{ du_text, mono = true, size = "sm", color = "text", wrap = true },
+          column{ w = "full", pad = 12, radius = "card", fill = "bg",
+            text{ du_text, mono = true, size = "caption", color = "text", wrap = true },
           },
         },
       },
