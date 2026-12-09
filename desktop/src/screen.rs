@@ -847,6 +847,43 @@ pub fn reduced_motion() -> bool {
     REDUCED.with(|r| r.get())
 }
 
+/// A state dot (`dot{ tone, shape, pulse }`): the tone's colour, and a
+/// shape that says the state without it. `solid` an 8 pt disc; `ring` the
+/// same hollow; `target` a 12 pt ring around a 6 pt disc (what must catch
+/// the eye); `broken` a ring with a quarter cut away (an error). Strokes are
+/// `stroke::FOCUSED`. `pulse`: its opacity eases from whole to
+/// `theme::pulse::LOW` and back every `theme::pulse::PERIOD`, Rune's own
+/// loop on this element alone (a paint, no view or layout): it starts whole,
+/// rests whole under reduced motion, and sleeps while the window or the dot
+/// is out of sight. Decoration for assistive technology: what it means is
+/// in its row's words.
+pub fn status_dot(tone_name: &str, shape: &str, pulse: bool) -> El {
+    let (fg, _) = tone(tone_name);
+    let ink = hex(fg);
+    let w = theme::stroke::FOCUSED;
+    let ring = |cx: f32, r: f32, from: f32, to: f32| -> Vec<[f32; 2]> {
+        (0..=24).map(|i| {
+            let a = from + (to - from) * i as f32 / 24.0;
+            [cx + r * a.cos(), cx + r * a.sin()]
+        }).collect()
+    };
+    let tau = std::f32::consts::TAU;
+    let e = match shape {
+        "ring" => el().w(theme::dot::SIZE).h(theme::dot::SIZE).shape(rune::Shape::new().stroke_with(ring(theme::dot::SIZE / 2.0, (theme::dot::SIZE - w) / 2.0, 0.0, tau), true, w, rune::LineCap::Round, ink)),
+        "target" => {
+            let c = theme::dot::TARGET / 2.0;
+            el().w(theme::dot::TARGET).h(theme::dot::TARGET).shape(rune::Shape::new()
+                .stroke_with(ring(c, (theme::dot::TARGET - w) / 2.0, 0.0, tau), true, w, rune::LineCap::Round, ink)
+                .fill(ring(c, theme::dot::TARGET / 4.0, 0.0, tau), ink))
+        }
+        // From 12 o'clock clockwise to 9: the quarter from 9 to 12 is cut.
+        "broken" => el().w(theme::dot::SIZE).h(theme::dot::SIZE).shape(rune::Shape::new().stroke_with(ring(theme::dot::SIZE / 2.0, (theme::dot::SIZE - w) / 2.0, -tau / 4.0, tau / 2.0), false, w, rune::LineCap::Round, ink)),
+        _ => el().w(theme::dot::SIZE).h(theme::dot::SIZE).radius(theme::corner::PILL).fill(ink),
+    };
+    let e = e.a11y_hidden();
+    if pulse { e.looping(rune::LoopSpec::opacity(theme::pulse::PERIOD as f64, 0.0, 1.0, theme::pulse::LOW)) } else { e }
+}
+
 pub fn tone(name: &str) -> (u32, u32) {
     // (foreground, tint)
     let v = |n| theme::color_value(n).unwrap();
@@ -1689,10 +1726,7 @@ impl Build<'_> {
                 // A quiet label: the tone's tint, its colour as text, no frame.
                 el().px(theme::spacing::CHIP_X).py(theme::spacing::CHIP_Y).radius(theme::corner::CHIP).fill(hex(tint)).child(text(n.text.clone()).font(body(crate::theme::font_size::CAPTION, 500.0)).color(hex(fg)))
             }
-            Kind::Dot => {
-                let (fg, _) = tone(n.variant.as_deref().unwrap_or("neutral"));
-                el().w(8.0).h(8.0).radius(theme::corner::PILL).fill(hex(fg))
-            }
+            Kind::Dot => status_dot(n.variant.as_deref().unwrap_or("neutral"), n.dot_shape.as_deref().unwrap_or("solid"), n.pulse),
             Kind::Split => self.split::<S>(n),
             Kind::Spacer => {
                 if st.w.is_none() && st.h.is_none() && st.grow.is_none() {

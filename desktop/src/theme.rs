@@ -893,6 +893,35 @@ pub mod motion {
     pub const SPIN: f32 = 0.9;
 }
 
+/// The one motion at rest: a session at work. Its state dot's opacity
+/// eases from whole down to `LOW` and back over `PERIOD` seconds
+/// (screen.rs `status_dot`, `dot{ pulse = true }`); whole under reduced
+/// motion. `LOW` keeps the blue dot at 3:1 on every ground it sits on
+/// (`theme::tests::text_and_rails_read_on_every_group_tint`).
+pub mod pulse {
+    pub const PERIOD: f32 = 1.8;
+    pub const LOW: f32 = 0.65;
+}
+
+/// The sidebar's tree (sandboxes.luau): what belongs together hangs from
+/// one line in its colour, a group's sandboxes from the group's, a
+/// sandbox's sessions from the sandbox's. `LINE` its width; `ELBOW` the
+/// radius of the corner that ends it at the last child; `LEAD` the column
+/// each child keeps before it for the line and its elbow (the line under
+/// its parent's chevron, the elbow to the column's end).
+pub mod tree {
+    pub const LINE: f32 = 1.5;
+    pub const ELBOW: f32 = 6.0;
+    pub const LEAD: f32 = 16.0;
+}
+
+/// A state dot's size (`dot`): `SIZE` the disc and the rings, `TARGET`
+/// the one that must catch the eye (wants you).
+pub mod dot {
+    pub const SIZE: f32 = 8.0;
+    pub const TARGET: f32 = 12.0;
+}
+
 /// Where a float grows from as it appears: a float that drops from its
 /// trigger grows from its top, one that rises (a toast, the status bar's
 /// popovers) from its bottom.
@@ -1080,6 +1109,7 @@ pub fn to_json() -> serde_json::Value {
         "line_height_read": LINE_HEIGHT_READ,
         "icon": { "sm": icon::SMALL, "md": icon::MEDIUM, "lg": icon::LARGE, "mark": icon::MARK },
         "stroke": { "hairline": stroke::HAIRLINE, "focused": stroke::FOCUSED, "state": stroke::STATE },
+        "tree": { "line": tree::LINE, "elbow": tree::ELBOW, "lead": tree::LEAD },
         "layout": {
             "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W,
             "pane_bar_h": layout::PANE_BAR_H, "traffic_lights_w": layout::TRAFFIC_LIGHTS_W,

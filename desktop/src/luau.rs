@@ -268,6 +268,10 @@ pub struct Node {
     pub frame: Option<String>,
     /// `badge`: a round bubble (a count alone).
     pub pill: bool,
+    /// `dot`: its shape, said without colour (`solid`, `ring`, `target`,
+    /// `broken`; [`DOT_SHAPES`]), and whether it pulses (`theme::pulse`).
+    pub dot_shape: Option<String>,
+    pub pulse: bool,
     /// `column`: its children fold open and shut smoothly (a growth stack
     /// whose rows glide to their new height and fade what they gain or lose).
     pub folds: bool,
@@ -343,6 +347,8 @@ impl Node {
             large: false,
             frame: None,
             pill: false,
+            dot_shape: None,
+            pulse: false,
             folds: false,
             shortcuts: vec![],
             paint: None,
@@ -384,7 +390,7 @@ pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
     ("input", Kind::Input, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "secure", "disabled", "tone", "large", "size"]),
     ("icon", Kind::Icon, Positional::Text, &["color", "size"]),
     ("badge", Kind::Badge, Positional::Text, &["tone", "pill"]),
-    ("dot", Kind::Dot, Positional::None, &["tone"]),
+    ("dot", Kind::Dot, Positional::None, &["tone", "shape", "pulse"]),
     ("split", Kind::Split, Positional::Two, &["id", "vertical", "ratio", "min_a", "min_b"]),
     ("spacer", Kind::Spacer, Positional::None, &[]),
     ("divider", Kind::Divider, Positional::None, &["vertical", "color"]),
@@ -407,6 +413,8 @@ pub const FRAMES: &[&str] = FIELD_TONES;
 
 /// Tones of `badge`, `dot` and `progress`.
 pub const TONES: &[&str] = &["neutral", "blue", "green", "amber", "red", "purple"];
+/// Shapes of `dot` (screen.rs `status_dot`): a state said without colour.
+pub const DOT_SHAPES: &[&str] = &["solid", "ring", "target", "broken"];
 /// Variants of `button` and `menu`.
 pub const VARIANTS: &[&str] = &["neutral", "primary", "danger", "ghost"];
 
@@ -1235,6 +1243,8 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "large" => n.large = bool_of(v)?,
         "frame" => n.frame = Some(one_of(v, FRAMES)?),
         "pill" => n.pill = bool_of(v)?,
+        "shape" => n.dot_shape = Some(one_of(v, DOT_SHAPES)?),
+        "pulse" => n.pulse = bool_of(v)?,
         "folds" => n.folds = bool_of(v)?,
         "shortcuts" => {
             let Value::Table(t) = v else { return Err("expected a list of { \"what\", \"key\", ... }".into()) };
