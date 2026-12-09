@@ -310,6 +310,32 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         assert_eq!(r.lines(), [f + 1], "the pane focused after the close");
         assert!(r.rt.state.panes[f].term.is_some());
     }));
+    bad.extend(crate::test_support::row("after_the_kanban_closes_the_terminal_has_the_keyboard_and_no_ring_around_it", || {
+        // The Kanban over the panes, closed by Escape and by its button: the
+        // grid has the keyboard back (Rune's focus, from the keyboard), the
+        // pane shows its border and the keyboard's line, and nothing of the
+        // focus colour is drawn around the terminal (Rune's default ring was).
+        let mut r = rig(&[("cobalt", None, A)], 4, None);
+        for way in ["Escape", "the button"] {
+            r.press("top-kanban");
+            assert!(r.rt.state.screen_shown("kanban"), "{way}: the Kanban up");
+            if way == "Escape" {
+                r.rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+                r.settle();
+            } else {
+                r.press("top-kanban");
+            }
+            assert!(!r.rt.state.screen_shown("kanban"), "{way}: closed");
+            let els = r.rt.elements();
+            let g = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("grid-1")).expect("the grid");
+            assert!(g.focused, "{way}: the terminal has the keyboard");
+            assert_eq!(r.lines(), [1], "{way}: the keyboard's line on its pane");
+            assert!(r.rt.presented("pane-1-focus").is_some(), "{way}: its border");
+            // Rune reports no ring through elements(): the grid opts out
+            // (terminal::view, no_focus_ring), the shots show it.
+            assert!(g.focus_visible, "{way}: from the keyboard, where Rune's default ring would show");
+        }
+    }));
     bad.extend(crate::test_support::row("the_line_is_half_the_pane_and_centred_at_another_pane_size", || {
         let mut r = rig(&[("cobalt", None, A), ("ember", None, A)], 2, None);
         r.line_fits(1);
