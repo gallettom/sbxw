@@ -4007,8 +4007,9 @@ fn name_pill<S: WinSide>(s: &App, i: usize, label: &str, team: Option<&bar::Team
         }
         return r.child(name.key(format!("pane-{n}-name")).help(label.to_string()));
     };
-    let pad = bar::name_pad(Some(t), leads);
-    let mut b = row().key(format!("pane-{n}-name")).gap(bar::CHIP_GAP).px(bar::CHIP_PX).h(layout::DENSE_H).items_center().min_w(name_min + pad).shrink().radius(theme::radius("xs").unwrap());
+    // No floor of its own: before Rune cd10678f, `shrink` after `min_w`
+    // reset it to 0, and the bar's fit (bar::pane_fit) counts on that.
+    let mut b = row().key(format!("pane-{n}-name")).gap(bar::CHIP_GAP).px(bar::CHIP_PX).h(layout::DENSE_H).items_center().shrink().radius(theme::radius("xs").unwrap());
     // An in-between state (waiting for idle, starting, a plan without a
     // lead): outlined in its tone, the icon and the word after the name in
     // it, under `pane-<n>-team-word`.
