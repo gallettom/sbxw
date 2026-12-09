@@ -235,17 +235,19 @@ the daemon's (`sbxw_core::tickets`): the app lays them out. Every answer is
 
 | Route | Body or query | Answer |
 |---|---|---|
-| `GET /api/tickets` | `?sandbox=<name>` (`all` or none: every sandbox), `&older=1` (Merged in full) | `board`: `scope, now, columns: [{id (planned, progress, test, ready, merged), title, tone, help, empty, count, cards, older}], counts_line, tickets, bytes, limits` |
+| `GET /api/tickets` | `?sandbox=<name>` (`all` or none: every sandbox), `&older=1` (Merged in full) | `board`: `scope, now, columns: [{id (backlog, planned, progress, test, ready, merged), title, tone, help, empty, count, cards, older}], counts_line, tickets, bytes, limits` |
 | `GET /api/tickets/:sandbox/:n` | | `ticket`: `card, n, num, title, description, priority, source, created_ms, updated_ms, validated_ms, link {plan, thread}, files [{id, name, bytes, size, kind, picture, icon, added_ms}], files_label, bytes, history [{at, when, text, tone}]` |
 | `POST /api/tickets/:sandbox` | `{title, description?, priority? (none, p1, p2, p3)}` | `ticket` |
 | `POST /api/tickets/:sandbox/:n/edit` | `{title?, description?, priority?, validated?}` (over a cap: refused) | `ticket` |
 | `POST /api/tickets/:sandbox/:n/files?name=` | the file's bytes (20 MB; archives and programs refused by content) | `ticket` |
 | `GET /api/tickets/:sandbox/:n/files/:file` | | the bytes, the type sniffed (text as `text/plain`), `nosniff`, `Content-Security-Policy: sandbox`, `attachment` |
 | `POST /api/tickets/:sandbox/:n/files/:file/remove` | | `ticket` |
-| `POST /api/tickets/:sandbox/:n/move` | `{to: up, down, top, bottom}` (Planned, no thread) | `{}` |
+| `POST /api/tickets/:sandbox/:n/move` | `{to: up, down, top, bottom}`, or a placed move `{to: before, after, ref: <ticket number, 12 or "T-12">}`: just before or after ticket `ref` in Planned's order (Planned, no thread, inside one priority group; `ref` the same) | `{}`; 400 with a plain reason when refused: the ticket or `ref` is not a Planned ticket no thread works on, `ref` is the ticket itself, has another priority or does not exist, `before`/`after` with no `ref`, an unknown `to` |
 | `POST /api/tickets/:sandbox/:n/delete` | | `deleted, files, bytes`; 400 while its thread works |
-| `POST /api/tickets/:sandbox/:n/send` | (nothing read from the body) | `sent` (`typed` or `held`), `line`; 409 when no session is open or the ticket is in a plan |
-| bus event `tickets` | | `{sandbox, n?, what}`: `created`, `edited`, `file`, `moved`, `deleted`, `followed` (a plan changed), `sent` |
+| `POST /api/tickets/:sandbox/:n/send` | (nothing read from the body) | `sent` (`typed` or `held`), `line`; 409 when no session is open or the ticket is in a plan. The ticket stays in Planned, marked `sent` (below), until a thread takes it |
+| `POST /api/tickets/:sandbox/:n/plan` | (nothing read) | `ticket`; 409 unless the ticket is in Backlog. Backlog to Planned: from then agents see it |
+| `POST /api/tickets/:sandbox/:n/unplan` | (nothing read) | `ticket`; 409 with a plain reason unless it is a ticket imported from a tracker, in Planned, with no link to a thread and proposed in no plan that waits for approval (the person's own tickets have no Backlog). Planned back to Backlog: from then no agent lists or reads it and no plan links it, as before it was planned. A history step "Moved back to Backlog by you"; its rank and its closed rounds of questions are kept, a refused plan's "plan refused" goes. **The issue still says planned while its ticket is back in Backlog**: Backlog has no state label, so nothing is written to the tracker, and the issue keeps its last `sbxw:` label and comment until the ticket is planned again (nothing new is written then either) or moves on |
+| bus event `tickets` | | `{sandbox, n?, what}`: `created`, `edited`, `file`, `moved`, `deleted`, `followed` (a plan changed), `sent`, `planned`, `unplanned`, `source`, `synced` |
 
 A card: `key` (`t:<sandbox>:<n>` or `p:<plan>:<thread>`), `sandbox`, `n`
 (null for a thread with no ticket), `num` (`T-12` or `thread`), `column`,
@@ -253,7 +255,15 @@ A card: `key` (`t:<sandbox>:<n>` or `p:<plan>:<thread>`), `sandbox`, `n`
 (`person`, `thread`), `priority`, `thread`, `thread_state`, `thread_tone`,
 `plan`, `marks [{id, label, tone, help}]`, `files`, `bytes`, `validated`,
 `created_ms`, `updated_ms`, `age`, `can {reorder, validate, edit, delete,
-send, reorder_why, delete_why, send_why}`.
+send, reorder_why, delete_why, send_why}`, `origin {tracker, key, url,
+upstream}` (an imported ticket only), `can_plan` (sent only when true: a
+Backlog card the person may plan), `can_unplan` (always sent: true exactly
+when `/unplan` would accept it). The marks are the daemon's: among them
+`sent` (label "sent to the lead", tone blue) on a Planned card with no
+thread whose last "Send to the lead" is newer than its last move back to
+Backlog and than its last taking into a plan; it goes once a plan proposes
+or links it, or the ticket is back in Backlog. An app draws it from its
+label and tone like any mark, and never derives it.
 
 Agent listener (the sandbox is the token's, read only): `POST
 /api/tickets/list` (`text`), `POST /api/tickets/read {id}` (`text`; the

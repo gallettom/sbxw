@@ -1309,7 +1309,10 @@ is off unless you set it for a sandbox. When it is on:
   proxy's refusal at most 2 KB are read, matched against fixed words, and
   dropped. An imported ticket waits in Backlog,
   where no agent can list, read or plan it, until you move it to Planned:
-  an issue anyone can label does not reach an agent without you. Comments
+  an issue anyone can label does not reach an agent without you. You can
+  also move it back from Planned to Backlog while no plan holds or proposes
+  it (`POST /api/tickets/:sandbox/:n/unplan`, the UI's route only, never an
+  agent's): from then it is hidden from the agents again. Comments
   read back on an issue after a question (by anyone) wait the same way,
   in Backlog, until you plan the ticket again; the agent then reads them
   quoted, as data. A paired

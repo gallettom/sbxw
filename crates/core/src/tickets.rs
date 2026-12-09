@@ -57,8 +57,8 @@ pub const TITLE_LONG: usize = 110;
 // Columns
 
 /// The six columns, in board order. Backlog holds the issues imported from
-/// a tracker (`crate::tracker`): only the person moves one to Planned, and
-/// no agent ever sees it.
+/// a tracker (`crate::tracker`): only the person moves one to Planned (and
+/// back, while no plan holds it), and no agent ever sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Column {
@@ -168,6 +168,9 @@ pub enum Mark {
     /// Back in Backlog: someone answered on its issue; the person checks and
     /// plans it again.
     WaitingForPlan,
+    /// Planned, no thread: the person sent it to the sandbox's lead, which
+    /// has not taken it into a plan yet.
+    Sent,
 }
 
 impl Mark {
@@ -190,6 +193,7 @@ impl Mark {
             Mark::MergedCi => "Merged to CI",
             Mark::NeedsClarification => "needs clarification",
             Mark::WaitingForPlan => "waiting for plan",
+            Mark::Sent => "sent to the lead",
         }
     }
     pub fn tone(self) -> &'static str {
@@ -199,7 +203,7 @@ impl Mark {
             Mark::CiFailed => "red",
             Mark::MergedCi => "green",
             Mark::NeedsClarification => "amber",
-            Mark::WaitingForPlan => "blue",
+            Mark::WaitingForPlan | Mark::Sent => "blue",
             Mark::Blocked => "amber",
             Mark::Failed | Mark::MergeFailed | Mark::Refused => "red",
             Mark::TeamEnded | Mark::BranchGone | Mark::Dismissed | Mark::MergeAbandoned => "neutral",
@@ -225,6 +229,7 @@ impl Mark {
             Mark::MergedCi => "Merged to CI: the tests passed on its plan's CI branch, and Merge fast-forwards main to exactly that tested commit",
             Mark::NeedsClarification => "You published the lead's question on its issue: it waits in Backlog, where no agent sees it, for an answer there",
             Mark::WaitingForPlan => "Someone answered on its issue: check the answers here, then move it to Planned; the lead reads them with the ticket",
+            Mark::Sent => "You sent it to the sandbox's lead: it stays in Planned until a thread takes it",
         }
     }
 }
@@ -606,7 +611,8 @@ pub struct Last {
 #[serde(default)]
 pub struct Step {
     pub at: u64,
-    /// `created`, `edited`, `file`, `taken`, `refused`, `column`, `validated`, `sent`.
+    /// `created`, `edited`, `file`, `taken`, `refused`, `column`, `validated`,
+    /// `sent`, `planned`, `unplanned`, `asked`, `answered`, `summary`, `upstream`.
     pub kind: String,
     pub text: String,
 }
@@ -685,7 +691,8 @@ pub struct Origin {
     pub synced_ms: u64,
     /// sbxw's comment on the issue, once posted.
     pub comment_id: Option<String>,
-    /// When the person moved it from Backlog to Planned; `None`: in Backlog.
+    /// When the person moved it from Backlog to Planned; `None`: in Backlog
+    /// (never planned, moved back by the person, or asked back on its issue).
     pub planned_ms: Option<u64>,
     /// The issue was closed, or lost its filter label, while the ticket was
     /// past Backlog. Work is never stopped for it.
@@ -836,6 +843,13 @@ impl Ticket {
     pub fn file(&self, id: &str) -> Option<&TicketFile> {
         self.files.iter().find(|f| f.id == id)
     }
+    /// Whether its last "Send to the lead" still stands: a `sent` step newer
+    /// than its last move back to Backlog (`unplanned`, `asked`) and than its
+    /// last taking into a plan (`taken`: the lead took what was sent).
+    pub fn sent_stands(&self) -> bool {
+        let last = |kinds: &[&str]| self.history.iter().rposition(|s| kinds.contains(&s.kind.as_str()));
+        last(&["sent"]).is_some_and(|i| last(&["unplanned", "asked", "taken"]).is_none_or(|j| j < i))
+    }
 }
 
 /// One sandbox's tickets: `state/tickets/<sandbox>/tickets.json`.
@@ -861,14 +875,65 @@ pub struct Draft {
     pub priority: Option<Priority>,
 }
 
-/// How a manual move changes Planned's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// How a manual move changes Planned's order: a step, an end, or a place
+/// beside another ticket of the same priority (a drop in the desktop).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Move {
     Up,
     Down,
     Top,
     Bottom,
+    /// Just before ticket `n` in Planned's order.
+    Before(u32),
+    /// Just after ticket `n`.
+    After(u32),
+}
+
+impl Move {
+    /// From the route's body: `to` (`up`, `down`, `top`, `bottom`, `before`,
+    /// `after`) and, for the last two, `ref` (a ticket number).
+    pub fn parse(to: &str, reference: Option<u32>) -> Result<Move, String> {
+        let placed = |f: fn(u32) -> Move| reference.map(f).ok_or_else(|| format!("\"{to}\" needs ref, the number of the ticket to place it beside"));
+        match to {
+            "up" => Ok(Move::Up),
+            "down" => Ok(Move::Down),
+            "top" => Ok(Move::Top),
+            "bottom" => Ok(Move::Bottom),
+            "before" => placed(Move::Before),
+            "after" => placed(Move::After),
+            _ => Err("to is up, down, top, bottom, before or after".into()),
+        }
+    }
+}
+
+/// Whether a plan that waits for the person's approval names ticket `n` of
+/// sandbox `sb` (linked or not).
+pub fn proposed_in(sb: &str, n: u32, plans: &HashMap<&str, &Plan>) -> bool {
+    plans.values().any(|p| p.state == PlanState::Pending && p.sandbox == sb && p.threads.iter().any(|th| th.ticket == Some(n)))
+}
+
+/// Why the person may not move ticket `t` of `sb` back to Backlog, in plain
+/// words (no title, no description); `None`: they may. Only a ticket
+/// imported from a tracker, in Planned, that no plan holds or proposes.
+pub fn unplan_refusal(sb: &str, t: &Ticket, plans: &HashMap<&str, &Plan>) -> Option<String> {
+    let id = num(t.n);
+    if t.source != Source::Person || t.origin.is_none() {
+        return Some(format!("{id} was not imported from a tracker: only an issue's ticket goes back to Backlog"));
+    }
+    if t.in_backlog() {
+        return Some(format!("{id} is already in Backlog"));
+    }
+    let (col, marks, _) = ticket_column(t, plans);
+    if marks.contains(&Mark::Proposed) || proposed_in(sb, t.n, plans) {
+        return Some(format!("{id} is proposed in a plan that waits for your approval: it goes back to Backlog only once that plan is refused"));
+    }
+    if let Some(l) = &t.link {
+        return Some(format!("{id} is linked to thread {}: it follows its thread", l.thread));
+    }
+    if col != Column::Planned {
+        return Some(format!("{id} is not in Planned"));
+    }
+    None
 }
 
 impl Book {
@@ -1016,17 +1081,36 @@ impl Book {
         let mut group: Vec<(i64, u32)> = self.tickets.iter().filter(|x| x.priority == prio && x.link.is_none() && live(x) == Column::Planned).map(|x| (x.rank, x.n)).collect();
         group.sort();
         let i = group.iter().position(|(_, k)| *k == n).unwrap_or(0);
-        let j = match m {
-            Move::Up => i.saturating_sub(1),
-            Move::Down => (i + 1).min(group.len() - 1),
-            Move::Top => 0,
-            Move::Bottom => group.len() - 1,
-        };
-        if i == j {
-            return Ok(());
+        if let Move::Before(r) | Move::After(r) = m {
+            let x = self.get(r).filter(|x| x.source == Source::Person).ok_or_else(|| format!("no ticket {}", num(r)))?;
+            if r == n {
+                return Err(format!("{} cannot be placed beside itself", num(n)));
+            }
+            if live(x) != Column::Planned || x.link.is_some() {
+                return Err(format!("{} is not a Planned ticket no thread works on: a ticket is placed only among those", num(r)));
+            }
+            if x.priority != prio {
+                return Err(format!("{} has another priority: a ticket moves only among the tickets of its own priority", num(r)));
+            }
+            let item = group.remove(i);
+            let at = group.iter().position(|(_, k)| *k == r).expect("in the group: same priority, Planned, no link");
+            group.insert(if matches!(m, Move::After(_)) { at + 1 } else { at }, item);
+            if group.iter().position(|(_, k)| *k == n) == Some(i) {
+                return Ok(());
+            }
+        } else {
+            let j = match m {
+                Move::Up => i.saturating_sub(1),
+                Move::Down => (i + 1).min(group.len() - 1),
+                Move::Top => 0,
+                _ => group.len() - 1,
+            };
+            if i == j {
+                return Ok(());
+            }
+            let item = group.remove(i);
+            group.insert(j, item);
         }
-        let item = group.remove(i);
-        group.insert(j, item);
         let ranks: HashMap<u32, i64> = group.iter().enumerate().map(|(k, (_, n))| (*n, k as i64 + 1)).collect();
         // Others keep their relative order; this group's ranks are rewritten.
         for x in self.tickets.iter_mut() {
@@ -1084,6 +1168,27 @@ impl Book {
         t.rank = rank;
         t.updated_ms = now;
         t.step(now, "planned", "Moved to Planned by you".into());
+        Ok(t)
+    }
+
+    /// The person moves an imported Planned ticket that no plan holds or
+    /// proposes back to Backlog ([`unplan_refusal`] says when not): from
+    /// then no agent sees it and no plan takes it, as before it was planned.
+    /// Its rank stays (Backlog is ordered by time, and [`Book::plan`] gives a
+    /// new one); its rounds stay, the last one closed, so no clarification
+    /// mark comes back; what it last recorded of a refused plan goes.
+    pub fn unplan(&mut self, n: u32, plans: &HashMap<&str, &Plan>, now: u64) -> Result<&Ticket, String> {
+        let sb = self.sandbox.clone();
+        let t = self.get_mut(n)?;
+        if let Some(why) = unplan_refusal(&sb, t, plans) {
+            return Err(why);
+        }
+        if let Some(o) = t.origin.as_mut() {
+            o.planned_ms = None;
+        }
+        t.last = None;
+        t.updated_ms = now;
+        t.step(now, "unplanned", "Moved back to Backlog by you".into());
         Ok(t)
     }
 
@@ -1471,6 +1576,9 @@ pub struct Card {
     /// On a Backlog card: the person may move it to Planned.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub can_plan: bool,
+    /// On a Planned card: the person may move it back to Backlog
+    /// ([`unplan_refusal`] says none). Always sent.
+    pub can_unplan: bool,
 }
 
 /// An imported card's origin as the UIs read it.
@@ -1548,6 +1656,9 @@ fn ticket_card(sb: &str, t: &Ticket, plans: &HashMap<&str, &Plan>, now: u64) -> 
         out.push(badge("priority", p.into(), t.priority.tone(), format!("Priority {p}")));
     }
     out.extend(marks.iter().map(|m| mark_out(*m)));
+    if column == Column::Planned && t.link.is_none() && t.sent_stands() && !proposed_in(sb, t.n, plans) {
+        out.push(mark_out(Mark::Sent));
+    }
     if !t.files.is_empty() {
         let n = t.files.len();
         out.push(badge("files", format!("{n} file{}", if n == 1 { "" } else { "s" }), "neutral", format!("{n} attached, {}", size_label(t.bytes()))));
@@ -1608,6 +1719,7 @@ fn ticket_card(sb: &str, t: &Ticket, plans: &HashMap<&str, &Plan>, now: u64) -> 
         can,
         origin: t.origin.as_ref().map(origin_out),
         can_plan: column == Column::Backlog,
+        can_unplan: unplan_refusal(sb, t, plans).is_none(),
     }
 }
 
@@ -1640,6 +1752,7 @@ fn thread_card(p: &Plan, th: &PlanThread, now: u64) -> Card {
         can: Can { reorder_why: "This card follows its thread: only tickets no thread works on move, inside Planned".into(), send_why: "A thread, not a ticket".into(), ..Default::default() },
         origin: None,
         can_plan: false,
+        can_unplan: false,
     }
 }
 
