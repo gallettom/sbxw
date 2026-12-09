@@ -1425,12 +1425,12 @@ return {
         -- New sandbox, at the header's right end (the create feature's extra;
         -- the top bar shows it only while the sidebar is hidden). The word
         -- goes under a narrow sidebar.
-        header_new and button{ ((app.sidebar or {}).w or 264) >= 240 and "New" or "", icon = "plus", dense = true, variant = "ghost", tone = "green",
+        header_new and button{ ((app.sidebar or {}).w or 264) >= 240 and "New" or "", icon = "plus", dense = true, tone = "green", border = "border",
           on = "new", key = "sidebar-new", help = "New sandbox",
           keys = app.platform == "macos" and { "⌃", "⌥", "N" } or { "Alt", "N" } } or false,
         header_new and column{ w = 0 } or false,
         -- Hide the sidebar (the rail's first entry brings it back; Cmd/Ctrl+B both ways).
-        button{ icon = "columns", key = "sidebar-hide", dense = true, variant = "ghost", on = "hide_sidebar", help = "Hide sandboxes",
+        button{ icon = "columns", key = "sidebar-hide", dense = true, border = "border", on = "hide_sidebar", help = "Hide sandboxes",
           keys = app.platform == "macos" and { "⌘", "B" } or { "Ctrl", "B" } },
       },
       app.connection.state ~= "up" and row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "amber-tint",

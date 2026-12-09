@@ -296,9 +296,14 @@ Positional: the label (may be left out when there is an `icon`; then give it
 a `help`, which is also its name for screen readers). A button is at least
 28 pt square (24 with `dense`, 32 with `large`), its icon centred; it is a
 Tab stop and shows the focus ring (2 pt in `focus`, 2 pt outside) when the
-keyboard reaches it. It has no border: its face is a step lighter under the
-pointer, and a press darkens it and shrinks it a little (0.97; the shrink
-is off under reduced motion). An icon alone on the `primary` face is round
+keyboard reaches it. It has no border of its own: its face is a step
+lighter under the pointer, and a press darkens it and shrinks it a little
+(0.97; the shrink is off under reduced motion). The common `border` prop
+gives it a 1 pt edge (`border = "border"`) where a few buttons sit on the
+ground with nothing around them and must read as buttons at rest: the
+sidebar's header (New, Hide sandboxes). That edge is decorative, a hairline
+in `border`, not the 3:1 edge a field takes (`control-border`): the
+button's label and icon say what it is. An icon alone on the `primary` face is round
 (the composer's Send).
 
 | Prop | Value | Effect |
