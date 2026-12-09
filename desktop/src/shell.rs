@@ -5403,6 +5403,10 @@ mod tests {
     /// path relative to the repository when it fits, else "…/<name>", else
     /// the name whole, a middle cut only for a long name; never cut twice;
     /// the word always whole (STATUSBAR.md's rule, with the "+" present).
+    /// With a title (GET /api/sessions), else the person's last input
+    /// (never another session's), that one line of plain text takes line 1
+    /// and the path goes to line 2 with the state word; with neither, the
+    /// one line as above.
     #[test]
     fn a_worktree_session_line_keeps_its_name_and_its_word_with_the_plus() {
         use crate::test_support::find_by_key as find;
@@ -5449,6 +5453,50 @@ mod tests {
             }
             let used = bar::measure(&label, theme::font_size::BODY, 400.0) + bar::measure(word, theme::font_size::CAPTION, 400.0);
             assert!(used <= room + 1.0, "{label} + {word}: {used} pt in {room}");
+        }
+        let thread = "checkout-copy";
+        for (fields, main) in [
+            (serde_json::json!({ "title": "Fix the login redirect" }), Some("Fix the login redirect")),
+            (serde_json::json!({ "title": "Fix\nthe   login\tredirect " }), Some("Fix the login redirect")),
+            (serde_json::json!({ "title": "Fix the login redirect", "last_input": "Add a test", "last_input_from": "person" }), Some("Fix the login redirect")),
+            (serde_json::json!({ "last_input": "Add a test", "last_input_from": "person" }), Some("Add a test")),
+            (serde_json::json!({ "last_input": "Merge the branch", "last_input_from": "injected" }), None),
+            (serde_json::json!({ "last_input": "Merge the branch" }), None),
+            (serde_json::json!({ "title": "  " }), None),
+            (serde_json::json!({}), None),
+        ] {
+            let mut data = fx.screen_data(&crate::fixture::AppView::default());
+            let name = data["sandboxes"][0]["name"].as_str().unwrap().to_string();
+            let ws = data["sandboxes"][0]["workspace"].as_str().unwrap().to_string();
+            data["app"]["selected"] = name.clone().into();
+            data["app"]["sidebar"] = serde_json::json!({ "w": 264.0, "shown": true });
+            let mut report = serde_json::json!({ "sandbox": name, "thread": thread, "cwd": format!("{ws}/.sbxw-worktrees/{thread}"), "state": "working" });
+            report.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            data["sessions"] = serde_json::json!([report]);
+            let args = serde_json::json!({ "sandbox": name, "thread": thread, "pane": "focused" });
+            data["app"]["extras"] = serde_json::json!({ "rows": { name.clone(): [
+                { "id": thread, "label": format!("⑂ {thread} · working"), "tone": "green", "help": "", "count": null, "icon": null, "intent": { "name": "open_terminal", "args": args } },
+            ] } });
+            let s = crate::screen::ScreenState::new("sandboxes", &dir, data);
+            assert!(s.error.is_none(), "{:?}", s.error);
+            let n = s.last_good.clone().unwrap();
+            let line = find(&n, &format!("extra-row-{name}-{thread}")).expect("the line");
+            let text = find(line, &format!("line-text-{name}-{thread}")).expect("line 1's text").text.clone();
+            let below = find(line, &format!("line-b-{name}-{thread}"));
+            assert!(find(line, &format!("session-add-{name}-{thread}")).is_some(), "{fields}: the + is there");
+            match main {
+                Some(m) => {
+                    assert_eq!(text, m, "{fields}: line 1 says what the session is about, on one line");
+                    let b = below.unwrap_or_else(|| panic!("{fields}: a line 2"));
+                    let path = find(b, &format!("line-name-{name}-{thread}")).expect("the path on line 2").text.clone();
+                    assert!(path.ends_with(thread), "{fields}: the worktree's path below: {path}");
+                    assert!(find(b, &format!("line-word-{name}-{thread}")).is_some_and(|w| w.text == "working"), "{fields}: the state word on line 2");
+                }
+                None => {
+                    assert!(below.is_none(), "{fields}: one line, as before");
+                    assert!(text.ends_with(thread) || text.split('…').all(|part| thread.contains(part)), "{fields}: the path on it: {text}");
+                }
+            }
         }
     }
 

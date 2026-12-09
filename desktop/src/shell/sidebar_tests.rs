@@ -409,7 +409,11 @@ fn in_the_window_the_order_waits_for_the_pointer_and_the_focus_follows() {
 /// The list at the sidebar's narrowest (200 pt) and its default width, with
 /// 15 sandboxes: rows never overlap, stay inside the sidebar and scroll in
 /// it; the status dots keep their size; hidden and shown again, filtered,
-/// and under Leads only, the same.
+/// and under Leads only, the same. Session lines (fixtures/threads/basic.json:
+/// titles long and short, the person's last input, neither): every line
+/// keeps at least the head of its title or name, never "…" alone or two
+/// letters (its "+" or × and then its state word give way first), inside
+/// the sidebar; at the default width a title shows about 28 characters.
 #[test]
 fn the_list_fits_at_200_pt_and_at_the_default_width() {
     use super::tests::tap;
@@ -451,6 +455,32 @@ fn the_list_fits_at_200_pt_and_at_the_default_width() {
         audit(&rt, w, 3, "filtered");
         let side = rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap();
         assert_eq!(rows(side.last_good.as_ref().unwrap()), ["atlas-web", "atlas-api", "atlas-ops"]);
+    }
+    let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/threads/basic.json");
+    let mono = |t: &str| rune::text::measure(t, &[], crate::screen::body(crate::theme::font_size::BODY, 400.0).mono(), None).0;
+    for w in [200.0_f32, crate::theme::layout::SIDEBAR_W] {
+        let mut a = App::new(Args { fixture: Some(fx.into()), ..Args::default() });
+        a.sidebar_live = Some(w);
+        let mut rt = rune::Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
+        crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
+        let (list, _) = rt.presented("sidebar").expect("the sidebar drawn");
+        let side = rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap();
+        let n = side.last_good.clone().unwrap();
+        let mut lines = vec![];
+        keys(&n, "line-text-web-app-", &mut lines);
+        assert_eq!(lines.len(), 5, "{w}: {lines:?}");
+        for k in &lines {
+            let t = find(&n, k).unwrap();
+            let (r, _) = rt.presented(k).unwrap_or_else(|| panic!("{k} drawn at {w}"));
+            let whole = if t.style.mono { mono(&t.text) } else { crate::shell::bar::measure(&t.text, crate::theme::font_size::BODY, 400.0) };
+            assert!(r[2] >= whole.min(44.0) - 1.0, "{w}: {k} shows {} pt of {:?} ({whole} pt whole)", r[2], t.text);
+            assert!(r[0] >= list[0] && r[0] + r[2] <= list[0] + list[2] + 0.5, "{w}: {k} {r:?} inside the sidebar {list:?}");
+        }
+        if w >= crate::theme::layout::SIDEBAR_W {
+            let (r, _) = rt.presented("line-text-web-app-main").unwrap();
+            let head: String = find(&n, "line-text-web-app-main").unwrap().text.chars().take(28).collect();
+            assert!(r[2] >= crate::shell::bar::measure(&head, crate::theme::font_size::BODY, 400.0) - 1.0, "{w}: about 28 characters of the title, {} pt", r[2]);
+        }
     }
 }
 
@@ -580,7 +610,11 @@ fn fixture_renamed(to: &str) -> String {
 /// thread with no live session has a Close on its session line: its press
 /// raises `thread_close` for that sandbox and thread (the core's Confirm
 /// follows), a live thread's line and the main session's have none, and it
-/// shows as the "+" does, its room kept: nothing on the line moves.
+/// shows as the "+" does, its room kept: nothing on the line moves. The
+/// agent's mark (fixtures/sandboxes/vendors.json) rests on the last
+/// button's place and gives way to the buttons: never both at once, none
+/// on the selected row (its buttons show), none for an agent the list
+/// cannot place; hovered, the row keeps its width and nothing on it moves.
 #[test]
 fn only_stopped_rows_have_a_remove_button() {
     let a = app();
@@ -635,6 +669,31 @@ fn only_stopped_rows_have_a_remove_button() {
     rt.pointer_move(line[0] + 40.0, line[1] + line[3] / 2.0);
     crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
     assert_eq!(at(&rt), before, "hovering the line moves nothing on it");
+
+    let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/sandboxes/vendors.json");
+    let a = App::new(Args { fixture: Some(fx.into()), ..Args::default() });
+    let d = a.screen_data();
+    let n = List::new(&d).draw(&d);
+    let selected = d["app"]["selected"].as_str().unwrap().to_string();
+    assert!(find(&n, &format!("agent-mark-{selected}")).is_none(), "the selected row shows its buttons, not its mark");
+    for name in ["opus-app", "codex-cli", "gemini-web"] {
+        let mark = find(&n, &format!("agent-mark-{name}")).unwrap_or_else(|| panic!("{name}'s mark"));
+        assert!(mark.conceal && !mark.reveal, "{name}: the mark rests and gives way");
+        for b in ["stop", "add"] {
+            let button = find(&n, &format!("{b}-{name}")).unwrap_or_else(|| panic!("{b}-{name}"));
+            assert!(button.reveal && !button.conceal, "{name}: its {b} shows only when the mark is gone");
+        }
+    }
+    assert!(find(&n, "agent-mark-other-agent").is_none(), "an agent the list cannot place: no mark");
+    let mut rt = rune::Runtime::new(App::new(Args { fixture: Some(fx.into()), ..Args::default() }), view, (1284.0, 816.0), rune::Env::new(true, 1.0));
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
+    let at = |rt: &rune::Runtime<App>| ["row-codex-cli", "agent-mark-codex-cli", "stop-codex-cli", "add-codex-cli"].map(|k| rt.presented(k).unwrap_or_else(|| panic!("{k} drawn")).0);
+    let before = at(&rt);
+    let (row, mark, stop) = (before[0], before[1], before[2]);
+    assert!(mark[0] >= stop[0] - 0.5 && mark[0] + mark[2] <= stop[0] + stop[2] + 0.5, "the mark {mark:?} on the stop's place {stop:?}");
+    rt.pointer_move(row[0] + 40.0, row[1] + row[3] / 2.0);
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
+    assert_eq!(at(&rt), before, "hovering the row moves nothing on it and keeps its width");
 }
 
 /// One press raises the removal intent for that sandbox: the core's

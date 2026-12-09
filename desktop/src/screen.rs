@@ -2536,7 +2536,10 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
     /// The model's words take their maker's colour (user, macOS: "opus 5.5
     /// orange, chatgpt models white, gemini blue"): by id or display name in
     /// any case, else the agent's name; unknown stays muted. The tooltip
-    /// keeps the full id and names the maker.
+    /// keeps the full id and names the maker. The row's agent mark comes
+    /// from the agent's name, else, with none named, from the model's
+    /// maker; an agent the list cannot place gets none, never a wrong one.
+    /// It rests where the row's buttons are and gives way to them.
     #[test]
     fn model_words_take_their_vendors_colour() {
         use crate::test_support::find_by_key as find;
@@ -2556,6 +2559,8 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
             ("j", "gemini", None, None, "vendor-google"),
             ("k", "kiro", Some("some-model-1"), None, "text-muted"),
             ("l", "", None, None, "text-muted"),
+            ("m", "", Some("claude-opus-5-5"), None, "vendor-anthropic"),
+            ("n", "kiro", Some("claude-sonnet-5-5"), None, "vendor-anthropic"),
         ];
         data["sandboxes"] = rows
             .iter()
@@ -2581,6 +2586,21 @@ end, actions = { send = function(_, _, v) end } }"#).unwrap();
                 _ => None,
             };
             assert_eq!(by.is_some_and(|b| help.contains(b)), by.is_some(), "{name}: {help:?}");
+        }
+        let marks = [
+            ("a", Some("mark-claude")), ("b", Some("mark-claude")), ("c", Some("mark-claude")), ("h", Some("mark-claude")), ("m", Some("mark-claude")),
+            ("d", Some("mark-openai")), ("e", Some("mark-openai")), ("f", Some("mark-openai")), ("i", Some("mark-openai")),
+            ("g", Some("mark-google-gemini")), ("j", Some("mark-google-gemini")),
+            ("k", None), ("l", None), ("n", None),
+        ];
+        for (name, want) in marks {
+            let m = find(&n, &format!("agent-mark-{name}"));
+            assert_eq!(m.and_then(|m| m.children.first()).map(|i| i.text.as_str()), want, "{name}'s mark");
+            if let Some(m) = m {
+                assert!(m.conceal && !m.reveal && m.help.is_none(), "{name}: at rest only, its words in the row's help");
+                let row = find(&n, &format!("row-{name}")).unwrap();
+                assert!(row.help.as_deref().is_some_and(|h| h.contains(", by ")), "{name}: the row's help names the agent's maker: {:?}", row.help);
+            }
         }
     }
 
