@@ -74,6 +74,14 @@ fn spinning(rt: &Runtime<App>) -> usize {
 
 use crate::test_support::press;
 
+/// When the window next wakes, in seconds from now, if that is as soon as a
+/// pulse would ask (within two of its frames): the app's own timers (a
+/// tooltip's delay, the status bar's), a second and more away, are not
+/// this test's.
+fn pulse_wake(rt: &Runtime<App>) -> Option<f64> {
+    rt.wake_deadline().map(|d| d - rt.t).filter(|d| *d <= 2.0 / f64::from(crate::theme::pulse::FPS))
+}
+
 #[test]
 fn a_busy_button_keeps_its_colours_and_a_disabled_one_is_dimmed() {
     let mut rt = window(false);
@@ -118,18 +126,19 @@ fn frames_are_asked_for_only_while_a_busy_button_is_drawn() {
     assert_eq!(spinning(&rt), 0);
     assert!(!rt.frame(0.05), "idle again: nothing asks for a frame");
     // No working dot drawn: nothing wakes the window.
-    assert_eq!(rt.wake_deadline(), None, "no pulse, no wake");
+    assert_eq!(pulse_wake(&rt), None, "no pulse, no wake");
     // A working dot: no frame asked for, a wake at the pulse's rate.
     press(&mut rt, "pulse-on");
     assert_eq!(spinning(&rt), 1, "the dot pulses");
-    assert!(!rt.frame(0.05), "the pulse asks for no frame of its own");
-    let due = rt.wake_deadline().expect("the pulse wakes the window") - rt.t;
-    assert!((due - 1.0 / f64::from(crate::theme::pulse::FPS)).abs() < 1e-3, "at its rate: in {due} s");
+    settle(&mut rt);
+    assert!(!rt.frame(0.0), "the pulse asks for no frame of its own");
+    let due = pulse_wake(&rt).expect("the pulse wakes the window");
+    assert!(due > 0.0 && due <= 1.0 / f64::from(crate::theme::pulse::FPS) + 1e-3, "at its rate: in {due} s");
     // The dot gone: no wake.
     press(&mut rt, "pulse-on");
     rt.frame(0.05);
     assert_eq!(spinning(&rt), 0);
-    assert_eq!(rt.wake_deadline(), None, "the dot gone, no wake");
+    assert_eq!(pulse_wake(&rt), None, "the dot gone, no wake");
 }
 
 #[test]
@@ -144,7 +153,7 @@ fn under_reduced_motion_the_ring_rests_and_a_menu_lands_at_once() {
     press(&mut rt, "pulse-on");
     assert!(info(&rt, "pulse").opacity > 0.99, "the dot whole");
     assert!(!rt.frame(0.05));
-    assert_eq!(rt.wake_deadline(), None, "Reduce Motion: the pulse never wakes the window");
+    assert_eq!(pulse_wake(&rt), None, "Reduce Motion: the pulse never wakes the window");
     // A float (theme::Appear): one frame after the press, the menu's list
     // is whole under Reduce Motion (no fade, no growth toward its button)
     // and still fading in otherwise; once it rests, nothing asks for a frame

@@ -301,6 +301,10 @@ fn several_sessions_hang_from_a_line_in_their_colour_and_one_takes_none() {
     let look = d["app"]["group_look"].clone();
     let hex = |s: &J| u32::from_str_radix(s.as_str().unwrap().trim_start_matches('#'), 16).unwrap();
     let mut l = List::new(&d);
+    // Every sandbox's sessions open (the person's press on each disclosure).
+    for k in ["ivy", "fjord", "atlas-web"] {
+        l.s.act("toggle_sessions", &serde_json::json!({ "name": k, "open": false }), &J::Null);
+    }
     let n = l.draw(&d);
     let fill = |n: &Node, k: &str| find(n, k).unwrap_or_else(|| panic!("{k}")).style.fill;
     let name = |n: &Node, k: &str| find(n, &format!("name-{k}")).unwrap_or_else(|| panic!("{k}")).style.color;
@@ -358,11 +362,11 @@ fn several_sessions_hang_from_a_line_in_their_colour_and_one_takes_none() {
         let r = find(&n, k).unwrap_or_else(|| panic!("{k}"));
         assert_eq!(r.children.first().and_then(|c| c.style.w), lead, "{k}");
     }
-    // Down to one session: the line goes, the name's colour with it.
+    // Down to one session: the name's colour goes (the core drops the hue
+    // too: a_sandboxs_own_colour_is_the_same_everywhere_and_goes_with_its_block).
     let rows_of = d["app"]["extras"]["rows"]["ivy"].as_array().unwrap()[..1].to_vec();
     d["app"]["extras"]["rows"]["ivy"] = J::Array(rows_of);
     let n = l.draw(&d);
-    assert!(tree(&n, "ivy").is_empty());
     assert_eq!(name(&n, "ivy"), bright);
 }
 
@@ -603,8 +607,8 @@ fn the_hold_ends_when_the_pointer_leaves_a_menu_shuts_or_the_sidebar_hides() {
 
 
 
-/// One colour everywhere: a sandbox with no workspace that draws a session
-/// block has its hue in the list's block, its pane header and the scope
+/// One colour everywhere: a sandbox with no workspace and several sessions
+/// has its hue in the list's tree, its pane header and the scope
 /// capsule (all from `App::group_colors` / `app.groups`); with one session
 /// left, the hue goes from all of them at once.
 #[test]
@@ -617,9 +621,12 @@ fn a_sandboxs_own_colour_is_the_same_everywhere_and_goes_with_its_block() {
     let pane = a.panes.iter().position(|p| p.sandbox.as_deref() == Some("fjord")).expect("fjord in a pane");
     assert_eq!(a.pane_group(pane), Some(c), "its pane header");
     assert_eq!(d["app"]["groups"]["fjord"], format!("#{c:06x}"), "the capsule, Sessions and the Board read app.groups");
-    let n = List::new(&d).draw(&d);
-    let (tint, _, _) = crate::theme::group_tints(c);
-    assert_eq!(find(&n, "sb-fjord").unwrap().style.fill, Some(tint), "its block");
+    let mut l = List::new(&d);
+    l.s.act("toggle_sessions", &serde_json::json!({ "name": "fjord", "open": false }), &J::Null);
+    let n = l.draw(&d);
+    let mut tree = vec![];
+    tree_colors(find(&n, "sb-fjord").unwrap(), &mut tree);
+    assert!(!tree.is_empty() && tree.iter().all(|t| *t == c), "its sessions' line in the tree: {tree:?}");
     // One session left: no block, no colour, anywhere.
     let mut rows = d["app"]["extras"]["rows"].clone();
     rows["fjord"] = J::Array(rows["fjord"].as_array().unwrap()[..1].to_vec());

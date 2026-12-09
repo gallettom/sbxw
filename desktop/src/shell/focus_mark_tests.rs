@@ -117,6 +117,23 @@ impl Rig {
         self.lit().into_iter().filter(|k| k.starts_with("lit-row-")).collect()
     }
 
+    /// The focused pane's row once a press selected it: on the selected
+    /// ground (`elevated`), which says both, and no row on the hover one.
+    fn pressed_row(&self) -> Option<String> {
+        fn walk(n: &Node, v: &mut Vec<String>) {
+            if let Some(r) = n.key.as_deref().and_then(|k| k.strip_prefix("row-")) {
+                if n.selected && n.style.fill == theme::color_value("elevated") {
+                    v.push(r.to_string());
+                }
+            }
+            n.children.iter().for_each(|c| walk(c, v));
+        }
+        let mut v = vec![];
+        walk(&self.list(), &mut v);
+        assert!(v.len() <= 1 && self.lit_rows().is_empty(), "one row selected, none on the hover ground: {v:?} {:?}", self.lit_rows());
+        v.pop()
+    }
+
     fn opened(&self) -> usize {
         self.opened.load(SeqCst)
     }
@@ -375,7 +392,7 @@ fn a_row_press_focuses_the_pane_showing_its_session_and_opens_nothing() {
         assert_eq!(r.opened(), n0, "no terminal asked of the daemon");
         assert_eq!(r.rt.state.panes.len(), panes0, "no pane added");
         assert_eq!(r.shows(0).0.as_deref(), Some("cobalt"), "pane 1 kept what it showed");
-        assert_eq!(r.lit_rows(), ["lit-row-fjord"]);
+        assert_eq!(r.pressed_row().as_deref(), Some("fjord"), "pressed: fjord's row, selected");
     }));
     bad.extend(crate::test_support::row("a_row_press_on_a_sandbox_in_no_pane_opens_it_in_the_focused_pane_as_before", || {
         let mut r = rig(&[("cobalt", None, A), ("ember", None, A)], 4, None);
@@ -385,7 +402,8 @@ fn a_row_press_focuses_the_pane_showing_its_session_and_opens_nothing() {
         assert_eq!(r.opened(), n0 + 1, "one terminal opened");
         assert_eq!(r.rt.state.focused, 1);
         assert_eq!(r.shows(1).0.as_deref(), Some("ivy"), "in the focused pane");
-        assert_eq!(r.lit(), ["lit-row-ivy", "lit-line-ivy-main"], "ivy has two sessions: its row and the main one's line");
+        assert_eq!(r.lit(), ["lit-line-ivy-main"], "ivy has two sessions: the main one's line");
+        assert_eq!(r.pressed_row().as_deref(), Some("ivy"), "and its row, pressed: selected");
     }));
     bad.extend(crate::test_support::row("the_same_sandbox_in_another_mode_is_not_the_same_session", || {
         // fjord's shell in pane 2: a press on its row opens its agent in the
@@ -407,7 +425,7 @@ fn a_row_press_focuses_the_pane_showing_its_session_and_opens_nothing() {
         assert_eq!(r.rt.state.pages.current, page, "its page shows");
         assert_eq!(r.rt.state.panes[r.rt.state.focused].uid, fjord, "its pane has the focus");
         assert_eq!(r.opened(), n0);
-        assert_eq!(r.lit_rows(), ["lit-row-fjord"]);
+        assert_eq!(r.pressed_row().as_deref(), Some("fjord"));
     }));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
@@ -442,7 +460,9 @@ fn a_sandbox_in_two_panes_marks_and_focuses_the_session_shown() {
         assert_eq!(r.rt.state.focused, 1, "the thread's pane");
         assert_eq!(r.opened(), n0, "nothing opened");
         assert_eq!(r.shows(2).0.as_deref(), Some("cobalt"));
-        assert_eq!(r.lit(), ["lit-row-atlas-web", "lit-line-atlas-web-search"]);
+        // The row was pressed in the block before: selected, its ground says it.
+        assert_eq!(r.lit(), ["lit-line-atlas-web-search"]);
+        assert_eq!(r.pressed_row().as_deref(), Some("atlas-web"));
     }));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

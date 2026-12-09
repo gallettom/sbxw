@@ -543,9 +543,11 @@ states apart without colour.
 | `pulse` | `true`: its opacity breathes from 1 down to `theme::pulse::LOW` and back every `theme::pulse::PERIOD` (1.8 s). The one motion at rest: see the motion rule (Theme) | `false` |
 
 ```lua
-dot{ tone = sb.status == "running" and "green" or "neutral" }
-dot{ tone = "blue", pulse = true }   -- the sidebar's working session
-dot{ tone = "amber", shape = "target" }   -- wants you
+row{ gap = 8,
+  dot{ tone = sb.status == "running" and "green" or "neutral" },
+  dot{ tone = "blue", pulse = true },       -- the sidebar's working session
+  dot{ tone = "amber", shape = "target" },  -- wants you
+}
 ```
 
 ### `split`
