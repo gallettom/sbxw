@@ -744,6 +744,47 @@ fn modal_content_stays_inside_the_modal_in_every_create_dialog() {
     let (checked, bad) = check_modal_cases("create");
     assert!(checked > 20, "{checked} elements checked");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // In the least window (720x480, short: `theme::layout::SHORT_H`), what
+    // the workspace step is for stays above the fold: the folder list's
+    // first three rows whole inside the body's view, without a scroll.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/create/workspace-basic.json");
+    let mut a = App::new(Args { fixture: Some(path.to_string().into()), ..Args::default() });
+    for i in crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": "create_open", "args": { "dialog": "workspace" } })).unwrap() {
+        a.run_intent("test", i);
+    }
+    let mut rt = rune::Runtime::new(a, view, (720.0, 480.0), rune::Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    let folder_rows = |rt: &rune::Runtime<App>| -> Vec<(String, [f32; 4])> {
+        let mut rows: Vec<(String, [f32; 4])> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("fs-") && k != "fs-list"))
+            .map(|e| (e.key.clone().unwrap_or_default(), e.rect))
+            .collect();
+        rows.sort_by(|x, y| x.1[1].total_cmp(&y.1[1]));
+        rows
+    };
+    // Until the listing is in (the fixture daemon answers it) and the card
+    // has settled.
+    for _ in 0..400 {
+        rt.frame(0.016);
+        rt.update(|s, tx| {
+            s.poll(0.0, tx);
+        });
+        if folder_rows(&rt).len() >= 3 && rt.state.link_quiet() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..20 {
+        rt.frame(0.016);
+    }
+    let (body, _) = rt.presented("create-scroll").expect("the workspace dialog's body");
+    let rows = folder_rows(&rt);
+    assert!(rows.len() >= 3, "the fixture lists three folders or more: {rows:?}");
+    for (k, r) in &rows[..3] {
+        assert!(r[1] >= body[1] - 0.5 && r[1] + r[3] <= body[1] + body[3] + 0.5, "720x480: {k} at {r:?} is not whole above the fold of the body {body:?}");
+    }
 }
 
 

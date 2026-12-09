@@ -6,7 +6,9 @@
 
 -- The dialogs' one rhythm: the head (title, close), what it is for (`lead`),
 -- each field under its label (`title`) with its notes (`hint`), the foot
--- with one primary.
+-- with one primary. In a short window (`theme.layout.short_h`) the body is
+-- compact, so what a step is for stays above the fold: blocks 12 apart, 4
+-- under a label, a field's one-line note beside its label.
 local function hint(s, color)
   return text{ s, wrap = true, size = "caption", color = color or "text-muted" }
 end
@@ -90,7 +92,7 @@ end
 
 -- ---------------------------------------------------------------- workspace
 
-local function folder_browser(c)
+local function folder_browser(c, short)
   local l = c.listing
   local picking = c.carve_pick ~= nil
   local rows = {}
@@ -130,13 +132,15 @@ local function folder_browser(c)
     favs = row(chips)
   end
 
-  return column{ w = "full", gap = 8,
+  local what = "The agent works in this folder and can change its files."
+  return column{ w = "full", gap = short and 4 or 8,
     row{ w = "full", gap = 8,
-      title("Project folder"), spacer{},
+      title("Project folder"),
+      short and text{ what, size = "caption", color = "text-muted", truncate = true, grow = 1, min_w = 0, help = what } or spacer{},
       (not c.remote) and button{ "Browse...", icon = "folder", on = "pick", arg = "browse", key = "create-native",
         help = "Your system's folder picker" } or false,
     },
-    hint("The agent works in this folder and can change its files."),
+    (not short) and hint(what) or false,
     favs,
     row{ w = "full", gap = 8, px = 8, py = 4, radius = "sm", fill = "surface-alt",
       badge{ c.path_tag, tone = c.path_tag == "Selected" and "green" or "neutral" },
@@ -274,25 +278,27 @@ local function kit_folders(c)
   return column(kids)
 end
 
-local function workspace(c)
+local function workspace(c, short)
+  local gap, under = short and 12 or 16, short and 4 or 8
   local host = false
   if #c.hosts > 0 then
-    host = column{ w = "full", gap = 8,
+    host = column{ w = "full", gap = under,
       title("Host"),
       select{ id = "create-host", value = c.host, items = c.hosts, on = "host", large = true },
       hint("Where the sandbox runs. Remote hosts are experimental."),
     }
   end
-  local body = { gap = 16, w = "full", key = "create-scroll", grow = 1,
+  local rule = "Lowercase letters, digits and dashes."
+  local body = { gap = gap, w = "full", key = "create-scroll", grow = 1,
     host,
-    column{ w = "full", gap = 8,
-      title("Name"),
+    column{ w = "full", gap = under,
+      short and row{ w = "full", gap = 8, title("Name"), text{ rule, size = "caption", color = "text-muted", truncate = true, grow = 1, min_w = 0, help = rule } } or title("Name"),
       input{ id = "create-name", value = c.name, placeholder = "my-project", on = "set", arg = "name", large = true },
-      hint("Lowercase letters, digits and dashes."),
+      (not short) and hint(rule) or false,
       c.name_note and hint(c.name_note, "red") or false,
       (c.name ~= "" and c.name_problem) and hint(c.name_problem, "red") or false,
     },
-    folder_browser(c),
+    folder_browser(c, short),
     divider{},
     text{ "Optional", size = "caption", weight = "semibold", color = "text-muted" },
     repos(c),
@@ -306,7 +312,7 @@ local function workspace(c)
     (c.template and not c.remote) and option("Rebuild the starting template", c.template.note,
       checkbox{ "", value = c.rebuild, on = "toggle", arg = "rebuild", key = "create-rebuild", help = c.template.help }) or false,
   }
-  return column{ w = "full", h = "full", gap = 16,
+  return column{ w = "full", h = "full", gap = gap,
     head("New sandbox"),
     scroll(body),
     c.error and hint(c.error, "red") or false,
@@ -324,7 +330,8 @@ return {
   render = function(state, data)
     local c = data.create or {}
     local d = c.dialog or (data.app.modal and data.app.modal.arg) or "chooser"
-    if d == "workspace" and c.name ~= nil then return workspace(c) end
+    local short = (tonumber(((data.app or {}).window or {}).h) or theme.layout.short_h) < theme.layout.short_h
+    if d == "workspace" and c.name ~= nil then return workspace(c, short) end
     if d == "chat" and c.chat_suggestion ~= nil then return chat(c) end
     return chooser()
   end,

@@ -14,10 +14,11 @@ return {
     local f = data.kanban_form or {}
     -- The description is the part that grows with the window (10 lines at
     -- 816 pt tall, 3 at 480); the rest keeps its height, with 12 pt between
-    -- the fields and 4 under a label in a window under 600 pt. The fields
-    -- scroll in the dialog's body, Cancel and Save stay under it.
+    -- the fields and 4 under a label in a short window (under
+    -- `theme.layout.short_h`). The fields scroll in the dialog's body,
+    -- Cancel and Save stay under it.
     local win_h = tonumber(((data.app or {}).window or {}).h) or 816
-    local short = win_h < 600
+    local short = win_h < theme.layout.short_h
     local rows = math.max(short and 3 or 4, math.min(10, math.floor((win_h - 440) / 20)))
     -- The dialogs' one rhythm: the head, each field under its label (its
     -- count at the label's right), the foot with one primary.
