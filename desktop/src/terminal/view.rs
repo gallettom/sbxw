@@ -28,7 +28,7 @@ where
         .h(rows as f32 * lh)
         .focusable(true)
         // No keyboard ring: the pane shows where typing goes (its border and
-        // the keyboard's line, shell.rs); Rune's default ring drew a blue
+        // the keys border, shell.rs); Rune's default ring drew a blue
         // line around the grid when an overlay gave the keyboard back.
         .no_focus_ring()
         .cursor(if t.hovering_link() || t.file_hover_path().is_some() { Cursor::Pointer } else { Cursor::Text })
