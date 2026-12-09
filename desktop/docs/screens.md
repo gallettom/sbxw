@@ -296,9 +296,14 @@ Positional: the label (may be left out when there is an `icon`; then give it
 a `help`, which is also its name for screen readers). A button is at least
 28 pt square (24 with `dense`, 32 with `large`), its icon centred; it is a
 Tab stop and shows the focus ring (2 pt in `focus`, 2 pt outside) when the
-keyboard reaches it. It has no border: its face is a step lighter under the
-pointer, and a press darkens it and shrinks it a little (0.97; the shrink
-is off under reduced motion). An icon alone on the `primary` face is round
+keyboard reaches it. It has no border of its own: its face is a step
+lighter under the pointer, and a press darkens it and shrinks it a little
+(0.97; the shrink is off under reduced motion). The common `border` prop
+gives it a 1 pt edge (`border = "border"`) where a few buttons sit on the
+ground with nothing around them and must read as buttons at rest: the
+sidebar's header (New, Hide sandboxes). That edge is decorative, a hairline
+in `border`, not the 3:1 edge a field takes (`control-border`): the
+button's label and icon say what it is. An icon alone on the `primary` face is round
 (the composer's Send).
 
 | Prop | Value | Effect |
@@ -532,14 +537,22 @@ badge{ "⚑ 2", tone = "blue", help = "sbx waits for you to decide something" }
 
 ### `dot`
 
-A 7 pt status dot.
+A status dot, 8 pt (`theme::dot::SIZE`), a mark only (screen readers skip
+it: say the state in a word or a `help` beside it). Its shape tells the
+states apart without colour.
 
 | Prop | Value | Default |
 |---|---|---|
 | `tone` | as `badge` | `neutral` (grey) |
+| `shape` | `solid` (a disc), `ring` (a 1.5 pt circle), `target` (a 12 pt ring around a disc, `theme::dot::TARGET`), `broken` (an open ring, a quarter gone) | `solid` |
+| `pulse` | `true`: its opacity breathes from 1 down to `theme::pulse::LOW` and back every `theme::pulse::PERIOD` (1.8 s). The one motion at rest: see the motion rule (Theme) | `false` |
 
 ```lua
-dot{ tone = sb.status == "running" and "green" or "neutral" }
+row{ gap = 8,
+  dot{ tone = sb.status == "running" and "green" or "neutral" },
+  dot{ tone = "blue", pulse = true },       -- the sidebar's working session
+  dot{ tone = "amber", shape = "target" },  -- wants you
+}
 ```
 
 ### `split`
@@ -1049,6 +1062,7 @@ switch every screen is loaded again and renders with the new values. So:
 | `theme.line_height_read` | 1.5: wrapped text, Markdown, a textarea |
 | `theme.drag` | `threshold` 4 (points the pointer travels before a press becomes a drag), `offset` 14 (the ghost below and right of the pointer), `source` 0.4 (the dragged element where it was), `mark` 2 (an insertion bar's thickness) |
 | `theme.stroke` | `hairline` 1 (a field's edge), `focused` 1.5 (the pane that has the keyboard), `state` 3 (a state's edge, as the top bar's notice has) |
+| `theme.tree` | The sidebar's tree: `line` 1.5 (its width), `elbow` 6 (the radius of the corner closing it), `lead` 16 (the column before a child that holds the line) |
 | `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold), `avatar` 28 (an author's avatar beside their author line) |
 
 **Measuring text.** The app's face is Inter, whose letters differ in
@@ -1087,24 +1101,25 @@ in it, with its tint under the pointer and the keyboard focus.
   (its surface, its tint, a group's tint): `theme::tests`.
 
 **The focused pane and its row.** One record of focus (`App.focused`,
-`focused` on one entry of `data.app.panes`), two marks in one colour: the
-pane's sandbox's group colour (`app.groups`, `App::pane_focus_color`), else
-`accent`. The focused pane's border is of it on its sides and foot
-(`pane-N-focus`, pinned over the bar and the terminal, out of the flow, so
-no row or column changes; it lands at once): `stroke::FOCUSED` (1.5 pt)
-while typing goes to its terminal, `stroke::HAIRLINE` (1 pt) while the
-keyboard is elsewhere (below), and its
+`focused` on one entry of `data.app.panes`), two marks: the pane's border
+and its row in the list. The border's colour is the pane's sandbox's group
+colour (`app.groups`, `App::pane_focus_color`), else `accent`. The focused
+pane's border is of it on its sides and foot (`pane-N-focus`, pinned over
+the bar and the terminal, out of the flow, so no row or column changes; it
+lands at once): `stroke::FOCUSED` (1.5 pt) while typing goes to its
+terminal, `stroke::HAIRLINE` (1 pt) while the keyboard is elsewhere
+(below), and its
 top is the pane's 2 pt top line, which takes the same colour while the pane
 has the focus (`App::pane_line`) and still opens under the current tab. In the Sandboxes list
-(`sandboxes.luau`, `lit_of`), the row of that pane's sandbox has a 3 pt bar
-of it on its left edge (`lit-row-<name>`), in the 8 pt lead column the row always
-keeps, so nothing moves; a sandbox that wants you keeps its amber notch
-there instead. The row also rests on `hover-subtle` (`elevated` under the
-pointer), so the notch's row still says it. With several sessions, the line of the session that pane
-shows (main or a thread) has a 2 pt bar of it before its mark
-(`lit-line-<name>-<id>`); the session block keeps its own tint (a second
-one would take `text-muted` under 4.5:1). A pane with no sandbox marks no
-row. A press on a row, a session line or the palette's "Open <sandbox>"
+(`sandboxes.luau`, `lit_of`), the row of that pane's sandbox rests on
+`hover-subtle` (`elevated` under the pointer, as every row lights), and
+with several sessions so does the line of the session that pane shows
+(main or a thread). No bar and no colour: the
+ground is the mark, which nothing else has at rest (the selected row and
+the line shown in GUI mode are on `elevated`, a step brighter and
+`selected`), so nothing moves and every state dot keeps its place. When
+that row is the selected one too (a press on it selects it), it is on the
+selected ground, which says both. A pane with no sandbox marks no row. A press on a row, a session line or the palette's "Open <sandbox>"
 whose session (same sandbox, mode and thread) already has a terminal in a
 pane of this window focuses that pane, showing its page, and opens nothing
 (`run_intent`, `open_terminal` with the focused pane as target); anything
@@ -1175,7 +1190,7 @@ checks every hue a group can take.
 model words (a row's line 2, a session line's model) take the colour of
 whoever makes the model, so "opus 5.5" and "gpt-5-codex" are told apart at a
 glance. Text colour only, regular weight, never a fill or a badge, so the
-state word before it stays the strongest thing on the line.
+state dot (and a failure's word) stays the strongest thing on the line.
 
 | Token | Value | Who | Matched by (id, display name, any case; else the agent) |
 |---|---|---|---|
@@ -1232,7 +1247,19 @@ Both rules and the contrast on every ground are tested (`screen::tests`).
   or a popover fades in and grows from 0.97 toward where it came from over
   0.16 s and goes over 0.1 s, a dialog the same about its centre over 0.2 s
   and 0.14 s; a fold or a move takes 0.18 s. Everything lands at once under the
-  system's reduced motion, and nothing moves at rest. Four lifts, each
+  system's reduced motion, and nothing moves at rest but one thing: the
+  working dot's pulse (`dot{ pulse = true }`, the sidebar's working
+  sessions). It is an opacity, never a move, on Rune's wall-clock cycle
+  (`screen::pulse_cycle`): the window wakes for it `theme::pulse::FPS` (10)
+  times a second while a working dot is drawn, and not at all when none is,
+  when the window is hidden or when the dot is scrolled out of view. Under
+  reduced motion the dot is drawn whole and still, and nothing wakes
+  (`busy_tests`). Cost: on macOS each pulse frame redraws the whole window
+  (Rune draws only what changed on Windows alone), at that one token's
+  rate; no view, layout or Luau runs for it (`SBXW_DESKTOP_PERF=counts`
+  shows none). What it costs is measured on the Mac, not here: Activity
+  Monitor's GPU History and the app's CPU, 2 minutes with one working
+  session visible against 2 minutes with none. Four lifts, each
   soft layered shadows and a faint light hairline: `card` (the hairline
   alone), `raised` (a switch's thumb), `float` (the top bar's notice, a
   toast) and `overlay` (menus, popovers, the palette, dialogs).
@@ -3367,15 +3394,41 @@ session lines are the conversations.
   at the end of line 2, before the buttons' room, as a session line carries
   its own: drawn at rest, hovered and selected, never given way to a button
   or a badge. Where the chip and the model do not both fit (the least
-  width), the model gives way; the row's help still says it.
-- One grid for every line, from the card's inner edge: the 16 pt lead column
-  holds the marks at the edge (the amber notch, the focused pane's bar, a
-  group's chevron); names, session marks and chevrons start at 16; session
-  names, subheads and what a disclosure line says start at 36. A grouped
-  sandbox keeps the same edges as a card (its bar's 2 pt slot on the left,
-  the same on the right). A thread on its own worktree shows its path in
-  monospace (the branch glyph before it), its name before the path when the
-  path does not end with it; ages have tabular figures.
+  width), the model gives way; the row's help still says it. A pane's chip
+  is drawn once: on the line of the session that pane shows while that
+  line is drawn, and on the sandbox's row only when no line stands for it
+  (one session, its lines folded, Leads only); never on both. The line's
+  help says it too ("Shown in pane 1").
+- **The tree.** No card and no tint: groups, sandboxes and sessions sit on
+  the sidebar's ground, and what belongs together hangs from one thin line
+  (`theme.tree`: 1.5 pt, a 6 pt elbow to each child, a rounded corner
+  closing it at the last). A group's head is its chevron, its label in its
+  colour as text (`group_look.label`, 4.5:1 on every ground) and its count;
+  its sandboxes hang from a line in the group's colour. A sandbox's
+  sessions hang from a line in its own colour (its group's, its
+  workspace's, else the accent), and its name takes that colour's label
+  when it is in a group or has several sessions. The line is a mark, 3:1 on
+  every ground for every hue (`theme::tests`), out of the flow: nothing
+  moves. Every sandbox, in a group or not, has the tree's 16 pt lead column
+  before it, so every name starts at one x; a session's dot sits in a
+  12 pt column after the line's elbow, its name after it. A thread on its
+  own worktree shows its path in monospace (the branch glyph before it),
+  its name before the path when the path does not end with it; ages have
+  tabular figures.
+- **The dots** (`state_dot`, one per session line; `dot` in Elements). The
+  shape says the state as well as the colour, so no state is colour alone:
+  working, a blue disc that pulses (starting too); wants you, an amber
+  target (a ring around a disc); failed, a red broken ring; stopped, a grey
+  ring; done, a muted check; idle, a green disc. Every dot is 3:1 on every
+  ground the line can have, the working one at its pulse's faintest. The
+  state's word is in the line's help ("<name>: working"); on the line
+  itself only a failure keeps it (red, what the dot cannot say alone), so
+  the name has the word's room in every other state (about 50 pt at
+  264). A sandbox's row has no dot: its line 2 says its state in words, and
+  while one of its sessions wants you an amber target rests at the row's
+  right end, where its ⋯ rests (`wants-mark-<name>`): it gives way to the
+  ⋯ under the pointer and with the keyboard (`conceal`), and is not drawn
+  on the selected row, where the ⋯ shows.
 - What a session is about: its `title` (`GET /api/sessions`, what Claude
   Code lists in `/resume`), else the person's last input (`last_input` when
   `last_input_from` is `"person"`, never what another session sent). Both
@@ -3384,7 +3437,7 @@ session lines are the conversations.
   gives it line 1 alone (`line-text-<sandbox>-<id>`; its + or × lies over
   the end when shown, as on every line); line 2, in caption size
   (`line-b-<sandbox>-<id>`), says the name or the worktree's path cut in
-  its middle, the state word in its colour, the model, the age and the pane
+  its middle, a failure's word in red, the model, the age and the pane
   chip. A line with neither stays one line (28 pt; 44 with one). A sandbox
   that shows one session has three lines: its name, the title
   (`row-title-<name>`), then the state and the model (70 pt; 52 without).
@@ -3406,22 +3459,20 @@ session lines are the conversations.
 - At the least width (200 pt) every session line keeps the head of its
   title or name, never "…" alone or two letters. What gives way first: on
   the line shown, the room its + or × keeps (it then lies over the text's
-  end, as on the other lines), then the state word (the mark before the
-  line and its colour still say the state; the help has the word).
-- The conversation shown is marked: its session line (`selected`, the
-  selected row's fill, and the TUI's mark of the session the focused pane
-  shows: a 2 pt bar in the sandbox's colour, else the accent, in the 8 pt
-  lead column before its mark: `shown-line-<sandbox>-<id>`, `shown-line-<card key>` on
-  another line), or its sandbox's row when no line stands for it (a sandbox
-  with one session: the fill and a 3 pt bar, `shown-row-<name>`, unless the
-  amber notch of "wants you" holds that edge). Its sandbox's sessions stay
-  open. The focused pane's marks (`lit-row-`, `lit-line-`) are not drawn in
+  end, as on the other lines), then a failure's word (the dot still says
+  the state; the help has the word).
+- The conversation shown is marked: its session line (`selected`, on the
+  selected row's ground, `elevated`; `side-line-<card key>` on another
+  line), or its sandbox's row when no line stands for it (a sandbox with
+  one session: `selected`, the same ground). No bar: the ground is the
+  mark, and the line's dot keeps its place. Its sandbox's sessions stay
+  open. The focused pane's mark (the `hover-subtle` ground) is not drawn in
   GUI mode (no terminal shows).
 - A line adds what a Sessions row says and the line does not: the last
   status pill of an idle reply (`line-pill-<sandbox>-<id>`, `[[Passed]]`;
   not when the line's word says it) and its age (`line-age-<sandbox>-<id>`,
   "12 min"), each only where it fits whole after about eight characters of
-  the name, before the model. The line's mark and word stay its state.
+  the name, before the model. The line's dot stays its state.
 - A session no line stands for (a background session, a second live
   session in the main checkout) gets a line of its own,
   `side-line-<card key>`, named as its Sessions row is (`background ·
