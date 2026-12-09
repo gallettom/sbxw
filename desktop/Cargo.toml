@@ -85,11 +85,17 @@ opt-level = 3
 opt-level = 3
 strip = true
 
-# Rune patches these four crates in its own workspace; a dependency's [patch]
-# does not reach the app, so the app repeats it from the same rev
-# (crates/rune/README.md, "Depending on Rune").
+# Rune patches these nine crates in its own workspace; a dependency's [patch]
+# does not reach the app, so the app repeats every one from the same rev
+# (crates/rune/README.md, "Depending on Rune"). winit and sctk-adwaita go
+# together, as do accesskit_atspi_common and accesskit_unix.
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
 accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
