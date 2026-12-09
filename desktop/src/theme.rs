@@ -67,6 +67,9 @@ pub const DARK: &[(&str, u32)] = &[
     ("primary", 0x238636),
     ("on-primary", 0xffffff),
     ("primary-hover", 0x2a7f3a),
+    // An author's initials on their colour (the conversation's avatars): the
+    // floor's dark, since every author colour is light (white fails on all).
+    ("on-author", 0x080b0f),
     // Red as words on a group's tint (the list's "unreachable", a menu's
     // destructive label): `red` falls under 4.5:1 on the lighter tints.
     ("red-text", 0xff7b72),
@@ -182,6 +185,7 @@ pub const GRAPHITE: &[(&str, u32)] = &[
     ("primary", 0xe8833a),
     ("on-primary", 0x1b1c1e),
     ("primary-hover", 0xf0955a),
+    ("on-author", 0x1b1c1e),
     ("red-text", 0xff8c84),
     ("status-bar", 0x1b1c1e),
     ("status-line", 0x35363a),
@@ -616,6 +620,7 @@ pub const RADII: &[(&str, f32)] = &[
     ("bubble", corner::BUBBLE),
     ("dialog", corner::DIALOG),
     ("composer", corner::COMPOSER),
+    ("avatar", corner::AVATAR),
 ];
 
 /// [`RADII`] for the core, by role.
@@ -631,6 +636,8 @@ pub mod corner {
     pub const DIALOG: f32 = 16.0;
     pub const COMPOSER: f32 = 20.0;
     pub const PILL: f32 = 999.0;
+    /// An author's avatar in the conversation: round.
+    pub const AVATAR: f32 = PILL;
 }
 
 /// The type scale (pt), in Inter ([`families`]). Nothing a person must read
@@ -998,6 +1005,9 @@ pub mod layout {
     /// compact, so what it is for stays above the fold. Screens read it as
     /// `theme.layout.short_h` and compare `data.app.window.h` with it.
     pub const SHORT_H: f32 = 600.0;
+    /// An author's avatar beside their author line in the conversation: its
+    /// initials (two at most) at the caption size, semibold, in `on-author`.
+    pub const AVATAR: f32 = 28.0;
 }
 
 pub fn hex(c: u32) -> Color {
@@ -1074,7 +1084,7 @@ pub fn to_json() -> serde_json::Value {
             "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W,
             "pane_bar_h": layout::PANE_BAR_H, "traffic_lights_w": layout::TRAFFIC_LIGHTS_W,
             "rail_w": layout::RAIL_W, "pager_h": layout::PAGER_H, "control_h": layout::CONTROL_H, "dense_h": layout::DENSE_H, "large_h": layout::LARGE_H, "sidebar_min": layout::SIDEBAR_MIN, "sidebar_max": layout::SIDEBAR_MAX,
-            "short_h": layout::SHORT_H,
+            "short_h": layout::SHORT_H, "avatar": layout::AVATAR,
         },
     })
 }
@@ -1538,6 +1548,29 @@ pub const PAIRS: &[(&str, &str, Need)] = &[
     ("text", "elevated", Need::Disabled),
     ("text-muted", "surface", Need::Disabled),
     ("text-bright", "bg", Need::Disabled),
+    // The conversation's avatars: an author's initials on each author's
+    // colour (board/model.rs `who`, worktrees_graph::PALETTE).
+    ("on-author", "text-bright", Need::Text),
+    ("on-author", "purple", Need::Text),
+    ("on-author", "text-muted", Need::Text),
+    ("on-author", "blue", Need::Text),
+    ("on-author", "green", Need::Text),
+    ("on-author", "amber", Need::Text),
+    // The conversation's tints, drawn without an outline: the text on them.
+    ("text", "green-tint", Need::Text),
+    ("text", "amber-tint", Need::Text),
+    ("text", "red-tint", Need::Text),
+    ("text", "blue-tint", Need::Text),
+    ("text", "purple-tint", Need::Text),
+    ("text", "accent-tint", Need::Text),
+    ("text-muted", "green-tint", Need::Text),
+    ("text-muted", "amber-tint", Need::Text),
+    ("text-muted", "red-tint", Need::Text),
+    ("text-muted", "blue-tint", Need::Text),
+    ("text-muted", "purple-tint", Need::Text),
+    ("text-muted", "accent-tint", Need::Text),
+    ("text-bright", "green-tint", Need::Text),
+    ("text-bright", "purple-tint", Need::Text),
 ];
 
 /// What a float draws on its translucent ground ([`popover`]): a menu's
