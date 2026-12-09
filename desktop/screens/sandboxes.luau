@@ -103,9 +103,18 @@ local function groups(list)
   return out
 end
 
+-- The panes whose chip a drawn session line carries, by sandbox (filled
+-- by session_line, before the sandbox's row is built).
+local line_chips = {}
+
+-- The pane a sandbox's row names with its chip: the first that shows it
+-- and whose session no drawn line stands for (a chip is drawn once, on the
+-- line of the session its pane shows; on the row only when no line is
+-- drawn for it: one session, its lines folded, or Leads only).
 local function in_pane(app, name)
+  local on_lines = line_chips[name] or {}
   for _, p in ipairs(app.panes) do
-    if p.sandbox == name then return p.index end
+    if p.sandbox == name and not on_lines[p.index] then return p.index end
   end
   return nil
 end
@@ -836,6 +845,10 @@ end
 local function session_line(sb, e, data, base_model)
   local key = "extra-row-" .. sb.name .. "-" .. e.id
   if e.intent then extra_intents[sb.name .. "\n" .. e.id] = e.intent end
+  if e.count then
+    line_chips[sb.name] = line_chips[sb.name] or {}
+    line_chips[sb.name][e.count] = true
+  end
   local own, name, word = parse_row(e)
   local tone = sub_tones[e.tone] or "muted"
   if word == "working" then tone = "blue" end
@@ -1281,6 +1294,7 @@ return {
 
   render = function(state, data)
     closable = {}
+    line_chips = {}
     local app = data.app
     gui = app.base == "monitor"
     side = gui and type(data.monitor_side) == "table" and data.monitor_side or nil
@@ -1312,8 +1326,10 @@ return {
       -- several sessions (the label's colour: 4.5:1 on every ground).
       local ncolor = (look or multi) and own and own.label or nil
       local stack = { key = "sb-" .. sb.name, gap = 2, grow = 1, folds = true }
-      table.insert(stack, item(sb, app, data, ncolor))
+      -- Its sessions first, so the row knows which pane chips its drawn
+      -- lines carry (in_pane), then the row before them.
       sessions_block(sb, app, data, state, stack, (model_of(sb, data)))
+      table.insert(stack, 1, item(sb, app, data, ncolor))
       if gline then
         table.insert(blk, branch(column(stack), gline, last, 14, 8, "sb-row-" .. sb.name))
       else

@@ -653,7 +653,10 @@ fn fixture_renamed(to: &str) -> String {
 /// on the selected row (its buttons show), none for an agent the list
 /// cannot place; hovered, the row keeps its width and nothing on it moves.
 /// A sandbox shown in a pane keeps its pane chip at rest, hovered and
-/// selected, before the buttons' room.
+/// selected, before the buttons' room. A pane's chip is drawn once: on
+/// the line of the session it shows while that line is drawn, on the
+/// sandbox's row when no line stands for it (one session, folded, Leads
+/// only), never on both.
 #[test]
 fn only_stopped_rows_have_a_remove_button() {
     let a = app();
@@ -768,6 +771,56 @@ fn only_stopped_rows_have_a_remove_button() {
         crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
         assert_eq!(chips(&rt), before, "{w}: hovered, the chips stay where they were");
     }
+
+    // A chip is drawn once (fixtures/sandboxes/sessions.json: shop's main
+    // session in pane 1, its lines open; api in pane 2): on the line of the
+    // session its pane shows while that line is drawn, on the row when no
+    // line stands for it (one session, its lines folded, Leads only).
+    fn chips_of(n: &Node, p: &str, at: Option<&str>, out: &mut Vec<String>) {
+        let k = key(n);
+        let at = match k.as_deref() {
+            Some(k) if k.starts_with("row-") || k.starts_with("extra-row-") || k.starts_with("side-line-") => Some(k),
+            _ => at,
+        };
+        if n.text == p && matches!(n.kind, crate::luau::Kind::Badge | crate::luau::Kind::Text) {
+            out.push(at.unwrap_or("?").to_string());
+        }
+        for c in &n.children {
+            chips_of(c, p, at, out);
+        }
+    }
+    let chips = |n: &Node, p: &str| {
+        let mut v = vec![];
+        chips_of(n, p, None, &mut v);
+        v
+    };
+    let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/sandboxes/sessions.json");
+    let a = App::new(Args { fixture: Some(fx.into()), ..Args::default() });
+    let d = a.screen_data();
+    let mut l = List::new(&d);
+    let n = l.draw(&d);
+    let p1 = chips(&n, "P1");
+    assert_eq!(p1.len(), 1, "P1 once: {p1:?}");
+    assert!(p1[0].starts_with("extra-row-shop-"), "on the line of the session pane 1 shows: {p1:?}");
+    assert!(find(&n, "pane-of-shop").is_none(), "not on shop's row too");
+    let p2 = chips(&n, "P2");
+    assert_eq!(p2.len(), 1, "P2 once: {p2:?}");
+    assert!(p2[0].starts_with("extra-row-api-"), "on api's line: {p2:?}");
+    assert!(find(&n, "pane-of-api").is_none());
+    // A layout of one pane: api's pane is off the layout, its lines fold
+    // (no longer attached), and its row carries the chip, once.
+    let mut d1 = d.clone();
+    d1["app"]["layout"]["panes"] = 1.into();
+    let n = List::new(&d1).draw(&d1);
+    assert!(find(&n, "extra-row-api-main").is_none(), "api's lines folded");
+    assert_eq!(chips(&n, "P2"), ["row-api"], "folded: on the row");
+    assert_eq!(chips(&n, "P1").len(), 1, "shop's still once");
+    // Leads only (GUI mode), shop leading no team: no line, the row carries it.
+    let mut dl = d.clone();
+    dl["app"]["base"] = "monitor".into();
+    dl["app"]["leads"] = serde_json::json!({ "on": true, "can": true, "leaders": ["someone-else"] });
+    let n = List::new(&dl).draw(&dl);
+    assert_eq!(chips(&n, "P1"), ["row-shop"], "Leads only: on the row");
 }
 
 /// One press raises the removal intent for that sandbox: the core's

@@ -1112,8 +1112,9 @@ with several sessions so does the line of the session that pane shows
 (main or a thread). No bar and no colour: the
 ground is the mark, which nothing else has at rest (the selected row and
 the line shown in GUI mode are on `elevated`, a step brighter and
-`selected`), so nothing moves and every state dot keeps its place. A
-pane with no sandbox marks no row. A press on a row, a session line or the palette's "Open <sandbox>"
+`selected`), so nothing moves and every state dot keeps its place. When
+that row is the selected one too (a press on it selects it), it is on the
+selected ground, which says both. A pane with no sandbox marks no row. A press on a row, a session line or the palette's "Open <sandbox>"
 whose session (same sandbox, mode and thread) already has a terminal in a
 pane of this window focuses that pane, showing its page, and opens nothing
 (`run_intent`, `open_terminal` with the focused pane as target); anything
@@ -3388,7 +3389,11 @@ session lines are the conversations.
   at the end of line 2, before the buttons' room, as a session line carries
   its own: drawn at rest, hovered and selected, never given way to a button
   or a badge. Where the chip and the model do not both fit (the least
-  width), the model gives way; the row's help still says it.
+  width), the model gives way; the row's help still says it. A pane's chip
+  is drawn once: on the line of the session that pane shows while that
+  line is drawn, and on the sandbox's row only when no line stands for it
+  (one session, its lines folded, Leads only); never on both. The line's
+  help says it too ("Shown in pane 1").
 - **The tree.** No card and no tint: groups, sandboxes and sessions sit on
   the sidebar's ground, and what belongs together hangs from one thin line
   (`theme.tree`: 1.5 pt, a 6 pt elbow to each child, a rounded corner
