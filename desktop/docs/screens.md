@@ -1002,7 +1002,7 @@ switch every screen is loaded again and renders with the new values. So:
 | `theme.line_height` | 1.4 (a multiple of the size): one-line text and lists |
 | `theme.line_height_read` | 1.5: wrapped text, Markdown, a textarea |
 | `theme.stroke` | `hairline` 1 (a field's edge), `focused` 1.5 (the pane that has the keyboard), `state` 3 (a state's edge, as the top bar's notice has) |
-| `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w` |
+| `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold) |
 
 **Measuring text.** The app's face is Inter, whose letters differ in
 width, so a count of characters does not tell what fits. `measure(text,

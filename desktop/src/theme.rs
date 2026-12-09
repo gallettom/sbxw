@@ -994,6 +994,10 @@ pub mod layout {
     /// Room for macOS's close / minimise / zoom buttons, which the window draws
     /// over the content's top-left corner (the window has no title bar).
     pub const TRAFFIC_LIGHTS_W: f32 = if cfg!(target_os = "macos") { 78.0 } else { 0.0 };
+    /// A window under this height (points) is short: a dialog's body goes
+    /// compact, so what it is for stays above the fold. Screens read it as
+    /// `theme.layout.short_h` and compare `data.app.window.h` with it.
+    pub const SHORT_H: f32 = 600.0;
 }
 
 pub fn hex(c: u32) -> Color {
@@ -1070,6 +1074,7 @@ pub fn to_json() -> serde_json::Value {
             "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W,
             "pane_bar_h": layout::PANE_BAR_H, "traffic_lights_w": layout::TRAFFIC_LIGHTS_W,
             "rail_w": layout::RAIL_W, "pager_h": layout::PAGER_H, "control_h": layout::CONTROL_H, "dense_h": layout::DENSE_H, "large_h": layout::LARGE_H, "sidebar_min": layout::SIDEBAR_MIN, "sidebar_max": layout::SIDEBAR_MAX,
+            "short_h": layout::SHORT_H,
         },
     })
 }
