@@ -80,7 +80,9 @@ icons! {
     THREADS "threads" concat!(st!("circle", r#"cx="8" cy="3" r="1.5""#), st!("circle", r#"cx="3.5" cy="13" r="1.5""#), st!("circle", r#"cx="8" cy="13" r="1.5""#), st!("circle", r#"cx="12.5" cy="13" r="1.5""#), st!("path", r#"d="M8 4.5v7M8 6.5c0 2.5-4.5 2.2-4.5 5M8 6.5c0 2.5 4.5 2.2 4.5 5""#));
     SHIELD "shield" st!("path", r#"d="M8 1.75l5.25 2v4c0 3.2-2.2 5.4-5.25 6.5-3.05-1.1-5.25-3.3-5.25-6.5v-4z""#);
     PROMPT "prompt" concat!(st!("polyline", r#"points="2.5,4 6.5,8 2.5,12""#), st!("line", r#"x1="8.5" y1="12.25" x2="13.5" y2="12.25""#));
-    ASK "ask" concat!(st!("path", r#"d="M2 3.5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1z""#), st!("path", r#"d="M6.6 5.5a1.5 1.5 0 0 1 2.9.5c0 1-1.5 1.1-1.5 2""#), r#"<circle cx="8" cy="9.4" r="0.85" fill="currentColor"/>"#);
+    // A request: a filled disc with the question mark cut out (evenodd), so it never reads as
+    // Help's thin outlined circle; the hook is Help's, outlined at the set's 1.7 stroke.
+    ASK "ask" r#"<path d="M1.1 8a6.9 6.9 0 1 0 13.8 0a6.9 6.9 0 1 0 -13.8 0z M6.98 6.54 L7.08 6.3 7.18 6.15 7.31 6.02 7.46 5.91 7.62 5.83 7.8 5.78 7.98 5.76 8.17 5.77 8.35 5.82 8.51 5.89 8.67 6 8.8 6.13 8.91 6.28 8.98 6.44 9.03 6.62 9.05 6.79 9.04 6.9 9 6.99 8.93 7.1 8.8 7.24 8.63 7.4 8.41 7.58 8.16 7.79 7.9 8.02 7.64 8.31 7.39 8.66 7.22 9.1 7.16 9.49 A0.85 0.85 0 0 1 8.84 9.71 L8.86 9.53 8.89 9.47 8.96 9.37 9.09 9.24 9.27 9.08 9.49 8.89 9.75 8.68 10.01 8.43 10.28 8.13 10.52 7.76 10.69 7.31 10.75 6.81 10.71 6.32 10.58 5.85 10.37 5.41 10.09 5.02 9.75 4.68 9.35 4.41 8.91 4.21 8.44 4.09 7.96 4.06 7.48 4.11 7.01 4.24 6.58 4.45 6.19 4.74 5.86 5.08 5.59 5.49 5.42 5.86 A0.85 0.85 0 0 1 6.98 6.54z M7 11.6a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z" fill="currentColor" fill-rule="evenodd"/>"#;
     JARVIS "jarvis" concat!(st!("circle", r#"cx="8" cy="8" r="6.25""#), st!("path", r#"d="M5.25 7v2M8 5v6M10.75 6.25v3.5""#));
     // The sbxw mark's prompt (the app icon's green ">", packaging/make-icon.py),
     // heavier than the set so it holds at 14 pt; the top bar draws it on the

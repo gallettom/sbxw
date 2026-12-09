@@ -464,7 +464,7 @@ return {
 
     return column{ w = "full", h = "full", gap = 8,
       row{ w = "full", gap = 8,
-        icon{ "chat", color = (#waiting + #asks) > 0 and "amber" or "text-muted" },
+        icon{ "ask", color = (#waiting + #asks) > 0 and "amber" or "text-muted" },
         text{ "Requests", weight = "semibold", color = "text-bright" },
         (#waiting + #asks) > 0 and badge{ tostring(#waiting + #asks), tone = "amber" } or false,
         spacer{},
