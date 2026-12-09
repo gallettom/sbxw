@@ -28,8 +28,9 @@ return {
     local release = surf.release or ui.release_key or "Ctrl+Esc"
     local status = ui.status or "idle"
     if status == "idle" then
-      return column{ pad = 12, gap = 8, w = "full",
-        note("No browser shown. Open one from a sandbox's pane bar (Browser): it runs inside that sandbox, under its network policy."),
+      return column{ h = "full", w = "full", pad = 24, align = "center", justify = "center", key = "browser-empty",
+        column{ w = "full", max_w = 420,
+          note("No browser shown. Open one from a sandbox's pane bar (Browser): it runs inside that sandbox, under its network policy.") },
       }
     end
     local sb = ui.sandbox or "?"

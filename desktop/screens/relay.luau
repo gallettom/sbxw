@@ -46,12 +46,12 @@ local function note(t, color)
   return text{ t, size = "sm", color = color or "text-muted", wrap = true }
 end
 
--- The agent's words, framed as someone else's.
--- An agent's words, as written: keyword pills ([[Done]]) by the switch of
+-- The agent's words, framed as someone else's: prose at the reading size
+-- on a quiet ground. As written: keyword pills ([[Done]]) by the switch of
 -- the sandbox that wrote them (`sb`), as text and pills only.
 local function quote(t, sb)
-  return column{ w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = "border",
-    text{ t or "", mono = true, size = "sm", color = "text", wrap = true, pills = sb or true } }
+  return column{ w = "full", px = 12, py = 8, radius = "card", fill = "surface-alt",
+    text{ t or "", size = "read", color = "text", wrap = true, pills = sb or true } }
 end
 
 local function candidates(data, r)
@@ -163,7 +163,7 @@ local function issue_editor(r, iss)
   return column{ gap = 8, w = "full", key = "relay-issue-edit-" .. r.id,
     text{ "Publish on issue " .. (iss.key or "?"), weight = "semibold", color = "text-bright" },
     note("A new comment on the issue, under your account. Ticket " .. (iss.num or "?") .. " goes back to Backlog, where no agent sees it, until you plan it again; the lead is told."),
-    column{ w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = "border",
+    column{ w = "full", pad = 8, radius = "sm", fill = "surface-alt",
       text{ iss.head or "", mono = true, size = "sm", color = "text-muted", wrap = true, key = "relay-issue-head-" .. r.id, help = "Its first line, fixed" } },
     textarea{ id = "relay-issue-text-" .. r.id, value = iss.text or "", rows = 8, tone = "compose", placeholder = "The questions, as readers of the issue should see them",
       on = "set", arg = { id = r.id, field = "issue" } },
@@ -221,7 +221,7 @@ local function shots_block(r, ui)
 end
 
 local function detail(data, ui, r)
-  local kids = { gap = 12, w = "full", pad = 12, radius = "md", fill = "surface", border = settled(r) and "border" or "amber", key = "relay-card-" .. r.id,
+  local kids = { gap = 12, w = "full", pad = 12, radius = "md", fill = "surface", border = (not settled(r)) and "amber" or nil, lift = "card", key = "relay-card-" .. r.id,
     row{ gap = 8, w = "full",
       text{ TITLE[r.kind] or "Request", weight = "semibold", color = "text-bright", grow = 1 },
       text{ r.id, size = "xs", color = "text-muted", mono = true },
@@ -427,7 +427,7 @@ return {
       local rows = {}
       for _, r in ipairs(waiting) do
         local on = current and current.id == r.id
-        rows[#rows + 1] = row{ gap = 8, w = "full", on = "open", arg = r.id, key = "relay-req-" .. r.id, fill = on and "active-bg" or nil, radius = "sm", px = 4, py = 2,
+        rows[#rows + 1] = row{ gap = 8, w = "full", on = "open", arg = r.id, key = "relay-req-" .. r.id, fill = on and "active-bg" or nil, hover = on and "active-bg" or "hover-subtle", radius = "sm", px = 4, py = 2,
           badge{ KIND[r.kind] or r.kind, tone = r.state == "answered" and "green" or "amber" },
           text{ who(r), size = "sm", weight = "medium", color = "text-bright" },
           text{ gist(r.question), size = "sm", color = "text-muted", truncate = true, grow = 1 },
@@ -442,7 +442,7 @@ return {
     local others = {}
     for _, r in ipairs(out) do
       if not current or r.id ~= current.id then
-        others[#others + 1] = row{ gap = 8, w = "full", on = "open", arg = r.id, key = "relay-out-" .. r.id, radius = "sm", px = 4, py = 2,
+        others[#others + 1] = row{ gap = 8, w = "full", on = "open", arg = r.id, key = "relay-out-" .. r.id, hover = "hover-subtle", radius = "sm", px = 4, py = 2,
           icon{ "reload", size = 12, color = "blue" },
           text{ (r.to or "?") .. " is answering", size = "sm", color = "text" },
           text{ "for " .. who(r) .. " · " .. gist(r.question), size = "sm", color = "text-muted", truncate = true, grow = 1 },

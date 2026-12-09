@@ -285,7 +285,7 @@ local function toast(ui, hovered, w)
     }
   end
   return column{ key = "files-toast", hover_zone = "files-toast", w = tw, px = 12, py = 8, radius = "md",
-    fill = "surface", border = "border", lift = "float",
+    fill = "surface", lift = "float",
     pin = { left = math.floor((w - tw) / 2), bottom = 12 }, body }
 end
 
@@ -320,7 +320,7 @@ end
 -- A folder of .sbxw-artifacts: one row with its file count, folded until
 -- pressed, so a deep tree costs one row per folder shown.
 local function folderview(r)
-  return row{ gap = 8, w = "full", px = 8, py = 4, radius = "xs", key = "files-row-" .. r.id, on = "fold", arg = r.id, fill = r.cursor and "elevated" or nil,
+  return row{ gap = 8, w = "full", px = 8, py = 4, radius = "sm", key = "files-row-" .. r.id, on = "fold", arg = r.id, fill = r.cursor and "elevated" or nil, hover = r.cursor and "elevated" or "hover-subtle",
     on_right = (not r.open) and "fold" or nil, on_left = r.open and "fold" or nil,
     (r.depth or 0) > 0 and spacer{ w = 12 * r.depth, grow = 0 } or false,
     icon{ r.open and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
@@ -335,7 +335,7 @@ end
 local function dirview(r)
   local count = r.loading and "…" or (r.count and (r.count .. (r.count == 1 and " item" or " items")) or nil)
   return column{ w = "full", gap = 2,
-    row{ gap = 8, w = "full", px = 8, py = 4, radius = "xs", key = "files-row-" .. r.id, on = "expand", arg = r.id, hover_group = true,
+    row{ gap = 8, w = "full", px = 8, py = 4, radius = "sm", hover = "hover-subtle", key = "files-row-" .. r.id, on = "expand", arg = r.id, hover_group = true,
       on_right = (not r.open) and "expand" or nil, on_left = r.open and "expand" or nil,
       fill = r.cursor and "elevated" or nil, help = (r.open and "Fold " or "Open ") .. r.name .. " here (Right, Left)",
       (r.depth or 0) > 0 and spacer{ w = 12 * r.depth, grow = 0 } or false,
@@ -408,7 +408,7 @@ local function rows(ui, flat)
         or ("Nothing here. Home is at ~ (" .. (ui.home or "/home/agent") .. "): press Home at the left."),
       recent = "Nothing written in the last " .. (ui.recent_days or 7) .. " days.",
     }
-    list[#list + 1] = note(loading and "Loading…" or empty[ui.tab] or "", nil)
+    list[#list + 1] = row{ w = "full", justify = "center", py = 40, key = "files-empty", note(loading and "Loading…" or empty[ui.tab] or "", nil) }
   end
   -- Narrow, the whole tree scrolls as one (the caller's scroll).
   if flat then return column(list) end

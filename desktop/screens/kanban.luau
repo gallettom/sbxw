@@ -56,7 +56,7 @@ end
 local function card(c, wide)
   return column{ key = c.id, on = "open", arg = c.id, selected = c.selected,
     gap = 4, px = 12, py = 8, radius = "md", w = "full",
-    fill = c.selected and "active-bg" or "surface", border = c.border or "elevated", hover = "hover-subtle",
+    fill = c.selected and "active-bg" or "surface", border = c.border, lift = "card", hover = "hover-subtle",
     help = c.help,
     row{ gap = 8, w = "full",
       c.team_color and column{ w = 8, h = 8, radius = "mark", fill = c.team_color, help = c.team_help } or false,
@@ -162,7 +162,7 @@ local function panel(t, ow)
       -- A press on a preview opens it large (kanban_picture: only a view).
       if f.img then pics[#pics + 1] = column{ key = f.el_pic, radius = "xs", hover = "hover-subtle", on = "picture", arg = f.id, help = "Show the picture",
         image{ key = f.img, max_w = 180, max_h = 120 } } end
-      chips[#chips + 1] = row{ gap = 4, px = 8, h = 24, radius = "pill", fill = "surface-alt", border = "elevated", key = f.el, on = "file", arg = f.id, help = f.help,
+      chips[#chips + 1] = row{ gap = 4, px = 8, h = 24, radius = "pill", fill = "elevated", hover = "active-bg", key = f.el, on = "file", arg = f.id, help = f.help,
         icon{ f.icon or "file", size = 12, color = "text-muted" },
         text{ f.name or "", size = "xs", truncate = true, max_w = 220 },
         text{ f.size or "", size = "xs", color = "text-muted" },

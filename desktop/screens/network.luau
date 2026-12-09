@@ -158,7 +158,7 @@ local function requests(data, state)
           on = "answer", arg = { id = r.id, option = o.id }, key = "answer-" .. r.id .. "-" .. o.id })
       end
     end
-    table.insert(out, column{ gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = r.kind == "network" and "elevated" or "amber", key = "req-" .. r.id,
+    table.insert(out, column{ gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = r.kind ~= "network" and "amber" or nil, lift = "card", key = "req-" .. r.id,
       row{ gap = 8, w = "full",
         badge{ kinds[r.kind] or r.kind or "request", tone = r.kind == "network" and "neutral" or "amber" },
         text{ r.title or "", mono = true, color = "text-bright", truncate = true, grow = 1 },
@@ -260,7 +260,7 @@ end
 -- for. Every word of it is sbx's, set as text. The remove button is the
 -- rules list's own (the same intents), only for a rule id the panel lists.
 local function why_view(w)
-  local out = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = "elevated", key = "why-answer" }
+  local out = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", lift = "card", key = "why-answer" }
   local head = row{ gap = 8, w = "full",
     text{ "Why " .. (w.target or "") .. "?", size = "sm", weight = "semibold", color = "text-bright", truncate = true, grow = 1 },
     button{ icon = "close", variant = "ghost", dense = true, on = "why_close", key = "why-close", help = "Hide" },

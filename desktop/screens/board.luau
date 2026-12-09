@@ -425,7 +425,7 @@ local function picker_menu(ui, ow, oh, wide)
   end
   local est = 8 + 58 * (#(ui.teams or {}) + 1) + ((p.more or 0) > 0 and 32 or 0) + 24
   local h = math.max(80, math.min(est, (oh or 600) - 24))
-  return column{ pin = { left = 0, top = 0 }, w = mw, key = "board-picker", fill = "surface", border = "elevated", radius = "md", pad = 4,
+  return column{ pin = { left = 0, top = 0 }, w = mw, key = "board-picker", fill = "surface", lift = "float", radius = "card", pad = 4,
     scroll{ h = h, key = "board-picker-scroll", column(list) } }
 end
 
@@ -557,7 +557,7 @@ local function summary(s, ui, narrow, below)
     end
   end
   if hidden > 0 then
-    head[#head + 1] = row{ key = "board-chip-more", on = "expand", arg = "summary", h = 24, px = 8, radius = "pill", fill = "floor", border = "elevated", hover = "hover-subtle",
+    head[#head + 1] = row{ key = "board-chip-more", on = "expand", arg = "summary", h = 24, px = 8, radius = "pill", fill = "elevated", hover = "active-bg",
       help = hidden .. " more thread" .. (hidden == 1 and "" or "s") .. ": Details lists them all", text{ "+" .. hidden, size = "xs", weight = "semibold", color = "text-muted" } }
   end
   local links = { gap = 2, key = "board-links" }
@@ -654,7 +654,7 @@ local function fileview(f, sb)
       f.removed ~= nil and text{ "-" .. tostring(f.removed), size = "xs", mono = true, color = "red" } or false },
   }
   if f.open then
-    local d = { gap = 0, w = "full", key = "board-diff-" .. f.path, radius = "xs", fill = "floor", border = "elevated", pad = 4, clip = true }
+    local d = { gap = 0, w = "full", key = "board-diff-" .. f.path, radius = "sm", fill = "floor", pad = 4, clip = true }
     for _, g in ipairs(f.groups or {}) do
       local color, fill = "text", nil
       if g.kind == "add" then color, fill = "green", "green-tint"

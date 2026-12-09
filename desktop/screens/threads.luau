@@ -80,7 +80,7 @@ local function session_row(data, sb, s, running_sb)
       table.insert(buttons, button{ s.kind == "same" and "Close session" or "Close thread", icon = "close", variant = "danger", on = "close", arg = args, key = key .. "-close" })
     end
   end
-  return column{ gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = s.state == "wants" and "amber" or "elevated", key = key,
+  return column{ gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = s.state == "wants" and "amber" or nil, lift = "card", key = key,
     head,
     #meta > 0 and text{ table.concat(meta, " · "), size = "sm", color = "text-muted", truncate = true } or false,
     (s.summary and s.summary ~= "") and text{ s.summary, size = "sm", color = "text-soft", wrap = true, pills = sb } or false,
@@ -101,7 +101,7 @@ local function plan_block(data, v, sb)
   if ml then
     local tints = { green = "green-tint", red = "red-tint", amber = "amber-tint", blue = "blue-tint" }
     local tone = ml.tone ~= "neutral" and ml.tone or "text-muted"
-    table.insert(out, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = tints[ml.tone] or "surface-alt", border = ml.tone ~= "neutral" and ml.tone or "elevated", key = "plan-merge-line",
+    table.insert(out, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = tints[ml.tone] or "surface-alt", border = ml.tone ~= "neutral" and ml.tone or nil, key = "plan-merge-line",
       icon{ ml.tone == "red" and "warning" or "check", color = tone },
       column{ gap = 2, grow = 1,
         text{ ml.word, weight = "semibold", color = "text-bright", wrap = true, key = "plan-merge-word" },
@@ -114,7 +114,7 @@ local function plan_block(data, v, sb)
     if p.sandbox == sb and p.state == "approved" and not p.closed and p.id ~= v.merge and not (ml and p.id == ml.plan) and not (p.merge and p.merge.state == "merged") then
       local n, done = 0, 0
       for _, t in ipairs(p.threads or {}) do n = n + 1; if t.state == "done" then done = done + 1 end end
-      table.insert(out, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = "elevated", key = "plan-" .. p.id,
+      table.insert(out, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "surface-alt", lift = "card", key = "plan-" .. p.id,
         text{ "Plan: " .. done .. " of " .. plural(n, "thread") .. " done" .. ((p.merge and p.merge.state == "abandoned") and ", merge abandoned" or ""), grow = 1, truncate = true },
         button{ "Status", on = "review", arg = p.id, key = "plan-status-" .. p.id } })
     end
@@ -207,7 +207,7 @@ local function worktrees_tab(data, sb)
   end
   for i, r in ipairs(w.repos or {}) do
     local name = (r.path ~= "" and r.path) or ((w.workspace or ""):match("([^/]+)/?$") or "workspace")
-    local items = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = "elevated", key = "wt-repo-" .. i,
+    local items = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", lift = "card", key = "wt-repo-" .. i,
       row{ gap = 8, w = "full", icon{ "folder", size = 12, color = "text-muted" }, text{ name, weight = "medium", color = "text-bright", truncate = true, grow = 1 },
         badge{ r.base or "HEAD", tone = "blue", help = "The branch the main checkout is on: the threads merge into it" } },
     }
@@ -332,7 +332,7 @@ return {
     local ui = data.threads_ui or {}
     local tab = ui.tab or "sessions"
     if not sb then
-      return column{ h = "full", pad = 12, gap = 8, note("No sandbox to show: create one, or start one, first.") }
+      return column{ h = "full", w = "full", pad = 24, align = "center", justify = "center", key = "threads-empty", note("No sandbox to show: create one, or start one, first.") }
     end
     -- Quiet tabs, as Setup's: the current one on a neutral tint, the others
     -- plain. A tab is where you look, not the view's primary action.

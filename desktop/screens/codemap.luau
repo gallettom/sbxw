@@ -22,7 +22,7 @@ local function lens_box(ui, open)
     return row{ w = "full", spacer{}, button{ "Write a lens…", key = "codemap-lens-open", icon = "plus", on = "lens_toggle", variant = "ghost",
       help = "Retell the map for one reader (a product owner, a new joiner)" } }
   end
-  return column{ gap = 4, w = "full", pad = 8, radius = "sm", border = "border",
+  return column{ gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt",
     row{ w = "full", text{ "Write a lens", size = "sm", weight = "medium" }, spacer{},
       button{ icon = "close", key = "codemap-lens-close", on = "lens_toggle", variant = "ghost", help = "Close" } },
     note("Retell the map for one reader, in a background session of this sandbox's agent."),
@@ -39,9 +39,10 @@ end
 
 local function empty(ui)
   local run = ui.run
-  return column{ gap = 8, pad = 12, w = "full",
-    text{ "No code map in this sandbox yet.", weight = "semibold" },
-    note("A map is a few linked Markdown files under .sbxw-artifacts/codemap/ saying what the project does and why, and where each idea lives."),
+  return column{ gap = 12, px = 24, py = 40, w = "full", align = "center", key = "codemap-empty",
+    text{ "No code map in this sandbox yet.", size = "title", weight = "semibold", color = "text-bright" },
+    column{ w = "full", max_w = 420,
+      note("A map is a few linked Markdown files under .sbxw-artifacts/codemap/ saying what the project does and why, and where each idea lives.") },
     run and nz(run.label) and note(run.label, run.phase == "failed" and "red" or "amber") or false,
     row{ gap = 8,
       button{ ui.writing and "Writing the map…" or "Generate code map", key = "codemap-generate", icon = "sparkle", variant = "primary",
@@ -58,7 +59,7 @@ local function side(ui, d)
     kids[#kids + 1] = note("Nothing links here yet.")
   end
   for i, b in ipairs(d.backlinks or {}) do
-    kids[#kids + 1] = row{ gap = 8, w = "full", px = 4, py = 2, radius = "xs", key = "codemap-back-" .. i, on = "doc", arg = { doc = b.from, anchor = b.anchor },
+    kids[#kids + 1] = row{ gap = 8, w = "full", px = 4, py = 2, radius = "sm", hover = "hover-subtle", key = "codemap-back-" .. i, on = "doc", arg = { doc = b.from, anchor = b.anchor },
       text{ b.from, size = "sm", color = "blue" }, nz(b.section) and text{ b.section, size = "xs", color = "text-muted", truncate = true, grow = 1 } or false }
   end
   kids[#kids + 1] = spacer{ h = 4 }
@@ -71,7 +72,7 @@ local function side(ui, d)
     kids[#kids + 1] = spacer{ h = 4 }
     kids[#kids + 1] = head("Code referenced")
     for i, c in ipairs(d.code) do
-      kids[#kids + 1] = row{ w = "full", px = 4, py = 2, radius = "xs", key = "codemap-code-" .. i, on = "copy", arg = c, help = "Copy the path",
+      kids[#kids + 1] = row{ w = "full", px = 4, py = 2, radius = "sm", hover = "hover-subtle", key = "codemap-code-" .. i, on = "copy", arg = c, help = "Copy the path",
         icon{ "copy", size = 12, color = "text-muted" }, text{ c, size = "xs", mono = true, truncate = true, grow = 1 } }
     end
   end

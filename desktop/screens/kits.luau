@@ -75,7 +75,7 @@ local function describe(ref, bundled, cur, f)
   local on = contains(cur, ref)
   local users = {}
   for _, n in ipairs(f.sandboxes or {}) do users[#users + 1] = n end
-  return column{ w = "full", gap = 8, pad = 12, radius = "md", border = "elevated", key = "kits-about",
+  return column{ w = "full", gap = 8, pad = 12, radius = "md", fill = "surface-alt", key = "kits-about",
     row{ w = "full", gap = 8,
       text{ ref, mono = true, weight = "semibold", color = "text-bright", truncate = true, grow = 1, help = ref },
       badge{ lab, tone = lab == "Jarvis kit" and "purple" or "neutral" },
@@ -209,7 +209,7 @@ return {
       local on = contains(cur, b.ref)
       bundled[#bundled + 1] = row{ w = "full", gap = 8,
         checkbox{ b.ref, value = on, on = "toggle", arg = { ref = b.ref, path = f.path, list = cur }, disabled = broken, key = "kit-" .. b.name },
-        row{ gap = 8, grow = 1, min_w = 0, px = 4, h = 28, radius = "xs", key = "kit-sel-" .. b.name, on = "sel", arg = b.ref,
+        row{ gap = 8, grow = 1, min_w = 0, px = 4, h = 28, radius = "sm", hover = "hover-subtle", key = "kit-sel-" .. b.name, on = "sel", arg = b.ref,
           fill = state.sel == b.ref and "active-bg" or nil, hover = "hover-subtle", help = "What " .. b.ref .. " gives a sandbox",
           b.default and badge{ "default", help = "What a file without a kits line gets" } or false,
           text{ b.about or "", size = "sm", color = on and "text-soft" or "text-muted", truncate = true, grow = 1 },
@@ -229,7 +229,7 @@ return {
       if i > shown then break end
       local lab = kit_label(ref)
       rows[#rows + 1] = row{ w = "full", gap = 8,
-        row{ gap = 8, grow = 1, min_w = 0, px = 4, h = 28, radius = "xs", key = "kit-sel-" .. ref, on = "sel", arg = ref,
+        row{ gap = 8, grow = 1, min_w = 0, px = 4, h = 28, radius = "sm", hover = "hover-subtle", key = "kit-sel-" .. ref, on = "sel", arg = ref,
           fill = state.sel == ref and "active-bg" or nil, hover = "hover-subtle", help = ref,
           dot{ tone = "green" },
           text{ ref, mono = true, truncate = true, grow = 1 },
