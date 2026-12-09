@@ -193,12 +193,20 @@ fn denied(mut col: El, name: &str, d: &J, p: &str) -> El {
     col = col.child(small(&format!("sbx denied {n} host{}:", if n == 1 { "" } else { "s" }), "red-text").key(format!("{p}-{name}-denied")));
     for h in hosts.iter().take(DENIED_SHOWN) {
         let host = h["host"].as_str().unwrap_or("").to_string();
+        // The host in monospace beside "allowed" or its allow's label (both
+        // Inter): on Inter's baseline, one baseline per line
+        // (theme::on_ui_baseline). Its box keeps its height: nothing moves.
+        let mono = screen::body(TEXT, 400.0).mono();
+        let mut host_t = text(host.clone()).key(format!("{p}-{name}-denied-{host}-host")).font(mono).color(c("text")).truncate().min_w(0.0).grow(1.0);
+        if let Some((on_ui, line_h)) = theme::on_ui_baseline(mono) {
+            host_t = host_t.font(on_ui).h(line_h);
+        }
         let mut r = row()
             .key(format!("{p}-{name}-denied-{host}"))
             .w_full()
             .gap(crate::theme::spacing::INLINE)
             .items_center()
-            .child(text(host.clone()).font(screen::body(TEXT, 400.0).mono()).color(c("text")).truncate().min_w(0.0).grow(1.0));
+            .child(host_t);
         if h["allowed"] == true {
             r = r.child(small("allowed", "green"));
         } else {

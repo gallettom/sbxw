@@ -458,6 +458,15 @@ fn the_bring_ups_corner_cards() {
     for key in ["corner-job-kits-web-error", "corner-job-kits-web-denied", "corner-job-allow-kits-web-a.dev", "corner-job-allow-kits-web-b.dev", "corner-job-dismiss-kits-web"] {
         assert!(rt.find(key).is_some(), "{key}");
     }
+    // The host in monospace draws on its allow's (Inter's) baseline
+    // (theme::on_ui_baseline moves its glyphs, not its box): the box keeps
+    // its line's own height, centred on the row with the allow.
+    let mono = crate::screen::body(super::TEXT, 400.0).mono();
+    let line_h = crate::theme::on_ui_baseline(mono).map_or(mono.line_px(), |(_, h)| h);
+    let (host, _) = rt.presented("corner-job-kits-web-denied-a.dev-host").expect("the host drawn");
+    let (allow, _) = rt.presented("corner-job-allow-kits-web-a.dev").unwrap();
+    assert!((host[3] - line_h).abs() < 0.5, "the host's box keeps its line's height ({line_h}): {host:?}");
+    assert!((host[1] + host[3] / 2.0 - (allow[1] + allow[3] / 2.0)).abs() < 0.5, "centred on the row with its allow: {host:?} {allow:?}");
     // Four: three cards, the oldest behind "and 1 more".
     assert!(rt.find("corner-job-payments-v2").is_none(), "capped at {}", super::jobs::CORNER_MAX);
     assert!(rt.find("corner-jobs-more").is_some());
