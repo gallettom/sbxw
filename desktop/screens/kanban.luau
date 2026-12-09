@@ -62,12 +62,16 @@ local function origin(c)
     c.plan and button{ "Move to Planned", variant = "ghost", tone = "blue", dense = true, on = "plan", arg = c.id, key = c.plan.el, help = "Planned is where a lead takes tickets from" } or false }
 end
 
--- The insertion mark in the 8 pt gap above (`before`) or below a card.
-local function insert_mark(at)
-  local half = math.floor(4 + theme.drag.mark / 2)
-  return column{ key = "kanban-insert", h = theme.drag.mark, radius = "pill", fill = "focus",
-    pin = at == "before" and { left = 0, right = 0, top = -half } or { left = 0, right = 0, bottom = -half } }
+-- The place a card dropped here lands: the cards part, and a line in the
+-- accent crosses the column there (theme.drag.mark thick, in an 8 pt gap of
+-- its own: the column's gap on its other side).
+local function insert_slot(at)
+  return column{ key = "kanban-insert-slot", w = "full", h = theme.drag.mark + theme.space.sm,
+    justify = at == "before" and "start" or "end",
+    column{ key = "kanban-insert", w = "full", h = theme.drag.mark, radius = "pill", fill = "accent" } }
 end
+
+local card_body -- below: the card itself
 
 -- `dd`: the drag under way (`data.app.drag` and the dragged card), if any;
 -- `prev`, `next`: the cards around this one in its column (a drop next to
@@ -76,19 +80,29 @@ local function card(c, wide, dd, narrow, prev, next)
   local dragged = dd and dd.card and dd.card.id == c.id
   -- Takes the dragged card before or after it: same order group, not itself.
   local takes = dd and dd.card and dd.card.order and c.order == dd.card.order and not dragged
-  local mark = false
-  if takes and dd.over == c.id then
+  local el = card_body(c, wide, narrow, dragged)
+  if not takes then return el end
+  -- The target wraps the card and the slot that opens beside it, so the
+  -- pointer stays on it while the cards part.
+  local at = nil
+  if dd.over == c.id then
     local own = (dd.at == "before" and prev == dd.card.id) or (dd.at == "after" and next == dd.card.id)
-    if not own then mark = insert_mark(dd.at) end
+    if not own then at = dd.at end
   end
+  return column{ key = c.id .. "-drop", w = "full", drop = c.id, on_drop = "drop",
+    at == "before" and insert_slot("before") or false,
+    el,
+    at == "after" and insert_slot("after") or false }
+end
+
+-- A card: its number, title, marks, thread; draggable when Rust says so.
+card_body = function(c, wide, narrow, dragged)
   return column{ key = c.id, on = "open", arg = c.id, selected = c.selected,
     gap = 4, px = 12, py = 8, radius = "md", w = "full",
     fill = c.selected and "active-bg" or "surface", border = c.border, lift = "card", hover = "hover-subtle",
     help = c.help,
     drag = (c.drag and (not narrow or c.order)) and c.drag or nil,
-    drop = takes and c.id or nil, on_drop = takes and "drop" or nil,
     opacity = dragged and theme.drag.source or nil,
-    mark,
     row{ gap = 8, w = "full",
       c.team_color and column{ w = 8, h = 8, radius = "mark", fill = c.team_color, help = c.team_help } or false,
       text{ c.num or "", size = "xs", mono = true, color = "text-muted", help = c.thread_card and "A thread with no ticket: its plan's goal" or nil },

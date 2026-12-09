@@ -978,9 +978,11 @@ and draws the marks from `data.app.drag` (`screen.rs`, "Dragging").
 - **A press stays a press** until the pointer travels
   `theme.drag.threshold` (4 pt): released before, the element's `on` runs as
   always. Past it the drag starts: the press is not sent, a copy of the
-  element (the ghost, at `theme.drag.ghost` opacity, lifted, hidden from
-  screen readers) follows the pointer where it took the element, and the
-  screen renders again with `data.app.drag`.
+  element (the ghost: opaque, lifted as a menu, hidden from screen readers)
+  hangs `theme.drag.offset` below and right of the pointer, as the pane
+  bars' chip does, so what the pointer points at stays in view, and the
+  screen renders again with `data.app.drag`. A press on a button inside a
+  draggable element is the button's: it never drags.
 - **The target under the pointer** is the innermost `drop` whose box holds it,
   inside the scroll viewport it sits in (a card scrolled out of its column
   takes nothing); `at` is the half of it the pointer is in. The screen renders
@@ -997,10 +999,13 @@ and draws the marks from `data.app.drag` (`screen.rs`, "Dragging").
   motion as always; what moved shows when the screen renders the new data.
 - **Draw the marks from tokens.** The built-in Kanban marks a target that
   takes the dragged element with a `focus` border, the one under the pointer
-  with an `accent-tint` fill, an insertion place with a `focus` bar
-  `theme.drag.mark` tall, and the dragged element where it was at
-  `theme.drag.source` opacity (`focus` reads at 3:1 on `floor` and on
-  `accent-tint`: `theme::tests::contrast_of_every_pair_used`). The cursor
+  with an `accent-tint` fill, an insertion place by parting the cards
+  there with an `accent` line `theme.drag.mark` thick across the column,
+  and the dragged element where it was at `theme.drag.source` opacity
+  (`focus` reads at 3:1 on `floor` and on `accent-tint`, `accent` on
+  `floor`: `theme::tests::contrast_of_every_pair_used`). To keep the
+  pointer on the target while the cards part, the target wraps the card
+  and the slot that opens beside it. The cursor
   is a grab hand over a draggable element (the Mac only).
 - **Every drag needs a button.** A drag is the pointer's way; the same move
   must be a button or a key (the keyboard and screen readers never drag).
@@ -1042,7 +1047,7 @@ switch every screen is loaded again and renders with the new values. So:
 | `theme.space` | `xxs` 2, `xs` 4, `sm` 8, `md` 12, `lg` 16, `xl` 24, `xxl` 32, `xxxl` 40 |
 | `theme.line_height` | 1.4 (a multiple of the size): one-line text and lists |
 | `theme.line_height_read` | 1.5: wrapped text, Markdown, a textarea |
-| `theme.drag` | `threshold` 4 (points the pointer travels before a press becomes a drag), `ghost` 0.92 (the ghost's opacity), `source` 0.4 (the dragged element where it was), `mark` 2 (an insertion bar's thickness) |
+| `theme.drag` | `threshold` 4 (points the pointer travels before a press becomes a drag), `offset` 14 (the ghost below and right of the pointer), `source` 0.4 (the dragged element where it was), `mark` 2 (an insertion bar's thickness) |
 | `theme.stroke` | `hairline` 1 (a field's edge), `focused` 1.5 (the pane that has the keyboard), `state` 3 (a state's edge, as the top bar's notice has) |
 | `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold), `avatar` 28 (an author's avatar beside their author line) |
 
@@ -3102,15 +3107,20 @@ The drops run the buttons' intents:
 - a Planned card with `can_unplan` on Backlog: `kanban_unplan {id}`;
 - a Planned card before or after another of its order group:
   `kanban_move {id, to = "before"|"after", ref}`, posting `/move`
-  `{"to", "ref": <n>}`; the insertion mark (`kanban-insert`) shows only
-  there, never at its own place.
+  `{"to", "ref": <n>}`; there the cards part and the insertion line
+  (`kanban-insert`, `accent`, across the column) shows, never at its own
+  place.
 
 Mid-drag the columns that take the card have a `focus` border, the one
 under the pointer an `accent-tint` fill, the others stay as they are; the
-card stays where it was, faded. A drop anywhere else does nothing; a
+card stays where it was, faded, and its opaque copy hangs below and right
+of the pointer. A drag that starts on a card's buttons (Move to Planned,
+the issue's key) is the button's press. A drop anywhere else does nothing; a
 refusal of the daemon (another priority, a thread, an older daemon that
-does not know `before`/`after` or `/unplan`) shows as the Kanban's error
-notice and the board is read again, the card where it was. The drag is
+does not know `before`/`after` or `/unplan`: a 400 or 409 with its
+reason) shows that reason in the top bar's error notice, as the Kanban's
+other refusals (`Action::error`), and the board is read again, the card
+where it was. The drag is
 refused where a press is (a dialog, a modal, Jarvis's proposal, the panel's
 scrim, `covered_top`). Narrow (one column at a time: under 900 pt, 1,080 pt
 with Backlog) a drag only reorders inside Planned; the panel's buttons move

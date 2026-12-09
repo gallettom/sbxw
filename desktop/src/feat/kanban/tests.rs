@@ -1609,7 +1609,8 @@ fn lane_spot(rt: &Runtime<App>, col: &str) -> (f32, f32) {
 }
 
 /// A pointer drag, from the press to the stand-in's answer, for each move:
-/// a press without movement still opens the card; Planned's insertion mark;
+/// a press without movement still opens the card, a drag from its buttons
+/// does not drag; the ghost opaque, below and right of the pointer; Planned's insertion mark;
 /// the send's Confirm (Cancel calls nothing); a drag refused under a dialog,
 /// on a column that does not take the card, for a card that does not drag;
 /// Escape puts it back; under reduced motion the drop lands at once.
@@ -1628,18 +1629,31 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     assert!(rt.presented("kanban-panel").is_some(), "a press under the threshold is a press");
     intent(&mut rt, "kanban_key", json!({ "key": "escape" }));
     assert!(rt.presented("kanban-panel").is_none());
+    // A drag that starts on the card's own buttons (its issue link, Move to
+    // Planned) is the button's: no ghost, no drop, nothing moved.
+    for b in ["issue", "plan"] {
+        let k = format!("{t20}-{b}");
+        let from = center(&rt, &k);
+        let spot = lane_spot(&rt, "planned");
+        drag_to(&mut rt, from, spot, false);
+        assert!(rt.presented("screen-ghost").is_none(), "{k}: a button does not drag");
+        rt.pointer_up(spot.0, spot.1);
+        settle(&mut rt);
+        assert_eq!(column_of(&ui_now(&rt), "T-20"), "backlog", "{k}: released away, nothing moved");
+    }
     // Backlog to Planned; mid-drag the ghost follows the pointer.
     let to = lane_spot(&rt, "planned");
     drag_to(&mut rt, p, to, false);
-    let (g, _) = rt.presented("drag-ghost").expect("the ghost while dragging");
-    assert!((g[0]..g[0] + g[2]).contains(&to.0) && (g[1]..g[1] + g[3]).contains(&to.1), "under the pointer: {g:?}");
+    let (g, _) = rt.presented("screen-ghost").expect("the ghost while dragging");
+    let off = crate::theme::drag::OFFSET;
+    assert!((g[0] - to.0 - off).abs() < 1.0 && (g[1] - to.1 - off).abs() < 1.0, "below and right of the pointer: {g:?}, pointer {to:?}");
     let (_, ghost) = rt.presented(&format!("drag-ghost-{t20}")).expect("the ghost's card");
-    assert!((ghost - crate::theme::drag::GHOST).abs() < 0.01, "the ghost at theme.drag.ghost, not faded as the card left behind: {ghost}");
+    assert!(ghost > 0.99, "the ghost opaque, not faded as the card left behind: {ghost}");
     let (_, left) = rt.presented(&t20).unwrap();
     assert!(left < 0.5, "the card where it was, faded: {left}");
     rt.pointer_up(to.0, to.1);
     settle(&mut rt);
-    assert!(rt.presented("drag-ghost").is_none());
+    assert!(rt.presented("screen-ghost").is_none());
     assert_eq!(column_of(&ui_now(&rt), "T-20"), "planned");
     assert!(rt.presented("kanban-panel").is_none(), "a drag released on itself is no press");
     // Planned (a tracker's ticket) back to Backlog.
@@ -1677,7 +1691,15 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     let (r, _) = rt.presented(&card_key(&rt, "T-2")).unwrap();
     let from = center(&rt, &card_key(&rt, "T-25"));
     drag_to(&mut rt, from, (r[0] + r[2] / 2.0, r[1] + 4.0), false);
-    assert!(rt.presented("kanban-insert").is_some(), "the insertion mark before T-2");
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (line, _) = rt.presented("kanban-insert").expect("the insertion mark before T-2");
+    let (moved, _) = rt.presented(&card_key(&rt, "T-2")).unwrap();
+    let part = crate::theme::drag::MARK + 8.0;
+    assert!((moved[1] - r[1] - part).abs() < 1.0, "the cards part by the mark's slot: T-2 at {} then {}", r[1], moved[1]);
+    let (g, _) = rt.presented("screen-ghost").unwrap();
+    assert!(line[1] + line[3] <= g[1] && line[2] > r[2] - 1.0, "the line whole, across the column, above the ghost's body: line {line:?}, ghost {g:?}");
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + 4.0);
     settle(&mut rt);
     let order = planned_order(&ui_now(&rt));
@@ -1692,7 +1714,7 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
         let from = center(&rt, &card_key(&rt, num));
         let spot = lane_spot(&rt, "planned");
         drag_to(&mut rt, from, spot, false);
-        assert!(rt.presented("drag-ghost").is_none(), "{num}: no drag");
+        assert!(rt.presented("screen-ghost").is_none(), "{num}: no drag");
         let to = lane_spot(&rt, "planned");
         rt.pointer_up(to.0, to.1);
         settle(&mut rt);
@@ -1707,7 +1729,7 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     drag_to(&mut rt, from, spot, false);
     rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
     rt.frame(1.0 / 60.0);
-    assert!(rt.presented("drag-ghost").is_none(), "Escape ends the drag at once");
+    assert!(rt.presented("screen-ghost").is_none(), "Escape ends the drag at once");
     let to = lane_spot(&rt, "backlog");
     rt.pointer_up(to.0, to.1);
     settle(&mut rt);
@@ -1722,7 +1744,7 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     let to = lane_spot(&rt, "planned");
     rt.pointer_up(to.0, to.1);
     rt.frame(1.0 / 60.0);
-    assert!(rt.presented("drag-ghost").is_none());
+    assert!(rt.presented("screen-ghost").is_none());
     settle(&mut rt);
     assert_eq!(column_of(&ui_now(&rt), "T-20"), "planned");
     }

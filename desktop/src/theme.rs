@@ -897,13 +897,15 @@ pub mod motion {
 /// `on_drop` in docs/screens.md; screen.rs): `THRESHOLD` the pointer's
 /// travel (points) before a press becomes a drag, so a press that does not
 /// move still presses (the pane bars' own drag uses the same distance);
-/// `GHOST` the opacity of the copy that follows the pointer; `SOURCE` the
+/// `OFFSET` where the copy that follows the pointer (opaque, lifted as a
+/// menu) hangs, below and right of it, as the pane bars' chip does, so the
+/// pointer and an insertion mark on its left stay in view; `SOURCE` the
 /// opacity the screen gives the dragged element's place while it is away;
 /// `MARK` the thickness of an insertion mark between two items (in
-/// `focus`). Nothing of a drag moves at rest, and a drop lands at once.
+/// `accent`). Nothing of a drag moves at rest, and a drop lands at once.
 pub mod drag {
     pub const THRESHOLD: f32 = 4.0;
-    pub const GHOST: f32 = 0.92;
+    pub const OFFSET: f32 = 14.0;
     pub const SOURCE: f32 = 0.4;
     pub const MARK: f32 = 2.0;
 }
@@ -1095,7 +1097,7 @@ pub fn to_json() -> serde_json::Value {
         "line_height_read": LINE_HEIGHT_READ,
         "icon": { "sm": icon::SMALL, "md": icon::MEDIUM, "lg": icon::LARGE, "mark": icon::MARK },
         "stroke": { "hairline": stroke::HAIRLINE, "focused": stroke::FOCUSED, "state": stroke::STATE },
-        "drag": { "threshold": drag::THRESHOLD, "ghost": drag::GHOST, "source": drag::SOURCE, "mark": drag::MARK },
+        "drag": { "threshold": drag::THRESHOLD, "offset": drag::OFFSET, "source": drag::SOURCE, "mark": drag::MARK },
         "layout": {
             "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W,
             "pane_bar_h": layout::PANE_BAR_H, "traffic_lights_w": layout::TRAFFIC_LIGHTS_W,

@@ -241,7 +241,7 @@ impl Ui {
 // A `row` or `column` with `drag` can be dragged by the pointer, carrying its
 // string. The press stays a press until the pointer travels
 // `theme::drag::THRESHOLD`; then the drag starts, a copy of the element (its
-// ghost) follows the pointer, and the screen renders again with
+// ghost: opaque, lifted, below and right of the pointer) follows it, and the screen renders again with
 // `data.app.drag` (`{ drag, over, at }`) so it can mark the targets that take
 // it and an insertion place. The targets (`drop`) report where layout put
 // them (`Ui::drops`); the innermost one under the pointer, inside its scroll
@@ -261,8 +261,7 @@ pub struct Dragging {
     /// The press's point and the pointer's, in window points.
     pub start: [f32; 2],
     pub at: [f32; 2],
-    /// Where the press took the element (its own points), and its size.
-    pub grab: [f32; 2],
+    /// The element's size (the ghost's).
     pub size: [f32; 2],
     /// Past the threshold: a drag, no longer a press.
     pub active: bool,
@@ -317,7 +316,7 @@ fn drag_step<S: Host>(s: &mut S, screen: &str, me: &str, payload: &str, d: &rune
         rune::Phase::Down => {
             let sc = s.screen(screen);
             sc.ui.swallow = None;
-            sc.ui.drag = Some(Dragging { key: me.to_string(), payload: payload.to_string(), start: p, at: p, grab: [d.x, d.y], size: [d.w, d.h], active: false, over: None });
+            sc.ui.drag = Some(Dragging { key: me.to_string(), payload: payload.to_string(), start: p, at: p, size: [d.w, d.h], active: false, over: None });
         }
         rune::Phase::Move => {
             let sc = s.screen(screen);
@@ -384,10 +383,10 @@ fn find_keyed<'a>(n: &'a Node, k: &str) -> Option<&'a Node> {
 }
 
 /// The ghost: a copy of the dragged element, inert (its keys renamed, no
-/// drag or drop of its own, hidden from screen readers), at the pointer
-/// where the press took it, lifted, at `theme::drag::GHOST`: never the
-/// faded look a screen gives the element where it was while it is dragged
-/// (its `opacity`), nor a pinned child's place.
+/// drag or drop of its own, hidden from screen readers), opaque, lifted as
+/// a menu, below and right of the pointer (`theme::drag::OFFSET`): never
+/// the faded look a screen gives the element where it was while it is
+/// dragged (its `opacity`), nor a pinned child's place.
 fn ghost_of(n: &Node) -> Node {
     fn inert(n: &mut Node) {
         n.key = key_of(n).map(|k| format!("drag-ghost-{k}"));
@@ -1137,13 +1136,12 @@ fn build_view<S: Host>(s: &ScreenState, slot: bool) -> (El, Vec<El>, Option<El>)
         if let Some(src) = find_keyed(n, &dr.key) {
             let mut g = ghost_of(src);
             g.style.w = Some(Size::Pt(dr.size[0]));
-            g.style.lift = Some(theme::elevation::FLOAT);
+            g.style.lift = Some(theme::elevation::OVERLAY);
             let built = b.node::<S>(&g);
             b.overlays.push(
-                el().key("drag-ghost")
-                    .pin(Some(dr.at[0] - dr.grab[0]), Some(dr.at[1] - dr.grab[1]), None, None)
+                el().key("screen-ghost")
+                    .pin(Some(dr.at[0] + theme::drag::OFFSET), Some(dr.at[1] + theme::drag::OFFSET), None, None)
                     .w(dr.size[0])
-                    .opacity(theme::drag::GHOST)
                     .cursor(Cursor::Grabbing)
                     .a11y_hidden()
                     .transition(theme::still())
