@@ -242,6 +242,12 @@ fn a_plan_links_only_its_own_sandboxs_free_tickets_and_the_lead_is_told_of_the_r
                 let spawn = || async { Ok(crate::pty::Spawn { program: "sh".into(), args: vec!["-c".into(), "cat".into()], env: vec![] }) };
                 app.sessions.get_or_open(&sbxw_core::session::SessionKey::agent(sb("web")), 0, spawn).await.unwrap().0
             });
+            for ev in [serde_json::json!({ "hook_event_name": "SessionStart" }), serde_json::json!({ "hook_event_name": "Stop", "last_assistant_message": "ok" })] {
+                let mut ev = ev;
+                ev["session_id"] = "sid-lead".into();
+                ev["hook_version"] = 2.into();
+                app.ingest_hook(&sb("web"), ev);
+            }
             let mut rx = app.bus.subscribe();
             rt.block_on(async { app.ticket_send(&sb("web"), n) }).unwrap();
             assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, Event::Tickets(t) if t.what == "sent" && t.n == Some(n))));
