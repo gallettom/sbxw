@@ -1024,7 +1024,11 @@ impl App {
         // the pager under it (the current page's tab outline peeked out at
         // the top left). No handler and no focus of its own: a press finds
         // the tile (hit-testing goes by box), keys and focus are as before.
-        let ground = super::calm(el()).key(format!("overlay-ground-{name}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(c("floor"));
+        // One key for every overlay: when one replaces another the ground
+        // stays (it fades only at the first open and the last close) and
+        // the tile swaps on it at once, so no frame shows the panes through
+        // two half-faded grounds (the Dashboard's Conversation to Kanban).
+        let ground = super::calm(el()).key("overlay-ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(c("floor"));
         let tile = tile
             .radius(radius("md").unwrap())
             .clip_rounded(radius("md").unwrap())

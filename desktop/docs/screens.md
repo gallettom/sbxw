@@ -1042,9 +1042,11 @@ in it, with its tint under the pointer and the keyboard focus.
 **The focused pane and its row.** One record of focus (`App.focused`,
 `focused` on one entry of `data.app.panes`), two marks in one colour: the
 pane's sandbox's group colour (`app.groups`, `App::pane_focus_color`), else
-`accent`. The focused pane's border is `stroke::FOCUSED` (1.5 pt) of it on
-its sides and foot (`pane-N-focus`, pinned over the bar and the terminal,
-out of the flow, so no row or column changes; it lands at once), and its
+`accent`. The focused pane's border is of it on its sides and foot
+(`pane-N-focus`, pinned over the bar and the terminal, out of the flow, so
+no row or column changes; it lands at once): `stroke::FOCUSED` (1.5 pt)
+while typing goes to its terminal, `stroke::HAIRLINE` (1 pt) while the
+keyboard is elsewhere (below), and its
 top is the pane's 2 pt top line, which takes the same colour while the pane
 has the focus (`App::pane_line`) and still opens under the current tab. In the Sandboxes list
 (`sandboxes.luau`, `lit_of`), the row of that pane's sandbox has a 3 pt bar
@@ -1064,14 +1066,19 @@ These two marks mean the last focused pane: they stay while the keyboard is
 elsewhere (a field, a dialog, another window), so the pane typing would go
 back to is still marked.
 
-**Where typing goes: the keyboard's line.** The pane whose terminal receives
-what the person types now draws a line centred on its bottom edge: half the
-pane's inner width, `theme::focus::W` (2 pt) thick with round ends, in the
-same colour as its border (`App::pane_focus_color`; a page window: the
-group colour, else `accent`), pinned just inside the frame (`pane-N-keys`).
+**Where typing goes: the border at full strength.** The pane whose terminal
+receives what the person types now draws its border at full strength:
+`stroke::FOCUSED` (1.5 pt) on its sides and foot, in the same colour
+(`App::pane_focus_color`; a page window: the group colour, else `accent`),
+pinned to the pane's edges over the quiet hairline border (`pane-N-keys`).
+The last focused pane with the keyboard elsewhere keeps the hairline alone,
+so both states tell the focused pane from the others, in the same colour,
+and the change between them lands at once. There is no line on the bottom
+edge any more (the border goes all around). The terminal's grid draws no
+focus ring of its own (`terminal::view`, `no_focus_ring`): the border says
+where typing goes, also when an overlay closes and gives the keyboard back.
 It is out of the flow, so the terminal's rows and columns never change with
-it, and it lies over the terminal's bottom `PAD` (8 pt), below its last row.
-It is derived from one fact, the keyboard gate's: `App::keyboard_pane`
+it. It is derived from one fact, the keyboard gate's: `App::keyboard_pane`
 (`PageWin::keyboard_pane` in a page window) is the focused pane when the
 window is the active one, `terminal_may_take_keys` lets keys through (nothing
 covers the panes: no dialog, Confirm, modal, overlay, Jarvis's proposal or
@@ -1080,7 +1087,7 @@ grid, the pane is on the page shown and its terminal is live (connecting or
 connected, not closed, not disconnected). Rune's focus can only be read in a
 poll, so the poll keeps its finding (`keys_line`, never set elsewhere) and the
 view checks it against the gate again, so a dialog hides it in its first
-frame. So no pane has the line while a list's filter, the Sessions composer,
+frame. So no pane has the full border while a list's filter, the Sessions composer,
 a panel's input, a menu or any dialog has the keyboard, or while another
 window is active; each window is judged on its own. Tests:
 `focus_mark_tests` (moves, gaps, size), `pagewin_tests` (windows),
@@ -3546,6 +3553,13 @@ pager and the panes); the rail, the sidebar, the top and status bars stay.
 `close_panel`, Escape (after any menu, dialog or modal), its × or its rail
 entry pressed again close it. The core draws its header (icon, title,
 "Esc closes", ×, key `overlay-close`); the element is `overlay-<screen>`.
+It lies on a square, opaque ground of the window's floor, as big as it
+(`overlay-ground`, one key for every overlay, no handler, no focus). The
+ground fades in at the first open over the panes and out at the last close
+(at once under reduced motion, `shell::calm`); the tile lands at once on it.
+When an overlay replaces another (the Dashboard's conversation and Kanban,
+Commits to Files) the ground stays and only the tile swaps, so no frame
+shows the panes or the pager under it.
 The terminals keep running underneath and are not resized (it is drawn
 absolute over them; while an overlay or a base view is drawn, `App::panes_held`,
 a terminal's room has no layout handler, `terminal::pane_held`). When the
