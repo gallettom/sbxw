@@ -11,45 +11,53 @@
 local function nz(s) return s ~= nil and s ~= "" end
 
 local function note(t, color)
-  return text{ t, size = "xs", color = color or "text-muted", wrap = true }
+  return text{ t, size = "caption", color = color or "text-muted", wrap = true }
+end
+
+-- A field's label, over its field (the dialogs' one rhythm).
+local function label(t)
+  return text{ t, weight = "medium", color = "text" }
 end
 
 return {
   render = function(_, data)
     local f = data.kanban_source_form or {}
+    -- The dialogs' one rhythm: the head, what it is for at the reading
+    -- size, each field under its label with its note, the foot with one
+    -- primary.
     local kids = { gap = 16, w = "full", pad = 4, key = "kanban-source-fields" }
     kids[#kids + 1] = row{ gap = 8, w = "full",
-      text{ f.heading or "Ticket source", size = "lg", weight = "semibold", color = "text-bright" },
+      text{ f.heading or "Ticket source", size = "heading", weight = "semibold", color = "text-bright" },
       spacer{},
-      text{ f.sandbox or "", size = "sm", mono = true, color = "text-muted" } }
-    kids[#kids + 1] = note("Issues of a repository come in as tickets in Backlog. You move one to Planned when it should be worked on.")
-    kids[#kids + 1] = column{ gap = 4, w = "full",
-      text{ "Tracker", size = "sm", color = "text-muted" },
-      select{ id = "kanban-source-tracker", value = f.tracker or "github", items = f.trackers or {}, on = "tracker", w = 200 },
+      text{ f.sandbox or "", size = "caption", mono = true, color = "text-muted" } }
+    kids[#kids + 1] = text{ "Issues of a repository come in as tickets in Backlog. You move one to Planned when it should be worked on.", size = "read", color = "text-muted", wrap = true }
+    kids[#kids + 1] = column{ gap = 8, w = "full",
+      label("Tracker"),
+      select{ id = "kanban-source-tracker", value = f.tracker or "github", items = f.trackers or {}, on = "tracker", w = 200, large = true },
       nz(f.tracker_note) and note(f.tracker_note) or false }
-    kids[#kids + 1] = column{ gap = 4, w = "full",
-      text{ "Repository", size = "sm", color = "text-muted" },
-      input{ id = "kanban-source-repo", value = f.repo or "", placeholder = "owner/name", on = "repo", on_submit = "save" },
+    kids[#kids + 1] = column{ gap = 8, w = "full",
+      label("Repository"),
+      input{ id = "kanban-source-repo", value = f.repo or "", placeholder = "owner/name", on = "repo", on_submit = "save", large = true },
       nz(f.repo_note) and note(f.repo_note) or false }
-    kids[#kids + 1] = column{ gap = 4, w = "full",
-      text{ "Filter label", size = "sm", color = "text-muted" },
-      input{ id = "kanban-source-label", value = f.label or "", placeholder = "sbxw", on = "label", on_submit = "save" },
+    kids[#kids + 1] = column{ gap = 8, w = "full",
+      label("Filter label"),
+      input{ id = "kanban-source-label", value = f.label or "", placeholder = "sbxw", on = "label", on_submit = "save", large = true },
       nz(f.label_note) and note(f.label_note) or false }
     kids[#kids + 1] = checkbox{ "Close the issue when its ticket is merged", value = f.auto_close == true, on = "auto_close", key = "kanban-source-close" }
-    kids[#kids + 1] = column{ gap = 4, w = "full",
+    kids[#kids + 1] = column{ gap = 8, w = "full",
       checkbox{ "Agents may ask questions on the issue", value = f.ask_on_issue == true, on = "ask_on_issue", key = "kanban-source-ask" },
       nz(f.ask_note) and note(f.ask_note) or false }
-    kids[#kids + 1] = row{ gap = 8, w = "full", px = 8, py = 8, radius = "sm", fill = "surface-alt", key = "kanban-source-writes",
+    kids[#kids + 1] = row{ gap = 8, w = "full", px = 12, py = 8, radius = "card", fill = "surface-alt", key = "kanban-source-writes",
       icon{ "info", size = 12, color = "text-muted" },
-      text{ f.writes or "", size = "xs", color = "text-muted", wrap = true, grow = 1 } }
+      text{ f.writes or "", size = "caption", color = "text-muted", wrap = true, grow = 1 } }
     local foot = { gap = 8, w = "full", key = "kanban-source-foot" }
-    if nz(f.error) then foot[#foot + 1] = text{ f.error, size = "sm", color = "red", wrap = true, key = "kanban-source-error" } end
+    if nz(f.error) then foot[#foot + 1] = text{ f.error, color = "red", wrap = true, key = "kanban-source-error" } end
     foot[#foot + 1] = row{ gap = 8, w = "full",
-      f.configured and button{ "Disconnect", variant = "ghost", tone = "red", on = "remove", key = "kanban-source-remove", disabled = f.saving == true, help = "Stop importing; the imported tickets still in Backlog are removed (asked first)" } or false,
+      f.configured and button{ "Disconnect", variant = "ghost", tone = "red", on = "remove", key = "kanban-source-remove", large = true, disabled = f.saving == true, help = "Stop importing; the imported tickets still in Backlog are removed (asked first)" } or false,
       spacer{},
-      button{ "Cancel", on = "cancel", key = "kanban-source-cancel" },
-      button{ f.saving and "Saving…" or (f.save_label or "Save"), variant = "primary", on = "save", key = "kanban-source-save", busy = f.saving and true or false, disabled = not f.saving and f.save_why ~= nil, help = f.save_why or "Asked first: what sbxw writes to the tracker" } }
-    return column{ gap = 12, w = "full", h = "full", key = "kanban-source",
+      button{ "Cancel", on = "cancel", key = "kanban-source-cancel", large = true },
+      button{ f.saving and "Saving…" or (f.save_label or "Save"), variant = "primary", on = "save", key = "kanban-source-save", large = true, busy = f.saving and true or false, disabled = not f.saving and f.save_why ~= nil, help = f.save_why or "Asked first: what sbxw writes to the tracker" } }
+    return column{ gap = 16, w = "full", h = "full", key = "kanban-source",
       scroll{ grow = 1, key = "kanban-source-scroll", column(kids) },
       column(foot) }
   end,
