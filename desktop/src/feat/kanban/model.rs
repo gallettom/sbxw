@@ -54,6 +54,38 @@ pub fn can_plan(card: &J) -> bool {
     card["column"] == "backlog" && card["can_plan"] == true
 }
 
+/// A Planned card the person may move back to Backlog: the daemon says so
+/// (`can_unplan`: an imported ticket no thread works on). Absent (an older
+/// daemon): never.
+pub fn can_unplan(card: &J) -> bool {
+    card["column"] == "planned" && card["can_unplan"] == true && card["thread"].as_str().is_none_or(str::is_empty)
+}
+
+/// A Planned card with no thread, in one sandbox and one priority: the
+/// group its order is kept in (the daemon orders inside a priority).
+fn order_group(c: &J) -> Option<String> {
+    (c["column"] == "planned" && c["can"]["reorder"] == true && c["thread"].as_str().is_none_or(str::is_empty)).then(|| format!("{}|{}", c["sandbox"].as_str().unwrap_or(""), c["priority"].as_str().unwrap_or("none")))
+}
+
+/// The ticket number `card` is moved next to, when `other` is a card it
+/// may go before or after (same sandbox and priority, no thread, not
+/// itself); else why not, as the daemon says it.
+pub fn reorder_ref(card: &J, other: &J) -> Result<u32, String> {
+    if card["key"] == other["key"] {
+        return Err("a ticket does not move next to itself".into());
+    }
+    if other["column"] != "planned" {
+        return Err("a ticket moves only among the Planned tickets".into());
+    }
+    if other["thread"].as_str().is_some_and(|t| !t.is_empty()) {
+        return Err(format!("{} follows its thread: tickets move only among those no thread works on", other["num"].as_str().unwrap_or("that ticket")));
+    }
+    match (order_group(card), order_group(other)) {
+        (Some(a), Some(b)) if a == b => other["n"].as_u64().map(|n| n as u32).ok_or_else(|| "a card with no ticket".to_string()),
+        _ => Err("the order is kept inside one priority: set its priority first".into()),
+    }
+}
+
 /// A card's marks as drawn: `closed-upstream` is a quiet "closed upstream"
 /// (the issue was closed, or lost the sync label, in the tracker).
 fn marks_of(c: &J) -> Vec<J> {
@@ -153,7 +185,24 @@ pub fn card(c: &J, groups: &J, all: bool, focus: Option<&str>) -> J {
         "move_help": if can["reorder"] == true { "Move up or down in Planned (its panel)".to_string() } else { can["reorder_why"].as_str().unwrap_or("").to_string() },
         "origin": origin_of(c, &id),
         "plan": if can_plan(c) { json!({ "el": format!("{id}-plan") }) } else { J::Null },
+        // Drag and drop (kanban.luau): where the card may be dropped, and
+        // the order group it is reordered in. A card a thread works on, and
+        // any card past Planned, never moves.
+        "drag": if draggable(c) { J::from(format!("{}|{id}", c["column"].as_str().unwrap_or(""))) } else { J::Null },
+        "to": {
+            "planned": can_plan(c),
+            "progress": can_plan(c) || (c["column"] == "planned" && can["send"] == true),
+            "backlog": can_unplan(c),
+        },
+        "order": order_group(c),
     })
+}
+
+/// A card the pointer may drag: from Backlog to Planned, out of Planned, or
+/// inside Planned.
+fn draggable(c: &J) -> bool {
+    let free = c["thread"].as_str().is_none_or(str::is_empty) && !c["n"].is_null();
+    free && (can_plan(c) || (c["column"] == "planned" && (c["can"]["reorder"] == true || c["can"]["send"] == true || can_unplan(c))))
 }
 
 /// The columns, each with its first pages of cards.
@@ -251,6 +300,7 @@ pub fn panel(card: &J, column: Option<&J>, view: Option<&J>, previews: &std::col
         "priorities": if prioritizable(card) && col == "planned" { json!([{ "id": "none", "label": "No priority" }, { "id": "p1", "label": "P1" }, { "id": "p2", "label": "P2" }, { "id": "p3", "label": "P3" }]) } else { J::Null },
         "loading": view.is_none() && !card["n"].is_null(),
         "plan": can_plan(card),
+        "unplan": can_unplan(card),
     });
     // An imported ticket: read-only here, one line saying where it is edited.
     if imported(card) {

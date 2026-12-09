@@ -14,6 +14,15 @@
 -- Ticket and agent words are data: drawn as text (the prose face, pills),
 -- never as a control. A tracker's words (an issue's title, its key) too: the
 -- issue's link opens only through Rust, which keeps the url.
+--
+-- Drag and drop: a card Rust marks `drag` (its payload, "<column>|<id>")
+-- can be dragged. While one is, `data.app.drag` names it and the target
+-- under the pointer: the columns Rust says take it (`to`) are marked, the
+-- one under the pointer tinted, and inside Planned the cards of its order
+-- group (`order`) take it before or after them, with an insertion mark. A
+-- drop runs the intents the buttons run (Move to Planned, Move to Backlog,
+-- Send to the lead, the moves); Rust does the call. Under 900 pt (one
+-- column at a time) a drag only reorders inside Planned.
 
 local function nz(s) return s ~= nil and s ~= "" end
 
@@ -53,11 +62,33 @@ local function origin(c)
     c.plan and button{ "Move to Planned", variant = "ghost", tone = "blue", dense = true, on = "plan", arg = c.id, key = c.plan.el, help = "Planned is where a lead takes tickets from" } or false }
 end
 
-local function card(c, wide)
+-- The insertion mark in the 8 pt gap above (`before`) or below a card.
+local function insert_mark(at)
+  local half = math.floor(4 + theme.drag.mark / 2)
+  return column{ key = "kanban-insert", h = theme.drag.mark, radius = "pill", fill = "focus",
+    pin = at == "before" and { left = 0, right = 0, top = -half } or { left = 0, right = 0, bottom = -half } }
+end
+
+-- `dd`: the drag under way (`data.app.drag` and the dragged card), if any;
+-- `prev`, `next`: the cards around this one in its column (a drop next to
+-- the dragged card's own place does nothing, so it draws no mark).
+local function card(c, wide, dd, narrow, prev, next)
+  local dragged = dd and dd.card and dd.card.id == c.id
+  -- Takes the dragged card before or after it: same order group, not itself.
+  local takes = dd and dd.card and dd.card.order and c.order == dd.card.order and not dragged
+  local mark = false
+  if takes and dd.over == c.id then
+    local own = (dd.at == "before" and prev == dd.card.id) or (dd.at == "after" and next == dd.card.id)
+    if not own then mark = insert_mark(dd.at) end
+  end
   return column{ key = c.id, on = "open", arg = c.id, selected = c.selected,
     gap = 4, px = 12, py = 8, radius = "md", w = "full",
     fill = c.selected and "active-bg" or "surface", border = c.border, lift = "card", hover = "hover-subtle",
     help = c.help,
+    drag = (c.drag and (not narrow or c.order)) and c.drag or nil,
+    drop = takes and c.id or nil, on_drop = takes and "drop" or nil,
+    opacity = dragged and theme.drag.source or nil,
+    mark,
     row{ gap = 8, w = "full",
       c.team_color and column{ w = 8, h = 8, radius = "mark", fill = c.team_color, help = c.team_help } or false,
       text{ c.num or "", size = "xs", mono = true, color = "text-muted", help = c.thread_card and "A thread with no ticket: its plan's goal" or nil },
@@ -94,10 +125,13 @@ local function head(col, ui)
     col.id == "planned" and button{ icon = "plus", variant = "ghost", dense = true, on = "new", key = "kanban-new-col", help = ui.new_why or "New ticket", disabled = ui.new_why ~= nil, keys = { "N" } } or false }
 end
 
-local function lane(col, col_w, ui, narrow)
+local function lane(col, col_w, ui, narrow, dd)
   local wide = col_w >= 300
   local kids = { gap = 8, w = "full", group = "list" }
-  for _, c in ipairs(col.cards or {}) do kids[#kids + 1] = card(c, wide) end
+  local cards = col.cards or {}
+  for i, c in ipairs(cards) do
+    kids[#kids + 1] = card(c, wide, dd, narrow, cards[i - 1] and cards[i - 1].id, cards[i + 1] and cards[i + 1].id)
+  end
   if #(col.cards or {}) == 0 then
     kids[#kids + 1] = column{ px = 8, py = 12, gap = 8, key = "kanban-empty-" .. col.id, note(col.empty or "Nothing here.", "text-muted"),
       col.id == "planned" and not ui.new_why and button{ "Add a ticket", icon = "plus", variant = "ghost", tone = "blue", dense = true, on = "new", key = "kanban-new-empty" } or false }
@@ -111,7 +145,11 @@ local function lane(col, col_w, ui, narrow)
   if col.older then
     kids[#kids + 1] = button{ col.older.label, variant = "ghost", tone = "blue", dense = true, on = "older", key = col.older.el, help = "Merged cards past the recent ones" }
   end
-  return column{ gap = 8, h = "full", grow = narrow and 1 or nil, w = (not narrow) and col_w or "full", pad = 8, radius = "md", fill = "floor", key = col.el_lane,
+  -- A column that takes the dragged card: marked; the one under the pointer tinted.
+  local takes = dd and dd.card and not narrow and (dd.card.to or {})[col.id] == true
+  return column{ gap = 8, h = "full", grow = narrow and 1 or nil, w = (not narrow) and col_w or "full", pad = 8, radius = "md", key = col.el_lane,
+    fill = (takes and dd.over == col.id) and "accent-tint" or "floor", border = takes and "focus" or nil,
+    drop = takes and col.id or nil, on_drop = takes and "drop" or nil,
     head(col, ui),
     scroll{ key = col.el_scroll, fade = 12, column(kids) } }
 end
@@ -182,9 +220,12 @@ local function panel(t, ow)
     end
     kids[#kids + 1] = column(rows)
   end
-  if t.priorities or t.movable or t.validate then
+  if t.priorities or t.movable or t.validate or t.unplan then
     local r = { gap = 8, w = "full", wrap = true }
     if t.priorities then r[#r + 1] = select{ id = "kanban-priority", value = t.priority or "none", items = t.priorities, on = "priority" } end
+    if t.unplan then
+      r[#r + 1] = button{ "Move to Backlog", variant = "ghost", dense = true, on = "unplan", arg = "", key = "kanban-unplan", help = "Back among its tracker's issues: no agent takes it until you move it to Planned again" }
+    end
     if t.movable then
       r[#r + 1] = button{ "Move up", variant = "ghost", dense = true, on = "move", arg = "up", key = "kanban-move-up", help = "Earlier in Planned, among its priority" }
       r[#r + 1] = button{ "Move down", variant = "ghost", dense = true, on = "move", arg = "down", key = "kanban-move-down", help = "Later in Planned, among its priority" }
@@ -263,6 +304,17 @@ return {
     local ow = ov.w or 1200
     local cols = ui.columns or {}
     local n = math.max(1, #cols)
+    -- A drag under way: what it carries, the card, the target under the pointer.
+    local dd = nil
+    local drag = (data.app or {}).drag
+    if drag and drag.drag then
+      dd = { over = drag.over, at = drag.at }
+      for _, col in ipairs(cols) do
+        for _, c in ipairs(col.cards or {}) do
+          if c.drag == drag.drag then dd.card = c end
+        end
+      end
+    end
     -- 180 pt a column at least, else one column at a time (900 pt for five).
     local narrow = ow < 180 * math.max(5, n)
     local gap = 8
@@ -280,10 +332,10 @@ return {
       cur = cur or cols[1]
       body = column{ gap = 8, grow = 1, w = "full",
         select{ id = "kanban-colpick", value = cur and cur.id or "", items = items, on = "col" },
-        cur and lane(cur, ow - 24, ui, true) or false }
+        cur and lane(cur, ow - 24, ui, true, dd) or false }
     else
       local r = { gap = gap, grow = 1, w = "full", align = "stretch", key = "kanban-board" }
-      for _, c in ipairs(cols) do r[#r + 1] = lane(c, col_w, ui, false) end
+      for _, c in ipairs(cols) do r[#r + 1] = lane(c, col_w, ui, false, dd) end
       body = row(r)
     end
     local dismiss = ui.ticket and column{ pin = { left = 0, top = 0, right = 0, bottom = 0 }, key = "kanban-panel-dismiss", on = "close", opacity = 0.01, help = "Close the ticket" } or false
@@ -325,6 +377,20 @@ return {
     link = function(_, what) return intent("kanban_link", { what = what }) end,
     issue = function(_, id) return intent("kanban_issue", { id = id or "" }) end,
     plan = function(_, id) return intent("kanban_plan", { id = id or "" }) end,
+    unplan = function(_, id) return intent("kanban_unplan", { id = id or "" }) end,
+    -- A card dropped (`v.drag` its payload, "<column>|<id>"; `target` a
+    -- column, or a card it goes before or after): the buttons' intents.
+    drop = function(_, target, v)
+      local from, id = string.match((v and v.drag) or "", "^(%w+)|(.+)$")
+      if not id then return end
+      if target == "planned" then return intent("kanban_plan", { id = id }) end
+      if target == "backlog" then return intent("kanban_unplan", { id = id }) end
+      if target == "progress" then
+        if from == "backlog" then return intent("kanban_plan", { id = id, send = true }) end
+        return intent("kanban_send", { id = id })
+      end
+      return intent("kanban_move", { id = id, to = (v.at == "before") and "before" or "after", ref = target })
+    end,
     source = function() return intent("kanban_source_open", {}) end,
     source_refresh = function() return intent("kanban_source_refresh", {}) end,
   },
