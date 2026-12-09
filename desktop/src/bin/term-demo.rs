@@ -504,7 +504,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        families: ("Inter", terminal::MONO_FAMILIES),
+        families: sbxw_desktop::theme::families(),
         ..AppSpec::new("sbxw terminal", (960.0, 640.0), init, view)
     };
     rune::App::new(spec).on_ime(on_ime).run();

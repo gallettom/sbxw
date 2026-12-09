@@ -710,16 +710,23 @@ pub fn families() -> (&'static str, &'static str) {
 }
 /// The UI face.
 pub const UI_FAMILY: &str = "Inter";
-/// The sans slot as Rune gets it: [`UI_FAMILY`] quoted, as CSS allows, so
-/// it still means Inter. Rune keeps the fonts it embeds (Inter) among the
-/// fallbacks only when neither slot, as written, is their family's name
-/// (`register_cjk_fallbacks` asks `family_id` of the whole slot). On main
-/// both slots were the monospace list, so Inter was such a fallback, and it
-/// draws what the monospace face lacks: the shell prompt's ✓ and ✗, ⏎, ⌘
-/// in a terminal on Linux (Liberation Mono has none of them). A bare
-/// "Inter" there took it out, and those glyphs came out as the missing-glyph
-/// box. Quoted, every monospace text falls back as on main, glyph for
-/// glyph (`theme::tests::mono_text_falls_back_as_with_mono_in_both_slots`).
+/// The sans slot as Rune gets it: [`UI_FAMILY`] in quotes, as CSS allows.
+/// It still means Inter.
+///
+/// **The quotes are what keep Rune's embedded faces (Inter) among the
+/// fallbacks. Do not remove them.** Rune's `register_cjk_fallbacks`
+/// (`rune/src/text/system_fonts.rs`) leaves out of the fallbacks every
+/// embedded face whose family is a slot's exact name: it asks `family_id` of
+/// the whole slot string. A bare `"Inter"` is that name, so Inter leaves the
+/// fallbacks. `'Inter'` is not a family's name, so Inter stays one, as on
+/// main, where both slots were the monospace list.
+///
+/// Inter, as a fallback, draws what a monospace face lacks. On Linux,
+/// Liberation Mono has no ✓ ✗ ⏎ ⌘: without Inter, the shell prompt's ✓ in
+/// a terminal, and the same glyphs in `mono = true` text, code blocks and
+/// inline code, came out as the missing-glyph box, one cell wide.
+/// `theme::tests::mono_text_falls_back_as_with_mono_in_both_slots` fails if
+/// the quotes go.
 pub const UI_SLOT: &str = "'Inter'";
 /// Inter's tabular figures: numbers that line up in a column without mono.
 pub const TABULAR: &str = "'tnum' 1";
