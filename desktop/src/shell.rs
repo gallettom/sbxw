@@ -5672,7 +5672,7 @@ mod tests {
         // tile lies on a square, opaque ground of the floor, as big as it,
         // that holds no focus.
         let els = rt.elements();
-        let gi = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("overlay-ground-commits")).expect("the overlay's ground");
+        let gi = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("overlay-ground")).expect("the overlay's ground");
         let g = &els[gi];
         assert!(g.rect.iter().zip(over).all(|(a, b)| (a - b).abs() < 1.0) && g.radius == 0.0 && g.fill == c("floor") && g.opacity > 0.99 && !g.focusable, "the ground: {:?} r {} {:?} at {}", g.rect, g.radius, g.fill, g.opacity);
         assert!(els.iter().any(|e| !e.exiting && e.key.as_deref() == Some("overlay-commits") && e.parent == Some(gi)), "the tile lies on its ground");
@@ -5718,12 +5718,41 @@ mod tests {
         rt.frame(0.05);
         tap(&mut rt, "overlay-close");
         assert!(rt.state.feats.overlay.is_none(), "its × closes it");
-        // One at a time: another overlay replaces it.
+        // One at a time: another overlay replaces it. Through the switch the
+        // pane area stays covered at every frame: an opaque element of the
+        // floor, drawn over the panes, as big as the overlay (the Dashboard's
+        // Conversation to Kanban showed the terminals for a few frames).
+        // The first open over the panes keeps its one soft fade.
         tap(&mut rt, "rail-commits");
-        tap(&mut rt, "rail-worktrees");
+        let ground = |rt: &rune::Runtime<App>| rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some("overlay-ground")).map_or(0.0, |e| e.opacity);
+        let first = ground(&rt);
+        assert!(first < 0.99, "the first open fades in: at {first}");
         for _ in 0..10 {
             rt.frame(0.05);
         }
+        assert!(ground(&rt) > 0.99, "then it is opaque");
+        let covered = |rt: &rune::Runtime<App>, when: &str| {
+            let els = rt.elements();
+            let pane = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("pane-1")).expect("the pane");
+            let cover = els.iter().enumerate().skip(pane + 1).filter(|(_, e)| e.fill == c("floor") && e.rect[0] <= area[0] + 1.0 && e.rect[1] <= area[1] + 1.0 && e.rect[0] + e.rect[2] >= area[0] + area[2] - 1.0 && e.rect[1] + e.rect[3] >= area[1] + area[3] - 1.0).map(|(_, e)| e.opacity).fold(0.0f32, f32::max);
+            assert!(cover > 0.99, "{when}: the panes show through: the best cover is at {cover}");
+        };
+        covered(&rt, "commits up");
+        tap(&mut rt, "rail-worktrees");
+        for i in 0..40 {
+            covered(&rt, &format!("frame {i} of the switch"));
+            rt.frame(1.0 / 60.0);
+        }
+        // The same under reduced motion, and back.
+        rt.set_system_reduced_motion(true);
+        rt.frame(1.0 / 60.0);
+        tap(&mut rt, "rail-commits");
+        for i in 0..40 {
+            covered(&rt, &format!("reduced motion, frame {i} of the switch"));
+            rt.frame(1.0 / 60.0);
+        }
+        rt.set_system_reduced_motion(false);
+        tap(&mut rt, "rail-worktrees");
         assert_eq!(rt.state.feats.overlay.as_ref().map(|o| o.0.as_str()), Some("worktrees"));
         assert!(rt.presented("overlay-commits").is_none() && rt.presented("overlay-worktrees").is_some(), "one at a time");
         // MCP servers, Skills and Kits are overlays too (the configure zone):

@@ -3546,6 +3546,13 @@ pager and the panes); the rail, the sidebar, the top and status bars stay.
 `close_panel`, Escape (after any menu, dialog or modal), its × or its rail
 entry pressed again close it. The core draws its header (icon, title,
 "Esc closes", ×, key `overlay-close`); the element is `overlay-<screen>`.
+It lies on a square, opaque ground of the window's floor, as big as it
+(`overlay-ground`, one key for every overlay, no handler, no focus). The
+ground fades in at the first open over the panes and out at the last close
+(at once under reduced motion, `shell::calm`); the tile lands at once on it.
+When an overlay replaces another (the Dashboard's conversation and Kanban,
+Commits to Files) the ground stays and only the tile swaps, so no frame
+shows the panes or the pager under it.
 The terminals keep running underneath and are not resized (it is drawn
 absolute over them; while an overlay or a base view is drawn, `App::panes_held`,
 a terminal's room has no layout handler, `terminal::pane_held`). When the
