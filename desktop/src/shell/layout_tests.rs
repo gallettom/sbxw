@@ -540,6 +540,21 @@ fn dividers_keep_the_least_size_and_double_press_equalises() {
     for (_, sizes) in r.take() {
         assert!(sizes.len() <= 2, "the divider's live fit is debounced: {sizes:?}");
     }
+    // Pane 1 empty at that width: its view stays inside the pane (the title
+    // and the line wrap, the buttons are their icons alone, still the least
+    // target); a short pane drops the icon, then the line (shell.rs, `empty_fit`).
+    r.rt.update(|s, _| {
+        let uid = s.panes[0].uid;
+        s.panes[0] = Pane::empty(uid);
+        s.push_data();
+    });
+    r.settle();
+    assert_eq!(empty_view(&r, "at the least width", false), ["icon", "title", "line"], "a tall pane shows it all");
+    r.rt.set_viewport((1284.0, 320.0), 1.0);
+    r.settle();
+    assert!(!empty_view(&r, "short, at the least width", false).contains(&"icon"), "a short pane drops the icon first");
+    r.rt.set_viewport((1284.0, 816.0), 1.0);
+    r.settle();
     // Double press: equal again.
     let h = r.rect("panes-handle");
     let (x, y) = (h[0] + h[2] / 2.0, h[1] + h[3] / 2.0);
@@ -551,6 +566,38 @@ fn dividers_keep_the_least_size_and_double_press_equalises() {
     r.settle();
     let (a, b) = (r.rect("pane-1"), r.rect("pane-2"));
     assert!((a[2] - b[2]).abs() < 2.0, "equal: {a:?} {b:?}");
+    // Half the window: the empty pane's buttons have their labels, side by side.
+    assert_eq!(empty_view(&r, "at half the window", true), ["icon", "title", "line"]);
+    let row: Vec<f32> = ["pane-1-new", "pane-1-palette"].iter().filter_map(|k| r.rt.presented(k)).map(|(b, _)| b[1]).collect();
+    assert!(row.windows(2).all(|y| (y[0] - y[1]).abs() < 0.5), "side by side: {row:?}");
+}
+
+/// What empty pane 1 shows of its icon, title and line, checking each part
+/// and its buttons inside the pane, one under the other, the buttons on the
+/// least target (their icons alone when not `labelled`), and that a part
+/// goes only after the ones that go before it (the icon, then the line).
+fn empty_view(r: &Rig, what: &str, labelled: bool) -> Vec<&'static str> {
+    let a = r.rect("pane-1");
+    let inside = |b: [f32; 4]| b[0] >= a[0] - 0.5 && b[0] + b[2] <= a[0] + a[2] + 0.5 && b[1] >= a[1] - 0.5 && b[1] + b[3] <= a[1] + a[3] + 0.5;
+    let shown: Vec<&'static str> = ["icon", "title", "line"].into_iter().filter(|p| r.rt.presented(&format!("pane-1-empty-{p}")).is_some()).collect();
+    let boxes: Vec<(&str, [f32; 4])> = shown.iter().copied().chain(["actions"]).map(|p| (p, r.rect(&format!("pane-1-empty-{p}")))).collect();
+    for (k, (p, b)) in boxes.iter().enumerate() {
+        assert!(inside(*b), "{what}: the {p} {b:?} out of the pane {a:?}");
+        if let Some((q, c)) = boxes.get(k + 1) {
+            assert!(b[1] + b[3] <= c[1] + 0.5, "{what}: the {p} {b:?} runs into the {q} {c:?}");
+        }
+    }
+    let has = |p: &str| shown.contains(&p);
+    assert!((!has("icon") || has("line")) && (!has("line") || has("title")), "{what}: {shown:?} goes out of order");
+    let mut buttons = 0;
+    for key in ["pane-1-new", "pane-1-palette"] {
+        let Some((b, _)) = r.rt.presented(key) else { continue };
+        buttons += 1;
+        assert!(inside(b) && b[2] >= layout::CONTROL_H - 0.5 && b[3] >= layout::CONTROL_H - 0.5, "{what}: {key} {b:?} in the pane {a:?}");
+        assert_eq!(b[2] > layout::CONTROL_H + 0.5, labelled, "{what}: {key} {b:?}, labelled: {labelled}");
+    }
+    assert!(buttons >= 1, "{what}: the palette's button stays");
+    shown
 }
 
 /// A session line's "+" (desktop-netfilter: `open_terminal {sandbox,

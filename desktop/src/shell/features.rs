@@ -1001,9 +1001,12 @@ impl App {
         let band = frame.wash.map(|w| el().key(format!("overlay-wash-{name}")).pin(Some(0.0), Some(0.0), Some(0.0), None).h(crate::scope::BAND_H).fill(crate::theme::hex(w)));
         let strip = frame.strip.map(|g| el().key(format!("overlay-strip-{name}")).pin(Some(0.0), Some(0.0), Some(0.0), None).h(crate::scope::STRIP_H).fill(crate::theme::hex(g)));
         // A tile over the pane area: no border, except the scope's colour as
-        // a state edge when it is scoped to a sandbox of a group.
+        // a state edge when it is scoped to a sandbox of a group. It lands at
+        // once inside its ground (below), which fades for it: the overlay
+        // fades in and out once, as before the ground.
         let scoped = frame.strip.is_some();
-        let tile = super::calm(col())
+        let tile = col()
+            .transition(crate::theme::still())
             .children(band)
             .children(strip)
             .key(format!("overlay-{name}"))
@@ -1016,32 +1019,37 @@ impl App {
             .gap(crate::theme::spacing::SM)
             .fill(c("bg"));
         let tile = if scoped { tile.border(crate::theme::stroke::HAIRLINE, crate::theme::hex(frame.edge)) } else { tile.lift(crate::theme::elevation::CARD) };
-        Some(
-            tile
-                .radius(radius("md").unwrap())
-                .clip_rounded(radius("md").unwrap())
-                .focus_group()
-                .on_press(|_s: &mut App| {})
-                .on_layout(|s: &mut App, r: [f32; 4]| {
-                    if s.rects.overlay.is_none_or(|o| (o[2] - r[2]).abs() > 1.0 || (o[3] - r[3]).abs() > 1.0) {
-                        s.rects.overlay = Some(r);
-                        s.push_data();
-                    }
-                })
-                .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx| {
-                    s.rects.overlay_drop = false;
-                    s.overlay_drop(files)
-                })
-                // Files dragged over it: its screen shows where they would go (the explorer's drop zone).
-                .on_drop_hover(|s: &mut App, over: bool, _tx| {
-                    if s.rects.overlay_drop != over {
-                        s.rects.overlay_drop = over;
-                        s.push_data();
-                    }
-                })
-                .children((!base).then_some(head))
-                .child(col().key(format!("overlay-body-{name}")).grow(1.0).w_full().min_h(0.0).child(screen)),
-        )
+        // The window's floor under the tile, to the pane area's edges: its
+        // rounded corners show the floor, as every tile's do, and nothing of
+        // the pager under it (the current page's tab outline peeked out at
+        // the top left). No handler and no focus of its own: a press finds
+        // the tile (hit-testing goes by box), keys and focus are as before.
+        let ground = super::calm(el()).key(format!("overlay-ground-{name}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(c("floor"));
+        let tile = tile
+            .radius(radius("md").unwrap())
+            .clip_rounded(radius("md").unwrap())
+            .focus_group()
+            .on_press(|_s: &mut App| {})
+            .on_layout(|s: &mut App, r: [f32; 4]| {
+                if s.rects.overlay.is_none_or(|o| (o[2] - r[2]).abs() > 1.0 || (o[3] - r[3]).abs() > 1.0) {
+                    s.rects.overlay = Some(r);
+                    s.push_data();
+                }
+            })
+            .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx| {
+                s.rects.overlay_drop = false;
+                s.overlay_drop(files)
+            })
+            // Files dragged over it: its screen shows where they would go (the explorer's drop zone).
+            .on_drop_hover(|s: &mut App, over: bool, _tx| {
+                if s.rects.overlay_drop != over {
+                    s.rects.overlay_drop = over;
+                    s.push_data();
+                }
+            })
+            .children((!base).then_some(head))
+            .child(col().key(format!("overlay-body-{name}")).grow(1.0).w_full().min_h(0.0).child(screen));
+        Some(ground.child(tile))
     }
 
     fn open_dialog(&mut self, f: &'static Feature, from: &str, confirm: Option<Confirm>, prepare: Option<Box<feat::Prepare>>) {

@@ -887,17 +887,24 @@ fn pane_view(s: &PageWin, p: &WinPage, i: usize) -> El {
     };
     let body = match pane {
         Pane { term: Some(t), .. } => row().w_full().grow(1.0).min_h(0.0).child(terminal::pane_held(t, lens(i), layout_lens(i), false)),
-        Pane { sandbox: None, .. } => col()
-            .key(format!("pane-{n}-empty"))
-            .grow(1.0)
-            .w_full()
-            .padding(theme::spacing::XL)
-            .gap(theme::spacing::SM)
-            .items_center()
-            .justify_center()
-            .child(rune::icon(crate::icons::get("terminal").unwrap(), theme::icon::LARGE).color(c("text-muted")))
-            .child(text("Nothing open in this pane").font(small(theme::font_size::HEADING, 600.0)).color(c("text-bright")))
-            .child(text("Move the page back to the main window to open a sandbox here.").font(theme::prose(theme::font_size::BODY, 400.0)).color(c("text-muted")).wrap().max_w(360.0)),
+        Pane { sandbox: None, .. } => {
+            // As the main window's (`super::empty_fit`, no buttons here): the
+            // inset and the title's size fit the pane, the title and the line
+            // wrap, centred, inside it.
+            let (title, line) = ("Nothing open in this pane", "Move the page back to the main window to open a sandbox here.");
+            let f = super::empty_fit(s.bar_w.get(&uid).copied().unwrap_or(f32::INFINITY), None, title, line, &[]);
+            col()
+                .key(format!("pane-{n}-empty"))
+                .grow(1.0)
+                .w_full()
+                .padding(f.pad)
+                .gap(theme::spacing::SM)
+                .items_center()
+                .justify_center()
+                .child(rune::icon(crate::icons::get("terminal").unwrap(), theme::icon::LARGE).color(c("text-muted")))
+                .child(text(title).key(format!("pane-{n}-empty-title")).font(small(f.title_size, 600.0)).color(c("text-bright")).wrap().align(rune::Align::Center))
+                .child(text(line).key(format!("pane-{n}-empty-line")).font(theme::prose(theme::font_size::BODY, 400.0)).color(c("text-muted")).wrap().align(rune::Align::Center).max_w(super::EMPTY_LINE_W))
+        }
         Pane { sandbox: Some(sb), error, .. } => {
             let msg = match error {
                 Some(e) => e.clone(),

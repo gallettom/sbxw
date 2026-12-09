@@ -4345,10 +4345,12 @@ pub(crate) fn drop_mark(key: &str, label: &str, refused: bool, corner: f32) -> E
 
 /// A core-drawn button, as the `button` element draws one: 28 pt, a label
 /// 13/500, its shortcut in its tooltip; no border (the neutral one on the
-/// elevated grey, the primary on its green or orange).
-fn core_button(key: &str, label: &str, icon: &str, keys: Vec<String>, primary: bool, on: impl Fn(&mut App) + 'static) -> El {
+/// elevated grey, the primary on its green or orange). Not `labelled`: its
+/// icon alone on a square of the control's height (the least target), its
+/// label still its name and its tooltip.
+fn core_button(key: &str, label: &str, icon: &str, keys: Vec<String>, primary: bool, labelled: bool, on: impl Fn(&mut App) + 'static) -> El {
     let (fill, fg, hover) = if primary { ("primary", "on-primary", "primary-hover") } else { ("elevated", "text", "active-bg") };
-    let mut b = row()
+    let b = row()
         .key(key.to_string())
         .role("button")
         .label(label.to_string())
@@ -4356,8 +4358,8 @@ fn core_button(key: &str, label: &str, icon: &str, keys: Vec<String>, primary: b
         .help_keys(keys)
         .gap(crate::theme::spacing::INLINE)
         .h(layout::CONTROL_H)
-        .px(theme::spacing::MD)
         .items_center()
+        .justify_center()
         .radius(theme::radius("sm").unwrap())
         .fill(c(fill))
         .hover(c(hover))
@@ -4367,43 +4369,131 @@ fn core_button(key: &str, label: &str, icon: &str, keys: Vec<String>, primary: b
             on(s);
             s.push_data();
         });
+    let mut b = if labelled { b.px(theme::spacing::MD) } else { b.w(layout::CONTROL_H) };
     if let Some(ic) = crate::icons::get(icon) {
         b = b.child(rune::icon(ic, crate::theme::icon::MEDIUM).color(c(fg)));
     }
-    b.child(text(label.to_string()).font(small(theme::font_size::BODY, 500.0)).color(c(fg)))
+    if labelled { b.child(text(label.to_string()).font(small(theme::font_size::BODY, 500.0)).color(c(fg))) } else { b }
+}
+
+/// A labelled [`core_button`]'s width: its inset each side, its icon, the
+/// gap, its label.
+fn core_button_w(label: &str) -> f32 {
+    2.0 * theme::spacing::MD + theme::icon::MEDIUM + theme::spacing::INLINE + bar::measure(label, theme::font_size::BODY, 500.0)
+}
+
+/// Where an empty pane's line wraps at the latest.
+const EMPTY_LINE_W: f32 = 360.0;
+
+/// How an empty pane's view fits its pane ([`empty_pane`]; the page
+/// window's, which has no buttons, takes its inset and title size).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EmptyFit {
+    /// The inset at each side: `XL`, else `MD` where a labelled button would not fit.
+    pub pad: f32,
+    /// `HEADING`, else `TITLE` where the title's longest word would not fit.
+    pub title_size: f32,
+    pub icon: bool,
+    pub title: bool,
+    pub line: bool,
+    /// The buttons show their labels; else their icons alone.
+    pub labelled: bool,
+    /// Labelled one above the other, each as wide as the widest.
+    pub stack: bool,
+    /// The widest labelled button.
+    pub widest: f32,
+}
+
+/// What of an empty pane's view fits a pane `w` wide whose body is `body_h`
+/// high (none: not laid out yet, all of it), with buttons labelled
+/// `labels`. Across: the buttons side by side, else one above the other,
+/// else (one would not fit with the `XL` inset) on the `MD` inset, their
+/// icons alone; the title and the line wrap. Down: the icon goes first,
+/// then the line, then the buttons' labels, then the title (the pane's bar
+/// still names it empty); the buttons stay.
+pub(crate) fn empty_fit(w: f32, body_h: Option<f32>, title: &str, line: &str, labels: &[&str]) -> EmptyFit {
+    use theme::spacing::{MD, SM, XL};
+    let widths: Vec<f32> = labels.iter().map(|l| core_button_w(l)).collect();
+    let widest = widths.iter().copied().fold(0.0, f32::max);
+    let labelled = widest <= w - 2.0 * XL;
+    let pad = if labelled { XL } else { MD };
+    let room = (w - 2.0 * pad).max(0.0);
+    // `Some(0.0)`: the longest word's width (the text's least).
+    let longest = rune::text::measure(title, &[], small(theme::font_size::HEADING, 600.0), Some(0.0)).0;
+    let title_size = if longest <= room { theme::font_size::HEADING } else { theme::font_size::TITLE };
+    let gaps = SM * labels.len().saturating_sub(1) as f32;
+    let side = widths.iter().sum::<f32>() + gaps <= room;
+    let mut f = EmptyFit { pad, title_size, icon: true, title: true, line: true, labelled, stack: labelled && !side, widest };
+    let Some(h) = body_h else { return f };
+    let title_h = rune::text::measure(title, &[], small(title_size, 600.0), Some(room)).1;
+    let line_h = rune::text::measure(line, &[], theme::prose(theme::font_size::BODY, 400.0), Some(room.min(EMPTY_LINE_W))).1;
+    let count = labels.len() as f32;
+    // Its parts, a gap between each, the least inset above and below.
+    let need = |f: &EmptyFit| {
+        let buttons = (!labels.is_empty()).then(|| if f.stack { count * layout::CONTROL_H + gaps } else { layout::CONTROL_H });
+        let parts: Vec<f32> = [(f.icon, theme::icon::LARGE), (f.title, title_h), (f.line, line_h)].into_iter().filter(|p| p.0).map(|p| p.1).chain(buttons).collect();
+        parts.iter().sum::<f32>() + MD * parts.len().saturating_sub(1) as f32 + 2.0 * MD
+    };
+    if need(&f) > h {
+        f.icon = false;
+    }
+    if need(&f) > h {
+        f.line = false;
+    }
+    if need(&f) > h {
+        (f.labelled, f.stack) = (false, false);
+    }
+    if need(&f) > h && !labels.is_empty() {
+        f.title = false;
+    }
+    f
 }
 
 /// An empty pane says what to do, centred, and offers it: open a sandbox
-/// from the list, a new sandbox, the command palette.
+/// from the list, a new sandbox, the command palette. All of it inside the
+/// pane, as [`empty_fit`] measures it on the pane's last layout.
 fn empty_pane(s: &App, i: usize) -> El {
+    let n = i + 1;
     let none = s.sandboxes.is_empty();
     let (title, line) = if none {
         ("No sandboxes yet", "Create one to run an agent in it; its terminal opens here.")
     } else {
         ("Nothing open in this pane", "Pick a sandbox in the list to open its terminal here, or find it in the palette.")
     };
-    let mut actions = row().gap(theme::spacing::SM).items_center().justify_center();
     // The create feature's "New" (its top bar extra), the same intent.
     let new = s.screens.iter().find(|x| x.name == "topbar").and_then(|t| {
         let e = t.data()["app"]["extras"]["topbar"].as_array()?.iter().find(|e| e["id"] == "create")?.clone();
         Some((e["intent"]["name"].as_str()?.to_string(), e["intent"]["args"].clone()))
     });
+    type OnPress = Box<dyn Fn(&mut App)>;
+    let mut buttons: Vec<(String, &str, &str, Vec<String>, bool, OnPress)> = vec![];
     if let Some((name, args)) = new {
         let keys = if cfg!(target_os = "macos") { vec!["⌃".to_string(), "⌥".into(), "N".into()] } else { vec!["Alt".to_string(), "N".into()] };
-        actions = actions.child(core_button(&format!("pane-{}-new", i + 1), "New sandbox", "plus", keys, none, move |s: &mut App| s.press_extra("pane", &name, &args)));
+        buttons.push((format!("pane-{n}-new"), "New sandbox", "plus", keys, none, Box::new(move |s: &mut App| s.press_extra("pane", &name, &args))));
     }
-    actions = actions.child(core_button(&format!("pane-{}-palette", i + 1), "Command palette", "search", palette::chord_keys("K"), false, |s: &mut App| s.palette_open()));
+    buttons.push((format!("pane-{n}-palette"), "Command palette", "search", palette::chord_keys("K"), false, Box::new(|s: &mut App| s.palette_open())));
+    // The pane's width (its bar spans it) and its body's height, under its top line and bar.
+    let body_h = s.panes.get(i).and_then(|p| s.rects.panes.get(&p.uid)).map(|r| r[3] - JOIN_W - layout::PANE_BAR_H);
+    let labels: Vec<&str> = buttons.iter().map(|b| b.1).collect();
+    let f = empty_fit(s.bar_width(i), body_h, title, line, &labels);
+    let mut actions = (if f.stack { col().items_center() } else { row().items_center().justify_center() }).key(format!("pane-{n}-empty-actions")).gap(theme::spacing::SM);
+    for (key, label, icon, keys, primary, on) in buttons {
+        let b = core_button(&key, label, icon, keys, primary, f.labelled, on);
+        actions = actions.child(if f.stack { b.w(f.widest) } else { b });
+    }
     col()
-        .key(format!("pane-{}-empty", i + 1))
+        .key(format!("pane-{n}-empty"))
         .grow(1.0)
         .w_full()
-        .padding(theme::spacing::XL)
+        .px(f.pad)
+        // The least inset above and below: the column is centred, so a tall pane keeps its air.
+        .py(theme::spacing::MD)
         .gap(theme::spacing::MD)
         .items_center()
         .justify_center()
-        .child(rune::icon(crate::icons::get("terminal").unwrap(), theme::icon::LARGE).color(c("text-muted")))
-        .child(text(title).font(small(theme::font_size::HEADING, 600.0)).color(c("text-bright")))
-        .child(text(line).font(theme::prose(crate::theme::font_size::BODY, 400.0)).color(c("text-muted")).wrap().max_w(360.0))
+        .children(f.icon.then(|| rune::icon(crate::icons::get("terminal").unwrap(), theme::icon::LARGE).key(format!("pane-{n}-empty-icon")).color(c("text-muted"))))
+        .children(f.title.then(|| text(title).key(format!("pane-{n}-empty-title")).font(small(f.title_size, 600.0)).color(c("text-bright")).wrap().align(rune::Align::Center)))
+        .children(f.line.then(|| text(line).key(format!("pane-{n}-empty-line")).font(theme::prose(crate::theme::font_size::BODY, 400.0)).color(c("text-muted")).wrap().align(rune::Align::Center).max_w(EMPTY_LINE_W)))
         .child(actions)
 }
 
@@ -5577,6 +5667,15 @@ mod tests {
         let over = rt.presented("overlay-commits").expect("drawn").0;
         let area = rt.presented("panes").unwrap().0;
         assert!((over[0] - area[0]).abs() < 1.0 && (over[1] - area[1]).abs() < 1.0 && (over[2] - area[2]).abs() < 1.0 && (over[3] - area[3]).abs() < 1.0, "it covers the pager and the panes: {over:?} {area:?}");
+        // Its rounded corners show the window's floor, not the pager under
+        // them (the current tab's outline peeked out at the top left): the
+        // tile lies on a square, opaque ground of the floor, as big as it,
+        // that holds no focus.
+        let els = rt.elements();
+        let gi = els.iter().position(|e| !e.exiting && e.key.as_deref() == Some("overlay-ground-commits")).expect("the overlay's ground");
+        let g = &els[gi];
+        assert!(g.rect.iter().zip(over).all(|(a, b)| (a - b).abs() < 1.0) && g.radius == 0.0 && g.fill == c("floor") && g.opacity > 0.99 && !g.focusable, "the ground: {:?} r {} {:?} at {}", g.rect, g.radius, g.fill, g.opacity);
+        assert!(els.iter().any(|e| !e.exiting && e.key.as_deref() == Some("overlay-commits") && e.parent == Some(gi)), "the tile lies on its ground");
         assert!(rt.presented("sidebar").is_some() && rt.presented("rail").is_some() && rt.presented("top-bar").is_some(), "the rail, sidebar and top bar stay");
         assert_eq!(rt.presented("pane-1").unwrap().0, pane_before, "the pane under it is not moved nor resized");
         assert!(rt.state.rail_entries().0.iter().any(|e| e.key == "rail-commits" && e.on), "its rail entry is on");
