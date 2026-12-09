@@ -385,7 +385,9 @@ fn find_keyed<'a>(n: &'a Node, k: &str) -> Option<&'a Node> {
 
 /// The ghost: a copy of the dragged element, inert (its keys renamed, no
 /// drag or drop of its own, hidden from screen readers), at the pointer
-/// where the press took it, lifted, at `theme::drag::GHOST`.
+/// where the press took it, lifted, at `theme::drag::GHOST`: never the
+/// faded look a screen gives the element where it was while it is dragged
+/// (its `opacity`), nor a pinned child's place.
 fn ghost_of(n: &Node) -> Node {
     fn inert(n: &mut Node) {
         n.key = key_of(n).map(|k| format!("drag-ghost-{k}"));
@@ -400,6 +402,8 @@ fn ghost_of(n: &Node) -> Node {
     }
     let mut g = n.clone();
     inert(&mut g);
+    g.style.opacity = None;
+    g.style.pin = None;
     g
 }
 

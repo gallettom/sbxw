@@ -1633,6 +1633,10 @@ fn dragged_by_the_pointer_each_card_lands_where_its_button_would_put_it() {
     drag_to(&mut rt, p, to, false);
     let (g, _) = rt.presented("drag-ghost").expect("the ghost while dragging");
     assert!((g[0]..g[0] + g[2]).contains(&to.0) && (g[1]..g[1] + g[3]).contains(&to.1), "under the pointer: {g:?}");
+    let (_, ghost) = rt.presented(&format!("drag-ghost-{t20}")).expect("the ghost's card");
+    assert!((ghost - crate::theme::drag::GHOST).abs() < 0.01, "the ghost at theme.drag.ghost, not faded as the card left behind: {ghost}");
+    let (_, left) = rt.presented(&t20).unwrap();
+    assert!(left < 0.5, "the card where it was, faded: {left}");
     rt.pointer_up(to.0, to.1);
     settle(&mut rt);
     assert!(rt.presented("drag-ghost").is_none());
