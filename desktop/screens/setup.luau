@@ -72,9 +72,14 @@ end
 
 local function trim(v) return (string.gsub(v or "", "^%s*(.-)%s*$", "%1")) end
 
--- A card's sentences, at the reading size.
+-- A short window (under `theme.layout.short_h`): the cards go compact, so
+-- the first account row stays above the fold: their sentences at the body
+-- size, 12 pt in, 8 between their parts, 12 between the cards. Set by render.
+local SHORT = false
+
+-- A card's sentences, at the reading size (the body size when short).
 local function note(t, color)
-  return text{ t, wrap = true, size = "read", color = color or "text-muted" }
+  return text{ t, wrap = true, size = SHORT and "body" or "read", color = color or "text-muted" }
 end
 
 -- A card's title (the dialogs' one rhythm: a section title over its
@@ -88,8 +93,8 @@ end
 
 local function card(children)
   children.w = "full"
-  children.gap = children.gap or 12
-  children.pad = 16
+  children.gap = children.gap or (SHORT and 8 or 12)
+  children.pad = SHORT and 12 or 16
   children.radius = "card"
   children.fill = "surface-alt"
   return column(children)
@@ -377,7 +382,7 @@ local function accounts_card(state, acc)
   return card{ key = "accounts",
     title("Accounts", pill(#stored > 0, #all .. " accounts", "1 account")),
     note("The model accounts sbxw knows, in your order. The claude.ai sign-in is sbx's own and always first. An account's secret (an API key, a Bedrock API key, a gateway's token) is kept in the macOS Keychain, or named by a 1Password or AWS Secrets Manager reference: sbxw never stores it and never shows it again. A Google Vertex AI account keeps no secret here."),
-    text{ "Sandboxes do not use these accounts yet. Choosing an account for a sandbox comes next.", wrap = true, size = "read", color = "text", key = "accounts-next" },
+    text{ "Sandboxes do not use these accounts yet. Choosing an account for a sandbox comes next.", wrap = true, size = SHORT and "body" or "read", color = "text", key = "accounts-next" },
     list(rows),
     column(form),
   }
@@ -419,7 +424,7 @@ end
 local function secrets_tab(state, d)
   local sec = d.secrets or {}
   local gh = sec.github
-  local out = { gap = 16 }
+  local out = { gap = SHORT and 12 or 16 }
   if d.ssh then out[#out + 1] = ssh_card(d.ssh, d.ssh_run) end
   out[#out + 1] = accounts_card(state, d.accounts)
 
@@ -508,7 +513,7 @@ end
 
 local function hosts_tab(state, d)
   local hs = d.hosts or {}
-  local out = { gap = 16 }
+  local out = { gap = SHORT and 12 or 16 }
   local rows = {}
   for _, h in ipairs(hs.hosts or {}) do
     local tone, word = link_label(h)
@@ -581,7 +586,7 @@ end
 -- ── Voice ───────────────────────────────────────────────────────────────
 local function voice_tab(state, d)
   local v = d.voice
-  local out = { gap = 16 }
+  local out = { gap = SHORT and 12 or 16 }
   if not v then
     out[#out + 1] = note("Asking the daemon about the voice…")
     return out
@@ -686,10 +691,11 @@ return {
     tabs[#tabs + 1] = button{ icon = "close", key = "setup-close", variant = "ghost", on = "close", help = "Close" }
 
     data_app = data.app
+    SHORT = (tonumber(((data.app or {}).window or {}).h) or theme.layout.short_h) < theme.layout.short_h
     local body = BODY[tab](state, d)
     body.key = "setup-body"
     local err = (d.errors or {})[tab]
-    return column{ w = "full", h = "full", gap = 12,
+    return column{ w = "full", h = "full", gap = SHORT and 8 or 12,
       row(tabs),
       divider{},
       err and row{ w = "full", gap = 8, key = "setup-error",
