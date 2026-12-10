@@ -611,6 +611,8 @@ impl PageWin {
     /// a pane's focus, then the focused terminal through the keyboard gate.
     pub fn on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if w::full_screen_key(ev) {
+            let win = self.win();
+            w::stall::note(|| format!("{win}: full screen asked (keys)"));
             tx.toggle_full_screen();
             return true;
         }
@@ -818,6 +820,8 @@ fn layout_lens(i: usize) -> impl Fn(&mut PageWin) -> Option<&mut TerminalState> 
 /// The window's turn starts: its page from the slot, its bars, its
 /// confirmation when it has one, and the gates as they are.
 pub fn page_enter(s: &mut PageWin) {
+    let win = s.win();
+    w::stall::note(|| format!("{win}: turn in"));
     if s.page.is_none() {
         s.page = PAGES.with(|p| p.borrow_mut().remove(&s.id));
     }
@@ -840,6 +844,8 @@ pub fn page_leave(s: &mut PageWin) {
         w::put_dialog_of(s.win(), d);
     }
     w::secondary_leave();
+    let win = s.win();
+    w::stall::note(|| format!("{win}: turn out"));
 }
 
 pub fn page_setup(s: &mut PageWin, waker: Waker) {
@@ -960,6 +966,7 @@ fn pane_view(s: &PageWin, p: &WinPage, i: usize) -> El {
 /// the page's tiling, an open bar menu, and over everything its own
 /// confirmation or copy offer, or another window's gate.
 pub fn page_view(s: &PageWin, cx: &mut Cx<PageWin>) -> El {
+    w::stall::note(|| format!("{}: view", s.win()));
     cx.web_focus();
     cx.focus_ring(crate::theme::focus::W, crate::theme::focus::OUT, c("focus"));
     if let Some(ch) = &s.chrome {
@@ -978,11 +985,19 @@ pub fn page_view(s: &PageWin, cx: &mut Cx<PageWin>) -> El {
         .padding(layout::GUTTER)
         .gap(layout::GUTTER)
         .on_layout(|s: &mut PageWin, r: [f32; 4]| {
+            let win = s.win();
             if let Some(p) = s.page.as_mut() {
+                if p.size != (r[2], r[3]) {
+                    w::stall::note(|| format!("{win}: laid out at {} x {}", r[2], r[3]));
+                }
                 p.size = (r[2], r[3]);
             }
         })
-        .on_window_focus(|s: &mut PageWin, focused: bool, _tx: &mut Tx| s.focused_window = focused);
+        .on_window_focus(|s: &mut PageWin, focused: bool, _tx: &mut Tx| {
+            let win = s.win();
+            w::stall::note(|| format!("{win}: {}", if focused { "focused" } else { "not focused" }));
+            s.focused_window = focused;
+        });
     // ⌘V on macOS (Rune hands the root the clipboard): to the focused
     // terminal through the keyboard gate; a picture alone to its sandbox.
     if window_paste() {
@@ -1022,7 +1037,7 @@ pub fn page_view(s: &PageWin, cx: &mut Cx<PageWin>) -> El {
         .child(rune::icon(crate::icons::get("single").unwrap(), theme::icon::MEDIUM).color(c("text-bright")))
         .child(text(title).font(small(theme::font_size::TITLE, 600.0)).color(c("text-bright")).truncate().shrink().min_w(0.0))
         .child(el().grow(1.0).min_w(0.0))
-        .child(w::button("pwin-full-screen", "Full screen", w::full_screen_help(), false, |_s: &mut PageWin, tx: &mut Tx| tx.toggle_full_screen()))
+        .child(w::button("pwin-full-screen", "Full screen", w::full_screen_help(), false, |s: &mut PageWin, tx: &mut Tx| menu_full_screen(s, tx)))
         .child(w::button("pwin-back", "Move page back", &format!("Moves this page back to the main window, as its last page ({})", back_keys().join("")), false, |s: &mut PageWin, _tx: &mut Tx| s.back()));
     let area = match &s.page {
         Some(p) => col().key("pwin-area").grow(1.0).w_full().min_h(0.0).child(tile_view(s, p, &p.page.tile)),
@@ -1090,7 +1105,10 @@ fn menu_back(s: &mut PageWin, _tx: &mut Tx) {
     s.back();
 }
 
-fn menu_full_screen(_s: &mut PageWin, tx: &mut Tx) {
+/// The menu's item and the header's button (the keys: `PageWin::on_key`).
+fn menu_full_screen(s: &mut PageWin, tx: &mut Tx) {
+    let win = s.win();
+    w::stall::note(|| format!("{win}: full screen asked"));
     tx.toggle_full_screen();
 }
 
@@ -1118,13 +1136,20 @@ pub fn page_spec(id: u32) -> rune::WindowSpec<PageWin> {
             full = full.key_equivalent(k);
         }
     }
-    let app = rune::App::new(spec)
+    let mut app = rune::App::new(spec)
         .chrome(page_chrome())
         .turn_scope(page_enter, page_leave)
         .on_close(page_closed)
         .on_ime(|s: &mut PageWin, ime: &rune::Ime, tx: &mut Tx| s.on_ime(ime, tx.focused()))
         .menu_item(back)
         .menu_item(full);
+    // Only for the hang watch: Rune runs an update for the hook.
+    if w::stall::on() {
+        app = app.on_visibility(|s: &mut PageWin, shown: bool, _tx: &mut Tx| {
+            let win = s.win();
+            w::stall::note(|| format!("{win}: {}", if shown { "shown" } else { "hidden" }));
+        });
+    }
     rune::WindowSpec::from_app(Win::Page(id).to_string(), app)
 }
 

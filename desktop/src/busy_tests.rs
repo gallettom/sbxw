@@ -20,6 +20,7 @@ return {
       button{ "Work", variant = "primary", on = "bump", busy = state.busy ~= false, key = "work" },
       button{ "Off", variant = "primary", on = "bump", disabled = true, key = "off" },
       button{ "Done", on = "stop", key = "stop" },
+      button{ "off", label = "Leads only: off", on = "bump", key = "named" },
       menu{ "More", id = "more", items = { "a", "b" }, on = "pick" },
       row{ key = "grp", hover_group = true, gap = 8,
         text{ "Label", key = "grp-label" },
@@ -88,6 +89,9 @@ fn a_busy_button_keeps_its_colours_and_a_disabled_one_is_dimmed() {
     assert!(info(&rt, "work").opacity > 0.99, "busy is not dimmed");
     assert!(info(&rt, "off").opacity < 1.0, "disabled is dimmed");
     assert_eq!(spinning(&rt), 1, "one spinner, on the busy button");
+    // The name read aloud: its text, or its `label` where the word is only a state.
+    assert_eq!(info(&rt, "stop").label.as_deref(), Some("Done"));
+    assert_eq!(info(&rt, "named").label.as_deref(), Some("Leads only: off"), "the label, not the visible word");
     // A hover group's `conceal` mark: whole at rest, gone (and the revealed
     // action shown) while the pointer is in the group or the focus is.
     let mark = |rt: &Runtime<App>| info(rt, "grp-mark").opacity;

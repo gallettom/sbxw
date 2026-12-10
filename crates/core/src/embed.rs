@@ -113,7 +113,9 @@ pub struct Resolution {
 
 /// `sandboxes` is `sbx ls`; an empty list means it could not be read, and a
 /// pairing is then trusted rather than declared stale on no evidence.
-/// `ports` is every sandbox's `sbx ports`, as `(sandbox, mapping)`.
+/// `ports` is every sandbox's `sbx ports`, as `(sandbox, mapping)`; an
+/// inactive mapping (a stopped sandbox's, sbx 0.55) serves nothing and is
+/// never a candidate.
 pub fn resolve(
     origin: &Origin,
     pairings: &BTreeMap<String, String>,
@@ -138,7 +140,8 @@ pub fn resolve(
     let mut candidates: Vec<String> = ports
         .iter()
         .filter(|(_, m)| {
-            m.host_port == origin.port
+            m.active
+                && m.host_port == origin.port
                 && m.proto.to_ascii_lowercase().starts_with("tcp")
                 && (is_wildcard(&m.host_ip) || ips.iter().any(|ip| same_ip(ip, &m.host_ip)))
         })
@@ -231,6 +234,7 @@ mod tests {
             proto: "tcp".into(),
             host_ip: host_ip.into(),
             host_port,
+            active: true,
         }
     }
 
@@ -319,6 +323,11 @@ mod tests {
         let r = resolve(&origin, &BTreeMap::new(), &[], &ports, &names(&["a", "b"]));
         assert_eq!(r.sandbox, None);
         assert_eq!(r.candidates, names(&["a", "b"]));
+        // sbx 0.55 also lists a stopped sandbox's kept mapping, inactive: it
+        // serves no page, so the running one is the answer.
+        let kept = [("b".to_string(), PortMapping { active: false, ..mapping("127.0.0.1", 3000) }), ports[1].clone()];
+        let r = resolve(&origin, &BTreeMap::new(), &[], &kept, &names(&["a", "b"]));
+        assert_eq!((r.sandbox.as_deref(), r.via), (Some("a"), Some(Via::Port)));
     }
 
     #[test]

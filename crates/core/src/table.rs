@@ -4,6 +4,21 @@
 //! header, one space is part of it ("RULE ID", "LAST SEEN") — and each row is
 //! cut at those offsets. Splitting rows on whitespace would shred values that
 //! contain spaces ("corporate policy", "inactive — superseded").
+//!
+//! [`json_rows`] reads the other kind, a `--format json` listing.
+
+/// The rows of a JSON listing sbx prints: a bare array, or an object holding
+/// the array under one of `keys`. `None` when `raw` is neither.
+pub fn json_rows(raw: &str, keys: &[&str]) -> Option<Vec<serde_json::Value>> {
+    match serde_json::from_str::<serde_json::Value>(raw.trim()).ok()? {
+        serde_json::Value::Array(rows) => Some(rows),
+        serde_json::Value::Object(mut o) => keys.iter().find_map(|k| match o.remove(*k) {
+            Some(serde_json::Value::Array(rows)) => Some(rows),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
 
 pub fn header_spans(line: &str) -> Vec<(String, usize)> {
     let chars: Vec<char> = line.chars().collect();

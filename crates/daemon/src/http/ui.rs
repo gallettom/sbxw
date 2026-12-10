@@ -798,7 +798,8 @@ async fn ports(State(app): S, Path(name): Path<String>) -> ApiResult {
         .ports(&sb.name)
         .await
         .into_iter()
-        .map(|p| json!({ "spec": p.spec(), "sandbox_port": p.sandbox_port, "proto": p.proto, "host_ip": p.host_ip, "host_port": p.host_port }))
+        // `active`: false for a mapping a stopped sandbox keeps (sbx 0.55).
+        .map(|p| json!({ "spec": p.spec(), "sandbox_port": p.sandbox_port, "proto": p.proto, "host_ip": p.host_ip, "host_port": p.host_port, "active": p.active }))
         .collect();
     Ok(Json(json!({ "ports": list })))
 }
@@ -1015,6 +1016,16 @@ async fn custom_secret_set(State(app): S, Json(b): Json<CustomSecretBody>) -> Ap
             return Err(ApiError::bad(format!("${env} already exists: remove it first to change its value or hosts. sbx: {words}")));
         }
         return Err(e.into());
+    }
+    // sbx 0.55 substitutes no custom secret shorter than 8 characters: stored
+    // as asked, and said beside the answer (whether to refuse it is open).
+    let short = b.value.chars().count() < sbxw_sbx::CUSTOM_SECRET_MIN_LEN
+        && app.sbx.known_version().await.is_some_and(|v| v >= sbxw_sbx::CUSTOM_SECRET_MIN_LEN_SINCE);
+    if short {
+        return Ok(ok_with(json!({ "warning": format!(
+            "stored, but sbx 0.55 substitutes no custom secret shorter than {} characters: ${env} will reach its hosts as the placeholder",
+            sbxw_sbx::CUSTOM_SECRET_MIN_LEN
+        ) })));
     }
     Ok(ok())
 }
@@ -1864,7 +1875,10 @@ async fn embed_resolve(State(app): S, Query(q): Query<UrlQuery>) -> ApiResult {
     let names: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
     // The panel offers only these: a stopped sandbox serves no page to test.
     let running: Vec<&str> = all.iter().filter(|s| s.is_running()).map(|s| s.name.as_str()).collect();
-    let reads = names.iter().filter_map(|n| SandboxName::parse(n).ok()).map(|n| {
+    // Only running sandboxes' ports: a stopped one serves nothing, and sbx
+    // 0.55 lists the mappings it keeps (inactive), which would make two
+    // candidates of one address.
+    let reads = running.iter().filter_map(|n| SandboxName::parse(n).ok()).map(|n| {
         let app = app.clone();
         async move { app.sbx.ports(&n).await.into_iter().map(move |m| (n.to_string(), m)).collect::<Vec<_>>() }
     });
@@ -2171,6 +2185,9 @@ async fn health(State(app): S) -> Json<Value> {
     ok_with(json!({
         "version": app.versions.sbxw,
         "sbx": app.versions.sbx,
+        // Set on sbx 0.55.0 and 0.55.1, whose daemon restart can remove
+        // sandboxes: what to tell the person (sbxw does nothing about it).
+        "sbx_warning": app.versions.sbx.as_deref().and_then(sbxw_sbx::version_warning),
         "pid": std::process::id(),
         "web_addr": app.cfg.web_addr,
         "agent_addr": app.cfg.agent_addr,
@@ -2188,7 +2205,7 @@ async fn state(State(app): S) -> Json<Value> {
         "lead_states": app.lead_states(),
         "usage": app.usage(),
         "models": { "default": app.cfg.claude_model, "models": app.offered_models() },
-        "versions": { "sbxw": app.versions.sbxw, "sbx": app.versions.sbx },
+        "versions": { "sbxw": app.versions.sbxw, "sbx": app.versions.sbx, "sbx_warning": app.versions.sbx.as_deref().and_then(sbxw_sbx::version_warning) },
         "ssh_refresh_due": app.ssh_status().await.refresh_due,
         // sbxw.toml's terminal colours as the config holds them (empty when
         // unset): the desktop app's picker falls back to these, as the web
@@ -2446,7 +2463,8 @@ mod tests {
         let e = custom_secret_set(State(app.clone()), body(&["probe.example.invalid"], "SBXW_PROBE")).await.unwrap_err();
         assert!(e.message.starts_with("$SBXW_PROBE already exists: remove it first") && e.message.contains("already exists in scope"), "{}", e.message);
         assert!(!e.message.contains("dummy"));
-        let _ = custom_secret_set(State(app.clone()), body(&["api.example.com"], "OTHER_KEY")).await.unwrap();
+        let Json(stored) = custom_secret_set(State(app.clone()), body(&["api.example.com"], "OTHER_KEY")).await.unwrap();
+        assert_eq!(stored, json!({ "ok": true }), "sbx 0.51 (the fake's) substitutes a short value: nothing to say");
 
         let rm = |p: &str| Json(serde_json::from_value::<SecretRmBody>(json!({ "placeholder": p })).unwrap());
         let _ = secret_rm(State(app.clone()), rm("sbx-cs-Fx0Fx0Fx0Fx0Fx0F")).await.unwrap();
@@ -2456,6 +2474,17 @@ mod tests {
         let e = secret_rm(State(app), rm("sbx-cs-unknown")).await.unwrap_err();
         assert!(e.message.contains("no longer lists"), "{}", e.message);
         assert_eq!(fake.log().iter().filter(|l| l.starts_with("secret rm")).count(), 1, "only the listed global one: {:?}", fake.log());
+
+        // sbx 0.55 substitutes no value under 8 characters: still stored, said beside the answer.
+        let (_dir, app, fake) = crate::testing::app_with(|a| match a.first().map(String::as_str) {
+            Some("--version") => sbxw_sbx::runner::Output::ok("sbx version 0.55.2\n"),
+            _ => secrets_fake(a),
+        });
+        let Json(stored) = custom_secret_set(State(app.clone()), body(&["api.example.com"], "OTHER_KEY")).await.unwrap();
+        assert!(stored["warning"].as_str().is_some_and(|w| w.contains("shorter than 8") && !w.contains("dummy")), "{stored}");
+        assert!(fake.called("secret set-custom"), "stored all the same: {:?}", fake.log());
+        let long = Json(serde_json::from_value::<CustomSecretBody>(json!({ "hosts": ["api.example.com"], "env": "OTHER_KEY", "value": "dummy-long" })).unwrap());
+        assert_eq!(custom_secret_set(State(app), long).await.unwrap().0, json!({ "ok": true }));
     }
 
     /// Rule (the person's, T-37): an account's key is only ever in the

@@ -580,11 +580,11 @@ fn two_panes() -> Runtime<App> {
     rt
 }
 
-/// The top bar's button as drawn: lit (`neutral` on its tint) or quiet (`ghost`).
+/// The top bar's button as drawn: lit (on its purple tint) or at rest (its face, no fill of its own).
 fn lit(rt: &Runtime<App>) -> bool {
     let top = rt.state.screens.iter().find(|s| s.name == "topbar").and_then(|s| s.last_good.clone()).expect("the top bar drawn");
     let b = find_by_key(&top, "top-kanban").expect("the Kanban button").clone();
-    b.variant.as_deref() == Some("neutral")
+    b.style.fill == crate::theme::color_value("purple-tint")
 }
 
 /// From the terminals: the first press opens the Kanban on the focused
