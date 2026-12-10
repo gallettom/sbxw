@@ -76,6 +76,15 @@ Which is which is established from evidence, not guessed:
 2. **sshd's environment** (`SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`): names
    only, never values. `SSH_AUTH_SOCK` is ignored, since sbx sets it everywhere.
 3. **The working directory:** sbxw's agent starts in the recorded workspace.
+   The hook's `cwd` is where a session works now, not where it started. A
+   session is the `tty` one, wherever it works, when sbxw proves the event
+   its terminal's: the event carries the attach sbxw put in its live main
+   terminal's environment (`SBXW_ATTACH`, hook v6) and no marker of 1 or 2,
+   nor a thread's name. So a lead that `cd`s into a thread's worktree stays
+   the terminal's (and its inbox's), and a `/clear` there starts as it. A
+   child `claude -p` inherits the attach: a second `tty` session, so the
+   sandbox goes read-only. Without that proof the cwd decides, as before.
+   The attach is never served or logged.
 
 Only the `tty` session can be typed into from the island. When the evidence is
 missing, **neither** row is answerable, because answering the wrong terminal
@@ -96,7 +105,7 @@ A session that cannot be typed into says why, in `unanswerable`:
 |---|---|---|
 | `background` | a Claude Code background session: no terminal | nothing; read it, or use its own window |
 | `no_terminal` | sbxw holds no terminal for the sandbox's main session (never opened in sbxw, or the daemon restarted since: a restart ends sbxw's terminals, not always the sessions in them; such a session lives on, and a resume in a new terminal is a second process of the same conversation: see "One lead per sandbox" in threads-and-lead.md) | open the sandbox's terminal in sbxw, or answer in its terminal |
-| `remote` | it came in over SSH or Claude Desktop; sbxw's terminal is another session's | answer in its own window |
+| `remote` | it came in over SSH or Claude Desktop (or was first seen outside the main checkout); sbxw's terminal is another session's (`tty` 1), or none it can name (`tty` 0: the others are threads) | answer in its own window |
 | `old_hook` | several sessions, one reported by a hook older than v3, whose dead records are never retired | `sbxw up <sandbox>` |
 | `several_sessions` | `sessions` sessions in the main checkout (`tty` of them from a terminal), none identifiably sbxw's | close the others, or answer in its terminal |
 
@@ -396,7 +405,7 @@ Daemon endpoints the island uses:
 |---|---|
 | `GET /api/sessions` | Snapshot of current sessions |
 | `GET /api/events` | Server-Sent Events, one per hook-driven change |
-| `GET /api/hook/log` | Recent raw hook events, for debugging |
+| `GET /api/hook/log` | Recent raw hook events, for debugging (`sbxw_attach` shown as `true`, never its value) |
 | `GET /api/sandboxes` | Running sandboxes, shown as `idle` right away |
 | `GET /api/stats` | CPU and memory, the daemon's and each sandbox's ([above](#cpu-and-memory)) |
 | `POST /api/answer`, `POST /api/input` | Send a menu choice, or raw bytes, into a session |

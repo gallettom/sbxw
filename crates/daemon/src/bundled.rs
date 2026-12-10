@@ -149,6 +149,24 @@ mod tests {
     }
 
     #[test]
+    fn the_base_kit_turns_apt_srv_lookups_off_before_any_apt_call() {
+        let (_, files) = KITS.iter().find(|(n, _)| *n == sbxw_core::kits::BASE).unwrap();
+        let (_, _, script) = files.iter().find(|(r, _, _)| *r == "files/home/agent/.sbxw/base/install-node.sh").expect("install-node.sh");
+        let script = std::str::from_utf8(script).unwrap();
+        // apt's SRV lookup of the proxy host is what sbx 0.55 turns into an approval.
+        assert!(script.contains("APT_NO_SRV=/etc/apt/apt.conf.d/99sbxw-no-srv"), "the file apt reads");
+        assert!(script.contains("\nAcquire::EnableSrvRecords \"false\";'"), "the setting, on a line of its own");
+        let at = |needle: &str| script.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        let written = at("> \"$APT_NO_SRV\"");
+        // Before the early exit (a template's sandbox stops there) and before the first apt call.
+        assert!(written < at("exit 0"), "written even when node is already there");
+        assert!(written < at("apt-get "), "written before apt connects anywhere");
+        // Stopping the lookup, never allowing the name: the proxy's host is the host machine's gateway.
+        let (_, _, spec) = files.iter().find(|(r, _, _)| *r == "spec.yaml").unwrap();
+        assert!(!std::str::from_utf8(spec).unwrap().contains("gateway.docker.internal"), "no allow rule for the proxy's name");
+    }
+
+    #[test]
     fn the_jarvis_kit_carries_the_role_the_tooling_writes() {
         let (_, files) = KITS.iter().find(|(n, _)| *n == sbxw_core::kits::JARVIS).unwrap();
         let (_, _, spec) = files.iter().find(|(r, _, _)| *r == "spec.yaml").unwrap();

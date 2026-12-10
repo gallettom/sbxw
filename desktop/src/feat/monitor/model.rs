@@ -141,10 +141,18 @@ pub fn unreachable_line(info: &J) -> Option<String> {
         "no_terminal" => format!(
             "sbxw holds no terminal for this session (sbxw restarted since, or it was started elsewhere): answer in its own terminal, or open {sb}'s terminal in sbxw for a session you can type into from here"
         ),
+        "remote" if u["tty"].as_u64() == Some(0) => format!(
+            "This session came in over SSH or Claude Desktop, or started outside {sb}'s main checkout, so it is not the one in sbxw's terminal: answer in its own window"
+        ),
         "remote" => "This session came in over SSH or Claude Desktop, and sbxw's terminal holds another one: answer in its own window".to_string(),
         "old_hook" => format!("This sandbox runs an older sbxw hook, so sbxw cannot tell its sessions apart: run sbxw up {sb}"),
         "several_sessions" if n > 1 => format!(
             "{n} Claude sessions are open in {sb}'s main checkout; sbxw cannot tell which terminal is this one's. Close the others, or answer in its terminal"
+        ),
+        // A daemon from before T-49 read a main session that worked in a
+        // thread's worktree as not its terminal's, and said so this way.
+        "several_sessions" => format!(
+            "sbxw's terminal in {sb} holds no session it can name (this one may work in a thread's worktree): answer in its terminal"
         ),
         _ => "sbxw cannot tell which terminal is this session's: answer in its terminal".to_string(),
     })
