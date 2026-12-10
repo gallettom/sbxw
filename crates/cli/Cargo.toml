@@ -25,3 +25,4 @@ ureq.workspace = true
 
 [features]
 voice = ["sbxw-daemon/voice"]
+voice-nano = ["voice", "sbxw-daemon/voice-nano"]
