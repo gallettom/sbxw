@@ -1062,8 +1062,8 @@ switch every screen is loaded again and renders with the new values. So:
 | `theme.line_height_read` | 1.5: wrapped text, Markdown, a textarea |
 | `theme.drag` | `threshold` 4 (points the pointer travels before a press becomes a drag), `offset` 14 (the ghost below and right of the pointer), `source` 0.4 (the dragged element where it was), `mark` 2 (an insertion bar's thickness) |
 | `theme.stroke` | `hairline` 1 (a field's edge), `focused` 1.5 (the pane that has the keyboard), `state` 3 (a state's edge, as the top bar's notice has) |
-| `theme.tree` | The sidebar's tree: `line` 1.5 (its width), `elbow` 6 (the radius of the corner closing it), `lead` 16 (the column before a child that holds the line) |
-| `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold), `avatar` 28 (an author's avatar beside their author line) |
+| `theme.tree` | The sidebar's tree: `line` 1.5 (its width), `elbow` 6 (the radius of the corner closing it), `lead` 16 (the column before a child that holds the line: a grouped sandbox's, a sandbox's sessions'; an ungrouped sandbox has none), `inset` 4 (what an ungrouped sandbox keeps instead: the focus ring's room outside its row) |
+| `theme.layout` | `top_bar_h` 44, `gutter` 8, `sidebar_w` 264 (`sidebar_min` 200, `sidebar_max` 420), `sidebar_pad` 12 (the sidebar's padding each side: the list's inset), `pane_bar_h` 32, `rail_w` 44, `pager_h` 28, `control_h` 28, `dense_h` 24, `large_h` 32 (a control in content), `traffic_lights_w`, `short_h` 600 (a window under this height is short: compare `data.app.window.h`; a dialog's body goes compact there, so what it is for stays above the fold), `avatar` 28 (an author's avatar beside their author line) |
 
 **Measuring text.** The app's face is Inter, whose letters differ in
 width, so a count of characters does not tell what fits. `measure(text,
@@ -3409,9 +3409,17 @@ session lines are the conversations.
   workspace's, else the accent), and its name takes that colour's label
   when it is in a group or has several sessions. The line is a mark, 3:1 on
   every ground for every hue (`theme::tests`), out of the flow: nothing
-  moves. Every sandbox, in a group or not, has the tree's 16 pt lead column
-  before it, so every name starts at one x; a session's dot sits in a
-  12 pt column after the line's elbow, its name after it. A thread on its
+  moves. A sandbox in a group has the tree's 16 pt lead column before it
+  (the group's line hangs in it, under the group's chevron); one out of a
+  group hangs from nothing and has none, only the room the keyboard's focus
+  ring takes outside its row (`theme.tree.inset`, 4 pt, so the list's
+  scroll does not cut it): its ground starts at the x of the title's word,
+  its ring on the filter field's edge (the list's inset,
+  `theme.layout.sidebar_pad`). Rows of one kind start at one x, their
+  names at one x (a grouped name 12 pt further in). A sandbox's sessions hang from a line under its
+  sessions' chevron, 6 pt in from the row's edge, in a lead column of
+  their own; a session's dot sits in a 12 pt column after the line's
+  elbow, its name after it. A thread on its
   own worktree shows its path in monospace (the branch glyph before it),
   its name before the path when the path does not end with it; ages have
   tabular figures.
