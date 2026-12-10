@@ -585,8 +585,8 @@ suspects and what was ruled out: the main checkout's
    - CPU: Activity Monitor, or `top -l 2 -pid <pid> -stats pid,cpu`. Near
      0 % is a wait (a lock, a drawable); near 100 % is a loop.
    - Switch to the desktop Space that holds the main window (Ctrl+Left, or
-     Mission Control). If the app answers again, a hidden window was
-     waiting to draw.
+     Mission Control). If the app answers again, a hidden window was most
+     likely waiting to draw.
    - Leave full screen (the green button, Ctrl+Cmd+F) if the window still
      takes it.
 4. Without the watch, take the stack by hand while it is frozen:
@@ -597,8 +597,8 @@ suspects and what was ruled out: the main checkout's
    frames say what it waits on: `-[CAMetalLayer nextDrawable]` is a
    drawable that never came back.
 6. Try once more with the main window minimized first, or on another
-   display. If that does not freeze, the main window drawing while hidden
-   is the cause.
+   display. If that does not freeze, it points at the main window drawing
+   while hidden.
 
 Off (the default), a step costs one load of a cached flag and formats
 nothing. On, a thread wakes the main window whenever the UI thread has been
