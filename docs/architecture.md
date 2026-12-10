@@ -108,6 +108,23 @@ hardening: host `git` reads pin off every program a repo's config can name
 `caffeinate`, `curl`…) are run from system directories, never looked up on
 `PATH`.
 
+Tested range: 0.51 to 0.54 on the person's machines; 0.55 from its release
+notes only (0.55.0 and 0.55.2), where sbxw reads both the shapes it knew and
+the ones 0.55 may print. What 0.55 changed for sbxw:
+
+- `sbx port ls` also lists the mappings a stopped sandbox keeps, as inactive:
+  `PortMapping::active` (`crates/core/src/ports.rs`), read from any of the
+  markers 0.55 may use; the side panel asks only running sandboxes, and the
+  ports route carries `active`.
+- A daemon restart on 0.55.0 or 0.55.1 can remove sandboxes:
+  `sbxw_sbx::version_warning` is said at every CLI command, in `sbxw doctor`,
+  and as `sbx_warning` in `/api/health` and `/api/state`. Never acted on.
+- `sbx version` carries a build ID: the version is read from a line saying
+  "version", before any "build".
+- Approvals and port listings are read as a bare array or an object holding
+  it (`crates/core/src/table.rs#json_rows`).
+- Removal already passes `--force`, which 0.55 needs for a running sandbox.
+
 Why each step of the floor moved:
 
 - **0.51:** `claude` resolves to the published kit `docker.io/sbx/claude:latest`,
