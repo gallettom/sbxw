@@ -1,0 +1,168 @@
+{
+  "about": "A done thread whose session still runs (release-notes: done, open, its report idle, no pane) beside a done one whose session ended (refunds), a working one in no pane (overlay-switch) and an idle one (harness-audit); main working in pane 1.",
+  "daemon": {
+    "leads": [],
+    "sandboxes": [
+      {
+        "name": "shop",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/shop",
+        "model": "claude-opus-5-5",
+        "model_name": "Opus 5.5"
+      }
+    ],
+    "sessions": [
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "overlay-switch",
+        "cwd": "/Users/me/dev/shop/.sbxw-worktrees/overlay-switch",
+        "title": "Switch overlays without a flash"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "harness-audit",
+        "cwd": "/Users/me/dev/shop/.sbxw-worktrees/harness-audit",
+        "title": "Audit the harness for stale hooks"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "release-notes",
+        "cwd": "/Users/me/dev/shop/.sbxw-worktrees/release-notes"
+      }
+    ],
+    "threads": {
+      "shop": {
+        "ok": true,
+        "threads": [
+          {
+            "name": "overlay-switch",
+            "open": true,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "harness-audit",
+            "open": true,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "release-notes",
+            "open": true,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "refunds",
+            "open": false,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          }
+        ],
+        "open": 4,
+        "max": 10
+      }
+    },
+    "plans": [
+      {
+        "id": "p-dots",
+        "sandbox": "shop",
+        "summary": "A thread done whose session still runs.",
+        "threads": [
+          {
+            "name": "overlay-switch",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "working",
+            "summary": ""
+          },
+          {
+            "name": "harness-audit",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "idle",
+            "summary": ""
+          },
+          {
+            "name": "release-notes",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "done",
+            "summary": ""
+          },
+          {
+            "name": "refunds",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "done",
+            "summary": ""
+          }
+        ],
+        "state": "approved",
+        "variant": "split",
+        "justification": "j",
+        "lead": "shop lead",
+        "created_ms": 1763290000000,
+        "updated_ms": 1763290000000
+      }
+    ]
+  },
+  "app": {
+    "selected": "shop",
+    "panes": 1,
+    "open": [
+      "shop"
+    ],
+    "focused": 1
+  }
+}
