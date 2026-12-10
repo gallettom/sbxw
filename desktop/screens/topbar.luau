@@ -134,9 +134,11 @@ local function modes(app, compact)
     select{ id = "top-view", switch = true, value = gui and "gui" or "tui", on = "view",
       items = { { id = "gui", label = (not compact) and "GUI" or "", icon = "inbox" }, { id = "tui", label = (not compact) and "TUI" or "", icon = "terminal" } },
       help = (gui and "GUI: Sessions, every session's conversation in one view" or "TUI: the terminals") .. ". Press, or " .. keys .. ", for the other" },
-    -- Its mark and its state ("on", "off"); the words "Leads only" are its
-    -- tooltip's. A face at rest with a hairline edge, as the Dashboard's.
-    button{ (not compact) and (on and "on" or "off") or nil, icon = "leader", key = "top-lead", on = "lead", radius = "pill",
+    -- Its mark and its state ("on", "off"); "Leads only" is in its tooltip
+    -- and in the name read aloud (`label`; compact, its help names it).
+    -- A face at rest with a hairline edge, as the Dashboard's.
+    button{ (not compact) and (on and "on" or "off") or nil, label = (not compact) and (on and "Leads only: on" or "Leads only: off") or nil,
+      icon = "leader", key = "top-lead", on = "lead", radius = "pill",
       tone = "purple", border = "border", color = on and "purple" or "text", fill = on and "purple-tint" or nil,
       disabled = (not on) and lead.can ~= true,
       help = on and "Leads only is on: only the sessions that lead a team (their terminals, their sessions and threads). Press for everything again"

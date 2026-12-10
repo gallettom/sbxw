@@ -615,6 +615,7 @@ mod tests {
                         } else {
                             assert_eq!((kb.text.as_str(), kb.icon.as_deref()), ("Dashboard", None), "{what}: the Dashboard's word, no mark");
                             assert_eq!(lb.text, if lead { "on" } else { "off" }, "{what}: Leads only's state");
+                            assert_eq!(lb.label.as_deref(), Some(if lead { "Leads only: on" } else { "Leads only: off" }), "{what}: the name read aloud");
                         }
                         assert_eq!(lb.icon.as_deref(), Some("leader"), "{what}");
                         assert!(lb.help.as_deref().unwrap_or("").contains("Leads only"), "{what}: the tooltip names Leads only");
