@@ -2327,6 +2327,7 @@ mod tests {
             a.feats.dialog = None;
             create(a, "create_open", json!({ "dialog": "workspace" }));
             create(a, "create_browse", json!({ "path": "/home/you/dev/shop" }));
+            create(a, "create_repo", json!({ "action": "toggle", "path": "/home/you/dev/shop/backend" }));
             create(a, "create_repo", json!({ "action": "toggle", "path": "/home/you/dev/shop/frontend" }));
             create(a, "create_set", json!({ "field": "name", "value": name }));
             create(a, "create_submit", json!({}));

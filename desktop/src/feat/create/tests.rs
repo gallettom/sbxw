@@ -199,6 +199,7 @@ fn extra_folders_are_confirmed_with_what_they_grant() {
         let mut r = Run::new(json!({ "sandboxes": [] }));
         r.ask("create_open", json!({ "dialog": "workspace" })).unwrap();
         r.ask("create_browse", json!({ "path": "/home/you/dev/shop" })).unwrap();
+        r.ask("create_repo", json!({ "action": "toggle", "path": "/home/you/dev/shop/backend" })).unwrap();
         r.ask("create_repo", json!({ "action": "toggle", "path": "/home/you/dev/shop/frontend" })).unwrap();
         r.ask("create_set", json!({ "field": "name", "value": "shop" })).unwrap();
         r.ask("create_submit", json!({})).unwrap();
