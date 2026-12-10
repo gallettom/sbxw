@@ -405,7 +405,7 @@ Daemon endpoints the island uses:
 |---|---|
 | `GET /api/sessions` | Snapshot of current sessions |
 | `GET /api/events` | Server-Sent Events, one per hook-driven change |
-| `GET /api/hook/log` | Recent raw hook events, for debugging |
+| `GET /api/hook/log` | Recent raw hook events, for debugging (`sbxw_attach` shown as `true`, never its value) |
 | `GET /api/sandboxes` | Running sandboxes, shown as `idle` right away |
 | `GET /api/stats` | CPU and memory, the daemon's and each sandbox's ([above](#cpu-and-memory)) |
 | `POST /api/answer`, `POST /api/input` | Send a menu choice, or raw bytes, into a session |

@@ -334,10 +334,15 @@ async fn a_thread_s_message_never_reaches_another_session() {
     assert!(app.inbox_recipient(&moved, &away).is_none(), "no attach: a cwd outside the checkout, as before");
     away["sbxw_attach"] = stale.into();
     assert!(app.inbox_recipient(&moved, &away).is_none(), "a stale attach proves nothing");
-    away["sbxw_attach"] = nonce.into();
+    away["sbxw_attach"] = nonce.clone().into();
     assert_eq!(app.inbox_recipient(&moved, &away), Some(To::Main), "the terminal's own process");
     app.deliver(&moved, &SessionKind::Agent, Kind::Answer, "relay request r-9", "for main only", None).unwrap();
     assert!(context(&answer(&app, &moved, &away)).contains("for main only"), "reached where it works");
+    // The hook log keeps that the attach was there, never its value; the live
+    // event (just above) kept it.
+    let log = app.hook_log();
+    assert_eq!(log.last().map(|e| e["sbxw_attach"].clone()), Some(json!(true)));
+    assert!(!serde_json::to_string(&log).unwrap().contains(&nonce), "the attach is never in the hook log");
     let mut named = away.clone();
     named["sbxw_thread"] = "a".into();
     assert_eq!(app.inbox_recipient(&moved, &named), Some(To::Thread("a".into())), "a thread's name wins over the attach");

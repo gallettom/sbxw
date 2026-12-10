@@ -37,7 +37,13 @@ impl App {
             if log.len() >= HOOK_LOG_MAX {
                 log.pop_front();
             }
-            log.push_back(body.clone());
+            // The logged copy says an attach was there, never which: it backs
+            // the proof of the terminal (agents::terminal_proof).
+            let mut logged = body.clone();
+            if let Some(a) = logged.get_mut("sbxw_attach") {
+                *a = true.into();
+            }
+            log.push_back(logged);
         }
         let ev = HookEvent::new(&body);
         tracing::debug!("hook: sandbox={sandbox} event={} tool={}", ev.event(), ev.tool());
