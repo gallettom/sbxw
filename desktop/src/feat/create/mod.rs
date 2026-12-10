@@ -803,7 +803,9 @@ impl State {
                     .line("This file can be edited from inside a sandbox. Allow only what you expect. `sbxw config grants --revoke` forgets the approval.")
                     .grant_lines("approved", c.grants)
                     .labels("Allow", "Cancel")
-                    .danger();
+                    .danger()
+                    // It closes on Allow: the job's chip shows the rest (`on_sent`).
+                    .own_progress();
                 vec![d.into_action()]
             }
             Answer::Failed(e) => {

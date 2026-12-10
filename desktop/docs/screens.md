@@ -1943,7 +1943,8 @@ dialog's words ("Not connected: ..."), with Retry and Dismiss; a refusal or
 an error of the daemon fails it the same way through its answer. Cancel, the
 x or Escape send nothing and leave the job `asking`, with Retry (asks again)
 and Dismiss. The daemon's later "Allow host access?" for the same job is
-the same kind of dialog.
+the same kind of dialog: Allow sends the lines shown and closes it, the job
+runs; Cancel leaves it `asking`.
 
 **Extras.** `create` ("New", opens the chooser): drawn in the sidebar's
 header (`sidebar-new`), on the rail under Files while the sidebar is hidden

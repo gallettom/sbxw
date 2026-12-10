@@ -244,7 +244,12 @@ fn host_access_is_asked_with_the_daemons_lines_and_a_failure_can_be_retried() {
     assert!(c.lines[0].contains("/home/you/dev/docs/sbxw.toml"));
     assert!(c.danger);
     assert_eq!(c.call.body.get("approved"), None, "set by the core on Allow only");
-    r.confirm();
+    assert!(c.own_progress, "it closes on Allow: the job's chip shows the rest");
+    assert_eq!(r.c()["jobs"][0]["state"], "asking");
+    let call = r.press();
+    assert_eq!(r.c()["jobs"][0]["state"], "running", "runs from the press");
+    assert_eq!(call.body["approved"], json!(["network: api.example.com", "host file ~/.npmrc"]), "the lines shown, sent on Allow");
+    r.call(call);
     assert!(
         r.asked.iter().any(|a| matches!(a, Action::Notice { text, error: true, .. } if text.contains("docs was not created: sbx: no space left on device"))),
         "a failure says so in a notice: {:?}",
