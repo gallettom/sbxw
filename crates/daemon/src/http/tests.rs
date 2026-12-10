@@ -174,6 +174,7 @@ async fn the_index_carries_its_versions_and_the_state_is_one_call() {
         assert!(v.get(k).is_some(), "{k}");
     }
     assert_eq!(v["ssh_refresh_due"], false, "a bool, false where SSH is not set up");
+    assert!(v["versions"].get("sbx_warning").is_some_and(Value::is_null), "said only on sbx 0.55.0 and 0.55.1: {}", v["versions"]);
     assert_eq!(v["terminal_colors"], serde_json::json!({ "background": "", "bar": "", "text": "" }), "sbxw.toml's terminal colours, empty when unset");
 }
 
@@ -1095,4 +1096,26 @@ async fn a_folder_downloads_as_a_tar_gz_and_past_the_cap_is_refused_with_its_siz
 
     let (s, _) = call(signed_in(app.clone()), get("?path=/etc".into())).await;
     assert_eq!(s, StatusCode::NOT_FOUND, "stopped: outside the workspace is refused");
+}
+
+/// sbx 0.55 lists the mappings a stopped sandbox keeps (inactive): the side
+/// panel asks only running sandboxes, so a kept mapping on the same address
+/// is not a second candidate, and the ports route says which rows are bound.
+#[tokio::test]
+async fn the_side_panel_reads_running_sandboxes_ports_and_the_ports_route_says_inactive() {
+    let row = |active: bool| json!([{"host_ip": "127.0.0.1", "host_port": 3000, "sandbox_port": 3000, "protocol": "tcp4", "status": if active { "active" } else { "inactive" }}]).to_string();
+    let (_d, app, fake) = crate::testing::app_with(move |a| match a.first().map(String::as_str) {
+        Some("--version") => sbxw_sbx::runner::Output::ok("sbx version 0.55.2\n"),
+        Some("ls") => crate::testing::ls(&[("front", "running"), ("old", "stopped")]),
+        Some("port") if a.get(1).map(String::as_str) == Some("ls") => sbxw_sbx::runner::Output::ok(&row(a.get(2).map(String::as_str) == Some("front"))),
+        _ => crate::testing::sbx_answer(a),
+    });
+    let get = |path: &str| Request::builder().uri(path).header("host", HOST).body(Body::empty()).unwrap();
+    let (s, v) = call(signed_in(app.clone()), get("/api/embed/resolve?url=http://localhost:3000/")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["sandbox"].clone(), v["via"].clone()), (json!("front"), json!("port")), "{v}");
+    assert!(!fake.log().iter().any(|l| l.starts_with("port ls old")), "a stopped sandbox's ports are not read: {:?}", fake.log());
+    let (s, v) = call(signed_in(app.clone()), get("/api/sandboxes/old/ports")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["ports"][0]["host_port"].clone(), v["ports"][0]["active"].clone()), (json!(3000), json!(false)));
 }

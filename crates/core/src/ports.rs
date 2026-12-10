@@ -25,6 +25,10 @@ pub struct PortMapping {
     pub proto: String,
     pub host_ip: String,
     pub host_port: u16,
+    /// Bound on the host now. sbx 0.55 also lists the mappings a stopped
+    /// sandbox keeps, marked inactive: they bind again at its next start,
+    /// but serve nothing meanwhile. Every row before 0.55 reads as active.
+    pub active: bool,
 }
 
 impl PortMapping {
@@ -99,11 +103,28 @@ pub fn web_alias(web_addr: &str) -> Option<HostAlias> {
     })
 }
 
-/// `sbx ports N --format json` rows; `None` when `raw` is not that. Drops the
-/// IPv6 mirror sbx adds per IPv4 publish; keeps every distinct IPv4 binding,
-/// including `ip_per_app` loopbacks.
+/// Is this `sbx port ls` row bound now? sbx 0.55 lists a stopped sandbox's
+/// kept mappings as inactive. Its JSON has not been seen here, so every
+/// plausible marker is read (`active: false`, `inactive: true`, a `status` or
+/// `state` of `inactive` or `stopped`); a row with none is active, as every
+/// row was before 0.55.
+fn row_active(v: &serde_json::Value) -> bool {
+    if v.get("active").and_then(|x| x.as_bool()) == Some(false) || v.get("inactive").and_then(|x| x.as_bool()) == Some(true) {
+        return false;
+    }
+    !["status", "state"]
+        .iter()
+        .filter_map(|k| v.get(*k).and_then(|x| x.as_str()))
+        .any(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "inactive" | "stopped"))
+}
+
+/// `sbx ports N --format json` rows (`sbx port ls` since 0.54); `None` when
+/// `raw` is not that. A bare array, or an object holding it under `ports`,
+/// `mappings` or `items` (0.55's JSON is unverified). Drops the IPv6 mirror
+/// sbx adds per IPv4 publish; keeps every distinct IPv4 binding, including
+/// `ip_per_app` loopbacks, and inactive ones (see [`PortMapping::active`]).
 pub fn parse_ports_json(raw: &str) -> Option<Vec<PortMapping>> {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(raw.trim()).ok()?;
+    let rows = crate::table::json_rows(raw, &["ports", "mappings", "items"])?;
     let port = |v: &serde_json::Value, k: &str| {
         let x = v.get(k)?;
         x.as_u64().and_then(|n| u16::try_from(n).ok()).or_else(|| x.as_str()?.parse().ok())
@@ -117,6 +138,7 @@ pub fn parse_ports_json(raw: &str) -> Option<Vec<PortMapping>> {
                     host_port: port(v, "host_port")?,
                     host_ip: v.get("host_ip").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("0.0.0.0").to_string(),
                     proto: v.get("protocol").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("tcp").to_string(),
+                    active: row_active(v),
                 })
             })
             .filter(|p| !p.host_ip.contains(':') && seen.insert((p.host_ip.clone(), p.host_port, p.sandbox_port, p.proto.clone())))
@@ -191,5 +213,23 @@ mod tests {
         assert_eq!(p[0].spec(), "127.0.0.2:4200:4200");
         assert_eq!(parse_ports_json("[]").unwrap(), vec![]);
         assert!(parse_ports_json("HOST IP  HOST PORT  SANDBOX PORT\n").is_none());
+        assert!(p[0].active, "a row with no marker is bound, as every row before sbx 0.55");
+    }
+
+    /// sbx 0.55 lists the mappings a stopped sandbox keeps, as inactive. Its
+    /// JSON is unverified (no 0.55 output seen here): these rows are guesses
+    /// at the marker, each read, and an object-wrapped list is read too.
+    #[test]
+    fn inactive_rows_of_sbx_0_55_are_kept_and_marked() {
+        let raw = r#"[{"host_ip":"127.0.0.1","host_port":3000,"sandbox_port":3000,"protocol":"tcp4","status":"inactive"},
+                     {"host_ip":"127.0.0.1","host_port":3001,"sandbox_port":3001,"protocol":"tcp4","active":false},
+                     {"host_ip":"127.0.0.1","host_port":3002,"sandbox_port":3002,"protocol":"tcp4","state":"Stopped"},
+                     {"host_ip":"127.0.0.1","host_port":3003,"sandbox_port":3003,"protocol":"tcp4","inactive":true},
+                     {"host_ip":"127.0.0.1","host_port":3004,"sandbox_port":3004,"protocol":"tcp4","status":"active"}]"#;
+        let p = parse_ports_json(raw).unwrap();
+        assert_eq!(p.iter().map(|m| m.active).collect::<Vec<_>>(), [false, false, false, false, true]);
+        let wrapped = format!(r#"{{"ports":{raw}}}"#);
+        assert_eq!(parse_ports_json(&wrapped).unwrap(), p);
+        assert!(parse_ports_json(r#"{"other":[]}"#).is_none());
     }
 }

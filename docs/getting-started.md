@@ -280,5 +280,22 @@ again. A folder added in sbxw: in the sandbox's menu, **Folders**, then
 again ([Folders of a sandbox](web-ui.md#folders-of-a-sandbox)). Another mount:
 `sbx umount` it, then mount it again. If HTTPS from sandboxes stalls behind a firewall or a TLS-inspecting
 proxy after the upgrade, turn off post-quantum key exchange:
-`sbx settings set tls.postQuantumKeyExchange false`, then `sbx daemon restart`.
-sbxw works with sbx 0.51 to 0.54.
+`sbx settings set tls.postQuantumKeyExchange false`, then `sbx daemon restart`
+(on sbx 0.55.2 or newer, never 0.55.0 or 0.55.1: see below).
+
+For sbx 0.55: a client refuses a daemon of another build, so after the upgrade
+sbx may ask for `sbx daemon restart`. **Do that on 0.55.2 or newer only**: the
+daemon restart of 0.55.0 and 0.55.1 can remove existing sandboxes (fixed in
+0.55.2). While sbx is 0.55.0 or 0.55.1, every sbxw command, `sbxw doctor`, and
+the daemon's `/api/health` and `/api/state` (`sbx_warning`) say so; sbxw never
+upgrades sbx or restarts its daemon. 0.55 also puts a custom secret only into
+the usual auth headers (Authorization, X-Api-Key…), only over HTTPS, and only
+when it has at least 8 characters (Setup → Secrets says so when you store a
+shorter one); reads its settings only from `sbx settings` (the
+`DOCKER_SANDBOXES_KIT_*`, `_SSH_*`, `_MODEL_PROVIDERS` and
+`_CLIPBOARD_IMAGE_PASTE` variables are ignored; `kit.allowLocalKits` must stay
+true, since every sbxw kit is a local one); refuses a workspace or mount that
+overlaps its own state (a home folder as workspace can) and a port mapping
+that overlaps another on the same host port, a stopped sandbox's included.
+
+sbxw works with sbx 0.51 to 0.55; on 0.55, use 0.55.2 or newer.
