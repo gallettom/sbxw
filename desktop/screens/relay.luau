@@ -462,13 +462,16 @@ return {
       body[#body + 1] = note("Nothing waits for you. When an agent asks another sandbox something, asks for a screenshot or puts questions to you, it shows here.")
     end
 
+    -- The panel's header (the shell's: its icon and "Requests") is the one
+    -- title; what waits for the person is a small line under it, amber, only
+    -- when something waits.
+    local n = #waiting + #asks
     return column{ w = "full", h = "full", gap = 8,
-      row{ w = "full", gap = 8,
-        icon{ "ask", color = (#waiting + #asks) > 0 and "amber" or "text-muted" },
-        text{ "Requests", weight = "semibold", color = "text-bright" },
-        (#waiting + #asks) > 0 and badge{ tostring(#waiting + #asks), tone = "amber" } or false,
+      n > 0 and row{ w = "full", gap = 8, key = "relay-waiting",
+        badge{ tostring(n), tone = "amber" },
+        text{ n == 1 and "waits for you" or "wait for you", size = "sm", color = "amber" },
         spacer{},
-      },
+      } or false,
       scroll(body),
     }
   end,

@@ -1616,8 +1616,9 @@ impl App {
                     s.push_data();
                 });
             } else {
-                // One panel: a plain title, no chip.
-                tab = tab.grow(1.0).pl(crate::theme::spacing::XS);
+                // One panel: a plain title, no chip, its icon on the body's
+                // left edge (the panel's own inset, no more).
+                tab = tab.grow(1.0);
             }
             if let Some(i) = crate::icons::get(icon) {
                 tab = tab.child(rune::icon(i, crate::theme::icon::MEDIUM).color(c(if shown { "text-bright" } else { "text-muted" })));

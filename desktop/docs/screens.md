@@ -1568,7 +1568,7 @@ What a feature declares:
 | `name` | Short name, the notices' prefix |
 | `data` | `Data { key, path, on, every, lazy }`: a `GET` route read into `data.<key>` at connection, again 300 ms after a stream event in `on`, every `every` seconds, or when an action asks (`lazy`: only then). `{sandbox}` in the path: read for each running sandbox, `data.<key>` is then an object by sandbox name. A fixture holds the same key in its `daemon` object |
 | `events` | Stream events handed to `on_event`, which answers actions |
-| `screens` | `ScreenDecl { name, src: include_str!(..), slot }`; `Slot::Modal { width }` (a dialog over the window) or `Slot::Panel { title, icon, width }` (docked on the right, beside Jarvis; several open show as tabs) or `Slot::Overlay { title, icon }` (a full view over the pane area, below) or `Slot::Base { title, icon, open }` (a base view of the pane area instead of the terminals, below) |
+| `screens` | `ScreenDecl { name, src: include_str!(..), slot }`; `Slot::Modal { width }` (a dialog over the window) or `Slot::Panel { title, icon, width }` (docked on the right, beside Jarvis; several open show as tabs; the shell draws the one header, alone its icon on the body's left edge at the panel's inset, so the screen draws no title of its own) or `Slot::Overlay { title, icon }` (a full view over the pane area, below) or `Slot::Base { title, icon, open }` (a base view of the pane area instead of the terminals, below) |
 | `intents` | Rows of the closed list (`intent::Spec`: name, typed arguments, risk, doc). Exported to `intents.json` |
 | `<screen>_key` and `<screen>_ui.popup` | By name, for an overlay or base view: its `<screen>_key` intent gets Up, Down, Enter (and what its `key` list takes) while none of its controls has the keyboard; while the feature's data `<screen>_ui.popup` is true and that list takes `escape`, Escape goes to it (`{key: "escape"}`) before the view is closed (below) |
 | `act` | `fn(&Ctx, &Asked) -> Result<Vec<Action>, String>`: runs one of its intents, already checked |
@@ -2462,7 +2462,10 @@ request, each in its state), those out with another sandbox, and agents
 waiting on a choice. It opens by itself when a request arrives. A
 request the daemon reminded the person of (it waited 10 minutes for them,
 `reminded_ms`) shows "10+ min" in the list (`relay-req-<id>`) and "Waiting for
-you for over 10 minutes" on its card (`relay-waited-<id>`).
+you for over 10 minutes" on its card (`relay-waited-<id>`). Its one title
+is the panel's header (the shell's icon and "Requests"); the screen draws
+none of its own. When something waits for the person, a small amber line
+at the top (`relay-waiting`) gives the count ("2 wait for you").
 
 **Notices and the Mac's notification** (D17 of the reliability audit). A
 request that starts to wait for the person (pending, or answered for review)
