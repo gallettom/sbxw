@@ -124,6 +124,10 @@ the ones 0.55 may print. What 0.55 changed for sbxw:
 - Approvals and port listings are read as a bare array or an object holding
   it (`crates/core/src/table.rs#json_rows`).
 - Removal already passes `--force`, which 0.55 needs for a running sandbox.
+- Every new sandbox raised an approval for `_http._tcp.gateway.docker.internal`
+  (port 443): apt's DNS SRV lookup of the proxy host. The base kit turns
+  apt's SRV lookups off (`/etc/apt/apt.conf.d/99sbxw-no-srv`) before any apt
+  call, rather than allowing a name that is never a real server.
 
 Why each step of the floor moved:
 
