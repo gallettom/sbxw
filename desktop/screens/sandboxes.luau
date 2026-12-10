@@ -866,10 +866,15 @@ local function session_line(sb, e, data, base_model)
   if word == "working" then tone = "blue" end
   local done = word == "done"
   local wants = e.tone == "amber"
-  -- A live session no pane shows (starting, working, wants you, idle):
-  -- a green "+" where the P chip would be opens it in a new pane. Done,
-  -- failed or stopped ones get none (the line's press starts them again).
-  local plus = not e.count and e.intent ~= nil and (word == "" or word == "starting" or word == "working" or word == "wants you")
+  -- A live session no pane shows (starting, working, wants you, idle, and
+  -- a done or failed thread whose session still runs): a green "+" where
+  -- the P chip would be opens it in a new pane (its own open_terminal,
+  -- which attaches to the running session). Stopped ones, and done or
+  -- failed ones with no live session, get none (the line's press starts
+  -- them again).
+  local ended = word == "done" or word == "failed"
+  local plus = not e.count and e.intent ~= nil and (word == "" or word == "starting" or word == "working" or word == "wants you"
+    or (ended and e.id ~= "main" and thread_live(data, sb, e.id)))
   -- A thread with no live session (stopped; done or failed and not
   -- running): a red × closes it (thread_close: the core reads what closing
   -- would lose and asks in its Confirm). Never on the main session or a

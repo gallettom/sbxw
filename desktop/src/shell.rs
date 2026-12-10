@@ -5553,10 +5553,11 @@ mod tests {
             assert_eq!(find(line, &format!("line-word-{name}-{thread}")).is_some(), said, "{word}");
             // The + (a session to open again) takes no room from the text: it
             // lies over the line's end, shown under the pointer or with the
-            // keyboard on the line. A failed one has none.
-            assert_eq!(find(line, &format!("session-add-{name}-{thread}")).is_some(), !said, "{word}: the +");
+            // keyboard on the line. A failed one whose session still runs (its
+            // report has not exited) has it too.
+            assert!(find(line, &format!("session-add-{name}-{thread}")).is_some(), "{word}: the +");
             let act = find(line, &format!("line-act-{name}-{thread}"));
-            if !said {
+            {
                 let act = act.expect("the + over the line's end");
                 assert!(act.reveal && act.style.pin.is_some(), "{w}: the + lies over the line's end when shown");
             }
@@ -5586,6 +5587,49 @@ mod tests {
             // With no + on the line, nothing gives way under the pointer.
             if act.is_none() {
                 assert!(find(line, &format!("line-word-{name}-{thread}")).is_none_or(|w| !w.conceal), "{w}: {word} stays");
+            }
+        }
+        // A thread that reported done or failed: while its session runs and
+        // no pane shows it, the + (no ×: it is live); with its session ended,
+        // the × and no +; shown in a pane, its chip and neither. The + opens
+        // that session in a new pane, as a working line's does.
+        for word in ["done", "failed"] {
+            for (live, count) in [(true, J::Null), (false, J::Null), (true, J::from(2))] {
+                let thread = "ask-icon";
+                let mut data = fx.screen_data(&crate::fixture::AppView::default());
+                let name = data["sandboxes"][0]["name"].as_str().unwrap().to_string();
+                let ws = data["sandboxes"][0]["workspace"].as_str().unwrap().to_string();
+                data["app"]["selected"] = name.clone().into();
+                data["app"]["sidebar"] = serde_json::json!({ "w": 264.0, "shown": true });
+                let state = if live { "idle" } else { "exited" };
+                data["sessions"] = serde_json::json!([{ "sandbox": name, "thread": thread, "cwd": format!("{ws}/.sbxw-worktrees/{thread}"), "state": state }]);
+                let args = serde_json::json!({ "sandbox": name, "thread": thread, "pane": "focused" });
+                let tone = if word == "done" { "blue" } else { "red" };
+                data["app"]["extras"] = serde_json::json!({ "rows": { name.clone(): [
+                    { "id": thread, "label": format!("⑂ {thread} · {word}"), "tone": tone, "help": "", "count": count, "icon": null, "intent": { "name": "open_terminal", "args": args } },
+                ] } });
+                let mut s = crate::screen::ScreenState::new("sandboxes", &dir, data);
+                assert!(s.error.is_none(), "{:?}", s.error);
+                let n = s.last_good.clone().unwrap();
+                let line = find(&n, &format!("extra-row-{name}-{thread}")).expect("the line").clone();
+                let case = format!("{word}, live {live}, pane {count}");
+                let add = find(&line, &format!("session-add-{name}-{thread}"));
+                let close = find(&line, &format!("thread-close-{name}-{thread}"));
+                let mut t = vec![];
+                texts(&line, &mut t);
+                let chip = t.iter().any(|x| x == "P2");
+                assert_eq!(chip, !count.is_null(), "{case}: the P chip");
+                assert_eq!(add.is_some(), live && count.is_null(), "{case}: the +");
+                assert_eq!(close.is_some(), !live, "{case}: the ×");
+                if let Some(add) = add {
+                    assert_eq!(add.help.as_deref(), Some(format!("Open {thread} in a new pane").as_str()), "{case}");
+                    let over = find(&line, &format!("line-act-{name}-{thread}")).expect("the + over the line's end");
+                    assert!(over.reveal && over.style.pin.is_some(), "{case}: shown on hover, over the line's end");
+                    let asked = s.act(add.on.as_deref().unwrap(), &add.arg, &J::Null).unwrap();
+                    assert_eq!(add.on.as_deref(), Some("session_spare"), "{case}");
+                    let [Intent::OpenTerminal { sandbox, thread: t, pane, .. }] = asked.as_slice() else { panic!("{case}: {asked:?}") };
+                    assert_eq!((sandbox.as_str(), t.as_deref(), pane), (name.as_str(), Some(thread), &crate::intent::PaneTarget::Spare), "{case}");
+                }
             }
         }
         // The line shown (GUI mode), where the + is drawn at rest: there it
