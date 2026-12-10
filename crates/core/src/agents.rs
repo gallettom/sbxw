@@ -381,41 +381,21 @@ pub struct OriginEvidence<'a> {
 /// rest. Silence is never evidence: a hook that reported nothing leaves
 /// `Unknown`, not `Tty`.
 pub fn classify_origin(ev: &OriginEvidence<'_>) -> SessionOrigin {
-    if client_marker(ev.ssh_env, ev.ancestry, ev.thread) {
+    let client = ev.ancestry.iter().any(|name| {
+        let n = name.trim().to_ascii_lowercase();
+        n == "server" || n == "sshd" || n == "ssh" || n.starts_with("sshd:")
+    });
+    if client || !ev.ssh_env.is_empty() {
+        return SessionOrigin::Remote;
+    }
+    // Named by sbxw, so not its main agent — even when it works in the same
+    // checkout, where the cwd below would read it as the tty's.
+    if ev.thread.is_some() {
         return SessionOrigin::Remote;
     }
     match classify_by_cwd(ev.cwd, ev.workspace) {
         SessionOrigin::Unknown if ev.hook_version >= 2 => SessionOrigin::Tty,
         other => other,
-    }
-}
-
-/// The evidence of [`classify_origin`] that holds wherever the session works
-/// now: a client in its ancestry or sshd's environment, or a thread's name
-/// (named by sbxw, so not its main agent, even when it works in the same
-/// checkout, where the cwd would read it as the tty's). The cwd is not in it.
-fn client_marker(ssh_env: &[String], ancestry: &[String], thread: Option<&str>) -> bool {
-    let client = ancestry.iter().any(|name| {
-        let n = name.trim().to_ascii_lowercase();
-        n == "server" || n == "sshd" || n == "ssh" || n.starts_with("sshd:")
-    });
-    client || !ssh_env.is_empty() || thread.is_some()
-}
-
-/// A record's origin after one more event read as `origin`. Only ever moved
-/// away from Unknown: one unreadable read must not demote a session whose
-/// origin was already established. Nor does a cwd: the hook's is where the
-/// session works now (its shell `cd`s), and the main session sbxw's terminal
-/// started stays that terminal's while it works in a thread's worktree. Only
-/// a client's own marker ([`client_marker`]) takes a tty session back.
-fn fold_origin(was: SessionOrigin, origin: SessionOrigin, event: &HookEvent<'_>) -> SessionOrigin {
-    let moved = was == SessionOrigin::Tty
-        && origin == SessionOrigin::Remote
-        && !client_marker(&event.strings("ssh_env"), &event.strings("ancestry"), event.thread());
-    if origin == SessionOrigin::Unknown || moved {
-        was
-    } else {
-        origin
     }
 }
 
@@ -1058,7 +1038,9 @@ impl AgentBook {
             r.thread = Some(t.to_string());
         }
         r.bg |= event.harness_background();
-        r.origin = fold_origin(r.origin, origin, event);
+        if origin != SessionOrigin::Unknown {
+            r.origin = origin;
+        }
     }
 
     /// The agent processes of `sandbox`'s main checkout that could hold its
@@ -1204,7 +1186,11 @@ impl AgentBook {
         if let Some(thread) = event.thread() {
             st.thread = Some(thread.to_string());
         }
-        st.origin = fold_origin(st.origin, origin, event);
+        // Only ever upgraded away from Unknown: one unreadable read must not
+        // demote a session whose origin was already established.
+        if origin != SessionOrigin::Unknown {
+            st.origin = origin;
+        }
         let ended = apply(event, st, now, &self.usage, &|t| typed.typed(sandbox, t, now));
         out.extend(self.emit(sandbox, has_pty, now));
         if ended {
@@ -2937,33 +2923,6 @@ mod tests {
                 let out = book.apply("n", &ev(&ssh), SessionOrigin::Remote, true, 9);
                 let u = info_of(&out, "lead").unanswerable.as_deref().copied().expect("a reason");
                 assert_eq!((u.reason, u.sessions, u.tty), ("remote", 1, 0));
-                assert!(book.can_type_into("n").is_err());
-            }),
-            ("the_main_session_working_in_a_thread_s_worktree_stays_its_terminal_s", &|| {
-                // T-49: the lead, started in sbxw's main pane, `cd`s into a shared
-                // plan's worktree; its next events carry that cwd, which the daemon
-                // reads as Remote. Its threads run beside it, each in its own terminal.
-                let mut book = AgentBook::new();
-                book.apply("n", &ev(&term("SessionStart", "lead", "10:1")), SessionOrigin::Tty, true, 1);
-                for (n, t) in ["design", "screens", "audit"].iter().enumerate() {
-                    let mut v = term("SessionStart", &format!("t-{t}"), &format!("{}:1", 20 + n));
-                    v["sbxw_thread"] = (*t).into();
-                    v["cwd"] = "/w/.sbxw-worktrees/team-p-1".into();
-                    book.apply("n", &ev(&v), SessionOrigin::Remote, true, 2 + n as u64);
-                }
-                let mut moved = term("PreToolUse", "lead", "10:1");
-                moved["cwd"] = "/w/.sbxw-worktrees/team-p-1".into();
-                let out = book.apply("n", &ev(&moved), SessionOrigin::Remote, true, 9);
-                let lead = info_of(&out, "lead");
-                assert!(lead.answerable, "still the session in sbxw's terminal: {:?}", lead.unanswerable);
-                assert_eq!(lead.origin, SessionOrigin::Tty);
-                assert_eq!(book.answerable("n").unwrap().session_id, "lead");
-                assert!(book.can_type_into("n").is_ok());
-                assert_eq!(book.main_procs("n").iter().map(|p| p.session_id.as_str()).collect::<Vec<_>>(), ["lead"]);
-                // A client's own marker still takes it back: never typed into over SSH.
-                moved["ssh_env"] = json!(["SSH_TTY"]);
-                let out = book.apply("n", &ev(&moved), SessionOrigin::Remote, true, 10);
-                assert!(!info_of(&out, "lead").answerable);
                 assert!(book.can_type_into("n").is_err());
             }),
         ]);
