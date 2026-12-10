@@ -77,12 +77,14 @@ Which is which is established from evidence, not guessed:
    only, never values. `SSH_AUTH_SOCK` is ignored, since sbx sets it everywhere.
 3. **The working directory:** sbxw's agent starts in the recorded workspace.
    The hook's `cwd` is where a session works now, not where it started. A
-   `tty` session keeps that reading when sbxw proves the event its
-   terminal's: the event carries the attach sbxw put in its live main
+   session is the `tty` one, wherever it works, when sbxw proves the event
+   its terminal's: the event carries the attach sbxw put in its live main
    terminal's environment (`SBXW_ATTACH`, hook v6) and no marker of 1 or 2,
    nor a thread's name. So a lead that `cd`s into a thread's worktree stays
-   the terminal's (and its inbox's). Without that proof the cwd decides, as
-   before. The attach is never served or logged.
+   the terminal's (and its inbox's), and a `/clear` there starts as it. A
+   child `claude -p` inherits the attach: a second `tty` session, so the
+   sandbox goes read-only. Without that proof the cwd decides, as before.
+   The attach is never served or logged.
 
 Only the `tty` session can be typed into from the island. When the evidence is
 missing, **neither** row is answerable, because answering the wrong terminal

@@ -415,17 +415,17 @@ pub fn terminal_proof(event: &HookEvent<'_>, nonce: Option<&str>, live: bool) ->
 
 /// A record's origin after one more event read as `origin`. Only ever moved
 /// away from Unknown: one unreadable read must not demote a session whose
-/// origin was already established. A tty record also resists a Remote
-/// reading when sbxw proves the event its terminal's (`proof`,
-/// [`terminal_proof`]): the hook's cwd is where the session works now (its
-/// shell `cd`s), so the main session that works in a thread's worktree stays
-/// the terminal's. Without the proof, today's reading stands.
+/// origin was already established. A Remote reading is the terminal's when
+/// sbxw proves the event its terminal's (`proof`, [`terminal_proof`]): the
+/// hook's cwd is where the session works now (its shell `cd`s), so the main
+/// session that works in a thread's worktree stays the terminal's, and one
+/// first seen there (`/clear` in a worktree starts a new session) starts as
+/// it. Without the proof, today's reading stands.
 fn fold_origin(was: SessionOrigin, origin: SessionOrigin, proof: bool) -> SessionOrigin {
-    let resists = proof && was == SessionOrigin::Tty && origin == SessionOrigin::Remote;
-    if origin == SessionOrigin::Unknown || resists {
-        was
-    } else {
-        origin
+    match origin {
+        SessionOrigin::Unknown => was,
+        SessionOrigin::Remote if proof => SessionOrigin::Tty,
+        other => other,
     }
 }
 
@@ -3041,6 +3041,48 @@ mod tests {
                 let out = book.apply("n", &ev(&away), SessionOrigin::Remote, true, 9);
                 assert_eq!(info_of(&out, "lead").origin, SessionOrigin::Remote);
                 assert!(book.answerable("n").is_err());
+            }),
+            ("a_session_first_seen_in_a_worktree_with_the_proof_starts_as_the_terminal_s", &|| {
+                // `/clear` in a thread's worktree: the terminal's process starts a new
+                // session whose first event carries that cwd and the terminal's attach.
+                let threads = |book: &mut AgentBook| {
+                    book.set_attach("n", "c0ffee01");
+                    for (n, t) in ["design", "screens"].iter().enumerate() {
+                        let mut v = term("SessionStart", &format!("t-{t}"), &format!("{}:1", 20 + n));
+                        v["sbxw_thread"] = (*t).into();
+                        v["cwd"] = "/w/.sbxw-worktrees/team-p-1".into();
+                        book.apply("n", &ev(&v), SessionOrigin::Remote, true, 2 + n as u64);
+                    }
+                };
+                let fresh = |attach: Option<&str>, id: &str, proc: &str| {
+                    let mut v = term("SessionStart", id, proc);
+                    v["cwd"] = "/w/.sbxw-worktrees/team-p-1".into();
+                    if let Some(a) = attach {
+                        v["sbxw_attach"] = a.into();
+                    }
+                    v
+                };
+                let mut book = AgentBook::new();
+                threads(&mut book);
+                let out = book.apply("n", &ev(&fresh(Some("c0ffee01"), "cleared", "10:1")), SessionOrigin::Remote, true, 9);
+                assert_eq!(info_of(&out, "cleared").origin, SessionOrigin::Tty);
+                assert!(info_of(&out, "cleared").answerable, "{:?}", info_of(&out, "cleared").unanswerable);
+                assert!(book.can_type_into("n").is_ok());
+                // A child `claude -p` started there inherits the attach: a second tty
+                // session, so the sandbox goes read-only, never the reverse.
+                let out = book.apply("n", &ev(&fresh(Some("c0ffee01"), "child", "11:1")), SessionOrigin::Remote, true, 10);
+                assert_eq!(info_of(&out, "child").origin, SessionOrigin::Tty);
+                assert!(out.iter().all(|i| !i.answerable), "two tty sessions: nobody's");
+                assert!(book.can_type_into("n").is_err());
+                // Without the proof it starts Remote, as today: no attach, a stale
+                // one, or no live terminal.
+                for (what, attach, live) in [("no attach", None, true), ("a stale attach", Some("c0ffee00"), true), ("no live terminal", Some("c0ffee01"), false)] {
+                    let mut book = AgentBook::new();
+                    threads(&mut book);
+                    let out = book.apply("n", &ev(&fresh(attach, "cleared", "10:1")), SessionOrigin::Remote, live, 9);
+                    assert_eq!(info_of(&out, "cleared").origin, SessionOrigin::Remote, "{what}");
+                    assert!(!info_of(&out, "cleared").answerable, "{what}");
+                }
             }),
         ]);
     }
