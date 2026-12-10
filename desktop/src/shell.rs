@@ -5615,9 +5615,9 @@ mod tests {
                 let case = format!("{word}, live {live}, pane {count}");
                 let add = find(&line, &format!("session-add-{name}-{thread}"));
                 let close = find(&line, &format!("thread-close-{name}-{thread}"));
-                let mut t = vec![];
-                texts(&line, &mut t);
-                let chip = t.iter().any(|x| x == "P2");
+                let mut all = vec![];
+                crate::test_support::walk(&line, &mut all);
+                let chip = all.iter().any(|n| matches!(n.kind, crate::luau::Kind::Badge) && n.text == "P2");
                 assert_eq!(chip, !count.is_null(), "{case}: the P chip");
                 assert_eq!(add.is_some(), live && count.is_null(), "{case}: the +");
                 assert_eq!(close.is_some(), !live, "{case}: the ×");
