@@ -973,8 +973,12 @@ fn every_sandbox_lines_up(win: f32) {
     assert_eq!(status("atlas-api"), "stopped");
     let sidebar = rt.state.sidebar_w();
     assert_eq!(sidebar, if win > 1000.0 { crate::theme::layout::SIDEBAR_W } else { crate::theme::layout::SIDEBAR_MIN });
-    let (field, _) = rt.presented("filter").expect("the filter field");
-    assert!((field[2] - (sidebar - 2.0 * crate::theme::layout::SIDEBAR_PAD)).abs() < 0.5, "{win}: the field {field:?}");
+    // The list's inset: the sidebar less its padding, the filter field's
+    // box (the title's row and the field above have it too).
+    let (side_r, _) = rt.presented("sidebar").expect("the sidebar");
+    assert!((side_r[2] - sidebar).abs() < 0.5, "{win}: the sidebar {side_r:?}");
+    let pad = crate::theme::layout::SIDEBAR_PAD;
+    let field = [side_r[0] + pad, side_r[1], side_r[2] - 2.0 * pad, side_r[3]];
     let mut kinds: [Option<([f32; 4], f32)>; 2] = [None, None];
     for (sb, block) in &cards {
         let grouped = !block.starts_with("block-ungrouped");
