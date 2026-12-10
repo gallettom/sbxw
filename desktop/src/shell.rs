@@ -2647,8 +2647,12 @@ fn view_inner(s: &App, cx: &mut Cx<App>) -> El {
         .on_key(|s: &mut App, ev: &KeyEvent, _tx: &mut Tx| ev.key == Key::Escape && ev.mods == rune::Mods::default() && s.escape())
         // A dictation's Escape too when a field has the keyboard: Rune now
         // hands it the focus when the pressed mic leaves the tree, and a
-        // field keeps Escape for its blur (it reaches no `on_key`).
-        .on_key_preview(|s: &mut App, ev: &KeyEvent, _tx: &mut Tx| ev.key == Key::Escape && ev.mods == rune::Mods::default() && s.dictation.on.is_some() && s.escape())
+        // field keeps Escape for its blur (it reaches no `on_key`). Not
+        // while a terminal's grid has it: its Escape goes to the terminal,
+        // as before (a preview runs ahead of the grid's own `on_key`).
+        .on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+            ev.key == Key::Escape && ev.mods == rune::Mods::default() && s.dictation.on.is_some() && !tx.focused().is_some_and(|k| k.starts_with("grid")) && s.escape()
+        })
         .on_window_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
             s.window_focused = focused;
             // A key held while the window loses focus never comes up here.

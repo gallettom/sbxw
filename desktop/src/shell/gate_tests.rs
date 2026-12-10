@@ -711,6 +711,13 @@ fn the_pane_microphone_types_into_its_terminal_only_and_follows_the_gates() {
         assert_eq!(rt.state.focused, 1);
         assert_eq!(rt.state.pane_dictate_state(1), super::dictate::PaneDictate::Recording);
         assert!(matches!(rt.state.pane_dictate_state(0), super::dictate::PaneDictate::Off(_)), "one capture at a time");
+        // Escape while it records: the grid has the keyboard, so the key is
+        // the terminal's, as before Rune cd10678f; the dictation goes on.
+        rt.update(|_, tx| assert!(tx.focused().is_some_and(|f| f.starts_with("grid")), "the grid has the keyboard: {:?}", tx.focused()));
+        rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+        rt.frame(0.02);
+        assert_eq!(sent(&rx2), b"\x1b", "Escape reached pane 2's terminal");
+        assert!(rt.state.dictation.on.is_some(), "still recording: {}", dictation_notice(&rt));
         // Pressed again: stopped, the words typed there, never Enter.
         mic(&mut rt, 2);
         settle(&mut rt, 4);
