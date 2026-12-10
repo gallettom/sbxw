@@ -11,6 +11,9 @@
 //!
 //! Both detect the language themselves and take 16 kHz mono f32.
 
+#[cfg(feature = "voice-nano")]
+mod nano;
+
 use sbxw_core::voice::{Engine, Model};
 use std::path::Path;
 use std::time::Instant;
@@ -39,7 +42,10 @@ impl Stt {
         let inner = match m.engine {
             Engine::Sherpa => Inner::Sherpa(load_sherpa(dir)?),
             #[cfg(feature = "voice-nano")]
-            Engine::TranscribeCpp => Inner::Nano(load_nano(m, dir)?),
+            Engine::TranscribeCpp => {
+                let file = m.include.first().ok_or_else(|| format!("'{}' names no file", m.id))?;
+                Inner::Nano(nano::load(&dir.join(file), threads())?)
+            }
             _ => return Err(format!("'{}' is not a speech recognition model", m.id)),
         };
         tracing::info!("voice: speech model loaded in {} ms ({})", t.elapsed().as_millis(), m.id);
@@ -52,21 +58,10 @@ impl Stt {
         let (text, lang): (String, Option<String>) = match &mut self.inner {
             Inner::Sherpa(r) => (r.transcribe(crate::svc::voice::SAMPLE_RATE, samples), None),
             #[cfg(feature = "voice-nano")]
-            Inner::Nano(s) => {
-                let opts = transcribe_cpp::RunOptions {
-                    // Detected, as Parakeet does.
-                    language: None,
-                    timestamps: transcribe_cpp::TimestampKind::None,
-                    ..Default::default()
-                };
-                match s.run(samples, &opts) {
-                    Ok(r) => (r.text.trim().to_string(), r.language),
-                    Err(e) => {
-                        tracing::warn!("voice: transcription failed ({}): {e}", self.id);
-                        (String::new(), None)
-                    }
-                }
-            }
+            Inner::Nano(s) => nano::run(s, samples).unwrap_or_else(|e| {
+                tracing::warn!("voice: transcription failed ({}): {e}", self.id);
+                (String::new(), None)
+            }),
         };
         // Lengths, times and the language only: never the words.
         tracing::info!(
@@ -95,20 +90,4 @@ fn load_sherpa(dir: &Path) -> Result<sherpa_rs::transducer::TransducerRecognizer
         ..Default::default()
     };
     sherpa_rs::transducer::TransducerRecognizer::new(cfg).map_err(|e| format!("loading the speech model: {e}"))
-}
-
-/// The entry's one GGUF file, on the best device this build has (Metal on a
-/// Mac with the crate's default feature, else the CPU), and a session using
-/// up to 4 CPU threads for what runs there.
-#[cfg(feature = "voice-nano")]
-fn load_nano(m: &Model, dir: &Path) -> Result<transcribe_cpp::Session, String> {
-    let file = m.include.first().ok_or_else(|| format!("'{}' names no file", m.id))?;
-    let model = transcribe_cpp::Model::load(dir.join(file)).map_err(|e| format!("loading the speech model: {e}"))?;
-    tracing::debug!("voice: {} on {}", m.id, model.backend());
-    model
-        .session_with(&transcribe_cpp::SessionOptions {
-            n_threads: threads(),
-            ..Default::default()
-        })
-        .map_err(|e| format!("loading the speech model: {e}"))
 }
