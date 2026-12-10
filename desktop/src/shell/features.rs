@@ -1616,13 +1616,14 @@ impl App {
                     s.push_data();
                 });
             } else {
-                // One panel: a plain title, no chip.
-                tab = tab.grow(1.0).pl(crate::theme::spacing::XS);
+                // One panel: a plain title, no chip, its icon on the body's
+                // left edge (the panel's own inset, no more).
+                tab = tab.grow(1.0);
             }
             if let Some(i) = crate::icons::get(icon) {
                 tab = tab.child(rune::icon(i, crate::theme::icon::MEDIUM).color(c(if shown { "text-bright" } else { "text-muted" })));
             }
-            tab = tab.child(text(title).font(crate::screen::body(crate::theme::font_size::TITLE, 600.0)).color(c(if shown { "text-bright" } else { "text-muted" })).truncate().min_w(0.0));
+            tab = tab.child(text(title).key(format!("panel-title-{name}")).font(crate::screen::body(crate::theme::font_size::TITLE, 600.0)).color(c(if shown { "text-bright" } else { "text-muted" })).truncate().min_w(0.0));
             tabs = tabs.child(tab);
         }
         if names.len() > 1 {

@@ -384,6 +384,18 @@ fn a_round_about_a_ticket_is_drawn_with_ask_on_the_issue_or_why_not() {
         (k, t)
     };
     let mut st = State::default();
+    // One title, the panel header's: the screen draws no "Requests" of its
+    // own; what waits is a small line, only when something waits.
+    let (k, t) = draw(&mut st, &[]);
+    assert!(!t.iter().any(|x| x == "Requests"), "no second title: {t:?}");
+    assert!(k.iter().any(|x| x == "relay-waiting"), "clarify holds pending requests: the waiting line: {k:?}");
+    {
+        let empty = json!({ "relay": { "requests": [] }, "relay_ui": {}, "sandboxes": d["sandboxes"], "app": {} });
+        let node = h.render(&empty).unwrap();
+        let (mut k, mut t) = (vec![], vec![]);
+        walk(&node, &mut k, &mut t);
+        assert!(!k.iter().any(|x| x == "relay-waiting") && !t.iter().any(|x| x == "Requests"), "empty: no count, no title: {k:?} {t:?}");
+    }
     let (k, _) = draw(&mut st, &[("relay_open", json!({ "id": "r-2" }))]);
     assert!(k.iter().any(|x| x == "relay-issue-open-r-2"), "Ask on the issue is drawn: {k:?}");
     assert!(k.iter().any(|x| x == "relay-send-r-2"), "beside the answer form");
@@ -433,6 +445,16 @@ fn a_round_about_a_ticket_is_drawn_with_ask_on_the_issue_or_why_not() {
     };
     press(&mut rt, "relay_open", json!({ "id": "r-3" }));
     assert!(drawn(&rt).iter().any(|x| x == "relay-card-r-3"), "opened on r-3");
+    // The panel's header starts on the body's left edge: its icon where the
+    // screen's first element (the waiting line, or the card) starts, its
+    // title one icon and one gap after (it was 4 pt further, XS, inside).
+    settle(&mut rt);
+    let head = rt.presented("panel-tab-relay").expect("the panel's header").0;
+    let title = rt.presented("panel-title-relay").expect("the header's title").0;
+    let first = rt.presented("relay-waiting").or_else(|| rt.presented("relay-card-r-3")).expect("the body's first element").0;
+    assert!((head[0] - first[0]).abs() <= 0.5, "the header at {} pt, the body at {} pt", head[0], first[0]);
+    let want = first[0] + crate::theme::icon::MEDIUM + crate::theme::spacing::SM;
+    assert!((title[0] - want).abs() <= 0.5, "the title at {} pt, not {want} (icon on the body's edge)", title[0]);
     press(&mut rt, "relay_open", json!({ "id": "r-2" }));
     press(&mut rt, "relay_issue", json!({ "id": "r-2", "on": true }));
     assert!(drawn(&rt).iter().any(|x| x == "relay-issue-head-r-2"), "the editor drawn");
