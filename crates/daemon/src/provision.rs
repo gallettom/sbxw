@@ -2245,7 +2245,9 @@ mod tests {
         assert!(at(&format!("template save {builder} sbxw-auto:")) < at("template rm sbxw-auto:old"), "the old one goes once the new one exists");
         assert!(!log.iter().any(|c| c.starts_with("template save myapp")), "never from the sandbox someone works in");
         assert_eq!(app.store.templates().len(), 1);
-        assert!(app.template_builds.lock().unwrap().is_empty(), "built: the next stale one may build again");
+        // The build's task forgets it once build_template returns, after the
+        // builder's `rm` above: waited for, as the log is.
+        assert!(eventually(|| app.template_builds.lock().unwrap().is_empty()).await, "built: the next stale one may build again");
     }
 
     #[tokio::test]
