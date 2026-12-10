@@ -551,6 +551,61 @@ pictures, surfaces). `scripts/memory-summary.py` prints the table.
 
 Numbers and causes: the checkout's `.sbxw-artifacts/desktop/MEMORY.md`.
 
+## A freeze on the Mac
+
+When the app stops answering on the Mac, these steps say where its UI
+thread stands. The case they were written for (2026-12-09): a page window
+holding terminals put in full screen, then the whole app froze. It does not
+reproduce headless, since no headless run has AppKit's full-screen Space and
+its animation, the Metal layer's drawables or the windows' occlusion. Ranked
+suspects and what was ruled out: the main checkout's
+`.sbxw-artifacts/desktop/window-freeze.md`.
+
+1. Start the app from a terminal with the hang watch on, keeping its log:
+
+   ```bash
+   SBXW_DESKTOP_HANG=1 ~/Applications/sbxw.app/Contents/MacOS/sbxw 2>&1 | tee ~/sbxw-desktop.log
+   ```
+
+   From source: `cd desktop && SBXW_DESKTOP_HANG=1 cargo run --release 2>&1 | tee ~/sbxw-desktop.log`.
+   The log's first `hang:` line gives the app's pid.
+2. Do what froze it. When the UI thread has answered nothing for 3 s
+   (`SBXW_DESKTOP_HANG=<seconds>`, 2 to 60, sets another limit), the log
+   gets `hang:` lines: how long, then the UI thread's last 64 steps, oldest
+   first, each with how long ago. Steps: each window's turn in and out, its
+   view, a page window's size, focus and visibility, the main window's
+   visibility, a full screen asked, a window opened, focused or closed.
+   - A `turn in` with no `turn out` after it names the window whose turn
+     it is stuck in. Its `view` as the last step means it stopped after the
+     view: layout, drawing or presenting (the Metal layer).
+   - Then `hang: the app's sample (...): <path>`: every thread's stack over
+     3 s, taken with `/usr/bin/sample`. The main thread is the UI thread.
+   - `hang: the UI thread answered again after N s` if it comes back.
+3. Before quitting it, three checks; note what each did:
+   - CPU: Activity Monitor, or `top -l 2 -pid <pid> -stats pid,cpu`. Near
+     0 % is a wait (a lock, a drawable); near 100 % is a loop.
+   - Switch to the desktop Space that holds the main window (Ctrl+Left, or
+     Mission Control). If the app answers again, a hidden window was most
+     likely waiting to draw.
+   - Leave full screen (the green button, Ctrl+Cmd+F) if the window still
+     takes it.
+4. Without the watch, take the stack by hand while it is frozen:
+   `sample <pid> 5 -file ~/sbxw-hang.txt`. The pid:
+   `pgrep -f sbxw.app/Contents/MacOS/sbxw` (not `sample sbxw`: the daemon
+   has that name too).
+5. Send the `hang:` lines and the sample file. The main thread's deepest
+   frames say what it waits on: `-[CAMetalLayer nextDrawable]` is a
+   drawable that never came back.
+6. Try once more with the main window minimized first, or on another
+   display. If that does not freeze, it points at the main window drawing
+   while hidden.
+
+Off (the default), a step costs one load of a cached flag and formats
+nothing. On, a thread wakes the main window whenever the UI thread has been
+quiet for a second: an idle app answers that wake, and only a wake left
+unanswered is a stall. So the main window runs a turn about once a second.
+`src/windows/stall.rs` and its test.
+
 ## Jarvis
 
 - `scripts/screen.sh jarvis <fixture>`: the panel alone (`fixtures/jarvis/`).
