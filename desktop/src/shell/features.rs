@@ -1623,7 +1623,7 @@ impl App {
             if let Some(i) = crate::icons::get(icon) {
                 tab = tab.child(rune::icon(i, crate::theme::icon::MEDIUM).color(c(if shown { "text-bright" } else { "text-muted" })));
             }
-            tab = tab.child(text(title).font(crate::screen::body(crate::theme::font_size::TITLE, 600.0)).color(c(if shown { "text-bright" } else { "text-muted" })).truncate().min_w(0.0));
+            tab = tab.child(text(title).key(format!("panel-title-{name}")).font(crate::screen::body(crate::theme::font_size::TITLE, 600.0)).color(c(if shown { "text-bright" } else { "text-muted" })).truncate().min_w(0.0));
             tabs = tabs.child(tab);
         }
         if names.len() > 1 {
