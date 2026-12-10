@@ -322,6 +322,7 @@ button's label and icon say what it is. An icon alone on the `primary` face is r
 | `tone` | `green`, `red`, `amber`, `blue`, `purple`, `neutral` | Its colour by meaning ([Colour by meaning](#colour-by-meaning)): the icon (and a ghost button's label) in that colour, its tint under it on hover and keyboard focus |
 | `compact` | bool | One text line tall: a 20 pt face inside a 24 pt target (a row's start, stop and +) |
 | `large` | bool | 32 pt, a 16 pt inset: a control in content (a dialog's or a form's buttons, the composer's Send). The chrome (bars, rows) keeps 28 and 24 |
+| `label` | string | The name screen readers read, in place of its text (an icon alone reads its `help`): where the visible word is only a state (the top bar's Leads only shows "off", reads "Leads only: off") |
 
 ```lua
 button{ icon = "stop", on = "stop", arg = sb.name, color = "red", help = "Stop", keys = { "Space" } }

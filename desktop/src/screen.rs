@@ -2233,7 +2233,7 @@ impl Build<'_> {
             (theme::layout::CONTROL_H, theme::font_size::BODY, theme::icon::MEDIUM, theme::spacing::MD)
         };
         let only_icon = n.text.is_empty();
-        let name = if only_icon { n.help.clone().unwrap_or_else(|| n.icon.clone().unwrap_or_default()) } else { n.text.clone() };
+        let name = n.label.clone().unwrap_or_else(|| if only_icon { n.help.clone().unwrap_or_else(|| n.icon.clone().unwrap_or_default()) } else { n.text.clone() });
         let radius = if only_icon && variant == "primary" {
             theme::corner::PILL
         } else if n.dense {
