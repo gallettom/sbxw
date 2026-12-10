@@ -571,6 +571,39 @@ impl App {
             .collect()
     }
 
+    /// The lead gate, for the hook route: a tool call of `sandbox`'s lead
+    /// that would change the project is refused, with the reason to print
+    /// (`sbxw_core::lead_gate` has the rules: an edit tool on a file of the
+    /// workspace outside `.sbxw-artifacts/`, a git command that commits,
+    /// merges, rebases, pushes, or deletes a branch or a worktree). `None`,
+    /// the call passes: any other event or tool, a thread, a sandbox with
+    /// no lead, and a session that is not known to be the lead's process
+    /// (the event or the record does not say which): never a guess.
+    pub fn lead_gate(&self, sandbox: &SandboxRef, event: &serde_json::Value) -> Option<String> {
+        use sbxw_core::lead_gate;
+        let ev = sbxw_core::agents::HookEvent::new(event);
+        if ev.event() != "PreToolUse" || ev.thread().is_some() || ev.is_background() {
+            return None;
+        }
+        let proc = ev.agent_proc()?;
+        let lead = self.lead_recs.lock().unwrap().get(sandbox).and_then(|r| r.proc.clone())?;
+        if lead != proc {
+            return None;
+        }
+        let input = &event["tool_input"];
+        let what = if lead_gate::EDIT_TOOLS.contains(&ev.tool()) {
+            let file = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str())?;
+            let workspace = self.store.workspace(sandbox)?;
+            lead_gate::edits_project(file, ev.cwd(), workspace.to_str()?).then_some("edit the project's files")?
+        } else if ev.tool() == "Bash" {
+            lead_gate::git_refusal(input["command"].as_str()?)?
+        } else {
+            return None;
+        };
+        tracing::info!("lead: '{sandbox}': the lead's session tried to {what}: refused");
+        Some(lead_gate::reason(what))
+    }
+
     /// May `caller` act as `sandbox`'s lead? Only its lead's process. A lead
     /// whose process is not known yet takes the caller's, when the caller is
     /// the terminal's or the only main process. A caller that does not say

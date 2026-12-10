@@ -622,3 +622,67 @@ async fn a_turn_of_the_followed_conversation_that_ends_with_no_ack_falls_back() 
     assert_eq!(s.state, LeadPhase::Off);
     assert!(s.reason.contains("ended a turn without confirming"), "{}", s.reason);
 }
+
+/// The lead gate: the hook route refuses the lead's own process an edit of
+/// the project and a git command that commits, merges, pushes or deletes;
+/// every other session and call passes.
+#[tokio::test]
+async fn the_leads_session_is_refused_edits_and_merging_git_commands() {
+    let (_d, app) = app();
+    let sb = SandboxRef::parse("lg").unwrap();
+    app.store
+        .update(&sb, |r| {
+            r.token = Some("tok-lg".into());
+            r.workspace = Some("/w/app".into());
+        })
+        .unwrap();
+    let call = |proc: Option<&str>, tool: &str, input: Value| {
+        let mut v = json!({"hook_event_name": "PreToolUse", "session_id": "s1", "hook_version": 6, "cwd": "/w/app", "tool_name": tool, "tool_input": input});
+        if let Some(p) = proc {
+            v["agent_proc"] = json!(p);
+        }
+        v
+    };
+    let reason = |v: &Value| v["hookSpecificOutput"]["permissionDecisionReason"].as_str().map(str::to_string);
+    let edit = json!({"file_path": "src/a.rs"});
+    let commit = json!({"command": "git add a && git commit -m x"});
+    // No lead in the sandbox: nothing is refused.
+    let (_, v) = agent_post(&app, "lg", "/api/hook", call(Some("100:5"), "Edit", edit.clone())).await;
+    assert_eq!(reason(&v), None, "{v}");
+    let now = now_ms();
+    app.lead_recs.lock().unwrap().insert(sb.clone(), LeadRecord { since_ms: now, session_id: Some("s1".into()), bound_ms: now, proc: Some("100:5".into()), ..Default::default() });
+    for (tool, input, what) in [
+        ("Edit", edit.clone(), "edit the project's files"),
+        ("Write", json!({"file_path": "/w/app/.sbxw-worktrees/api/x.rs"}), "edit the project's files"),
+        ("Bash", commit.clone(), "commit"),
+        ("Bash", json!({"command": "git merge sbxw/api"}), "merge"),
+        ("Bash", json!({"command": "git branch -D sbxw/api"}), "delete a branch"),
+    ] {
+        let (st, v) = agent_post(&app, "lg", "/api/hook", call(Some("100:5"), tool, input.clone())).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{tool} {input}: {v}");
+        assert!(reason(&v).unwrap().contains(&format!("does not {what}")), "{v}");
+    }
+    // What the lead still does: read, write a report, read-only git, its tools.
+    for (tool, input) in [
+        ("Read", edit.clone()),
+        ("Write", json!({"file_path": ".sbxw-artifacts/review.md"})),
+        ("Write", json!({"file_path": "/tmp/scratch/n.md"})),
+        ("Bash", json!({"command": "git log --oneline main..sbxw/api && git diff main...sbxw/api"})),
+        ("mcp__sbxw-relay__propose_merge", json!({"order": ["api"]})),
+    ] {
+        let (_, v) = agent_post(&app, "lg", "/api/hook", call(Some("100:5"), tool, input.clone())).await;
+        assert_eq!(reason(&v), None, "{tool} {input}: {v}");
+    }
+    // Another main process, one that does not say which it is, and a thread: never the lead.
+    let mut thread = call(Some("100:5"), "Bash", commit.clone());
+    thread["sbxw_thread"] = json!("api");
+    for v in [call(Some("200:7"), "Edit", edit.clone()), call(None, "Bash", commit.clone()), thread] {
+        let (_, out) = agent_post(&app, "lg", "/api/hook", v.clone()).await;
+        assert_eq!(reason(&out), None, "{v}: {out}");
+    }
+    // Lead mode ended: the same call passes.
+    app.lead_recs.lock().unwrap().remove(&sb);
+    let (_, v) = agent_post(&app, "lg", "/api/hook", call(Some("100:5"), "Bash", commit)).await;
+    assert_eq!(reason(&v), None, "{v}");
+}

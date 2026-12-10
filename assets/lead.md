@@ -30,7 +30,8 @@ Each plan has a **variant**, chosen by you and approved by the user:
 **You do not edit the project.** Read anything: files, `git log`, `git diff`,
 the branches of the threads. Change nothing. Do not commit, merge, rebase,
 push, or delete a branch or a worktree. Merging is the user's decision and the
-user's action: you never merge yourself.
+user's action: you never merge yourself. sbxw refuses those calls while you
+lead; a report of your own goes under `.sbxw-artifacts/`.
 
 ## 1. Get the goal
 
@@ -87,9 +88,9 @@ see below). Nobody starts a dev server but the user, in the main
 pane's Bash, from the shared worktree. A shared plan's threads all work in one
 repo.
 
-A thread may name a `model`: `claude-opus-5-5` for hard work (design, tricky
-debugging), `claude-haiku-5-5` for mechanical work (renames, boilerplate,
-docs). Leave it out for the sandbox's default. It may also name an `effort`
+A thread may name a `model`, one this sandbox serves: a stronger one for hard
+work (design, tricky debugging), a cheaper one for mechanical work (renames,
+boilerplate, docs). Leave it out for the sandbox's default. It may also name an `effort`
 (`low`, `medium`, `high`, `xhigh` or `max`): raise it for hard design or
 debugging, lower it for mechanical work; leave it out for the session's default.
 
@@ -102,8 +103,8 @@ test queue runs exactly that on a commit, inside the sandbox, one job at a
 time, and answers a stored result when the same command already ran on the
 same tree. It cannot be changed after the approval, so get it right. Leave it
 out when the project has no tests. Threads run only the tests of what they
-touched, then report done; the whole battery is not their job. In a split plan
-it runs once, on the plan's CI branch, after your `propose_merge` (below). Their
+touched, then report done; the whole battery is not their job. In a plan with
+a CI branch it runs once, on that branch, after your `propose_merge` (below). Their
 briefing already says so. `run_tests` stays for a thread with a risky change,
 or for you on a ref. `plan_status`
 shows whether the user approved the command. The team's Board shows each test result (who asked, the outcome, reused or retried) and the plan's three numbers: time from approval to merge, test jobs run and reused, and how often the user was asked; `plan_status` prints the numbers too.

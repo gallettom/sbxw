@@ -270,8 +270,8 @@ const THREAD_ITEM = {
     model: {
       type: "string",
       description:
-        "model id for this thread, e.g. claude-opus-5-5 for hard work, claude-haiku-5-5 for " +
-        "mechanical work; omit for the default",
+        "model id for this thread, one this sandbox serves: a stronger one for hard work, a " +
+        "cheaper one for mechanical work; omit for the default",
     },
     effort: {
       type: "string",
@@ -768,8 +768,8 @@ const TEST_TOOLS = [
     description:
       "Run your plan's approved test command (see `list_tests`) on a COMMIT, through sbxw's " +
       "test queue, instead of running the whole battery yourself. A thread does not need it to " +
-      "report done: it runs only the tests of what it touched, and the battery runs once on the " +
-      "plan's CI branch after the lead's `propose_merge`. Use it for a risky change, or as the " +
+      "report done: it runs only the tests of what it touched, and the battery runs once before " +
+      "the merge (on the CI branch, when the plan has one). Use it for a risky change, or as the " +
       "lead on a ref. Commit first: the queue tests " +
       "the commit (by default your HEAD), never uncommitted edits. When the same command already " +
       "ran on the same tree, the stored result comes back at once, marked as reused, with the " +
@@ -818,7 +818,7 @@ const TEST_TOOLS = [
       "test queue has queued or running, and the last results with the log of each attempt: " +
       "for every open plan you lead or belong to, whoever asked (the CI branch's runs are asked " +
       "by `sbxw`). A thread runs only the tests of what it touched; the whole battery runs once " +
-      "on the plan's CI branch after `propose_merge`, never by hand.",
+      "before the merge (on the CI branch, when the plan has one), never by hand.",
     inputSchema: { type: "object", properties: {} },
   },
 ];

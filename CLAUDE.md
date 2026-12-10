@@ -2,9 +2,11 @@
 
 ## Rules for every sbxw thread working in this repository
 
-These hold for a session sbxw started as a thread of a lead's plan (`SBXW_THREAD` is set, and you
-work in `.sbxw-worktrees/<thread>` on branch `sbxw/<thread>`). The lead and the person's own
-sessions are not bound by them, except the writing rules at the end.
+These hold for a session sbxw started as a thread of a lead's plan: its first message is the
+plan's briefing ("You are thread ... of a plan the user approved in sbxw"), and you work in
+`.sbxw-worktrees/<thread>` on branch `sbxw/<thread>`. The lead and the person's own sessions are
+not bound by them, except the writing rules at the end. A thread the person opened themselves
+(`SBXW_THREAD` is set, but no briefing and no lead) is one of the person's own sessions.
 
 - Set `CARGO_TARGET_DIR` on every cargo command, to a git-ignored dir under your worktree
   (`$PWD/target`). Run tests with `scripts/run-suite.sh crates|js|desktop|all`, and only the

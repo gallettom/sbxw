@@ -911,11 +911,15 @@ pub mod pulse {
 /// sandbox's sessions from the sandbox's. `LINE` its width; `ELBOW` the
 /// radius of the corner that ends it at the last child; `LEAD` the column
 /// each child keeps before it for the line and its elbow (the line under
-/// its parent's chevron, the elbow to the column's end).
+/// its parent's chevron, the elbow to the column's end). `INSET` what a
+/// sandbox out of a group keeps instead (it hangs from nothing): the room
+/// the keyboard's focus ring takes outside its row (2 pt, 2 pt out), so
+/// the list's scroll does not cut it.
 pub mod tree {
     pub const LINE: f32 = 1.5;
     pub const ELBOW: f32 = 6.0;
     pub const LEAD: f32 = 16.0;
+    pub const INSET: f32 = 4.0;
 }
 
 /// A state dot's size (`dot`): `SIZE` the disc and the rings, `TARGET`
@@ -1129,10 +1133,10 @@ pub fn to_json() -> serde_json::Value {
         "line_height_read": LINE_HEIGHT_READ,
         "icon": { "sm": icon::SMALL, "md": icon::MEDIUM, "lg": icon::LARGE, "mark": icon::MARK },
         "stroke": { "hairline": stroke::HAIRLINE, "focused": stroke::FOCUSED, "state": stroke::STATE },
-        "tree": { "line": tree::LINE, "elbow": tree::ELBOW, "lead": tree::LEAD },
+        "tree": { "line": tree::LINE, "elbow": tree::ELBOW, "lead": tree::LEAD, "inset": tree::INSET },
         "drag": { "threshold": drag::THRESHOLD, "offset": drag::OFFSET, "source": drag::SOURCE, "mark": drag::MARK },
         "layout": {
-            "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W,
+            "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W, "sidebar_pad": layout::SIDEBAR_PAD,
             "pane_bar_h": layout::PANE_BAR_H, "traffic_lights_w": layout::TRAFFIC_LIGHTS_W,
             "rail_w": layout::RAIL_W, "pager_h": layout::PAGER_H, "control_h": layout::CONTROL_H, "dense_h": layout::DENSE_H, "large_h": layout::LARGE_H, "sidebar_min": layout::SIDEBAR_MIN, "sidebar_max": layout::SIDEBAR_MAX,
             "short_h": layout::SHORT_H, "avatar": layout::AVATAR,

@@ -35,6 +35,7 @@ pub mod ids;
 pub mod invisible;
 pub mod jarvis;
 pub mod kits;
+pub mod lead_gate;
 pub mod limits;
 pub mod mac;
 pub mod mcp;
