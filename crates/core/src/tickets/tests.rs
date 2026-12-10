@@ -285,6 +285,35 @@ fn only_planned_tickets_move_and_only_among_their_priority() {
     assert_eq!(order(&b), ["c", "b", "a"]);
     b.edit(1, Draft { priority: Some(Priority::P1), ..Default::default() }, 2).unwrap();
     assert_eq!(order(&b), ["a", "c", "b"], "priority first");
+    // A placed move (a drop): just before or just after a ticket of its priority.
+    for t in ["d", "e"] {
+        b.create(draft(t), 2).unwrap();
+    }
+    assert_eq!(order(&b), ["a", "c", "b", "d", "e"]);
+    b.move_ticket(5, Move::Before(3), &live).unwrap();
+    assert_eq!(order(&b), ["a", "e", "c", "b", "d"]);
+    b.move_ticket(3, Move::After(4), &live).unwrap();
+    assert_eq!(order(&b), ["a", "e", "b", "d", "c"]);
+    b.move_ticket(2, Move::After(4), &live).unwrap();
+    assert_eq!(order(&b), ["a", "e", "d", "b", "c"], "already after it: one step down");
+    b.move_ticket(2, Move::After(4), &live).unwrap();
+    assert_eq!(order(&b), ["a", "e", "d", "b", "c"], "in place: nothing moves");
+    b.move_ticket(5, Move::Bottom, &live).unwrap();
+    assert_eq!(order(&b), ["a", "d", "b", "c", "e"], "the four moves are as before");
+    let refused = |b: &mut Book, n, m| b.move_ticket(n, m, &live).unwrap_err();
+    assert!(refused(&mut b, 2, Move::Before(2)).contains("beside itself"));
+    assert!(refused(&mut b, 2, Move::Before(1)).contains("T-1 has another priority"));
+    assert!(refused(&mut b, 2, Move::After(99)).contains("no ticket T-99"));
+    assert!(refused(&mut b, 1, Move::Before(2)).contains("T-2 has another priority"), "a P1 among P-none tickets");
+    b.tickets[3].link = Some(Link { plan: "p".into(), thread: "t".into() });
+    assert!(refused(&mut b, 2, Move::Before(4)).contains("T-4 is not a Planned ticket no thread works on"));
+    assert!(refused(&mut b, 4, Move::Before(2)).contains("follow their thread"), "the moved one has a thread");
+    assert_eq!(order(&b), ["a", "d", "b", "c", "e"], "refusals change nothing");
+    assert_eq!(Move::parse("before", Some(3)), Ok(Move::Before(3)));
+    assert_eq!(Move::parse("after", Some(3)), Ok(Move::After(3)));
+    assert_eq!(Move::parse("top", None), Ok(Move::Top));
+    assert!(Move::parse("after", None).unwrap_err().contains("needs ref"));
+    assert!(Move::parse("sideways", None).is_err());
     b.tickets[1].link = Some(Link { plan: "p".into(), thread: "t".into() });
     assert!(b.move_ticket(2, Move::Up, &live).is_err(), "a ticket with a thread does not move");
     assert!(b.validate(1, true, Column::Planned, 3).is_err(), "only merged tickets are validated");
@@ -723,7 +752,21 @@ fn an_imported_ticket_waits_in_backlog_until_the_person_plans_it() {
     let bd = board("web", &[&b], &[], 40, false);
     let v = serde_json::to_value(&bd.columns[1].cards[0]).unwrap();
     assert!(v.get("can_plan").is_none());
-    assert_eq!(v["can"]["send"], true);
+    assert_eq!((v["can"]["send"].as_bool(), v["can_unplan"].as_bool()), (Some(true), Some(true)));
+
+    // Moved back to Backlog by the person: hidden again, as before it was
+    // planned, with no clarification mark; then planned again.
+    b.unplan(n, &none(), 31).unwrap();
+    let t = b.get(n).unwrap();
+    assert!(t.in_backlog(), "the one gate: no agent lists or reads it");
+    assert_eq!(ticket_column(t, &none()), (Column::Backlog, vec![], None));
+    assert_eq!(t.history.last().map(|s| (s.kind.as_str(), s.text.as_str())), Some(("unplanned", "Moved back to Backlog by you")));
+    assert!(b.unplan(n, &none(), 31).unwrap_err().contains("T-1 is already in Backlog"), "only from Planned");
+    assert!(!b.follow(&p, 31, &|_| false), "a plan naming it links nothing again");
+    assert_eq!(b.link_notes(&p, &|_| false).len(), 1);
+    let v = serde_json::to_value(&board("web", &[&b], &[], 31, false).columns[0].cards[0]).unwrap();
+    assert_eq!((v["column"].as_str(), v["can_plan"].as_bool(), v["can_unplan"].as_bool(), v["marks"].as_array().map(Vec::len)), (Some("backlog"), Some(true), Some(false), Some(0)));
+    b.plan(n, 31).unwrap();
 
     // The lead's question published on its issue: back in Backlog, marked,
     // hidden again; the answers come in; planned again, it reads them.
@@ -763,6 +806,65 @@ fn an_imported_ticket_waits_in_backlog_until_the_person_plans_it() {
     assert!(b.follow(&p, 50, &|_| false));
     assert!(b.get(n).unwrap().link.is_some());
     assert!(b.ask_back(n, "r-9", "q", 51).is_err(), "never once a thread works on it");
+    assert!(b.unplan(n, &none(), 51).unwrap_err().contains("T-1 is linked to thread a"), "nor back to Backlog");
+    let by: HashMap<&str, &Plan> = [("p1", &p)].into_iter().collect();
+    assert!(b.unplan(n, &by, 51).unwrap_err().contains("linked to thread a"));
+    assert!(!ticket_card("web", b.get(n).unwrap(), &by, 52).can_unplan);
+}
+
+/// Rule: an imported Planned ticket goes back to Backlog only while no plan
+/// holds or proposes it; "sent to the lead" marks a Planned ticket sent and
+/// not taken, until it is taken, proposed or back in Backlog.
+#[test]
+fn back_to_backlog_only_while_no_plan_holds_it_and_the_sent_mark_until_taken() {
+    let mut b = Book::new("web");
+    let n = b.import(crate::tracker::Tracker::Github, &issue(7, "Sort the list"), 1).unwrap();
+    b.plan(n, 2).unwrap();
+    let send = |b: &mut Book, at| b.tickets.iter_mut().find(|t| t.n == n).unwrap().history.push(Step { at, kind: "sent".into(), text: "Sent to the lead".into() });
+    let card = |b: &Book, plans: &[&Plan]| {
+        let by: HashMap<&str, &Plan> = plans.iter().map(|p| (p.id.as_str(), *p)).collect();
+        serde_json::to_value(ticket_card("web", b.get(n).unwrap(), &by, 99)).unwrap()
+    };
+    let ids = |c: &Value| c["marks"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(&card(&b, &[])), Vec::<String>::new());
+    send(&mut b, 3);
+    let c = card(&b, &[]);
+    assert_eq!(c["marks"][0], json!({ "id": "sent", "label": "sent to the lead", "tone": "blue", "help": "You sent it to the sandbox's lead: it stays in Planned until a thread takes it" }));
+    assert_eq!((c["column"].as_str(), c["can_unplan"].as_bool()), (Some("planned"), Some(true)), "sent is no plan: it may still go back");
+
+    // Proposed in a plan that waits: before sbxw links it, and once linked.
+    let mut q = plan("q1", PlanState::Pending, vec![th("x", ThreadState::Starting, Some(n))]);
+    assert!(b.unplan(n, &[("q1", &q)].into_iter().collect(), 4).unwrap_err().contains("proposed in a plan that waits for your approval"));
+    let c = card(&b, &[&q]);
+    assert_eq!((c["can_unplan"].as_bool(), ids(&c)), (Some(false), Vec::<String>::new()), "proposed: no sent mark");
+    assert!(b.follow(&q, 5, &|_| false));
+    let c = card(&b, &[&q]);
+    assert_eq!((c["can_unplan"].as_bool(), ids(&c)), (Some(false), vec!["proposed".to_string()]));
+    assert!(b.unplan(n, &[("q1", &q)].into_iter().collect(), 5).unwrap_err().contains("proposed in a plan"));
+    // A plan another sandbox proposes does not hold it.
+    let mut other = plan("o1", PlanState::Pending, vec![th("x", ThreadState::Starting, Some(n))]);
+    other.sandbox = "docs".into();
+    assert!(!proposed_in("web", n, &[("o1", &other)].into_iter().collect()));
+
+    // Refused: free again, the sent mark gone (the lead took what was sent),
+    // and back to Backlog leaves no "plan refused" behind.
+    q.state = PlanState::Refused;
+    assert!(b.follow(&q, 6, &|_| false));
+    let c = card(&b, &[&q]);
+    assert_eq!((c["can_unplan"].as_bool(), ids(&c)), (Some(true), vec!["refused".to_string()]));
+    send(&mut b, 7);
+    assert_eq!(ids(&card(&b, &[&q])), ["refused", "sent"], "sent again after the refusal");
+    b.unplan(n, &[("q1", &q)].into_iter().collect(), 8).unwrap();
+    assert_eq!(ids(&card(&b, &[&q])), Vec::<String>::new(), "back in Backlog: neither mark");
+    b.plan(n, 9).unwrap();
+    let c = card(&b, &[&q]);
+    assert_eq!((c["column"].as_str(), ids(&c)), (Some("planned"), Vec::<String>::new()), "planned again: as never planned before, not sent since");
+
+    // The person's own ticket has no Backlog; a thread's record neither.
+    let mine = b.create(draft("mine"), 10).unwrap().n;
+    assert!(b.unplan(mine, &none(), 11).unwrap_err().contains("T-2 was not imported from a tracker"));
+    assert!(!ticket_card("web", b.get(mine).unwrap(), &none(), 11).can_unplan);
+    assert!(b.unplan(99, &none(), 11).unwrap_err().contains("no ticket T-99"));
 }
 
 #[test]
@@ -771,6 +873,7 @@ fn a_ticket_the_person_writes_still_lands_in_planned() {
     b.create(draft("mine"), 1).unwrap();
     assert_eq!(ticket_column(&b.tickets[0], &none()).0, Column::Planned);
     assert!(b.plan(1, 2).is_err(), "not a Backlog ticket");
+    assert!(b.unplan(1, &none(), 2).is_err(), "no Backlog to go back to");
     let bd = board("web", &[&b], &[], 10, false);
     assert!(!bd.counts_line.contains("backlog"), "an empty Backlog is not said: {}", bd.counts_line);
 }

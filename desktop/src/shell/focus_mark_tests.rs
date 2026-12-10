@@ -104,11 +104,12 @@ impl Rig {
         self.rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap().last_good.clone().expect("the list drawn")
     }
 
-    /// The marks the list draws, by key.
+    /// What the list marks as the focused pane's, named as its marks were
+    /// (`lit-row-<name>`, `lit-line-<name>-<id>`): the rows and session lines
+    /// resting on the hover ground (`hover-subtle`), the only ones that do at
+    /// rest (sandboxes.luau: no bar, the ground and the pane chip).
     fn lit(&self) -> Vec<String> {
-        let mut v = vec![];
-        keys(&self.list(), "lit-", &mut v);
-        v
+        lit_in(&self.list())
     }
 
     /// The sandbox rows marked.
@@ -116,27 +117,43 @@ impl Rig {
         self.lit().into_iter().filter(|k| k.starts_with("lit-row-")).collect()
     }
 
+    /// The focused pane's row once a press selected it: on the selected
+    /// ground (`elevated`), which says both, and no row on the hover one.
+    fn pressed_row(&self) -> Option<String> {
+        fn walk(n: &Node, v: &mut Vec<String>) {
+            if let Some(r) = n.key.as_deref().and_then(|k| k.strip_prefix("row-")) {
+                if n.selected && n.style.fill == theme::color_value("elevated") {
+                    v.push(r.to_string());
+                }
+            }
+            n.children.iter().for_each(|c| walk(c, v));
+        }
+        let mut v = vec![];
+        walk(&self.list(), &mut v);
+        assert!(v.len() <= 1 && self.lit_rows().is_empty(), "one row selected, none on the hover ground: {v:?} {:?}", self.lit_rows());
+        v.pop()
+    }
+
     fn opened(&self) -> usize {
         self.opened.load(SeqCst)
     }
 
-    /// The panes (1-based) that draw the keyboard's line.
+    /// The panes (1-based) whose border is at full strength: typing goes there.
     fn lines(&self) -> Vec<usize> {
         (1..=self.rt.state.panes.len()).filter(|n| self.rt.presented(&format!("pane-{n}-keys")).is_some()).collect()
     }
 
-    /// Pane `n`'s line: 2 pt high, half the pane's inner width, centred,
-    /// just inside its bottom edge, below the terminal's last row.
+    /// Pane `n`'s keys state: its border at full strength, on the pane's
+    /// edges, over its quiet border (the last focused pane's), in the same
+    /// colour; no line of its own on the bottom edge any more.
     fn line_fits(&self, n: usize) {
-        let (l, _) = self.rt.presented(&format!("pane-{n}-keys")).unwrap_or_else(|| panic!("pane {n}'s line drawn"));
+        let (l, _) = self.rt.presented(&format!("pane-{n}-keys")).unwrap_or_else(|| panic!("pane {n}'s keys border drawn"));
         let (p, _) = self.rt.presented(&format!("pane-{n}")).unwrap();
-        let (g, _) = self.rt.presented(&format!("grid-{n}")).unwrap();
-        let bw = 1.5;
-        assert!((l[3] - theme::focus::W).abs() < 0.01, "2 pt high: {l:?}");
-        assert!((l[2] - (p[2] - 2.0 * bw) / 2.0).abs() < 0.5, "half the pane's inner width: {l:?} in {p:?}");
-        assert!(((l[0] + l[2] / 2.0) - (p[0] + p[2] / 2.0)).abs() < 0.5, "centred: {l:?} in {p:?}");
-        assert!((l[1] + l[3] - (p[1] + p[3] - bw)).abs() < 0.5, "on the bottom edge, inside the frame: {l:?} in {p:?}");
-        assert!(l[1] >= g[1] + g[3], "below the grid's last row: {l:?} under {g:?}");
+        let (f, _) = self.rt.presented(&format!("pane-{n}-focus")).unwrap_or_else(|| panic!("pane {n}'s border"));
+        assert!(l.iter().zip(p).all(|(a, b)| (a - b).abs() < 0.5), "on the pane's edges: {l:?} {p:?}");
+        assert!(f.iter().zip(p).all(|(a, b)| (a - b).abs() < 0.5), "the quiet border under it: {f:?} {p:?}");
+        assert!(self.rt.presented(&format!("pane-{n}-keys-band")).is_none(), "no bottom line");
+        assert!(theme::stroke::FOCUSED > theme::stroke::HAIRLINE, "full strength is heavier than the quiet border");
     }
 
     fn shows(&self, i: usize) -> (Option<String>, Option<String>) {
@@ -158,10 +175,31 @@ use crate::test_support::find_by_key_of as find;
 
 const A: Mode = Mode::Agent;
 
-/// Rule: the focused pane's row, and only it, is marked in the pane's
-/// colour: it follows the focus, is a mark and no control, stays inside its
-/// row at the narrowest list, does not move the name beside it, and a
-/// hostile sandbox name makes no control. One block per rig.
+/// The rows and session lines of `list` on the hover ground, by the marks' names.
+fn lit_in(list: &Node) -> Vec<String> {
+    fn walk(n: &Node, ground: Option<u32>, v: &mut Vec<String>) {
+        if let Some(k) = &n.key {
+            if n.style.fill.is_some() && n.style.fill == ground && !n.selected {
+                if let Some(r) = k.strip_prefix("row-") {
+                    v.push(format!("lit-row-{r}"));
+                } else if let Some(r) = k.strip_prefix("extra-row-") {
+                    v.push(format!("lit-line-{r}"));
+                }
+            }
+        }
+        for c in &n.children {
+            walk(c, ground, v);
+        }
+    }
+    let mut v = vec![];
+    walk(list, theme::color_value("hover-subtle"), &mut v);
+    v
+}
+
+/// Rule: the focused pane's row, and only it, is marked: it rests on the
+/// hover ground (the pane's colour is its border's), follows the focus, at
+/// the narrowest list too, does not move the name beside it, and a hostile
+/// sandbox name marks its own row alone. One block per rig.
 #[test]
 fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
     let mut bad = vec![];
@@ -173,7 +211,6 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         // cobalt has no workspace: the accent, as the pane's border.
         let accent = theme::color_value("accent").unwrap();
         assert_eq!(r.rt.state.pane_focus_color(0), accent);
-        assert_eq!(find(&r.list(), "lit-row-cobalt").unwrap().style.fill, Some(accent));
         // The pane's border: on the focused pane alone, drawn over its bar
         // and its terminal (what is at its side and its foot is the border),
         // its top the top line in the same colour.
@@ -199,14 +236,10 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         assert_eq!(r.lit(), ["lit-row-ember"], "pane 2 focused: its row, and only it");
         assert_eq!(frames(&r), [2], "the border moved to pane 2");
         assert_ne!(r.rt.state.pane_line(0), accent, "pane 1's line is the neutral one again");
-        // ember's workspace gives it a group colour: the pane's border and the mark take it.
+        // ember's workspace gives it a group colour: the pane's border takes it.
         let c = r.rt.state.group_colors()["ember"];
         assert_eq!(r.rt.state.pane_focus_color(1), c);
-        assert_eq!(find(&r.list(), "lit-row-ember").unwrap().style.fill, Some(c));
-        // A mark only: no control, nothing a press would run.
-        let list = r.list();
-        let n = find(&list, "lit-row-ember").unwrap();
-        assert!(n.on.is_none() && n.children.is_empty());
+        assert_eq!(find(&r.list(), "row-cobalt").unwrap().style.fill, None, "cobalt's row is back on the ground");
         // A press in pane 3 (the core's focus follows it): the mark follows too.
         r.press("pane-3");
         assert_eq!(r.rt.state.focused, 2);
@@ -215,9 +248,9 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
     bad.extend(crate::test_support::row("at_the_narrowest_list_the_mark_stays_inside_its_row", || {
         let r = rig(&[("ember", None, A), ("atlas-web", Some("search"), A)], 4, Some(layout::SIDEBAR_MIN));
         let (row, _) = r.rt.presented("row-ember").expect("the row");
-        let (bar, _) = r.rt.presented("lit-row-ember").expect("the mark");
-        assert!(bar[2] > 0.0 && bar[3] > 0.0, "drawn: {bar:?}");
-        assert!(bar[0] >= row[0] && bar[0] + bar[2] <= row[0] + row[2] && bar[1] >= row[1] && bar[1] + bar[3] <= row[1] + row[3] + 0.5, "{bar:?} in {row:?}");
+        let (side, _) = r.rt.presented("sidebar").expect("the sidebar");
+        assert_eq!(r.lit(), ["lit-row-ember"], "marked at the narrowest list");
+        assert!(row[0] >= side[0] && row[0] + row[2] <= side[0] + side[2] + 0.5, "its ground inside the list: {row:?} in {side:?}");
     }));
     bad.extend(crate::test_support::row("the_mark_beside_the_name_does_not_move_the_name", || {
         let mut r = rig(&[("cobalt", None, A), ("fjord", None, A)], 4, None);
@@ -237,11 +270,8 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         a.focused = 0;
         a.push_data();
         let list = a.screens.iter().find(|s| s.name == "sandboxes").unwrap().last_good.clone().unwrap();
-        let mark = find(&list, &format!("lit-row-{hostile}")).expect("its mark, under its own key");
-        assert!(mark.on.is_none() && mark.children.is_empty(), "a mark, no control");
-        let mut lit = vec![];
-        keys(&list, "lit-", &mut lit);
-        assert_eq!(lit, [format!("lit-row-{hostile}")], "cobalt's row is not marked");
+        assert_eq!(lit_in(&list), [format!("lit-row-{hostile}")], "its own row marked, cobalt's not");
+        assert_eq!(find(&list, &format!("row-{hostile}")).unwrap().on.as_deref(), Some("open"), "the row's own press, nothing the name made");
     }));
     bad.extend(crate::test_support::row("the_pane_whose_terminal_takes_the_keys_alone_shows_the_line_and_it_follows_the_keyboard", || {
         let mut r = rig(&[("cobalt", None, A), ("ember", None, A), ("fjord", None, A)], 4, None);
@@ -270,6 +300,7 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         r.rt.update(|_, tx| assert_eq!(tx.focused(), Some("filter")));
         assert!(r.lines().is_empty(), "the list's filter field has the keyboard");
         assert_eq!(r.rt.state.focused, 1, "the last focused pane stays pane 2 (its border, its row's mark)");
+        assert!(r.rt.presented("pane-2-focus").is_some(), "the keyboard elsewhere: pane 2 keeps its quiet border");
         r.press("pane-2");
         assert_eq!(r.lines(), [2]);
         r.rt.update(|s, _| s.palette_open());
@@ -310,6 +341,32 @@ fn the_focused_pane_s_row_alone_is_marked_in_its_colour() {
         assert_eq!(r.lines(), [f + 1], "the pane focused after the close");
         assert!(r.rt.state.panes[f].term.is_some());
     }));
+    bad.extend(crate::test_support::row("after_the_kanban_closes_the_terminal_has_the_keyboard_and_no_ring_around_it", || {
+        // The Kanban over the panes, closed by Escape and by its button: the
+        // grid has the keyboard back (Rune's focus, from the keyboard), the
+        // pane shows its border and the keys border, and nothing of the
+        // focus colour is drawn around the terminal (Rune's default ring was).
+        let mut r = rig(&[("cobalt", None, A)], 4, None);
+        for way in ["Escape", "the button"] {
+            r.press("top-kanban");
+            assert!(r.rt.state.screen_shown("kanban"), "{way}: the Kanban up");
+            if way == "Escape" {
+                r.rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
+                r.settle();
+            } else {
+                r.press("top-kanban");
+            }
+            assert!(!r.rt.state.screen_shown("kanban"), "{way}: closed");
+            let els = r.rt.elements();
+            let g = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("grid-1")).expect("the grid");
+            assert!(g.focused, "{way}: the terminal has the keyboard");
+            assert_eq!(r.lines(), [1], "{way}: the keys border on its pane");
+            assert!(r.rt.presented("pane-1-focus").is_some(), "{way}: its border");
+            // Rune reports no ring through elements(): the grid opts out
+            // (terminal::view, no_focus_ring), the shots show it.
+            assert!(g.focus_visible, "{way}: from the keyboard, where Rune's default ring would show");
+        }
+    }));
     bad.extend(crate::test_support::row("the_line_is_half_the_pane_and_centred_at_another_pane_size", || {
         let mut r = rig(&[("cobalt", None, A), ("ember", None, A)], 2, None);
         r.line_fits(1);
@@ -335,7 +392,7 @@ fn a_row_press_focuses_the_pane_showing_its_session_and_opens_nothing() {
         assert_eq!(r.opened(), n0, "no terminal asked of the daemon");
         assert_eq!(r.rt.state.panes.len(), panes0, "no pane added");
         assert_eq!(r.shows(0).0.as_deref(), Some("cobalt"), "pane 1 kept what it showed");
-        assert_eq!(r.lit_rows(), ["lit-row-fjord"]);
+        assert_eq!(r.pressed_row().as_deref(), Some("fjord"), "pressed: fjord's row, selected");
     }));
     bad.extend(crate::test_support::row("a_row_press_on_a_sandbox_in_no_pane_opens_it_in_the_focused_pane_as_before", || {
         let mut r = rig(&[("cobalt", None, A), ("ember", None, A)], 4, None);
@@ -345,7 +402,8 @@ fn a_row_press_focuses_the_pane_showing_its_session_and_opens_nothing() {
         assert_eq!(r.opened(), n0 + 1, "one terminal opened");
         assert_eq!(r.rt.state.focused, 1);
         assert_eq!(r.shows(1).0.as_deref(), Some("ivy"), "in the focused pane");
-        assert_eq!(r.lit(), ["lit-row-ivy", "lit-line-ivy-main"], "ivy has two sessions: its row and the main one's line");
+        assert_eq!(r.lit(), ["lit-line-ivy-main"], "ivy has two sessions: the main one's line");
+        assert_eq!(r.pressed_row().as_deref(), Some("ivy"), "and its row, pressed: selected");
     }));
     bad.extend(crate::test_support::row("the_same_sandbox_in_another_mode_is_not_the_same_session", || {
         // fjord's shell in pane 2: a press on its row opens its agent in the
@@ -367,7 +425,7 @@ fn a_row_press_focuses_the_pane_showing_its_session_and_opens_nothing() {
         assert_eq!(r.rt.state.pages.current, page, "its page shows");
         assert_eq!(r.rt.state.panes[r.rt.state.focused].uid, fjord, "its pane has the focus");
         assert_eq!(r.opened(), n0);
-        assert_eq!(r.lit_rows(), ["lit-row-fjord"]);
+        assert_eq!(r.pressed_row().as_deref(), Some("fjord"));
     }));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
@@ -382,15 +440,12 @@ fn a_sandbox_in_two_panes_marks_and_focuses_the_session_shown() {
     let mut bad = vec![];
     bad.extend(crate::test_support::row("a_sandbox_in_two_panes_marks_its_row_and_the_session_line_of_the_focused_one", || {
         let c = r.rt.state.group_colors()["atlas-web"];
-        // The main session's pane focused: the line "main"; the row's edge is
-        // its amber notch (a session wants you), the row on the hover tint.
-        assert_eq!(r.lit(), ["lit-line-atlas-web-main"]);
-        let list = r.list();
-        assert_eq!(find(&list, "row-atlas-web").unwrap().style.fill, theme::color_value("hover-subtle"));
-        assert_eq!(find(&r.list(), "lit-line-atlas-web-main").unwrap().style.fill, Some(c));
+        // The main session's pane focused: the row and the line "main" on
+        // the hover ground (a session wants you: the row keeps its word).
+        assert_eq!(r.lit(), ["lit-row-atlas-web", "lit-line-atlas-web-main"]);
         // The thread's pane focused: the same row, the thread's line instead.
         r.focus(1);
-        assert_eq!(r.lit(), ["lit-line-atlas-web-search"]);
+        assert_eq!(r.lit(), ["lit-row-atlas-web", "lit-line-atlas-web-search"]);
         assert_eq!(r.rt.state.pane_focus_color(1), c, "both panes of the group in its colour");
         // From pane 3, the row leads to the pane of its main session.
         r.focus(2);
@@ -405,7 +460,9 @@ fn a_sandbox_in_two_panes_marks_and_focuses_the_session_shown() {
         assert_eq!(r.rt.state.focused, 1, "the thread's pane");
         assert_eq!(r.opened(), n0, "nothing opened");
         assert_eq!(r.shows(2).0.as_deref(), Some("cobalt"));
+        // The row was pressed in the block before: selected, its ground says it.
         assert_eq!(r.lit(), ["lit-line-atlas-web-search"]);
+        assert_eq!(r.pressed_row().as_deref(), Some("atlas-web"));
     }));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

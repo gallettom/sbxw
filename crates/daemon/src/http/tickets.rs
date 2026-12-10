@@ -41,6 +41,7 @@ pub fn ui_routes() -> Router<Arc<App>> {
         .route("/api/tickets/:sandbox/:n/delete", post(delete))
         .route("/api/tickets/:sandbox/:n/send", post(send))
         .route("/api/tickets/:sandbox/:n/plan", post(plan))
+        .route("/api/tickets/:sandbox/:n/unplan", post(unplan))
         .route("/api/tickets/:sandbox/:n/summary", post(summary))
         .route("/api/tickets/:sandbox/:n/summary/decline", post(summary_decline))
         .route("/api/tickets/:sandbox/source", get(source).post(set_source))
@@ -152,14 +153,24 @@ async fn remove_file(State(app): S, Path((sb, n, f)): Path<(String, String, Stri
     Ok(ok_with(json!({ "ticket": t })))
 }
 
+/// `{to: up|down|top|bottom}`, or a placed move `{to: before|after, ref: <ticket number>}`.
 #[derive(Deserialize)]
 struct MoveBody {
-    to: Move,
+    to: String,
+    #[serde(default, rename = "ref")]
+    reference: Option<serde_json::Value>,
 }
 
 async fn move_ticket(State(app): S, Path((sb, n)): Path<(String, String)>, Json(b): Json<MoveBody>) -> ApiResult {
     let sb = sandbox(&sb)?;
-    app.ticket_move(&sb, number(&n)?, b.to)?;
+    let reference = match &b.reference {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Number(x)) => Some(x.as_u64().filter(|x| *x > 0 && *x <= u32::MAX as u64).ok_or_else(|| ApiError::bad("ref is a ticket number (12 or T-12)"))? as u32),
+        Some(serde_json::Value::String(x)) => Some(tickets::parse_num(x).ok_or_else(|| ApiError::bad("ref is a ticket number (12 or T-12)"))?),
+        Some(_) => return Err(ApiError::bad("ref is a ticket number (12 or T-12)")),
+    };
+    let m = Move::parse(&b.to, reference)?;
+    app.ticket_move(&sb, number(&n)?, m)?;
     Ok(ok_with(json!({})))
 }
 
@@ -183,6 +194,14 @@ async fn send(State(app): S, Path((sb, n)): Path<(String, String)>) -> ApiResult
 async fn plan(State(app): S, Path((sb, n)): Path<(String, String)>) -> ApiResult {
     let sb = sandbox(&sb)?;
     let t = app.ticket_plan(&sb, number(&n)?).map_err(ApiError::conflict)?;
+    Ok(ok_with(json!({ "ticket": t })))
+}
+
+/// The person moves an imported Planned ticket back to Backlog. The UI's
+/// route only: an agent has no way to it.
+async fn unplan(State(app): S, Path((sb, n)): Path<(String, String)>) -> ApiResult {
+    let sb = sandbox(&sb)?;
+    let t = app.ticket_unplan(&sb, number(&n)?).map_err(ApiError::conflict)?;
     Ok(ok_with(json!({ "ticket": t })))
 }
 

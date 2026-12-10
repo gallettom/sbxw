@@ -215,7 +215,7 @@ async fn issues_are_imported_with_their_attachments_updated_removed_and_closed_u
     assert_eq!(o["tracker"], "github");
     assert!(o["key"].as_str().unwrap().starts_with("acme/web#"), "{o}");
     assert!(o["url"].as_str().unwrap().starts_with("https://github.com/acme/web/issues/"), "{o}");
-    assert!(backlog["cards"][0].get("can").is_none() && backlog["cards"][0].get("can_plan").is_none(), "read-only on the phone");
+    assert!(["can", "can_plan", "can_unplan"].iter().all(|k| backlog["cards"][0].get(k).is_none()), "read-only on the phone");
     assert!(phone["summary"].as_str().unwrap().contains("2 backlog"), "{phone}");
 
     // B is planned; then both issues leave: A (Backlog) goes, B is marked.
@@ -401,6 +401,22 @@ async fn agents_never_see_read_or_plan_a_backlog_ticket() {
     assert!(app.tickets_agent_list(&sb()).contains("Secret backlog idea"));
     assert!(app.tickets_agent_read(&sb(), &tickets::num(n)).await.unwrap().contains("From GitHub issue acme/web#5"));
     app.tracker_tick().await;
+    // Moved back to Backlog by the person: hidden again. Backlog has no state
+    // label, so nothing new is written: the issue keeps sbxw:planned (a known
+    // limit), and planning it again writes nothing new either.
+    let writes = || (w.ops("label").len(), w.ops("comment").len());
+    let before = writes();
+    assert_eq!(w.ops("label").last().unwrap()["add"], "sbxw:planned");
+    app.ticket_unplan(&sb(), n).unwrap();
+    assert_eq!(col(&app, n), Some(Column::Backlog));
+    assert!(!app.tickets_agent_list(&sb()).contains("Secret backlog idea"));
+    assert!(app.tickets_agent_read(&sb(), &tickets::num(n)).await.is_err());
+    app.tracker_tick().await;
+    assert_eq!(writes(), before, "nothing written for Backlog");
+    app.ticket_plan(&sb(), n).unwrap();
+    app.tracker_tick().await;
+    assert_eq!(writes(), before, "planned again: the issue already says so");
+    assert!(app.tickets_agent_list(&sb()).contains("Secret backlog idea"));
 
     // The lead asks about it. A thread may not: its round is an ordinary one, saying why.
     let thread = sbxw_core::ThreadName::parse("idea").unwrap();

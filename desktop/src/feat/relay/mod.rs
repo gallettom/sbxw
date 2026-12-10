@@ -1228,7 +1228,7 @@ fn extras(cx: &Ctx) -> Vec<Extra> {
             place: Place::Topbar,
             id: "relay".into(),
             label: "Requests".into(),
-            icon: Some("chat".into()),
+            icon: Some("ask".into()),
             tone: "amber".into(),
             help: "Agents wait for you: questions, screenshots, choices".into(),
             count: Some(n as u64),

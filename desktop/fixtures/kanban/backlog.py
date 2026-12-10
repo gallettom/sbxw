@@ -7,6 +7,9 @@ each state. Run from anywhere; writes beside itself:
   source-off.json      the daemon has sources, none set (Backlog empty)
   source-syncing.json  a sync under way
   source-failed.json   the last sync failed, with the daemon's hint
+  drag.json            backlog.json with what drag and drop reads: an imported
+                       ticket in Planned the daemon lets go back (can_unplan),
+                       and one marked "sent to the lead"
 
 basic.json stays the older daemon's board: no Backlog, no source route.
 """
@@ -97,3 +100,39 @@ write("source-off.json", source("off", configured=False), empty_backlog=True)
 write("source-syncing.json", source("syncing"))
 write("source-failed.json", source("failed", error="401 Unauthorized from the GitHub MCP server",
                                     hint="Sign in to GitHub again in Setup, MCP."))
+
+
+# Drag and drop (kanban.luau): backlog.json, plus in web-app's Planned, among
+# the tickets of no priority that no thread works on (T-2 first), an
+# imported ticket the daemon lets go back to Backlog (T-24, can_unplan) and
+# the person's ticket already sent to the lead (T-25, the daemon's mark).
+# can_unplan is absent on every other card, as from an older daemon.
+SENT = {"id": "sent", "label": "sent to the lead", "tone": "blue", "help": "Sent to the lead: it reaches In progress when a thread starts on it"}
+back = imported(24, "Search box keeps the last query after a reload", 18, column="planned")
+back["can_unplan"] = True
+back["can"].update({"send": True, "send_why": ""})
+sent = copy.deepcopy(base["daemon"]["tickets_boards"]["web-app"]["columns"][0]["cards"][2])
+sent.update({"key": "t:web-app:25", "n": 25, "num": "T-25", "title": "Rename the Members page to Team",
+             "title_long": "Rename the Members page to Team", "title_short": "Rename the Members page to Team",
+             "marks": [SENT], "files": 0, "bytes": 0})
+sent["can"].update({"send": True, "send_why": ""})
+drag = copy.deepcopy(fx)
+drag["about"] = fx["about"] + (" For drag and drop: T-24 (imported, Planned, can_unplan) and T-25 (Planned, marked "
+                               "sent to the lead) join T-2 among Planned's tickets of no priority.")
+for key, b in drag["daemon"]["tickets_boards"].items():
+    if not (key.startswith("web-app") or key.startswith("all")):
+        continue
+    for c in b["columns"]:
+        if c["id"] == "planned":
+            i = next(k for k, x in enumerate(c["cards"]) if x["num"] == "T-2") + 1
+            c["cards"][i:i] = [copy.deepcopy(back), copy.deepcopy(sent)]
+            c["count"] += 2
+    b["counts_line"] = b["counts_line"].replace("4 planned", "6 planned")
+drag["daemon"]["tickets_views"]["web-app/24"] = view(back, "Imported from GitHub: the issue's words, as data.")
+sv = copy.deepcopy(drag["daemon"]["tickets_views"]["web-app/2"])
+sv.update({"card": sent, "n": 25, "num": "T-25", "title": sent["title"], "description": "The page is called Team everywhere else.", "files": [], "files_label": ""})
+drag["daemon"]["tickets_views"]["web-app/25"] = sv
+drag["daemon"]["tickets_sources"] = {"web-app": source("ok")}
+with open(os.path.join(here, "drag.json"), "w") as o:
+    json.dump(drag, o, indent=1, ensure_ascii=False)
+    o.write("\n")

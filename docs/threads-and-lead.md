@@ -1069,9 +1069,17 @@ Pictures in an issue's comments are not looked at.
 card's Plan button, `POST /api/tickets/:sandbox/:n/plan` on the UI listener).
 Until then no agent can list it, read it, or have it linked by a plan
 (`tickets_list`, `ticket_read` and `propose_plan`'s `ticket` all treat it as
-no ticket). A ticket you write in sbxw still lands in Planned. The phone
-shows Backlog read-only, each card with its issue's key and link, and has
-no way to plan a ticket; Backlog never counts as Planned.
+no ticket). A ticket you write in sbxw still lands in Planned. You can also
+move an imported ticket back from Planned to Backlog (`POST
+/api/tickets/:sandbox/:n/unplan`, the UI's route only) while no thread is
+linked to it and no plan waiting for your approval proposes it: from then
+it is hidden from the agents and the plans again, as before you planned it.
+A ticket you wrote has no Backlog to go back to. **The issue still says
+planned while its ticket is back in Backlog**: Backlog has no state label,
+so nothing is written to the tracker, and the issue keeps its `sbxw:planned`
+label and its comment until you plan the ticket again or it moves on. The
+phone shows Backlog read-only, each card with its issue's key and link, and
+has no way to plan a ticket or move one back; Backlog never counts as Planned.
 
 **Write-back.** On every column change of an imported ticket past Backlog
 (the board's live column, so "merged outside sbxw" and "branch gone" count

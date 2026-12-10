@@ -87,7 +87,7 @@ pub fn writes_line(tracker: &str, ask: bool) -> String {
 }
 
 const KEYS: &[&str] = &["up", "down", "left", "right", "enter", "escape", "type"];
-const MOVES: &[&str] = &["up", "down", "top", "bottom"];
+const MOVES: &[&str] = &["up", "down", "top", "bottom", "before", "after"];
 const PRIOS: &[&str] = &["none", "p1", "p2", "p3"];
 const LINKS: &[&str] = &["terminal", "monitor", "commits", "worktrees", "plan"];
 /// Files one ticket holds, and one file's bytes (the daemon's limits, checked first here).
@@ -143,10 +143,10 @@ pub const INTENTS: &[Spec] = &[
     d("kanban_cancel", &[], "Closes the form without saving."),
     Spec { name: "kanban_delete", risk: Risk::Approval("Deletes a ticket and its files from this computer"), args: &[], doc: "Deletes the ticket open in the panel and its files, after one confirmation naming them." },
     Spec { name: "kanban_remove_file", risk: Risk::Approval("Removes a file from a ticket"), args: &[("file", Arg::Str, true)], doc: "Removes one file of the open ticket, after one confirmation." },
-    d("kanban_move", &[("to", Arg::OneOf(MOVES), true)], "Moves the open ticket up or down inside Planned (only a ticket no thread works on moves)."),
+    d("kanban_move", &[("to", Arg::OneOf(MOVES), true), ("id", Arg::Text, false), ("ref", Arg::Text, false)], "Moves a ticket inside Planned (only a ticket no thread works on moves): up, down, to the top or the bottom of its priority; or `before` / `after` the card `ref` (its element key: a Planned ticket of the same sandbox and priority that no thread works on), as a drag drops it. `id`: the card's element key (empty: the ticket open in the panel)."),
     d("kanban_priority", &[("priority", Arg::OneOf(PRIOS), true)], "Sets the open ticket's priority."),
     d("kanban_validate", &[("on", Arg::Bool, true)], "Marks a merged ticket validated on your machine, or not."),
-    Spec { name: "kanban_send", risk: Risk::Approval("Types a line into the lead's session"), args: &[], doc: "Tells the sandbox's lead that the open ticket waits for a plan: one fixed line with its number, after one confirmation showing it. The ticket's words are never typed." },
+    Spec { name: "kanban_send", risk: Risk::Approval("Types a line into the lead's session"), args: &[("id", Arg::Text, false)], doc: "Tells the sandbox's lead that a ticket waits for a plan: one fixed line with its number, after one confirmation showing it. The ticket's words are never typed. `id`: the card's element key, as a drop on In progress gives it (empty: the ticket open in the panel)." },
     d("kanban_file", &[("file", Arg::Str, true), ("open", Arg::Bool, false)], "Saves a file of the open ticket to your Downloads folder and shows it there (`open`: opens it with the system, after the core's check)."),
     d("kanban_picture", &[("file", Arg::Str, true)], "Opens a picture of the ticket open in the panel large, in a dialog over the window: `file` is its id (a file the ticket view marks a picture). Read again from the daemon; only opens a view. Refused while anything covers the Kanban or a Jarvis proposal waits."),
     d("kanban_picture_close", &[], "Closes the picture dialog; the large picture is forgotten."),
@@ -154,7 +154,8 @@ pub const INTENTS: &[Spec] = &[
     d("kanban_link", &[("what", Arg::OneOf(LINKS), true)], "Goes where the open card's thread is: its terminal, its session in Sessions, its commits or worktrees, the plan dialog."),
     d("kanban_refresh", &[], "Reads the Kanban again."),
     d("kanban_issue", &[("id", Arg::Text, false)], "Opens an imported card's issue in the browser (its element key; empty: the ticket open in the panel). Only an http or https link opens."),
-    d("kanban_plan", &[("id", Arg::Text, false)], "Moves a Backlog ticket to Planned (its element key; empty: the ticket open in the panel). The one way out of Backlog."),
+    d("kanban_plan", &[("id", Arg::Text, false), ("send", Arg::Bool, false)], "Moves a Backlog ticket to Planned (its element key; empty: the ticket open in the panel). The one way out of Backlog. `send`: then asks to send it to the lead (kanban_send's confirmation, as a drop on In progress does); cancelled, it stays in Planned."),
+    d("kanban_unplan", &[("id", Arg::Text, false)], "Moves a Planned ticket imported from a tracker back to Backlog, hidden from agents again (its element key; empty: the ticket open in the panel). Only a ticket the daemon marks `can_unplan`."),
     d("kanban_source_open", &[], "Opens the ticket source dialog for the sandbox shown: the tracker, the repository, the filter label, whether merged tickets close their issue."),
     d("kanban_source_field", &[("tracker", Arg::OneOf(TRACKERS), false), ("repo", Arg::Text, false), ("label", Arg::Text, false), ("auto_close", Arg::Bool, false), ("ask_on_issue", Arg::Bool, false)], "The source dialog's fields as the person sets them."),
     d("kanban_source_cancel", &[], "Closes the source dialog without saving."),
@@ -280,6 +281,12 @@ pub struct State {
     /// The picture opened large, and the number of the last read for one.
     zoom: Option<Zoom>,
     zoom_seq: u64,
+    /// A drop of a Backlog card on In progress: moved to Planned, then
+    /// "Send to the lead" is asked for it. `planning`: the card whose
+    /// `/plan` is on its way; `send_after`: planned, waiting for the board
+    /// to show it in Planned (element keys).
+    planning: Option<String>,
+    send_after: Option<String>,
 }
 
 /// A picture of the open ticket opened large: its read `seq`, its shown
@@ -473,6 +480,14 @@ impl State {
         Ok((sb, n, c))
     }
 
+    /// Whether moving `c` before or after `other` leaves it where it is
+    /// (dropped on its own place): `other` is its neighbour on that side.
+    fn same_place(&self, c: &J, other: &J, to: &str) -> bool {
+        let planned: Vec<&J> = self.board["columns"].as_array().into_iter().flatten().filter(|x| x["id"] == "planned").flat_map(|x| x["cards"].as_array().into_iter().flatten()).collect();
+        let (Some(i), Some(j)) = (planned.iter().position(|x| x["key"] == c["key"]), planned.iter().position(|x| x["key"] == other["key"])) else { return false };
+        (to == "before" && j == i + 1) || (to == "after" && j + 1 == i)
+    }
+
     fn read_ticket(&self, sb: &str, n: u32) -> Action {
         Action::Call(Call::get(format!("/api/tickets/{}/{n}", enc(sb)), "read the ticket").tag(&format!("kb-ticket:{sb}/{n}")).quiet())
     }
@@ -550,7 +565,18 @@ impl State {
                     return Err(if c["column"] == "backlog" { "this ticket does not move to Planned now".into() } else { "only a Backlog ticket moves to Planned".into() });
                 }
                 let (sb, n) = model::ticket_of(c).ok_or("a card with no ticket")?;
-                return Ok(vec![self.post(&sb, n, "plan", json!({}), "move the ticket to Planned", "kb-plan")]);
+                let id = model::el(c["key"].as_str().unwrap_or(""));
+                let then = a.b("send") == Some(true);
+                self.planning = then.then_some(id);
+                return Ok(vec![self.post(&sb, n, "plan", json!({}), "move the ticket to Planned", if then { "kb-plan-send" } else { "kb-plan" })]);
+            }
+            "kanban_unplan" => {
+                let c = self.card_or_open(a.s("id"))?;
+                if !model::can_unplan(c) {
+                    return Err(if c["column"] == "planned" { "only a ticket imported from a tracker, with no thread, goes back to Backlog".into() } else { "only a Planned ticket goes back to Backlog".into() });
+                }
+                let (sb, n) = model::ticket_of(c).ok_or("a card with no ticket")?;
+                return Ok(vec![self.post(&sb, n, "unplan", json!({}), "move the ticket back to Backlog", "kb-unplan")]);
             }
             "kanban_source_open" => return self.source_open(cx),
             "kanban_source_field" => {
@@ -697,11 +723,24 @@ impl State {
                 return Ok(vec![Action::Confirm(Box::new(conf))]);
             }
             "kanban_move" => {
-                let (sb, n, c) = self.open_ticket()?;
+                let c = self.card_or_open(a.s("id"))?;
+                let (sb, n) = model::ticket_of(c).ok_or("a thread card: it has no ticket")?;
                 if c["can"]["reorder"] != true {
                     return Err(c["can"]["reorder_why"].as_str().unwrap_or("it does not move").to_string());
                 }
-                out.push(self.post(&sb, n, "move", json!({ "to": a.req("to") }), "move the ticket", "kb-move"));
+                let to = a.req("to");
+                if to != "before" && to != "after" {
+                    out.push(self.post(&sb, n, "move", json!({ "to": to }), "move the ticket", "kb-move"));
+                    return Ok(out);
+                }
+                let r = a.s("ref").filter(|r| !r.is_empty()).ok_or("a move before or after names the card it goes next to")?;
+                let other = self.card(r).ok_or_else(|| format!("{r} is not a card on the board"))?;
+                let rn = model::reorder_ref(c, other)?;
+                // Dropped on its own place: nothing to do.
+                if self.same_place(c, other, to) {
+                    return Ok(vec![]);
+                }
+                out.push(self.post(&sb, n, "move", json!({ "to": to, "ref": rn }), "move the ticket", "kb-move"));
                 return Ok(out);
             }
             "kanban_priority" => {
@@ -720,7 +759,7 @@ impl State {
                 out.push(self.post(&sb, n, "edit", json!({ "validated": a.b("on").unwrap_or(true) }), "mark it validated", "kb-edit"));
                 return Ok(out);
             }
-            "kanban_send" => return self.send(cx),
+            "kanban_send" => return self.send(cx, a.s("id")),
             "kanban_summary_text" => {
                 let (sb, n, _) = self.open_ticket()?;
                 let offered = self.view.as_ref().is_some_and(|v| v["summary"]["offered"] == true);
@@ -813,6 +852,8 @@ impl State {
         self.view = None;
         self.focus = None;
         self.source = None;
+        self.planning = None;
+        self.send_after = None;
     }
 
     fn source_open(&mut self, cx: &Ctx) -> Result<Vec<Action>, String> {
@@ -1032,11 +1073,12 @@ impl State {
         }
     }
 
-    fn send(&mut self, cx: &Ctx) -> Result<Vec<Action>, String> {
+    fn send(&mut self, cx: &Ctx, id: Option<&str>) -> Result<Vec<Action>, String> {
         if let Some(why) = held(cx) {
             return Err(format!("Not sent: {why}."));
         }
-        let (sb, n, c) = self.open_ticket()?;
+        let c = self.card_or_open(id)?;
+        let (sb, n) = model::ticket_of(c).ok_or("a thread card: it has no ticket")?;
         if c["can"]["send"] != true {
             return Err(format!("Not sent: {}.", c["can"]["send_why"].as_str().unwrap_or("not a planned ticket").to_lowercase()));
         }
@@ -1191,6 +1233,19 @@ impl State {
                 Err(e) => self.error = Some(e),
             }
             let mut out = vec![];
+            // Planned by a drop on In progress: once the board shows it in
+            // Planned, "Send to the lead" is asked for it, through the
+            // intent itself (its one Confirm, its refusals).
+            if let Some(id) = self.send_after.clone() {
+                match self.card(&id).map(|c| c["column"].as_str().unwrap_or("").to_string()) {
+                    Some(col) if col == "planned" => {
+                        self.send_after = None;
+                        out.push(Action::Intent { name: "kanban_send".into(), args: json!({ "id": id }) });
+                    }
+                    Some(col) if col == "backlog" => {}
+                    _ => self.send_after = None,
+                }
+            }
             // A ticket opened before its card was on the board (just saved): read it now.
             if self.view.is_none() {
                 if let Ok((sb, n, _)) = self.open_ticket() {
@@ -1270,6 +1325,11 @@ impl State {
                 if back == self.focus {
                     self.focus = None;
                 }
+            }
+            ("kb-plan-send", Ok(_)) => self.send_after = self.planning.take(),
+            ("kb-plan-send", Err(e)) => {
+                self.planning = None;
+                out.push(Action::error(e));
             }
             ("kb-send", Ok(b)) => out.push(Action::notice(if b["sent"] == "held" { "The lead waits on a question: the line is typed once it is answered" } else { "Sent to the lead: it reads the ticket with ticket_read" })),
             ("kb-dl", _) => return vec![],
@@ -1534,7 +1594,10 @@ fn read_handed(p: &std::path::Path) -> Result<Vec<u8>, String> {
 /// (`<sandbox>/<n>/<file>`, raw), `tickets_sources` (by sandbox: a missing
 /// one answers 404, as an older daemon). A new ticket joins Planned (not the
 /// first column: Backlog comes before it); `/plan` moves a Backlog ticket
-/// there; every write sends the `tickets` event, as the daemon does.
+/// there and `/unplan` an imported one back (409 for any other); `/move`
+/// with `before` / `after` and `ref` reorders inside one priority (409 with
+/// the daemon's reasons); `/send` marks the card "sent to the lead"; every
+/// write sends the `tickets` event, as the daemon does.
 fn standin(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u16, J)> {
     if !path.starts_with("/api/tickets") {
         return None;
@@ -1665,7 +1728,92 @@ fn standin(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u16,
             let files = st.data["tickets_views"][k.as_str()]["files"].as_array().map_or(0, |f| f.len());
             json!({ "ok": true, "deleted": 1, "files": files, "bytes": 0 })
         }
-        "send" => json!({ "ok": true, "sent": "typed", "line": send_line(n.parse().unwrap_or(0)) }),
+        "send" => {
+            // The daemon marks the card "sent to the lead"; it stays in
+            // Planned until a thread starts on it.
+            let key = format!("t:{sb}:{n}");
+            for c in all_cards(&mut st.data).into_iter().filter(|c| c["key"] == key.as_str()) {
+                if let Some(m) = c["marks"].as_array_mut() {
+                    if !m.iter().any(|x| x["id"] == "sent") {
+                        m.push(sent_mark());
+                    }
+                }
+            }
+            json!({ "ok": true, "sent": "typed", "line": send_line(n.parse().unwrap_or(0)) })
+        }
+        "unplan" => {
+            let key = format!("t:{sb}:{n}");
+            let ok = all_cards(&mut st.data).into_iter().any(|c| c["key"] == key.as_str() && c["column"] == "planned" && c["can_unplan"] == true);
+            if !ok {
+                return Some((409, json!({ "ok": false, "error": format!("T-{n} stays in Planned: only a ticket imported from a tracker, with no thread, goes back to Backlog") })));
+            }
+            for b in st.data["tickets_boards"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+                let Some(p) = column_mut(b, "planned") else { continue };
+                let Some(cards) = p["cards"].as_array_mut() else { continue };
+                let Some(i) = cards.iter().position(|x| x["key"] == key.as_str()) else { continue };
+                let mut card = cards.remove(i);
+                p["count"] = (p["count"].as_u64().unwrap_or(1).saturating_sub(1)).into();
+                card["column"] = "backlog".into();
+                card["can_plan"] = true.into();
+                card["can_unplan"] = false.into();
+                card["can"]["send"] = false.into();
+                card["can"]["send_why"] = "Not a planned ticket".into();
+                card["can"]["reorder"] = false.into();
+                card["can"]["reorder_why"] = "Only Planned has an order".into();
+                if let Some(m) = card["marks"].as_array_mut() {
+                    m.retain(|x| x["id"] != "sent");
+                }
+                if let Some(bk) = column_mut(b, "backlog") {
+                    if let Some(cs) = bk["cards"].as_array_mut() {
+                        cs.push(card);
+                    }
+                    bk["count"] = (bk["count"].as_u64().unwrap_or(0) + 1).into();
+                }
+            }
+            if let Some(c) = st.data["tickets_views"][k.as_str()]["card"].as_object_mut() {
+                c.insert("column".into(), "backlog".into());
+                c.insert("can_plan".into(), true.into());
+                c.insert("can_unplan".into(), false.into());
+            }
+            json!({ "ok": true, "ticket": st.data["tickets_views"][k.as_str()] })
+        }
+        "move" if matches!(body["to"].as_str(), Some("before" | "after")) => {
+            // A placed reorder: next to `ref`, inside one priority, among
+            // the tickets no thread works on (the daemon's rule). An older
+            // daemon refuses the body; this one refuses a ref it cannot take.
+            let key = format!("t:{sb}:{n}");
+            let rkey = format!("t:{sb}:{}", body["ref"]);
+            let before = body["to"] == "before";
+            let mut why = None;
+            for b in st.data["tickets_boards"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+                let Some(p) = column_mut(b, "planned") else { continue };
+                let Some(cards) = p["cards"].as_array_mut() else { continue };
+                let (Some(i), Some(j)) = (cards.iter().position(|x| x["key"] == key.as_str()), cards.iter().position(|x| x["key"] == rkey.as_str())) else {
+                    if cards.iter().any(|x| x["key"] == key.as_str()) {
+                        why = Some(format!("T-{} is not a Planned ticket of {sb}", body["ref"]));
+                    }
+                    continue;
+                };
+                let (a, r) = (&cards[i], &cards[j]);
+                if i == j {
+                    why = Some("a ticket does not move next to itself".into());
+                } else if r["thread"].as_str().is_some_and(|t| !t.is_empty()) || a["thread"].as_str().is_some_and(|t| !t.is_empty()) {
+                    why = Some(format!("T-{} follows its thread: tickets move only among those no thread works on", body["ref"]));
+                } else if a["priority"] != r["priority"] {
+                    why = Some("the order is kept inside one priority: set its priority first".into());
+                }
+                if why.is_some() {
+                    break;
+                }
+                let card = cards.remove(i);
+                let j = cards.iter().position(|x| x["key"] == rkey.as_str()).unwrap_or(0);
+                cards.insert(if before { j } else { j + 1 }, card);
+            }
+            if let Some(w) = why {
+                return Some((409, json!({ "ok": false, "error": w })));
+            }
+            json!({ "ok": true, "ticket": st.data["tickets_views"][k.as_str()] })
+        }
         "plan" => {
             let key = format!("t:{sb}:{n}");
             for b in st.data["tickets_boards"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
@@ -1676,6 +1824,13 @@ fn standin(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u16,
                 back["count"] = (back["count"].as_u64().unwrap_or(1).saturating_sub(1)).into();
                 card["column"] = "planned".into();
                 card["can_plan"] = false.into();
+                // An imported ticket can go back (the daemon's can_unplan).
+                card["can_unplan"] = (!card["origin"].is_null()).into();
+                // Planned with no thread: it can be sent to the lead and reordered.
+                card["can"]["send"] = true.into();
+                card["can"]["send_why"] = "".into();
+                card["can"]["reorder"] = true.into();
+                card["can"]["reorder_why"] = "".into();
                 if let Some(p) = column_mut(b, "planned") {
                     if let Some(cs) = p["cards"].as_array_mut() {
                         cs.push(card);
@@ -1694,6 +1849,16 @@ fn standin(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u16,
     };
     (st.publish)("tickets", json!({ "sandbox": sb, "what": what }));
     ok(r)
+}
+
+/// Every card of every board the stand-in holds.
+fn all_cards(data: &mut J) -> Vec<&mut J> {
+    data["tickets_boards"].as_object_mut().into_iter().flat_map(|m| m.values_mut()).flat_map(|b| b["columns"].as_array_mut().into_iter().flatten()).flat_map(|c| c["cards"].as_array_mut().into_iter().flatten()).collect()
+}
+
+/// The daemon's mark on a Planned card sent to its lead.
+pub fn sent_mark() -> J {
+    json!({ "id": "sent", "label": "sent to the lead", "tone": "blue", "help": "Sent to the lead: it reaches In progress when a thread starts on it" })
 }
 
 /// A board's column by its id.

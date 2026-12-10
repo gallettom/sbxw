@@ -268,12 +268,27 @@ pub struct Node {
     pub frame: Option<String>,
     /// `badge`: a round bubble (a count alone).
     pub pill: bool,
+    /// `dot`: its shape, said without colour (`solid`, `ring`, `target`,
+    /// `broken`; [`DOT_SHAPES`]), and whether it pulses (`theme::pulse`).
+    pub dot_shape: Option<String>,
+    pub pulse: bool,
     /// `column`: its children fold open and shut smoothly (a growth stack
     /// whose rows glide to their new height and fade what they gain or lose).
     pub folds: bool,
     /// `row`/`column`: lines under its `help` in the tooltip, each what a
     /// key does and its keycaps (`{ { "Open", "Enter" }, { "Start or stop", "Space" } }`).
     pub shortcuts: Vec<(String, Vec<String>)>,
+    /// `row`/`column`: the element can be dragged by the pointer, carrying
+    /// this string (its payload): past `theme.drag.threshold` a press
+    /// becomes a drag (a press that does not move still presses `on`), a
+    /// copy follows the pointer and the screen reads `data.app.drag`
+    /// (screen.rs, "Dragging").
+    pub drag: Option<String>,
+    /// `row`/`column`: a drop target, named by this string: a drag released
+    /// over it calls `on_drop` with this name as `arg` and `{ drag, at }`
+    /// as `value`. The innermost target under the pointer takes the drop.
+    pub drop: Option<String>,
+    pub on_drop: Option<String>,
     /// `row`/`column`: vector drawing under its children, in its own points
     /// from its top-left (Rune's `Shape`): the Worktrees view's branch graph.
     pub paint: Option<Paint>,
@@ -343,9 +358,14 @@ impl Node {
             large: false,
             frame: None,
             pill: false,
+            dot_shape: None,
+            pulse: false,
             folds: false,
             shortcuts: vec![],
             paint: None,
+            drag: None,
+            drop: None,
+            on_drop: None,
             style: Style::default(),
             children: vec![],
         }
@@ -371,7 +391,7 @@ pub enum Positional {
 /// Props every element takes.
 pub const COMMON: &[&str] = &["key", "help", "w", "h", "min_w", "max_w", "min_h", "max_h", "grow", "pad", "px", "py", "fill", "border", "radius", "opacity", "reveal", "conceal", "pin", "lift"];
 const TEXT_PROPS: &[&str] = &["color", "size", "weight", "mono", "tabular", "wrap", "truncate", "pills", "selectable"];
-const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group", "frame"];
+const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group", "frame", "drag", "drop", "on_drop"];
 
 /// The frozen element set: name, kind, positional entries, props beyond [`COMMON`].
 pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
@@ -384,7 +404,7 @@ pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
     ("input", Kind::Input, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "secure", "disabled", "tone", "large", "size"]),
     ("icon", Kind::Icon, Positional::Text, &["color", "size"]),
     ("badge", Kind::Badge, Positional::Text, &["tone", "pill"]),
-    ("dot", Kind::Dot, Positional::None, &["tone"]),
+    ("dot", Kind::Dot, Positional::None, &["tone", "shape", "pulse"]),
     ("split", Kind::Split, Positional::Two, &["id", "vertical", "ratio", "min_a", "min_b"]),
     ("spacer", Kind::Spacer, Positional::None, &[]),
     ("divider", Kind::Divider, Positional::None, &["vertical", "color"]),
@@ -407,6 +427,8 @@ pub const FRAMES: &[&str] = FIELD_TONES;
 
 /// Tones of `badge`, `dot` and `progress`.
 pub const TONES: &[&str] = &["neutral", "blue", "green", "amber", "red", "purple"];
+/// Shapes of `dot` (screen.rs `status_dot`): a state said without colour.
+pub const DOT_SHAPES: &[&str] = &["solid", "ring", "target", "broken"];
 /// Variants of `button` and `menu`.
 pub const VARIANTS: &[&str] = &["neutral", "primary", "danger", "ghost"];
 
@@ -1000,6 +1022,9 @@ fn check(n: &Node, name: &str) -> Result<(), String> {
     if needs_id && n.id.is_none() {
         return Err(format!("{name} needs an 'id'"));
     }
+    if n.drop.is_some() != n.on_drop.is_some() {
+        return Err(format!("{name}: 'drop' and 'on_drop' go together (the target's name, and the action a drop on it calls)"));
+    }
     if n.reveal && n.conceal {
         return Err(format!("{name}: 'reveal' and 'conceal' are opposites; give one"));
     }
@@ -1235,6 +1260,8 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "large" => n.large = bool_of(v)?,
         "frame" => n.frame = Some(one_of(v, FRAMES)?),
         "pill" => n.pill = bool_of(v)?,
+        "shape" => n.dot_shape = Some(one_of(v, DOT_SHAPES)?),
+        "pulse" => n.pulse = bool_of(v)?,
         "folds" => n.folds = bool_of(v)?,
         "shortcuts" => {
             let Value::Table(t) = v else { return Err("expected a list of { \"what\", \"key\", ... }".into()) };
@@ -1271,6 +1298,9 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
             }
             st.pin = Some(e);
         }
+        "drag" => n.drag = Some(string_of(v)?).filter(|d| !d.is_empty() && d.len() <= 200),
+        "drop" => n.drop = Some(string_of(v)?).filter(|d| !d.is_empty() && d.len() <= 200),
+        "on_drop" => n.on_drop = Some(string_of(v)?),
         "hover_group" => n.hover_group = bool_of(v)?,
         "keep_focus" => n.keep_focus = bool_of(v)?,
         "on_list_key" => n.on_list_key = Some(string_of(v)?),
@@ -1534,7 +1564,7 @@ mod tests {
 
     #[test]
     fn props_are_checked() {
-        let n = render(r#"row{ gap = "sm", fill = "surface", radius = "md", w = "full", key = "r", frame = "plain",
+        let n = render(r#"row{ gap = "sm", fill = "surface", radius = "md", w = "full", key = "r", frame = "plain", drag = "card-1", drop = "lane", on_drop = "dropped",
             text{ "a", color = "text-muted", size = "sm", weight = "bold", truncate = true, tabular = true, conceal = true },
             false,
             button{ "Stop", on = "stop", arg = { name = "x", n = 2 }, variant = "danger", icon = "stop", help = "Stop it", large = true },
@@ -1548,6 +1578,7 @@ mod tests {
         assert_eq!(n.style.radius, Some(crate::theme::corner::CARD));
         assert_eq!(n.children.len(), 5, "false is skipped");
         assert_eq!(n.frame.as_deref(), Some("plain"));
+        assert_eq!((n.drag.as_deref(), n.drop.as_deref(), n.on_drop.as_deref()), (Some("card-1"), Some("lane"), Some("dropped")));
         assert_eq!(n.children[0].style.size, Some(12.0));
         assert_eq!(n.children[0].style.weight, Some(700.0));
         assert!(n.children[0].style.tabular);
@@ -1572,6 +1603,9 @@ mod tests {
             ("row{ gap = 'huge' }", "unknown space"),
             ("row{ frame = 'glass' }", "not one of"),
             ("text{ 'a', reveal = true, conceal = true }", "'reveal' and 'conceal' are opposites"),
+            ("row{ drop = 'a' }", "'drop' and 'on_drop' go together"),
+            ("column{ on_drop = 'x' }", "'drop' and 'on_drop' go together"),
+            ("text{ 'a', drag = 'x' }", "text: unknown prop 'drag'"),
             ("text{ 'a', large = true }", "text: unknown prop 'large'"),
             ("{ 1, 2 }", "not an element"),
             ("row{ 42 }", "expected an element, got integer"),
