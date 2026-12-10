@@ -3,7 +3,7 @@
 --
 -- A row says its sandbox's state in a word, first on its second line, in
 -- the state's colour (the colour is never alone):
---   wants you  amber, semibold, and the amber notch on the row's left edge
+--   wants you  amber, semibold, and an amber target where the ⋯ rests
 --              (the only state that draws the eye)
 --   working    blue
 --   running    grey                           (running and idle; a stop button)
@@ -14,9 +14,9 @@
 --              red, semibold                  (its agent's last turn ended on an
 --              API error; the reset in the model's place, the reason in the tooltip)
 -- The dot that stood before the name said the same as the word, and went;
--- so did the rail the rows had (a 3 pt bar per state). Only "wants you"
--- keeps its notch at the edge. The name and the word start at one x.
--- Sessions under a sandbox keep their small rails (their own states).
+-- so did the rail the rows had (a 3 pt bar per state) and the notch. The
+-- name and the word start at one x. A session line says its state by one
+-- dot (state_dot), not a word.
 -- Line 1: the name (it truncates; nothing is drawn over it), the network
 -- count as a bubble (blue: hosts sbx refused; amber: sbx holds something for
 -- you), the pane chip (P1), the ⋯ menu (shown on hover, keyboard focus and
@@ -29,10 +29,12 @@
 -- their room at rest (nothing moves when they show); Space and the ⋯ menu
 -- do the same from the keyboard.
 --
--- One grid for every line (from a row's left edge): the 16 pt lead column
--- holds the marks at the edge (the notch, the focused pane's bar, a group's
--- chevron); names, session marks and chevrons start at 16; session names,
--- subheads and what a disclosure line says start at 36.
+-- The tree (branch): no ground around a group or a sandbox. A group's
+-- sandboxes hang from a thin line in its colour under its chevron, a
+-- sandbox's sessions from a line in its own colour (the accent with no
+-- group) under its sessions' chevron; an elbow to each, a rounded corner at
+-- the last. Every sandbox keeps the tree's lead column (theme.tree.lead),
+-- so names start at one x; a session line: its elbow, its dot, its text.
 --
 -- Keys: row-<name>, start-<name>, stop-<name>, remove-<name> (stopped only), add-<name>, model-<name>,
 -- pane-of-<name>; the row's menu extra-sandbox-<name> (its list
@@ -43,9 +45,10 @@
 -- inline; more-<name> is the "+N" of badges that did not fit.
 -- Sessions: sessions-<name> (the disclosure line), sessions-block-<name>,
 -- extra-row-<name>-<id> (a line), session-add-<name>-<id> (its "+": a new
--- pane). The focused pane's marks: lit-row-<name> (the 3 pt bar on its
--- sandbox's row), lit-line-<name>-<id> (on the session line it shows).
--- Groups: block-<label> (the tinted block), group-<label> (its header); block-ungrouped (the rest, on the plain ground).
+-- pane), line-dot-<name>-<id> (a line's state dot), wants-mark-<name> (the
+-- row's amber target). The focused pane's sandbox row and session line rest
+-- on the hover ground with their pane chip.
+-- Groups: block-<label> (the group), group-<label> (its head); block-ungrouped (the rest). All on the sidebar's ground.
 -- What opens and shuts (a group, a sandbox's sessions) folds: its height
 -- glides over 0.18 s and its lines fade (docs/screens.md, `folds`).
 --
@@ -63,9 +66,8 @@
 -- feature's, model.rs `side`). In TUI mode the presses open terminals as
 -- above. The other controls (⋯, +, start, stop, remove) are the same in both.
 -- Its keys: sidebar-next, sessions-ended-<name>, line-pill-<name>-<id>,
--- line-age-<name>-<id>, side-line-<card key> (a session no line stands for),
--- shown-line-<name>-<id>, shown-line-<card key>, shown-row-<name> (the bar of
--- the conversation shown).
+-- line-age-<name>-<id>, side-line-<card key> (a session no line stands for).
+-- The conversation shown is its line's (or row's) selected ground.
 
 local function basename(path)
   return (path:gsub("/+$", ""):match("([^/]+)$")) or path
@@ -101,9 +103,18 @@ local function groups(list)
   return out
 end
 
+-- The panes whose chip a drawn session line carries, by sandbox (filled
+-- by session_line, before the sandbox's row is built).
+local line_chips = {}
+
+-- The pane a sandbox's row names with its chip: the first that shows it
+-- and whose session no drawn line stands for (a chip is drawn once, on the
+-- line of the session its pane shows; on the row only when no line is
+-- drawn for it: one session, its lines folded, or Leads only).
 local function in_pane(app, name)
+  local on_lines = line_chips[name] or {}
   for _, p in ipairs(app.panes) do
-    if p.sandbox == name then return p.index end
+    if p.sandbox == name and not on_lines[p.index] then return p.index end
   end
   return nil
 end
@@ -143,14 +154,6 @@ local side = nil
 local leaders = nil
 -- Filled by render: the sandboxes' group colours (data.app.groups).
 local colors_now = {}
-
--- GUI mode: the mark of the conversation shown, the TUI's mark of the
--- session the focused pane shows (`lit`): a bar in its sandbox's colour
--- (else the accent), 2 pt on a line, 3 pt on a row. Key shown-line-<sb>-<id>
--- (a session line), shown-line-<card key> (another line), shown-row-<name>.
-local function shown_bar(key, sb, w)
-  return column{ key = key, w = w, h = "full", radius = "mark", fill = colors_now[sb] or "accent" }
-end
 
 -- The card a session line stands for in GUI mode, or nil.
 local function card_of(sb, id)
@@ -232,31 +235,58 @@ local function state_of(sb, data)
   return { word = "running", tone = "green", shape = "solid" }
 end
 
-local rail_fill = { green = "green", blue = "blue", amber = "amber", red = "red", muted = "text-muted" }
+-- A session's state, one mark (docs/screens.md, the sidebar's session
+-- lines): a dot whose colour AND shape say it, so it reads without colour.
+--   working, starting  blue, filled, pulsing slowly (the one motion at rest;
+--                      whole under reduced motion)
+--   wants you          amber, a ring around a disc, larger: the one that
+--                      must catch the eye; steady
+--   idle (running)     green, filled, steady
+--   stopped            grey, a ring
+--   failed             red, a ring with a quarter cut away (its word stays)
+--   done               a grey check
+-- The word is not drawn beside it (but failed's): it is in the line's help.
+local function state_dot(word, tone, key)
+  if word == "done" then return icon{ "check", size = 12, color = "text-muted", key = key } end
+  if tone == "amber" or word == "wants you" then return dot{ tone = "amber", shape = "target", key = key } end
+  if word == "working" or word == "starting" then return dot{ tone = "blue", pulse = true, key = key } end
+  if tone == "red" or word == "failed" then return dot{ tone = "red", shape = "broken", key = key } end
+  if word == "stopped" then return dot{ tone = "neutral", shape = "ring", key = key } end
+  return dot{ tone = "green", key = key }
+end
 
--- The rail: 3 pt, its shape says the state without colour.
-local function rail(tone, shape, small)
-  local c = rail_fill[tone] or "text-muted"
-  local w = small and 2 or 3
-  if shape == "hollow" then
-    return column{ w = w, h = "full", radius = "mark", border = c }
+-- The tree: what belongs together hangs from one thin line in its colour
+-- (the group's; a sandbox with no group, the accent), down the left of its
+-- children, a short elbow to each, a rounded corner closing it at the last
+-- (theme.tree). Two levels: a group's sandboxes, a sandbox's sessions.
+-- `child` is drawn after a lead column `theme.tree.lead` wide, the line at
+-- `x` in it, the elbow at `y` from the child's top (its first line's
+-- middle). The lines are marks, out of the flow: nothing moves.
+local TREE = theme.tree or { line = 1.5, elbow = 6, lead = 16 }
+-- The amber target is 4 pt wider than a dot (12 against 8, both centred
+-- in the 12 pt mark column): its elbow ends 2 pt sooner.
+local TARGET_SHORT = 2
+local function branch(child, color, last, y, x, key, short)
+  -- `short`: the elbow stops that much sooner, so a larger mark after it
+  -- (the amber target) keeps the same clear gap from it as a dot does.
+  local lw, r = TREE.line, TREE.elbow
+  local lead = TREE.lead - (short or 0)
+  local parts = { w = TREE.lead, h = "full" }
+  if last then
+    local pts = { x, 0, x, y - r }
+    for i = 1, 6 do
+      local a = math.pi - (math.pi / 2) * i / 6
+      table.insert(pts, x + r + r * math.cos(a))
+      table.insert(pts, y - r + r * math.sin(a))
+    end
+    table.insert(pts, lead)
+    table.insert(pts, y)
+    table.insert(parts, column{ pin = { left = 0, top = 0 }, w = TREE.lead, h = y + lw, paint = { strokes = { { points = pts, width = lw, color = color } } } })
+  else
+    table.insert(parts, column{ pin = { left = x - lw / 2, top = 0, bottom = 0 }, w = lw, fill = color })
+    table.insert(parts, column{ pin = { left = x, top = y - lw / 2 }, w = lead - x, h = lw, fill = color })
   end
-  if shape == "dashed" then
-    local segs = { w = w, h = "full", gap = 4 }
-    for _ = 1, small and 2 or 4 do table.insert(segs, column{ w = w, grow = 1, radius = "mark", fill = c }) end
-    return column(segs)
-  end
-  if shape == "broken" then
-    return column{ w = w, h = "full", gap = small and 4 or 8,
-      column{ w = w, grow = 1, radius = "mark", fill = c }, column{ w = w, grow = 1, radius = "mark", fill = c } }
-  end
-  if shape == "notch" then
-    -- A tab into the row at mid height: amber AND a shape no other state has.
-    return row{ h = "full", gap = 0, align = "center",
-      column{ w = w, h = "full", radius = "mark", fill = c },
-      column{ w = 4, h = small and 8 or 14, fill = c } }
-  end
-  return column{ w = w, h = "full", radius = "mark", fill = c }
+  return row{ key = key, w = "full", gap = 0, align = "stretch", column(parts), column{ grow = 1, min_w = 0, child } }
 end
 
 -- About how wide a text is at 12 pt: 0.6 em a character. Inter's average is
@@ -458,7 +488,7 @@ local function menu_label(e)
   return l
 end
 
-local function item(sb, app, data)
+local function item(sb, app, data, ncolor)
   local name = sb.name
   local selected = app.selected == name
   if gui and side and side.shown then
@@ -527,9 +557,8 @@ local function item(sb, app, data)
   -- Line 2: the state word and the model, never cut while they fit the
   -- line; then the badges that fit whole (the rest are "+N", whose tooltip
   -- names them); the row's two buttons at its right end.
-  -- The text column: the sidebar less its padding (24), the card's or the
-  -- group's 8 on each side (16), the lead column and its gap (16), and the
-  -- gap before the row's empty last column (8).
+  -- The text column: the sidebar less its padding (24), the tree's lead
+  -- column (16), the row's own empty columns and gaps (24).
   local col_w = ((app.sidebar or {}).w or 264) - 64
   -- Under 240 pt of sidebar the + goes (it is the menu's "Open in new
   -- pane"), so the state and the model keep their room.
@@ -662,7 +691,9 @@ local function item(sb, app, data)
   -- padding, which keeps a 24 pt target), and moves with the name's length;
   -- a long name truncates before the bubble is pushed out.
   local line1 = { w = "full", gap = 2,
-    text{ name, key = "name-" .. name, size = "title", weight = "medium", color = "text-bright", truncate = true, help = name },
+    -- In a group (or as a sandbox with several sessions), the name in its
+    -- colour as text (the group's label colour: 4.5:1 on every ground).
+    text{ name, key = "name-" .. name, size = "title", weight = "medium", color = ncolor or "text-bright", truncate = true, help = name },
   }
   if approvals then
     table.insert(line1, row{ key = "extra-sandbox-" .. name .. "-approvals", on = approvals.intent and "extra" or nil, arg = name .. "\napprovals",
@@ -676,6 +707,12 @@ local function item(sb, app, data)
   local name_w = (utf8.len(name) or #name) * 9 + (approvals and 30 or 0) + 14
   -- With a bubble the ⋯ always keeps its room, so it never covers the bubble.
   local fits = approvals ~= nil or name_w + 28 <= col_w
+  -- Wants you: an amber target where the ⋯ rests (the session's dot), at
+  -- rest; it gives way to the ⋯ under the pointer and with the keyboard
+  -- (`conceal`), and the state word says it too, amber and semibold.
+  if st.tone == "amber" and not selected then
+    table.insert(line1, row{ key = "wants-mark-" .. name, pin = { right = 6, top = 6 }, conceal = true, dot{ tone = "amber", shape = "target" } })
+  end
   table.insert(line1, row{ gap = 0, reveal = not selected,
     pin = (not fits) and { right = 0, top = 0 } or nil, fill = (not fits) and (selected and "elevated" or "hover-subtle") or nil, radius = "xs",
     menu{ "", id = "extra-sandbox-" .. name, icon = "more", variant = "ghost", dense = true, items = menu_items, on = "row_menu", arg = name, help = "Every action of " .. name },
@@ -690,18 +727,13 @@ local function item(sb, app, data)
       .. (solo and ("\n" .. (solo_typed and "Last typed: " or "") .. solo) or ""),
     shortcuts = { { gui and "Show its conversation" or "Open its terminal", "Enter" }, { "Start or stop", "Space" } },
     h = solo and 70 or 52, w = "full", gap = 8, align = "stretch", radius = "sm",
-    -- The focused pane's sandbox also rests on the hover tint (stronger
-    -- under the pointer): said even when its edge is the amber notch.
+    -- The focused pane's sandbox rests on the hover ground (stronger under
+    -- the pointer): its mark, nothing else's at rest.
     fill = selected and "elevated" or ((lit and lit.sandbox == name) and "hover-subtle" or nil),
     hover = (selected or (lit and lit.sandbox == name)) and "elevated" or "hover-subtle",
-    -- The left edge: "wants you"'s notch, else, on the row of the focused
-    -- pane's sandbox, a 3 pt bar in that pane's colour (lit_of). In the
-    -- column the row always keeps, so nothing on it moves.
-    column{ py = 8, w = 8, align = "start",
-      (st.shape == "notch" and rail(st.tone, st.shape))
-      or (lit and lit.sandbox == name and column{ key = "lit-row-" .. name, w = 3, h = "full", radius = "mark", fill = lit.color })
-      or (gui and selected and side and side.shown and shown_bar("shown-row-" .. name, name, 3))
-      or false },
+    -- No mark at the edge: the tree's line is there. The focused pane's
+    -- sandbox rests on the hover ground and carries its pane chip.
+    column{ w = 0 },
     column{ grow = 1, gap = 0, justify = "center",
       row(line1),
       -- The session's title on a line of its own, between the name and the
@@ -813,10 +845,12 @@ end
 local function session_line(sb, e, data, base_model)
   local key = "extra-row-" .. sb.name .. "-" .. e.id
   if e.intent then extra_intents[sb.name .. "\n" .. e.id] = e.intent end
+  if e.count then
+    line_chips[sb.name] = line_chips[sb.name] or {}
+    line_chips[sb.name][e.count] = true
+  end
   local own, name, word = parse_row(e)
   local tone = sub_tones[e.tone] or "muted"
-  local shape = (e.tone == "amber" and "notch") or (word == "working" and "dashed") or (word == "starting" and "dashed")
-    or (e.tone == "red" and "broken") or ((tone == "muted") and "hollow") or "solid"
   if word == "working" then tone = "blue" end
   local done = word == "done"
   local wants = e.tone == "amber"
@@ -844,15 +878,16 @@ local function session_line(sb, e, data, base_model)
   local word_weight = wants and "semibold" or "normal"
   local color = done and "text-muted" or (wants and "amber" or "text")
   local word_c = done and "text-muted" or (word_color[tone] or "text-muted")
-  -- The line's text: the sidebar less its padding (24) and the card's 8 on
-  -- each side (16), the lead and mark columns with their gaps (36).
-  local text_w = ((data.app.sidebar or {}).w or 264) - 76
+  -- The line's text: the sidebar less its padding (24), the two tree
+  -- columns (32), the dot's column and its gap (16), and the 8 before the
+  -- row's right edge (where the sandbox row's buttons end).
+  local text_w = ((data.app.sidebar or {}).w or 264) - 80
   local ssb, sid = shown_of()
   local shown = gui and ssb == sb.name and sid == e.id
   local card = gui and card_of(sb.name, e.id) or nil
   local bash = e.count and pane_is_bash(data.app, e.count)
   local tip = (title and ((typed and "Last typed: " or "") .. title .. "\n") or "")
-    .. name .. (word ~= "" and (": " .. word) or "") .. (m and (", " .. m) or "") .. (full and (", in " .. full) or "") .. (e.count and (". Shown in pane " .. e.count) or "")
+    .. name .. ": " .. (word ~= "" and word or "idle") .. (m and (", " .. m) or "") .. (full and (", in " .. full) or "") .. (e.count and (". Shown in pane " .. e.count) or "")
   -- The "+" or ×: shown as the row's buttons are (under the pointer, with
   -- the keyboard on it, on the line shown). One rule for every line: it
   -- takes no room from the text and lies over the line's end, on the
@@ -894,7 +929,10 @@ local function session_line(sb, e, data, base_model)
     end
     return pill, age, left
   end
-  local mark = done and icon{ "check", size = 12, color = "text-muted" } or rail(tone, shape, true)
+  -- One state mark, the dot (state_dot); the word stays on the line only
+  -- for a failure (what the dot cannot say), and in the help for all.
+  local mark = state_dot(word, e.tone == "amber" and "amber" or tone, "line-dot-" .. sb.name .. "-" .. e.id)
+  local said = tone == "red" and word or ""
   local h, content
   if title then
     -- Two lines. The first: the title alone, the whole width (its "+" or ×
@@ -907,9 +945,9 @@ local function session_line(sb, e, data, base_model)
     local cw = measure("0", "caption", "normal", true)
     local chip_w = e.count and (measure("P" .. e.count, "caption", "medium") + 18) or 0
     local left = text_w - (own and 16 or 0) - (both and (measure(name .. " ·", "caption") + 4) or 0) - chip_w - (bash and 16 or 0) - 4
-    local wb = word ~= "" and (measure(word, "caption", word_weight) + 4) or 0
+    local wb = said ~= "" and (measure(said, "caption", word_weight) + 4) or 0
     local nhead = math.min(HEAD, own and measure(string.match(path, "([^/]+)$") or path, "caption", "normal", true) or measure(name, "caption"))
-    local show_word = word ~= "" and left - wb >= nhead
+    local show_word = said ~= "" and left - wb >= nhead
     left = left - (show_word and wb or 0)
     local label = own and middle(path, left, cw) or name
     -- After the whole name: the pill and the age (GUI), then the model,
@@ -926,7 +964,7 @@ local function session_line(sb, e, data, base_model)
         own and icon{ "branch", size = 12, color = "text-muted" } or false,
         both and text{ name .. " ·", size = "caption", color = "text-muted" } or false,
         text{ label, key = "line-name-" .. sb.name .. "-" .. e.id, size = "caption", mono = own or nil, color = "text-muted", truncate = true },
-        show_word and text{ word, size = "caption", weight = word_weight, color = word_c, key = "line-word-" .. sb.name .. "-" .. e.id } or false,
+        show_word and text{ said, size = "caption", weight = word_weight, color = word_c, key = "line-word-" .. sb.name .. "-" .. e.id } or false,
         pill and text{ pill, size = "caption", pills = sb.name, key = "line-pill-" .. sb.name .. "-" .. e.id } or false,
         mw and text{ mw, size = "caption", color = vendor_of(m, sb.agent) or "text-muted", truncate = true, key = "model-" .. sb.name .. "-" .. e.id } or false,
         spacer{},
@@ -942,7 +980,7 @@ local function session_line(sb, e, data, base_model)
     -- Before the text, on its own worktree: the glyph and its gap (20), the
     -- name before a path that does not end with it.
     local lead_w = own and (20 + (both and (measure(name .. " ·", "body", main_weight) + 8) or 0)) or 0
-    local word_w = word ~= "" and (measure(word, "caption", word_weight) + 8) or 0
+    local word_w = said ~= "" and (measure(said, "caption", word_weight) + 8) or 0
     local act_w = (plus or close) and 32 or 0
     -- The text's room: less the spacer's gap (8) and the P chip (32).
     local room = text_w - lead_w - 8 - (e.count and 32 or 0)
@@ -952,7 +990,7 @@ local function session_line(sb, e, data, base_model)
     -- and the "+" lies over the line's end when shown, as on a title's line.
     -- The word stays while the head fits beside it.
     local hold = shown and room - act_w >= head
-    local show_word = word ~= "" and room - word_w - (hold and act_w or 0) >= head
+    local show_word = said ~= "" and room - word_w - (hold and act_w or 0) >= head
     room = room - (show_word and word_w or 0) - (hold and act_w or 0)
     -- One cut at most: the path is made to fit its room (`middle`), so
     -- `truncate` never cuts it a second time while the room holds its head.
@@ -973,7 +1011,7 @@ local function session_line(sb, e, data, base_model)
       x = x + 8 + w
       return over and x > limit or nil
     end
-    local word_gone = show_word and past(measure(word, "caption", word_weight)) or nil
+    local word_gone = show_word and past(measure(said, "caption", word_weight)) or nil
     local pill_gone = pill and past(est(string.match(pill, "^%[%[(.-)%]%]$") or pill) + 20) or nil
     local mw_gone = mw and past(measure(mw, "caption")) or nil
     local end_gone = over or nil
@@ -983,7 +1021,7 @@ local function session_line(sb, e, data, base_model)
       -- the path does not end with it.
       both and text{ name .. " ·", size = "body", weight = main_weight, color = color } or false,
       text{ label, key = "line-text-" .. sb.name .. "-" .. e.id, size = "body", mono = own or nil, weight = main_weight, color = color, truncate = true },
-      show_word and text{ word, size = "caption", weight = word_weight, color = word_c, key = "line-word-" .. sb.name .. "-" .. e.id, conceal = word_gone } or false,
+      show_word and text{ said, size = "caption", weight = word_weight, color = word_c, key = "line-word-" .. sb.name .. "-" .. e.id, conceal = word_gone } or false,
       pill and text{ pill, size = "caption", pills = sb.name, key = "line-pill-" .. sb.name .. "-" .. e.id, conceal = pill_gone } or false,
       mw and text{ mw, size = "caption", color = vendor_of(m, sb.agent) or "text-muted", truncate = true, key = "model-" .. sb.name .. "-" .. e.id, conceal = mw_gone } or false,
       spacer{},
@@ -1003,21 +1041,20 @@ local function session_line(sb, e, data, base_model)
     on = "to_terminal"
     tip = "No conversation in Sessions: opens its terminal (TUI). " .. tip
   end
-  return row{ key = key, h = h, gap = 8, w = "full", align = "stretch", radius = "sm", hover = shown and "elevated" or "hover-subtle",
-    selected = shown or nil, fill = shown and "elevated" or nil, hover_group = true,
+  -- The session the focused pane shows (TUI) rests on the hover ground,
+  -- its pane chip at its end; the conversation shown (GUI) on the selected
+  -- one. No bar: beside the tree's line it would read as part of it.
+  local lit_here = lit and lit.sandbox == sb.name and (lit.thread or "main") == e.id
+  return row{ key = key, h = h, gap = 4, w = "full", align = "stretch", radius = "sm", hover = (shown or lit_here) and "elevated" or "hover-subtle",
+    selected = shown or nil, fill = shown and "elevated" or (lit_here and "hover-subtle" or nil), hover_group = true,
     on = on, arg = arg,
     help = tip,
     hover_zone = "sb:" .. sb.name,
-    -- The session the focused pane shows: a 2 pt bar in its colour, in the
-    -- 8 pt lead column the line always keeps before its mark.
-    -- In GUI mode (no terminal shows), the same bar marks the conversation shown.
-    column{ w = 8, py = 4, align = "start",
-      ((lit and lit.sandbox == sb.name and (lit.thread or "main") == e.id)
-        and column{ key = "lit-line-" .. sb.name .. "-" .. e.id, w = 2, h = "full", radius = "mark", fill = lit.color })
-      or (shown and shown_bar("shown-line-" .. sb.name .. "-" .. e.id, sb.name, 2)) or false },
-    column{ py = done and 8 or 4, w = 12, align = done and "center" or "start", mark },
+    -- The dot in the middle of the first line (24 pt with a title, else the line's 28).
+    column{ w = 12, h = title and 24 or "full", align = "center", justify = "center", mark },
     content,
-  }, h
+    column{ w = 4 },
+  }, h, wants
 end
 
 -- GUI mode: a session no line of the threads feature stands for (a
@@ -1027,18 +1064,18 @@ local function other_line(sb, o)
   local ssb, sid = shown_of()
   local shown = ssb == sb.name and sid == o.key
   local tone = ({ amber = "amber", blue = "blue" })[o.tone] or "muted"
-  return row{ key = "side-line-" .. o.key, h = 28, gap = 8, w = "full", align = "stretch", radius = "sm",
+  return row{ key = "side-line-" .. o.key, h = 28, gap = 4, w = "full", align = "stretch", radius = "sm",
     hover = shown and "elevated" or "hover-subtle", selected = shown or nil, fill = shown and "elevated" or nil,
     on = "show", arg = { sandbox = sb.name, key = o.key }, hover_zone = "sb:" .. sb.name,
     help = "Show its conversation. " .. (o.name or "") .. ": " .. (o.word or ""),
-    column{ w = 8, py = 4, align = "start", shown and shown_bar("shown-line-" .. o.key, sb.name, 2) or false },
-    column{ py = 4, w = 12, align = "start", rail(tone, tone == "amber" and "notch" or (tone == "blue" and "dashed" or "hollow"), true) },
+    column{ w = 12, h = "full", align = "center", justify = "center",
+      state_dot(tone == "blue" and "working" or (tone == "amber" and "wants you" or "stopped"), tone, "line-dot-" .. o.key) },
     row{ grow = 1, gap = 8,
       text{ o.name or "", size = "body", color = tone == "amber" and "amber" or "text", truncate = true },
-      text{ o.word or "", size = "caption", color = word_color[tone] or "text-muted" },
       spacer{},
       o.age and text{ o.age, size = "caption", color = "text-muted", tabular = true } or false,
     },
+    column{ w = 0 },
   }
 end
 
@@ -1064,7 +1101,7 @@ local function sessions_block(sb, app, data, state, into, base_model)
     -- Leads only: a sandbox that leads no team keeps its sessions out of the list.
     table.insert(into, row{ key = "sessions-" .. sb.name, h = 24, gap = 4, w = "full", hover_zone = "sb:" .. sb.name,
       help = "Leads only shows the sessions of the team leaders: turn it off in the top bar to list these",
-      column{ w = 12 }, column{ w = 16 },
+      column{ w = 12 },
       text{ #rows .. " sessions, not shown", size = "caption", color = "text-muted", truncate = true } })
     return
   end
@@ -1093,9 +1130,8 @@ local function sessions_block(sb, app, data, state, into, base_model)
   table.insert(into, row{ key = "sessions-" .. sb.name, on = "toggle_sessions", arg = { name = sb.name, open = open }, h = 24, gap = 4, w = "full", radius = "xs",
     hover = "hover-subtle", hover_zone = zone,
     help = attached and ("Open while a session of " .. sb.name .. " is in a pane") or ((open and "Keep shut" or "Keep open") .. ": the sessions of " .. sb.name),
-    column{ w = 12 },
+    -- The chevron at the stack's edge: the sessions' line comes down from under it.
     icon{ open and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
-    column{ w = 0 },
     text{ (#rows + #others) .. " sessions", size = "caption", color = "text-muted" },
     waiting > 0 and text{ "· " .. waiting .. (waiting == 1 and " wants you" or " want you"), size = "caption", weight = "semibold", color = "amber", truncate = true } or false,
     (not open and waiting == 0 and done > 0) and text{ "· " .. done .. " done", size = "caption", color = "text-muted" } or false,
@@ -1113,6 +1149,12 @@ local function sessions_block(sb, app, data, state, into, base_model)
       else table.insert(is_own and own or main, e) end
     end
     local h = 0
+    -- Each child of the sandbox's line, with where its elbow meets it.
+    local kids = {}
+    local function kid(el, lh, y, short)
+      table.insert(kids, { el, y, short })
+      h = h + lh
+    end
     -- GUI mode, the ended lines: one folded line, opened by a press, or
     -- while the conversation shown is one of them.
     local gone_open = false
@@ -1125,38 +1167,32 @@ local function sessions_block(sb, app, data, state, into, base_model)
     end
     for _, g in ipairs({ { "Shared checkout", main }, { "Own worktree", own }, { "Ended", gone } }) do
       if g[1] == "Ended" and #g[2] > 0 then
-        table.insert(block, row{ key = "sessions-ended-" .. sb.name, on = "toggle_ended", arg = { name = sb.name, open = gone_open }, h = 24, gap = 4, w = "full", radius = "xs",
+        kid(row{ key = "sessions-ended-" .. sb.name, on = "toggle_ended", arg = { name = sb.name, open = gone_open }, h = 24, gap = 4, w = "full", radius = "xs",
           hover = "hover-subtle", hover_zone = "sb:" .. sb.name, help = (gone_open and "Hide" or "Show") .. " the ended sessions of " .. sb.name,
-          column{ w = 12 },
           icon{ gone_open and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
-          column{ w = 0 },
-          text{ "Ended (" .. #gone .. ")", size = "caption", color = "text-muted" } })
-        h = h + 24
+          text{ "Ended (" .. #gone .. ")", size = "caption", color = "text-muted" } }, 24, 12)
       end
       if #g[2] > 0 and (g[1] ~= "Ended" or gone_open) then
-        if g[1] ~= "Ended" then
-          table.insert(block, row{ h = 20, w = "full", column{ w = 36 }, text{ g[1], size = "caption", color = "text-muted" } })
-          h = h + 20
-        end
+        -- No "Shared checkout" and "Own worktree" captions: a line on its
+        -- own worktree says it by the branch glyph before its path, and the
+        -- shared ones come first.
         -- A sandbox with very many sessions draws a page of them and
         -- "Show N more" (docs/screens.md, "Long lists": a render holds
         -- 5000 elements).
         local key = sb.name .. "/" .. g[1]
         local shown, more = paged(g[2], { page = 40, pages = ((state.line_pages or {})[key]) or 1, key = "sessions-more-" .. sb.name .. "-" .. (g[1] == "Own worktree" and "own" or (g[1] == "Ended" and "ended" or "main")), on = "more_lines", arg = key, what = "sessions" })
         for _, e in ipairs(shown) do
-          local line, lh = session_line(sb, e, data, base_model)
-          table.insert(block, line)
-          h = h + lh
+          local line, lh, big = session_line(sb, e, data, base_model)
+          kid(line, lh, lh == 44 and 12 or 14, big and TARGET_SHORT or nil)
         end
-        if more then
-          table.insert(block, more)
-          h = h + 72
-        end
+        if more then kid(more, 72, 14) end
       end
     end
-    for _, o in ipairs(others) do
-      table.insert(block, other_line(sb, o))
-      h = h + 28
+    for _, o in ipairs(others) do kid(other_line(sb, o), 28, 14, o.tone == "amber" and TARGET_SHORT or nil) end
+    -- They hang from the sandbox's line: its colour (with no group, the accent).
+    local c = colors_now[sb.name] or "accent"
+    for i, k in ipairs(kids) do
+      table.insert(block, branch(k[1], c, i == #kids, k[2], 6, nil, k[3]))
     end
     block.h = h + 4
   end
@@ -1258,6 +1294,7 @@ return {
 
   render = function(state, data)
     closable = {}
+    line_chips = {}
     local app = data.app
     gui = app.base == "monitor"
     side = gui and type(data.monitor_side) == "table" and data.monitor_side or nil
@@ -1270,50 +1307,33 @@ return {
     for _, sb in ipairs(data.sandboxes) do
       if matches(sb, state.filter or "") then table.insert(shown, sb) end
     end
-    -- One block per sandbox (its row, its sessions), one tinted block per
-    -- group (the group's colour at 12% on the sidebar, as the web UI's 15%
-    -- over its darker floor), all in a folding column: what opens or shuts
-    -- glides (docs/screens.md, `folds`).
+    -- One stack per sandbox (its row, its sessions), one block per group,
+    -- all in a folding column: what opens or shuts glides (docs/screens.md,
+    -- `folds`).
     local body = { gap = 4, group = "list", w = "full" }
     -- Each sandbox is its own folding stack, `sb-<name>`: its row, then its
     -- sessions line and block (what changes height is a row of that stack,
-    -- which glides it). A sandbox with several sessions gets a block of its
-    -- own around them, so they read as its: ungrouped, a tinted block in a
-    -- group's language (its colour's tint, as its terminal header's; with
-    -- no workspace, a hue of its own while it draws the block); in a group, no second block (a
-    -- stronger tint would take `text-muted` under 4.5:1), a 2 pt bar in the
-    -- group's colour down the group's gutter beside its rows. Out of a
-    -- group every sandbox is a card of the same width, padding and radius
-    -- as a group's block (surface-alt with one session, the tint above
-    -- with several), so a stopped one or the last one reads as the others.
-    local function sandbox_rows(sb, blk, look)
+    -- which glides it). No ground of its own: a group, a sandbox and its
+    -- sessions sit on the sidebar's ground, tied by the tree's lines
+    -- (branch): a group's sandboxes hang from the group's line, a sandbox's
+    -- sessions from its own. Every sandbox keeps the tree's lead column
+    -- before it, in a group or not, so every name starts at one x.
+    local function sandbox_rows(sb, blk, look, gline, last)
       local multi = session_count(sb, app) >= 2
-      local stack = { key = "sb-" .. sb.name, gap = 2, w = "full", folds = true, radius = look and "sm" or "md", px = look and 0 or 8, py = look and 0 or 4 }
       local gc = colors[sb.name]
-      if not look then
-        -- One card recipe for every sandbox out of a group, whatever its
-        -- state, its sessions or its place in the list: the list's full
-        -- width, 4 pt inside, the group blocks' radius, and a fill. With
-        -- several sessions the fill is its colour's tint (with no workspace,
-        -- the core gives it a hue of its own while it draws this block:
-        -- App::own_hues, in app.groups like any colour); else surface-alt.
-        local own = multi and gc and (app.group_look or {})[gc]
-        stack.fill = own and own.tint or "surface-alt"
-      end
-      table.insert(stack, item(sb, app, data))
+      local own = gc and (app.group_look or {})[gc]
+      -- The sandbox's colour, as text: in a group, or a sandbox with
+      -- several sessions (the label's colour: 4.5:1 on every ground).
+      local ncolor = (look or multi) and own and own.label or nil
+      local stack = { key = "sb-" .. sb.name, gap = 2, grow = 1, folds = true }
+      -- Its sessions first, so the row knows which pane chips its drawn
+      -- lines carry (in_pane), then the row before them.
       sessions_block(sb, app, data, state, stack, (model_of(sb, data)))
-      if look then
-        -- In a group: a 4 pt slot before every sandbox's stack, so the bar
-        -- comes and goes without moving a word; drawn only with several sessions.
-        stack.w = nil
-        stack.grow = 1
-        -- The bar's slot on the left and the same room on the right: the
-        -- rows of a group and of a card have the same edges.
-        table.insert(blk, row{ key = "sb-row-" .. sb.name, w = "full", gap = 2, align = "stretch",
-          column{ key = multi and ("sb-bar-" .. sb.name) or nil, w = 2, radius = "mark", fill = multi and (gc or "text-muted") or nil },
-          column(stack), column{ w = 2 } })
+      table.insert(stack, 1, item(sb, app, data, ncolor))
+      if gline then
+        table.insert(blk, branch(column(stack), gline, last, 14, 8, "sb-row-" .. sb.name))
       else
-        table.insert(blk, column(stack))
+        table.insert(blk, row{ key = "sb-row-" .. sb.name, w = "full", gap = 0, column{ w = TREE.lead }, column(stack) })
       end
     end
     local index = {}
@@ -1327,7 +1347,7 @@ return {
       if not g then
         if not run then
           runs = runs + 1
-          run = { key = runs == 1 and "block-ungrouped" or ("block-ungrouped-" .. runs), gap = 4, w = "full", py = 4 }
+          run = { key = runs == 1 and "block-ungrouped" or ("block-ungrouped-" .. runs), gap = 4, w = "full" }
           table.insert(body, run)
           table.insert(run_at, #body)
         end
@@ -1344,27 +1364,24 @@ return {
           if state_of(sb, data).tone == "amber" then waiting = waiting + 1 end
         end
         local gc = colors[g.color]
-        -- The block, its header hovered and the label, from the active theme
-        -- (theme.rs `group_tints`; the contrast test holds every hue).
+        -- The label's colour, from the active theme (theme.rs
+        -- `group_tints`; the contrast test holds every hue on every ground).
         local look = gc and (app.group_look or {})[gc] or {}
-        local blk = { key = "block-" .. gk, gap = 2, w = "full", radius = "md", pad = 4, folds = true, clip = true,
-          fill = gc and look.tint or nil,
-          -- Its own hover zone: the pointer on a header holds the order too.
-          -- The chevron in the lead column, the square where the names
-          -- start (16), the label where the session names do (36).
-          row{ key = "group-" .. gk, on = "toggle_group", arg = gk, h = 28, gap = 4, w = "full", px = 4, radius = "sm", hover_zone = "group:" .. gk,
-            hover = gc and look.hover or "hover-subtle", help = (closed and "Show " or "Hide ") .. (g.help or g.label),
+        -- The group: its head (the chevron over its line, the label in
+        -- its colour as text), then its sandboxes hanging from its line.
+        local blk = { key = "block-" .. gk, gap = 0, w = "full", folds = true, clip = true,
+          row{ key = "group-" .. gk, on = "toggle_group", arg = gk, h = 28, gap = 4, w = "full", px = 2, radius = "sm", hover_zone = "group:" .. gk,
+            hover = "hover-subtle", help = (closed and "Show " or "Hide ") .. (g.help or g.label),
             icon{ closed and "chevron-right" or "chevron-down", size = 12, color = "text-muted" },
-            row{ w = 16, gc and column{ w = 8, h = 8, radius = "mark", fill = gc } or false },
             row{ gap = 8, grow = 1, min_w = 0,
-              text{ g.label, size = "caption", weight = "semibold", color = gc and look.label or "text-muted", truncate = true },
-              text{ tostring(#g.items), size = "caption", color = gc and look.label or "text-muted" },
+              text{ g.label, size = "body", weight = "semibold", color = gc and look.label or "text-muted", truncate = true },
+              text{ tostring(#g.items), size = "caption", color = "text-muted" },
               spacer{},
               (closed and waiting > 0) and badge{ waiting .. " want" .. (waiting == 1 and "s" or "") .. " you", tone = "amber" } or false },
           },
         }
         if not closed then
-          for _, sb in ipairs(g.items) do sandbox_rows(sb, blk, look) end
+          for i, sb in ipairs(g.items) do sandbox_rows(sb, blk, look, gc or "accent", i == #g.items) end
         end
         table.insert(body, column(blk))
       end
@@ -1408,12 +1425,12 @@ return {
         -- New sandbox, at the header's right end (the create feature's extra;
         -- the top bar shows it only while the sidebar is hidden). The word
         -- goes under a narrow sidebar.
-        header_new and button{ ((app.sidebar or {}).w or 264) >= 240 and "New" or "", icon = "plus", dense = true, variant = "ghost", tone = "green",
+        header_new and button{ ((app.sidebar or {}).w or 264) >= 240 and "New" or "", icon = "plus", dense = true, tone = "green", border = "border",
           on = "new", key = "sidebar-new", help = "New sandbox",
           keys = app.platform == "macos" and { "⌃", "⌥", "N" } or { "Alt", "N" } } or false,
         header_new and column{ w = 0 } or false,
         -- Hide the sidebar (the rail's first entry brings it back; Cmd/Ctrl+B both ways).
-        button{ icon = "columns", key = "sidebar-hide", dense = true, variant = "ghost", on = "hide_sidebar", help = "Hide sandboxes",
+        button{ icon = "columns", key = "sidebar-hide", dense = true, border = "border", on = "hide_sidebar", help = "Hide sandboxes",
           keys = app.platform == "macos" and { "⌘", "B" } or { "Ctrl", "B" } },
       },
       app.connection.state ~= "up" and row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "amber-tint",

@@ -1061,6 +1061,59 @@ pub fn reduced_motion() -> bool {
     REDUCED.with(|r| r.get())
 }
 
+/// A state dot (`dot{ tone, shape, pulse }`): the tone's colour, and a
+/// shape that says the state without it. `solid` an 8 pt disc; `ring` the
+/// same hollow; `target` a 12 pt ring around a 6 pt disc (what must catch
+/// the eye); `broken` a ring with a quarter cut away (an error). Strokes are
+/// `stroke::FOCUSED`. `pulse`: its opacity eases from whole to
+/// `theme::pulse::LOW` and back every `theme::pulse::PERIOD`, Rune's own
+/// loop on this element alone (a paint, no view or layout): it starts whole,
+/// rests whole under reduced motion, and sleeps while the window or the dot
+/// is out of sight. Decoration for assistive technology: what it means is
+/// in its row's words.
+pub fn status_dot(tone_name: &str, shape: &str, pulse: bool) -> El {
+    let (fg, _) = tone(tone_name);
+    let ink = hex(fg);
+    let w = theme::stroke::FOCUSED;
+    let ring = |cx: f32, r: f32, from: f32, to: f32| -> Vec<[f32; 2]> {
+        (0..=24).map(|i| {
+            let a = from + (to - from) * i as f32 / 24.0;
+            [cx + r * a.cos(), cx + r * a.sin()]
+        }).collect()
+    };
+    let tau = std::f32::consts::TAU;
+    let e = match shape {
+        "ring" => el().w(theme::dot::SIZE).h(theme::dot::SIZE).shape(rune::Shape::new().stroke_with(ring(theme::dot::SIZE / 2.0, (theme::dot::SIZE - w) / 2.0, 0.0, tau), true, w, rune::LineCap::Round, ink)),
+        "target" => {
+            let c = theme::dot::TARGET / 2.0;
+            el().w(theme::dot::TARGET).h(theme::dot::TARGET).shape(rune::Shape::new()
+                .stroke_with(ring(c, (theme::dot::TARGET - w) / 2.0, 0.0, tau), true, w, rune::LineCap::Round, ink)
+                .fill(ring(c, theme::dot::TARGET / 4.0, 0.0, tau), ink))
+        }
+        // From 12 o'clock clockwise to 9: the quarter from 9 to 12 is cut.
+        "broken" => el().w(theme::dot::SIZE).h(theme::dot::SIZE).shape(rune::Shape::new().stroke_with(ring(theme::dot::SIZE / 2.0, (theme::dot::SIZE - w) / 2.0, -tau / 4.0, tau / 2.0), false, w, rune::LineCap::Round, ink)),
+        _ => el().w(theme::dot::SIZE).h(theme::dot::SIZE).radius(theme::corner::PILL).fill(ink),
+    };
+    let e = e.a11y_hidden();
+    if pulse { e.looping(rune::LoopSpec::cycle(pulse_cycle())) } else { e }
+}
+
+/// The pulse as Rune's wall-clock cycle: an eased curve from whole down to
+/// `theme::pulse::LOW` and back (a cosine in eight steps, drawn linearly
+/// between them), every dot in phase with the others, and while only
+/// cycles move the window wakes `theme::pulse::FPS` times a second instead
+/// of every display frame. Reduced motion holds it whole (`still`).
+pub fn pulse_cycle() -> rune::Cycle {
+    static STOPS: std::sync::OnceLock<Vec<(f32, f32)>> = std::sync::OnceLock::new();
+    let stops = STOPS.get_or_init(|| {
+        (0..=8).map(|i| {
+            let x = i as f32 / 8.0;
+            (x, theme::pulse::LOW + (1.0 - theme::pulse::LOW) * (0.5 + 0.5 * (std::f32::consts::TAU * x).cos()))
+        }).collect()
+    });
+    rune::Cycle { period: theme::pulse::PERIOD, phase: 0.0, stops, still: 1.0, fps: theme::pulse::FPS }
+}
+
 pub fn tone(name: &str) -> (u32, u32) {
     // (foreground, tint)
     let v = |n| theme::color_value(n).unwrap();
@@ -1973,10 +2026,7 @@ impl Build<'_> {
                 // A quiet label: the tone's tint, its colour as text, no frame.
                 el().px(theme::spacing::CHIP_X).py(theme::spacing::CHIP_Y).radius(theme::corner::CHIP).fill(hex(tint)).child(text(n.text.clone()).font(body(crate::theme::font_size::CAPTION, 500.0)).color(hex(fg)))
             }
-            Kind::Dot => {
-                let (fg, _) = tone(n.variant.as_deref().unwrap_or("neutral"));
-                el().w(8.0).h(8.0).radius(theme::corner::PILL).fill(hex(fg))
-            }
+            Kind::Dot => status_dot(n.variant.as_deref().unwrap_or("neutral"), n.dot_shape.as_deref().unwrap_or("solid"), n.pulse),
             Kind::Split => self.split::<S>(n),
             Kind::Spacer => {
                 if st.w.is_none() && st.h.is_none() && st.grow.is_none() {
@@ -2931,19 +2981,18 @@ end, actions = { x = function() end } }"#).unwrap();
         assert!(press(&mut s, &format!("sessions-ended-{name}")).is_empty());
         assert!(find(s.last_good.as_ref().unwrap(), &format!("extra-row-{name}-t3")).is_some(), "open on a press");
         // The presses.
-        assert!(find(s.last_good.as_ref().unwrap(), &format!("shown-line-{name}-t1")).is_some(), "the line shown carries the bar");
+        assert!(find(s.last_good.as_ref().unwrap(), &format!("extra-row-{name}-t1")).is_some_and(|l| l.selected && l.style.fill == theme::color_value("elevated")), "the line shown is selected, on its ground");
         assert_eq!(asked(&press(&mut s, &format!("extra-row-{name}-t2"))), [format!("select {name}"), r#"monitor_select {"key":"k-t2"}"#.into()]);
-        // Sessions shows t2 then (the feature's next data): the bar moves with it.
+        // Sessions shows t2 then (the feature's next data): the ground moves with it.
         let mut d2 = data.clone();
         d2["monitor_side"]["shown"] = serde_json::json!({ "key": "k-t2", "sandbox": name, "id": "t2" });
         s.set_data(d2);
         let n2 = s.last_good.clone().unwrap();
-        assert!(find(&n2, &format!("shown-line-{name}-t2")).is_some() && find(&n2, &format!("shown-line-{name}-t1")).is_none(), "the bar on t2 alone");
         assert!(find(&n2, &format!("extra-row-{name}-t2")).unwrap().selected && !find(&n2, &format!("extra-row-{name}-t1")).unwrap().selected);
         let mut d3 = data.clone();
         d3["monitor_side"]["shown"] = serde_json::json!({ "key": "k-bg", "sandbox": name, "id": "k-bg" });
         s.set_data(d3);
-        assert!(find(s.last_good.as_ref().unwrap(), "shown-line-k-bg").is_some(), "another line carries it too");
+        assert!(find(s.last_good.as_ref().unwrap(), "side-line-k-bg").is_some_and(|l| l.selected), "another line carries it too");
         s.set_data(data.clone());
         assert_eq!(asked(&press(&mut s, &format!("row-{name}"))), [format!("select {name}"), format!(r#"monitor_select {{"sandbox":"{name}"}}"#)]);
         assert_eq!(asked(&press(&mut s, "side-line-k-bg")), [format!("select {name}"), r#"monitor_select {"key":"k-bg"}"#.into()]);
@@ -2973,7 +3022,7 @@ end, actions = { x = function() end } }"#).unwrap();
         s.set_data(d1);
         let n = s.last_good.clone().unwrap();
         assert!(find(&n, &format!("row-{name}")).unwrap().selected, "the row of the conversation shown");
-        assert!(find(&n, &format!("shown-row-{name}")).is_some(), "and its bar");
+        assert_eq!(find(&n, &format!("row-{name}")).unwrap().style.fill, theme::color_value("elevated"), "and its ground");
     }
 
     /// The model's words take their maker's colour (user, macOS: "opus 5.5
@@ -3136,7 +3185,7 @@ end, actions = { x = function() end } }"#).unwrap();
         let mut items = vec![];
         list_items(list, &mut items);
         assert!(items.iter().filter(|k| k.starts_with("row-")).count() >= 10, "{items:?}");
-        // Each group is its own tinted block; ungrouped rows are on the plain ground.
+        // Each group is its own block; it and the ungrouped rows on the sidebar's ground.
         // (The tint needs data.app.groups, which the shell fills: see the shots.)
         assert!(find(&n, "block-Chats").is_some(), "the Chats block");
         assert!(find(&n, "block-ungrouped").is_some_and(|b| b.style.fill.is_none()), "ungrouped rows are not");

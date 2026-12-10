@@ -1,7 +1,7 @@
 //! The Sandboxes list's order and its session blocks (sandboxes.luau, "The
 //! order"): active sandboxes first in three tiers, at both levels; the order
-//! holds under the pointer and while a menu is open; the tinted block of a
-//! sandbox with several sessions, the one card every sandbox has. Fixture: fixtures/shell/order.json
+//! holds under the pointer and while a menu is open; the tree a sandbox with
+//! several sessions hangs them from, in its colour. Fixture: fixtures/shell/order.json
 //! (invented names; the state file is memory only in tests).
 
 use super::*;
@@ -50,7 +50,8 @@ fn tops(n: &Node) -> Vec<String> {
     for b in &list.children {
         let k = key(b).unwrap_or_default();
         if k.starts_with("block-ungrouped") {
-            out.extend(b.children.iter().filter_map(key));
+            // An ungrouped sandbox: its row (the tree's lead, then its stack).
+            out.extend(b.children.iter().filter_map(key).map(|k| k.replace("sb-row-", "sb-")));
         } else {
             out.push(k);
         }
@@ -275,24 +276,58 @@ fn the_order_holds_under_the_pointer_and_an_open_menu() {
     assert!(r.iter().any(|x| x == "alder"));
 }
 
+/// The tree's colours under `n`: the lines' fills (as wide or as high as
+/// a line) and the rounded ends' strokes.
+fn tree_colors(n: &Node, out: &mut Vec<u32>) {
+    let line = Some(crate::luau::Size::Pt(crate::theme::tree::LINE));
+    if let Some(f) = n.style.fill.filter(|_| n.style.w == line || n.style.h == line) {
+        out.push(f);
+    }
+    if let Some(p) = &n.paint {
+        out.extend(p.strokes.iter().map(|s| s.2));
+    }
+    for c in &n.children {
+        tree_colors(c, out);
+    }
+}
+
 #[test]
-fn several_sessions_get_a_tinted_card_and_one_the_plain_one() {
+fn several_sessions_hang_from_a_line_in_their_colour_and_one_takes_none() {
     let mut a = app();
-    // The first push learns which sandboxes draw a block (their own colour).
+    // The first push learns which sandboxes take a colour of their own.
     a.push_data();
     let mut d = a.screen_data();
     let groups = d["app"]["groups"].clone();
     let look = d["app"]["group_look"].clone();
     let hex = |s: &J| u32::from_str_radix(s.as_str().unwrap().trim_start_matches('#'), 16).unwrap();
     let mut l = List::new(&d);
+    // Every sandbox's sessions open (the person's press on each disclosure).
+    for k in ["ivy", "fjord", "atlas-web"] {
+        l.s.act("toggle_sessions", &serde_json::json!({ "name": k, "open": false }), &J::Null);
+    }
     let n = l.draw(&d);
     let fill = |n: &Node, k: &str| find(n, k).unwrap_or_else(|| panic!("{k}")).style.fill;
-    // Ungrouped, its own workspace's colour: that colour's tint (its terminal header's hue).
+    let name = |n: &Node, k: &str| find(n, &format!("name-{k}")).unwrap_or_else(|| panic!("{k}")).style.color;
+    let tree = |n: &Node, k: &str| {
+        let mut v = vec![];
+        tree_colors(find(n, &format!("sb-{k}")).unwrap_or_else(|| panic!("{k}")), &mut v);
+        v.sort();
+        v.dedup();
+        v
+    };
+    // No ground of its own for any sandbox: the sidebar's, tied by the tree.
+    for k in ["sb-ivy", "sb-fjord", "sb-ember", "sb-cobalt", "sb-aurora", "sb-atlas-web", "sb-atlas-api"] {
+        assert_eq!(fill(&n, k), None, "{k}");
+    }
+    // Ungrouped, its own workspace's colour (its terminal header's hue): its
+    // sessions hang from a line in it, its name in that colour's label.
     let ivy = hex(&groups["ivy"]);
-    assert_eq!(fill(&n, "sb-ivy"), Some(hex(&look[groups["ivy"].as_str().unwrap()]["tint"])), "ivy's block, colour {ivy:06x}");
+    assert_eq!(tree(&n, "ivy"), [ivy], "ivy's line, colour {ivy:06x}");
+    assert_eq!(name(&n, "ivy"), Some(hex(&look[groups["ivy"].as_str().unwrap()]["label"])));
     // Ungrouped with no workspace: a hue of its own, distinct from every group's.
     let own = &groups["fjord"];
-    assert_eq!(fill(&n, "sb-fjord"), Some(hex(&look[own.as_str().unwrap()]["tint"])));
+    assert_eq!(tree(&n, "fjord"), [hex(own)]);
+    assert_eq!(name(&n, "fjord"), Some(hex(&look[own.as_str().unwrap()]["label"])));
     let hue = |c: u32| {
         let (r, g, b) = (((c >> 16) & 255) as f32, ((c >> 8) & 255) as f32, (c & 255) as f32);
         let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
@@ -303,37 +338,36 @@ fn several_sessions_get_a_tinted_card_and_one_the_plain_one() {
         let dist = (hue(hex(own)) - hue(hex(c))).rem_euclid(360.0);
         assert!(dist.min(360.0 - dist) >= 39.0, "fjord's hue near {n}'s: {own} {c}");
     }
-    // Only a sandbox that draws a block takes a hue (cobalt, aurora: none).
+    // Only a sandbox with sessions to tie takes a hue (cobalt, aurora: none).
     for k in ["cobalt", "aurora", "birch", "delta", "granite"] {
         assert!(groups[k].is_null(), "{k} has no colour");
     }
-    // In a group: no second block, a bar in the group's colour beside its rows.
-    assert_eq!(fill(&n, "sb-atlas-web"), None);
-    let bar = find(&n, "sb-bar-atlas-web").expect("the bar");
-    assert_eq!(bar.style.fill, Some(hex(&groups["atlas-web"])));
-    assert!(find(&n, "sb-bar-atlas-api").is_none() && find(&n, "sb-bar-ivy").is_none());
-    // One session (ember), none (cobalt), stopped (aurora): the plain card
-    // every sandbox out of a group has; in a group, the group's block.
-    let alt = Some(crate::theme::color_value("surface-alt").unwrap());
-    for k in ["sb-ember", "sb-cobalt", "sb-aurora"] {
-        assert_eq!(fill(&n, k), alt, "{k}");
+    // One session (ember), none (cobalt), stopped (aurora): no line, the
+    // name in the plain bright text.
+    let bright = crate::theme::color_value("text-bright");
+    for k in ["ember", "cobalt", "aurora"] {
+        assert!(tree(&n, k).is_empty(), "{k}");
+        assert_eq!(name(&n, k), bright, "{k}");
     }
-    assert_eq!(fill(&n, "sb-atlas-api"), None);
-    // The row's text does not move when the block comes or goes: the same
-    // room either way (the stack's 8 pt sides are always there).
-    let px = |n: &Node, k: &str| find(n, k).unwrap().style.px;
-    assert_eq!(px(&n, "sb-ivy"), px(&n, "sb-ember"));
-    assert_eq!(px(&n, "sb-atlas-web"), px(&n, "sb-atlas-api"));
-    // In a group the bar's slot is there for every sandbox, drawn or not,
-    // and the same 2 pt on the right: a group's rows have a card's edges.
-    let r = find(&n, "sb-row-atlas-api").unwrap();
-    assert_eq!(r.children.len(), 3);
-    assert_eq!((r.children[0].style.w, r.children[2].style.w), (Some(crate::luau::Size::Pt(2.0)), Some(crate::luau::Size::Pt(2.0))));
-    // Down to one session: the block goes.
+    // In a group: its sessions hang from a line in the group's colour, as
+    // its sandboxes do from the group's.
+    assert_eq!(tree(&n, "atlas-web"), [hex(&groups["atlas-web"])]);
+    let mut g = vec![];
+    tree_colors(find(&n, "block-atlas").unwrap(), &mut g);
+    assert!(!g.is_empty() && g.iter().all(|c| *c == hex(&groups["atlas-web"])), "the group's line: {g:?}");
+    // Every name starts at one x, in a group or not: the tree's lead column
+    // before every sandbox's stack.
+    let lead = Some(crate::luau::Size::Pt(crate::theme::tree::LEAD));
+    for k in ["sb-row-atlas-api", "sb-row-atlas-web", "sb-row-ivy", "sb-row-ember"] {
+        let r = find(&n, k).unwrap_or_else(|| panic!("{k}"));
+        assert_eq!(r.children.first().and_then(|c| c.style.w), lead, "{k}");
+    }
+    // Down to one session: the name's colour goes (the core drops the hue
+    // too: a_sandboxs_own_colour_is_the_same_everywhere_and_goes_with_its_block).
     let rows_of = d["app"]["extras"]["rows"]["ivy"].as_array().unwrap()[..1].to_vec();
     d["app"]["extras"]["rows"]["ivy"] = J::Array(rows_of);
     let n = l.draw(&d);
-    assert_eq!(fill(&n, "sb-ivy"), alt);
+    assert_eq!(name(&n, "ivy"), bright);
 }
 
 /// The list in the window: the order holds while the pointer rests on a row
@@ -573,8 +607,8 @@ fn the_hold_ends_when_the_pointer_leaves_a_menu_shuts_or_the_sidebar_hides() {
 
 
 
-/// One colour everywhere: a sandbox with no workspace that draws a session
-/// block has its hue in the list's block, its pane header and the scope
+/// One colour everywhere: a sandbox with no workspace and several sessions
+/// has its hue in the list's tree, its pane header and the scope
 /// capsule (all from `App::group_colors` / `app.groups`); with one session
 /// left, the hue goes from all of them at once.
 #[test]
@@ -587,9 +621,12 @@ fn a_sandboxs_own_colour_is_the_same_everywhere_and_goes_with_its_block() {
     let pane = a.panes.iter().position(|p| p.sandbox.as_deref() == Some("fjord")).expect("fjord in a pane");
     assert_eq!(a.pane_group(pane), Some(c), "its pane header");
     assert_eq!(d["app"]["groups"]["fjord"], format!("#{c:06x}"), "the capsule, Sessions and the Board read app.groups");
-    let n = List::new(&d).draw(&d);
-    let (tint, _, _) = crate::theme::group_tints(c);
-    assert_eq!(find(&n, "sb-fjord").unwrap().style.fill, Some(tint), "its block");
+    let mut l = List::new(&d);
+    l.s.act("toggle_sessions", &serde_json::json!({ "name": "fjord", "open": false }), &J::Null);
+    let n = l.draw(&d);
+    let mut tree = vec![];
+    tree_colors(find(&n, "sb-fjord").unwrap(), &mut tree);
+    assert!(!tree.is_empty() && tree.iter().all(|t| *t == c), "its sessions' line in the tree: {tree:?}");
     // One session left: no block, no colour, anywhere.
     let mut rows = d["app"]["extras"]["rows"].clone();
     rows["fjord"] = J::Array(rows["fjord"].as_array().unwrap()[..1].to_vec());
@@ -616,7 +653,10 @@ fn fixture_renamed(to: &str) -> String {
 /// on the selected row (its buttons show), none for an agent the list
 /// cannot place; hovered, the row keeps its width and nothing on it moves.
 /// A sandbox shown in a pane keeps its pane chip at rest, hovered and
-/// selected, before the buttons' room.
+/// selected, before the buttons' room. A pane's chip is drawn once: on
+/// the line of the session it shows while that line is drawn, on the
+/// sandbox's row when no line stands for it (one session, folded, Leads
+/// only), never on both.
 #[test]
 fn only_stopped_rows_have_a_remove_button() {
     let a = app();
@@ -731,6 +771,56 @@ fn only_stopped_rows_have_a_remove_button() {
         crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
         assert_eq!(chips(&rt), before, "{w}: hovered, the chips stay where they were");
     }
+
+    // A chip is drawn once (fixtures/sandboxes/sessions.json: shop's main
+    // session in pane 1, its lines open; api in pane 2): on the line of the
+    // session its pane shows while that line is drawn, on the row when no
+    // line stands for it (one session, its lines folded, Leads only).
+    fn chips_of(n: &Node, p: &str, at: Option<&str>, out: &mut Vec<String>) {
+        let k = key(n);
+        let at = match k.as_deref() {
+            Some(k) if k.starts_with("row-") || k.starts_with("extra-row-") || k.starts_with("side-line-") => Some(k),
+            _ => at,
+        };
+        if n.text == p && matches!(n.kind, crate::luau::Kind::Badge | crate::luau::Kind::Text) {
+            out.push(at.unwrap_or("?").to_string());
+        }
+        for c in &n.children {
+            chips_of(c, p, at, out);
+        }
+    }
+    let chips = |n: &Node, p: &str| {
+        let mut v = vec![];
+        chips_of(n, p, None, &mut v);
+        v
+    };
+    let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/sandboxes/sessions.json");
+    let a = App::new(Args { fixture: Some(fx.into()), ..Args::default() });
+    let d = a.screen_data();
+    let mut l = List::new(&d);
+    let n = l.draw(&d);
+    let p1 = chips(&n, "P1");
+    assert_eq!(p1.len(), 1, "P1 once: {p1:?}");
+    assert!(p1[0].starts_with("extra-row-shop-"), "on the line of the session pane 1 shows: {p1:?}");
+    assert!(find(&n, "pane-of-shop").is_none(), "not on shop's row too");
+    let p2 = chips(&n, "P2");
+    assert_eq!(p2.len(), 1, "P2 once: {p2:?}");
+    assert!(p2[0].starts_with("extra-row-api-"), "on api's line: {p2:?}");
+    assert!(find(&n, "pane-of-api").is_none());
+    // A layout of one pane: api's pane is off the layout, its lines fold
+    // (no longer attached), and its row carries the chip, once.
+    let mut d1 = d.clone();
+    d1["app"]["layout"]["panes"] = 1.into();
+    let n = List::new(&d1).draw(&d1);
+    assert!(find(&n, "extra-row-api-main").is_none(), "api's lines folded");
+    assert_eq!(chips(&n, "P2"), ["row-api"], "folded: on the row");
+    assert_eq!(chips(&n, "P1").len(), 1, "shop's still once");
+    // Leads only (GUI mode), shop leading no team: no line, the row carries it.
+    let mut dl = d.clone();
+    dl["app"]["base"] = "monitor".into();
+    dl["app"]["leads"] = serde_json::json!({ "on": true, "can": true, "leaders": ["someone-else"] });
+    let n = List::new(&dl).draw(&dl);
+    assert_eq!(chips(&n, "P1"), ["row-shop"], "Leads only: on the row");
 }
 
 /// One press raises the removal intent for that sandbox: the core's
@@ -832,13 +922,14 @@ fn twenty_sandboxes_draw_within_the_budgets() {
     assert!(r.len() >= 10, "{}", r.len());
 }
 
-/// One card recipe for every sandbox (the person's screenshot: a lone
-/// stopped sandbox last in the list drew no card). A team leader (fjord,
-/// three sessions), lone running sandboxes, a group of stopped ones and a
-/// lone stopped one last: every sandbox's card, its own stack out of a
-/// group, its group's block in one, has the same x and width and a fill.
+/// One recipe for every sandbox (the person's screenshot: a lone stopped
+/// sandbox last in the list drew no card). A team leader (fjord, three
+/// sessions), lone running sandboxes, a group of stopped ones and a lone
+/// stopped one last: every sandbox's stack, out of a group or in one, has
+/// the same x and width, and every name starts at one x (the tree's lead
+/// column before each, no card).
 #[test]
-fn every_sandbox_card_has_the_same_width_and_a_fill() {
+fn every_sandbox_has_the_same_x_and_width_and_its_name_one_x() {
     let mut a = app();
     a.feats.data.insert("leads".into(), serde_json::json!(["fjord"]));
     let mut rt = rune::Runtime::new(a, view, (1284.0, 2400.0), rune::Env::new(true, 1.0));
@@ -846,41 +937,30 @@ fn every_sandbox_card_has_the_same_width_and_a_fill() {
     let side = rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap();
     let n = side.last_good.clone().unwrap();
     let list = find_list(&n).expect("the list");
+    // (sandbox, the block it sits in at the list's top)
     let mut cards: Vec<(String, String)> = vec![];
     for b in &list.children {
         let k = key(b).unwrap_or_default();
-        if k.starts_with("block-ungrouped") {
-            for c in &b.children {
-                let k = key(c).unwrap();
-                cards.push((k[3..].to_string(), k));
-            }
-        } else {
-            let mut v = vec![];
-            keys(b, "row-", &mut v);
-            cards.extend(v.into_iter().map(|r| (r[4..].to_string(), k.clone())));
-        }
+        let mut v = vec![];
+        keys(b, "row-", &mut v);
+        cards.extend(v.into_iter().map(|r| (r[4..].to_string(), k.clone())));
     }
     let names: Vec<&str> = cards.iter().map(|c| c.0.as_str()).collect();
     for want in ["fjord", "cobalt", "ember", "atlas-api"] {
         assert!(names.contains(&want), "{want} in {names:?}");
     }
-    let (last, last_card) = cards.last().unwrap();
-    assert!(last_card.starts_with("sb-"), "the last one is out of a group: {last_card}");
+    let (last, last_block) = cards.last().unwrap();
+    assert!(last_block.starts_with("block-ungrouped"), "the last one is out of a group: {last_block}");
     let sbs = rt.state.screen_data()["sandboxes"].clone();
     let status = |n: &str| sbs.as_array().unwrap().iter().find(|s| s["name"] == n).map(|s| s["status"].clone()).unwrap();
     assert_eq!(status(last), "stopped", "{last} last");
     assert_eq!(status("atlas-api"), "stopped");
-    let mut first: Option<[f32; 4]> = None;
-    for (sb, card) in &cards {
-        let node = find(&n, card).unwrap_or_else(|| panic!("{card}"));
-        assert!(node.style.fill.is_some(), "{sb}'s card {card} has no fill");
-        let (r, _) = rt.presented(card).unwrap_or_else(|| panic!("{card} drawn"));
-        let f = *first.get_or_insert(r);
-        assert!((r[0] - f[0]).abs() < 0.5 && (r[2] - f[2]).abs() < 0.5, "{sb}'s card {card} {r:?}, the first {f:?}");
-    }
-    // The same padding and radius on every card out of a group.
-    let solo: Vec<&Node> = cards.iter().filter(|c| c.1.starts_with("sb-")).map(|c| find(&n, &c.1).unwrap()).collect();
-    for c in &solo {
-        assert_eq!((c.style.px, c.style.py, c.style.radius), (solo[0].style.px, solo[0].style.py, solo[0].style.radius), "{:?}", key(c));
+    let mut first: Option<([f32; 4], f32)> = None;
+    for (sb, _) in &cards {
+        let (r, _) = rt.presented(&format!("sb-{sb}")).unwrap_or_else(|| panic!("{sb}'s stack drawn"));
+        let (t, _) = rt.presented(&format!("name-{sb}")).unwrap_or_else(|| panic!("{sb}'s name drawn"));
+        let (f, fx) = *first.get_or_insert((r, t[0]));
+        assert!((r[0] - f[0]).abs() < 0.5 && (r[2] - f[2]).abs() < 0.5, "{sb}'s stack {r:?}, the first {f:?}");
+        assert!((t[0] - fx).abs() < 0.5, "{sb}'s name at {}, the first at {fx}", t[0]);
     }
 }
