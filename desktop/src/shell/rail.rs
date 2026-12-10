@@ -495,20 +495,28 @@ mod tests {
     }
 
     /// Each entry's colour marks at 3:1 on the rail (the window's floor) and
-    /// on its active tile; a badge's number reads on its fill.
+    /// on its active tile (also its hover ground), in every theme; a badge's
+    /// number reads on its fill. Requests' `ask` is an outline, so its tones
+    /// (amber, blue, quiet-blue) are drawn straight on these grounds.
     #[test]
     fn rail_colours_read_at_rest_and_active() {
+        for m in theme::Mode::ALL {
+            theme::with_mode(m, rail_colours_read_in_mode);
+        }
+    }
+
+    fn rail_colours_read_in_mode() {
         let bg = theme::color_value("bg").unwrap();
         let floor = theme::color_value("floor").unwrap();
         for t in ["amber", "blue", "quiet-blue", "purple", "jarvis", "neutral"] {
             for (what, ground) in [("rail", floor), ("active", tint_of(t))] {
                 let r = theme::contrast(color_of(t), ground);
-                assert!(r >= 3.0, "{t} on {what}: {r:.2}");
+                assert!(r >= 3.0, "{:?}: {t} on {what}: {r:.2}", theme::mode());
             }
         }
         for b in ["amber", "blue"] {
             let r = theme::contrast(bg, crate::screen::tone(b).0);
-            assert!(r >= 4.5, "badge {b}: {r:.2}");
+            assert!(r >= 4.5, "{:?}: badge {b}: {r:.2}", theme::mode());
         }
         assert_ne!(color_of("purple"), color_of("jarvis"), "Team leads and Jarvis are told apart");
     }
@@ -596,6 +604,28 @@ mod tests {
                             assert!(lead_w <= 28.5, "{what}: Leads only is its icon alone ({lead_w})");
                             assert!(k[2] <= 28.5, "{what}: the Kanban is its icon alone ({})", k[2]);
                         }
+                        // As the screen gave them: the Dashboard its word with no mark, Leads
+                        // only its mark and "on" or "off" with its name in the tooltip; both a
+                        // face at rest with the sidebar header's hairline edge (no ghost).
+                        let top = r.rt.state.screens.iter().find(|s| s.name == "topbar").and_then(|s| s.last_good.clone()).expect("the top bar drawn");
+                        let node = |key: &str| crate::test_support::find_by_key(&top, key).unwrap_or_else(|| panic!("{what}: {key}")).clone();
+                        let (kb, lb) = (node("top-kanban"), node("top-lead"));
+                        if compact {
+                            assert_eq!((kb.text.as_str(), kb.icon.as_deref()), ("", Some("kanban")), "{what}: compact, the Dashboard is its mark");
+                        } else {
+                            assert_eq!((kb.text.as_str(), kb.icon.as_deref()), ("Dashboard", None), "{what}: the Dashboard's word, no mark");
+                            assert_eq!(lb.text, if lead { "on" } else { "off" }, "{what}: Leads only's state");
+                            assert_eq!(lb.label.as_deref(), Some(if lead { "Leads only: on" } else { "Leads only: off" }), "{what}: the name read aloud");
+                        }
+                        assert_eq!(lb.icon.as_deref(), Some("leader"), "{what}");
+                        assert!(lb.help.as_deref().unwrap_or("").contains("Leads only"), "{what}: the tooltip names Leads only");
+                        assert!(kb.help.as_deref().unwrap_or("").starts_with("Dashboard"), "{what}: the tooltip names the Dashboard");
+                        for b in [&kb, &lb] {
+                            assert_eq!(b.variant, None, "{what}: a face at rest, not ghost");
+                            assert_eq!(b.style.border, crate::theme::color_value("border"), "{what}: the hairline edge");
+                        }
+                        assert_eq!(lb.style.fill.is_some(), lead, "{what}: Leads only on is lit");
+                        assert_eq!(kb.style.fill.is_some(), kanban, "{what}: the Dashboard open is lit");
                         let l = r.rt.presented("top-lead").unwrap().0;
                         assert!(k[0] >= l[0] + l[2] + 8.0 - 0.5 && k[0] + k[2] <= m[0] + m[2] + 0.5, "{what}: the Kanban after Leads only, inside the modes: {k:?} {l:?} {m:?}");
                         assert!((k[3] - l[3]).abs() < 0.5, "{what}: the same height as Leads only");

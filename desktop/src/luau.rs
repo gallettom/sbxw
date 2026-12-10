@@ -199,6 +199,8 @@ pub struct Node {
     pub switch: bool,
     /// `button`: neutral, primary, danger, ghost. `badge`/`dot`/`progress`: a tone.
     pub variant: Option<String>,
+    /// `button`: the name assistive tech reads, in place of its text.
+    pub label: Option<String>,
     pub icon: Option<String>,
     pub disabled: bool,
     /// `button`: its action is running. Keeps its colours, shows a spinner,
@@ -330,6 +332,7 @@ impl Node {
             scope: J::Null,
             switch: false,
             variant: None,
+            label: None,
             icon: None,
             disabled: false,
             busy: false,
@@ -400,7 +403,7 @@ pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
     ("column", Kind::Column, Positional::Children, BOX_PROPS),
     ("list", Kind::List, Positional::Children, &["gap"]),
     ("scroll", Kind::Scroll, Positional::Children, &["gap", "stick_bottom", "fade"]),
-    ("button", Kind::Button, Positional::Text, &["on", "arg", "variant", "icon", "disabled", "busy", "color", "dense", "keys", "tab_stop", "hover", "tone", "compact", "large"]),
+    ("button", Kind::Button, Positional::Text, &["on", "arg", "variant", "icon", "disabled", "busy", "color", "dense", "keys", "tab_stop", "hover", "tone", "compact", "large", "label"]),
     ("input", Kind::Input, Positional::None, &["id", "value", "placeholder", "on", "on_submit", "arg", "secure", "disabled", "tone", "large", "size"]),
     ("icon", Kind::Icon, Positional::Text, &["color", "size"]),
     ("badge", Kind::Badge, Positional::Text, &["tone", "pill"]),
@@ -1257,6 +1260,7 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
         "tone" if matches!(n.kind, Kind::Input | Kind::Textarea) => n.tone = Some(one_of(v, FIELD_TONES)?),
         "tone" => n.variant = Some(one_of(v, TONES)?),
         "compact" => n.compact = bool_of(v)?,
+        "label" => n.label = Some(string_of(v)?),
         "large" => n.large = bool_of(v)?,
         "frame" => n.frame = Some(one_of(v, FRAMES)?),
         "pill" => n.pill = bool_of(v)?,

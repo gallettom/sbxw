@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn leads_only_is_named_so_and_keeps_the_old_state_key() {
         assert_eq!(LEAD_KEY, "lead_mode", "older state files still load");
-        assert_eq!((super::super::bar::LEAD_ON, super::super::bar::LEAD_OFF), ("Leads only: on", "Leads only: off"));
+        assert_eq!((super::super::bar::LEAD_ON, super::super::bar::LEAD_OFF), ("on", "off"), "the top bar shows the state beside the mark; the name is in its tooltip");
         for (what, src) in [("topbar", include_str!("../../screens/topbar.luau")), ("help", include_str!("../../screens/help.luau")), ("palette", include_str!("palette.rs")), ("monitor", include_str!("../../screens/monitor.luau"))] {
             assert!(!src.contains("Lead Mode"), "{what} still says Lead Mode");
             assert!(src.contains("Leads only"), "{what} names Leads only");

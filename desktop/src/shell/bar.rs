@@ -511,15 +511,18 @@ pub fn modes_w(compact: bool, lead_on: bool) -> f32 {
     let items = [crate::luau::Item::plain("gui", gui, Some("inbox")), crate::luau::Item::plain("tui", tui, Some("terminal"))];
     let switch = crate::switch::width(&items.iter().collect::<Vec<_>>());
     // The pills' icons are the medium size (14), where `button_w` counts 16.
-    let b = |l: &str| if l.is_empty() { button_w(l, true) } else { button_w(l, true) - 2.0 };
-    switch + 8.0 + b(lead) + 8.0 + b(kanban)
+    // Leads only: its mark and its state word; the Dashboard: its word alone
+    // (its mark alone when compact).
+    let b = |l: &str, icon: bool| if l.is_empty() || !icon { button_w(l, icon) } else { button_w(l, true) - 2.0 };
+    switch + 8.0 + b(lead, true) + 8.0 + b(kanban, false)
 }
 
-/// Leads only's words (topbar.luau draws the same).
-pub const LEAD_ON: &str = "Leads only: on";
-pub const LEAD_OFF: &str = "Leads only: off";
-/// The Kanban button's word (topbar.luau draws the same).
-pub const KANBAN: &str = "Kanban";
+/// Leads only's state words beside its mark (topbar.luau draws the same; the
+/// name "Leads only" is its tooltip's).
+pub const LEAD_ON: &str = "on";
+pub const LEAD_OFF: &str = "off";
+/// The Kanban button's word, with no mark (topbar.luau draws the same).
+pub const KANBAN: &str = "Dashboard";
 
 /// One top bar extra, as the core sees it before the screen draws it.
 #[derive(Clone, Debug)]
