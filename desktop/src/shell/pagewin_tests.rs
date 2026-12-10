@@ -52,6 +52,42 @@ fn dropped(tag: &str) -> (crate::test_support::TempPath, Vec<std::path::PathBuf>
     (f, files)
 }
 
+/// The last step a watched test reached ([`watchdog`]).
+#[derive(Clone, Default)]
+struct Step(Arc<std::sync::Mutex<String>>);
+
+impl Step {
+    fn at(&self, what: &str) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = what.to_string();
+    }
+}
+
+/// Runs `body` on a thread of its own and fails the test when it has not
+/// finished within `bound`: a hang (a turn that never returns, a cell or
+/// lock taken twice, a wait with nothing to end it) fails with the last step
+/// `body` named instead of blocking the suite. A failure in `body` fails the
+/// test as it is. On a hang the thread is left behind; the test binary's
+/// exit ends it.
+fn watchdog(bound: std::time::Duration, body: impl FnOnce(&Step) + Send + 'static) {
+    let step = Step::default();
+    let last = step.clone();
+    let (done, finished) = mpsc::channel::<()>();
+    let t = std::thread::Builder::new()
+        .name("watched".into())
+        .spawn(move || {
+            // Dropped when the body returns or fails: the channel then disconnects.
+            let _done = done;
+            body(&step);
+        })
+        .expect("a thread for the watched test");
+    if let Err(mpsc::RecvTimeoutError::Timeout) = finished.recv_timeout(bound) {
+        panic!("hung: no answer for {bound:?}, last step: {}", last.0.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+    if let Err(e) = t.join() {
+        std::panic::resume_unwind(e);
+    }
+}
+
 fn b64(data: &[u8]) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
@@ -131,19 +167,66 @@ impl Rig {
     }
 
     /// Frames of page window `k`; whether one of them had something to draw.
+    /// Its poll gets the window's own clock, as Rune gives each window its
+    /// own: its terminals' resize debounce runs on the clock their layout
+    /// stamped it with.
     fn win_frames(&mut self, k: usize, n: usize) -> bool {
         let mut any = false;
         for _ in 0..n {
             self.clock += 0.03;
-            let clock = self.clock;
             any |= self.win(k, |pt| {
                 let due = pt.frame(0.03);
                 let mut ch = false;
-                pt.update(|s, tx| ch = pw::page_poll(s, clock, tx));
+                pt.update(|s, tx| ch = pw::page_poll(s, tx.clock(), tx));
                 due || ch
             });
         }
         any
+    }
+
+    /// Turns of the main window while it is hidden (on the Space a page
+    /// window's full screen left): wakes still reach it and it polls, but it
+    /// draws and lays out nothing.
+    fn main_hidden(&mut self, n: usize) {
+        for _ in 0..n {
+            self.clock += 0.03;
+            let clock = self.clock;
+            self.main(|rt| {
+                rt.update(|s, tx| {
+                    s.poll(clock, tx);
+                })
+            });
+        }
+    }
+
+    /// Rounds of every window (the main one only polling while `hidden`)
+    /// until page window `k` has had nothing to draw for 10 rounds in a row:
+    /// how many rounds that took. A resize that never settles (the window and
+    /// the primary answering each other's sizes) fails here, after 200
+    /// rounds, with the terminals' sizes it saw.
+    fn rest_win(&mut self, k: usize, hidden: bool, what: &str) -> usize {
+        let mut quiet = 0;
+        let mut seen = vec![];
+        for round in 0..200 {
+            if hidden {
+                self.main_hidden(1);
+            } else {
+                self.main_frames(1);
+            }
+            if self.win_frames(k, 1) {
+                quiet = 0;
+            } else {
+                quiet += 1;
+            }
+            if quiet >= 10 {
+                return round + 1;
+            }
+            let now: Vec<(usize, usize)> = self.win(k, |pt| pt.state.page.as_ref().map(|p| p.panes.iter().filter_map(|x| x.term.as_ref().map(|t| t.size)).collect()).unwrap_or_default());
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        panic!("{what}: page window {k} never rested in 200 rounds; its terminals' sizes went {seen:?}");
     }
 
     /// Every window, in turns, until the main window's link is quiet, then
@@ -355,30 +438,83 @@ fn closing_the_window_brings_the_page_back_and_closes_no_terminal() {
 
 /// The PTY size follows the one tile that shows the terminal: moved, it
 /// fits its tile in the page window (one size); the main window's frames
-/// then send it none. Back, it fits the main window's tile again.
+/// then send it none. Full screen and back (the person's freeze of
+/// 2026-12-09: a page window holding a terminal put in full screen, then
+/// nothing answered): every window keeps answering and rests, and the
+/// terminal sends one size for full screen and one on the way back. Back in
+/// the main window, it fits the main window's tile again. Watched: a hang
+/// fails with the step it reached.
 #[test]
 fn the_pty_size_follows_the_window_that_shows_the_terminal() {
-    let mut r = Rig::new(&["web-app", "docs"], 1);
-    let main_size = r.rt.state.panes[0].term.as_ref().unwrap().size;
-    for n in ["web-app", "docs"] {
-        sizes(&r.inputs[n]);
-    }
-    r.move_out(0);
-    let moved = sizes(&r.inputs["web-app"]);
-    assert_eq!(moved.len(), 1, "one size, the window's tile: {moved:?}");
-    let win_size = r.win(0, |pt| pt.state.page.as_ref().unwrap().panes[0].term.as_ref().unwrap().size);
-    assert_ne!(win_size, main_size, "the window's tile is not the main window's");
-    assert_eq!(moved[0], (win_size.0 as u16, win_size.1 as u16));
-    r.main_frames(20);
-    assert!(sizes(&r.inputs["web-app"]).is_empty(), "the main window sends a moved terminal no size");
-    r.win(0, |pt| pt.state.back());
-    r.settle();
-    assert!(sizes(&r.inputs["web-app"]).is_empty(), "back on a page not shown: no size");
-    r.main(|rt| rt.update(|s, _| s.run_intent("test", Intent::Pages(PageOp::Show(1)))));
-    r.settle();
-    let back = sizes(&r.inputs["web-app"]);
-    assert_eq!(back.len(), 1, "shown in the main window: its tile there: {back:?}");
-    assert_eq!(r.rt.state.panes.iter().find(|p| p.sandbox.as_deref() == Some("web-app")).unwrap().term.as_ref().unwrap().size, main_size);
+    watchdog(crate::test_support::DEADLINE, |step| {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let main_size = r.rt.state.panes[0].term.as_ref().unwrap().size;
+        for n in ["web-app", "docs"] {
+            sizes(&r.inputs[n]);
+        }
+        step.at("moved out");
+        r.move_out(0);
+        let moved = sizes(&r.inputs["web-app"]);
+        assert_eq!(moved.len(), 1, "one size, the window's tile: {moved:?}");
+        let term_size = |r: &mut Rig| r.win(0, |pt| pt.state.page.as_ref().unwrap().panes[0].term.as_ref().unwrap().size);
+        let win_size = term_size(&mut r);
+        assert_ne!(win_size, main_size, "the window's tile is not the main window's");
+        assert_eq!(moved[0], (win_size.0 as u16, win_size.1 as u16));
+        r.main_frames(20);
+        assert!(sizes(&r.inputs["web-app"]).is_empty(), "the main window sends a moved terminal no size");
+        // The main window's own terminal fitted its page when the other left.
+        sizes(&r.inputs["docs"]);
+        // Full screen, as macOS does it to the page window: the keyboard goes
+        // to it, the main window is left on the other Space (hidden: it polls
+        // and draws nothing), and the window grows to the display in a few
+        // steps one frame apart, some coming two at once, at a Retina scale.
+        step.at("full screen: the window's animation");
+        r.win(0, |pt| {
+            for p in pt.state.page.as_mut().unwrap().panes.iter_mut().filter_map(|p| p.term.as_mut()) {
+                // A blink would keep the window drawing: rest is measured without it.
+                p.cursor_blink = false;
+            }
+        });
+        r.main(|rt| {
+            rt.window_focus(false);
+            rt.update(|s, _| s.statusbar_visible(false));
+        });
+        r.win(0, |pt| pt.window_focus(true));
+        for (a, b) in [((1150.0, 760.0), (1240.0, 820.0)), ((1380.0, 900.0), (1520.0, 990.0)), ((1640.0, 1060.0), (1728.0, 1117.0))] {
+            r.win(0, |pt| {
+                pt.set_viewport(a, 2.0);
+                pt.set_viewport(b, 2.0);
+            });
+            r.win_frames(0, 1);
+            r.main_hidden(1);
+        }
+        step.at("full screen: resting");
+        let rounds = r.rest_win(0, true, "full screen");
+        let full = sizes(&r.inputs["web-app"]);
+        let full_size = term_size(&mut r);
+        assert!(full_size.0 > win_size.0 && full_size.1 > win_size.1, "full screen: the tile grew: {win_size:?} to {full_size:?}");
+        assert_eq!(full, [(full_size.0 as u16, full_size.1 as u16)], "full screen: one size, the full-screen tile's (rested in {rounds} rounds)");
+        assert_eq!(r.win(0, |pt| pt.state.page.as_ref().unwrap().size), (1728.0, 1117.0), "the window laid out at the display's size");
+        // Out of full screen: the window's own size again, at its first
+        // scale, the main window shown on its Space again.
+        step.at("out of full screen");
+        r.win(0, |pt| pt.set_viewport(pw::SIZE, 1.0));
+        r.win_frames(0, 1);
+        r.main(|rt| rt.update(|s, _| s.statusbar_visible(true)));
+        r.rest_win(0, false, "out of full screen");
+        assert_eq!(sizes(&r.inputs["web-app"]), [(win_size.0 as u16, win_size.1 as u16)], "out of full screen: one size, the window's tile again");
+        assert_eq!(term_size(&mut r), win_size);
+        assert!(sizes(&r.inputs["docs"]).is_empty(), "the main window's terminal was never resized meanwhile");
+        step.at("back in the main window");
+        r.win(0, |pt| pt.state.back());
+        r.settle();
+        assert!(sizes(&r.inputs["web-app"]).is_empty(), "back on a page not shown: no size");
+        r.main(|rt| rt.update(|s, _| s.run_intent("test", Intent::Pages(PageOp::Show(1)))));
+        r.settle();
+        let back = sizes(&r.inputs["web-app"]);
+        assert_eq!(back.len(), 1, "shown in the main window: its tile there: {back:?}");
+        assert_eq!(r.rt.state.panes.iter().find(|p| p.sandbox.as_deref() == Some("web-app")).unwrap().term.as_ref().unwrap().size, main_size);
+    });
 }
 
 /// Two page windows: each holds its own page, its keys reach its own
