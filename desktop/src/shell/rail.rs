@@ -495,20 +495,28 @@ mod tests {
     }
 
     /// Each entry's colour marks at 3:1 on the rail (the window's floor) and
-    /// on its active tile; a badge's number reads on its fill.
+    /// on its active tile (also its hover ground), in every theme; a badge's
+    /// number reads on its fill. Requests' `ask` is an outline, so its tones
+    /// (amber, blue, quiet-blue) are drawn straight on these grounds.
     #[test]
     fn rail_colours_read_at_rest_and_active() {
+        for m in theme::Mode::ALL {
+            theme::with_mode(m, rail_colours_read_in_mode);
+        }
+    }
+
+    fn rail_colours_read_in_mode() {
         let bg = theme::color_value("bg").unwrap();
         let floor = theme::color_value("floor").unwrap();
         for t in ["amber", "blue", "quiet-blue", "purple", "jarvis", "neutral"] {
             for (what, ground) in [("rail", floor), ("active", tint_of(t))] {
                 let r = theme::contrast(color_of(t), ground);
-                assert!(r >= 3.0, "{t} on {what}: {r:.2}");
+                assert!(r >= 3.0, "{:?}: {t} on {what}: {r:.2}", theme::mode());
             }
         }
         for b in ["amber", "blue"] {
             let r = theme::contrast(bg, crate::screen::tone(b).0);
-            assert!(r >= 4.5, "badge {b}: {r:.2}");
+            assert!(r >= 4.5, "{:?}: badge {b}: {r:.2}", theme::mode());
         }
         assert_ne!(color_of("purple"), color_of("jarvis"), "Team leads and Jarvis are told apart");
     }

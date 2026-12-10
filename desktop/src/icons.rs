@@ -170,6 +170,43 @@ pub fn names() -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// The request sign (`ask`): an outline (a ring and a stroked mark,
+    /// nothing filled but the dot), upright (the hook's extent, the stem's
+    /// end and the dot on one x, the ring's centre), and told apart from
+    /// Help's ring by a heavier stroke.
+    #[test]
+    fn ask_is_an_upright_outline_heavier_than_help() {
+        let (ask, help) = (super::get("ask").unwrap().body, super::get("help").unwrap().body);
+        let attr = |el: &str, a: &str| -> Option<f32> {
+            let at = el.find(&format!(" {a}=\""))? + a.len() + 3;
+            el[at..].split('"').next()?.parse().ok()
+        };
+        let els: Vec<&str> = ask.split('<').filter(|e| !e.trim().is_empty()).collect();
+        let filled: Vec<&&str> = els.iter().filter(|e| e.contains(r#"fill="currentColor""#)).collect();
+        assert_eq!(filled.len(), 1, "only the dot is filled: {ask}");
+        assert!(filled[0].starts_with("circle"), "the filled part is the dot");
+        let dot_x = attr(filled[0], "cx").unwrap();
+        let ring = els.iter().find(|e| e.starts_with("circle") && e.contains(r#"fill="none""#)).expect("a ring");
+        assert_eq!(attr(ring, "cx"), Some(8.0));
+        // The hook: M x y, a r r 0 0 1 dx 0 (a half circle, flat ends), c ... dx dy, v dy.
+        let path = els.iter().find(|e| e.starts_with("path")).expect("the mark");
+        let d = path.split("d=\"").nth(1).unwrap().split('"').next().unwrap();
+        let n: Vec<f32> = d.replace(['M', 'a', 'c', 'v'], " ").replace('-', " -").split([' ', ',']).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect();
+        let (x0, r, dx, dy) = (n[0], n[2], n[7], n[8]);
+        assert!(dy.abs() < 1e-3, "the hook's ends are level (it does not tilt): {d}");
+        assert!((dx - 2.0 * r).abs() < 1e-3, "the hook is a half circle: {d}");
+        let hook_x = x0 + dx / 2.0;
+        let (c1x, c2x, ex) = (x0 + dx + n[9], x0 + dx + n[11], x0 + dx + n[13]);
+        assert!((c2x - ex).abs() < 1e-3, "the stem leaves the curve vertically: {d}");
+        assert!(c1x >= x0 + dx - 1e-3, "the curve starts down the hook's right side: {d}");
+        for (what, x) in [("hook", hook_x), ("stem", ex), ("dot", dot_x)] {
+            assert!((x - 8.0).abs() < 0.05, "the {what} sits at x {x}, not on the ring's centre 8: {d}");
+        }
+        let w = |b: &str| attr(b, "stroke-width").unwrap();
+        assert!(w(ask) > w(help), "ask is heavier than help");
+        assert_ne!(ask, help);
+    }
+
     #[test]
     fn every_icon_is_documented() {
         let doc = include_str!("../docs/screens.md");

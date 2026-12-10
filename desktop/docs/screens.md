@@ -1331,7 +1331,7 @@ One mark per meaning, everywhere (rail, pane bars, menus, panels, palette):
 | `threads` | a sandbox's sessions and threads (`branch` is one worktree) |
 | `globe` | the sandbox's browser |
 | `shield` | network: hosts sbx asks about, rules |
-| `ask` | an agent's question waiting for you (Requests) |
+| `ask` | an agent's question waiting for you (Requests): a ring and an upright question mark, outline only (the ground shows through), heavier than `help`'s ring |
 | `key` | the environment file (sbxenv.yaml) |
 | `remote` | remote control from claude.ai |
 | `prompt` | a shell (Bash) |
