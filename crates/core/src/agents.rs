@@ -206,8 +206,9 @@ pub struct Unanswerable {
     /// `background`: a harness background session, with no terminal.
     /// `no_terminal`: sbxw holds no terminal for the sandbox's main session
     /// (never opened in sbxw, or the daemon restarted since).
-    /// `remote`: the session came in over SSH or Claude Desktop, while
-    /// sbxw's terminal is another session's.
+    /// `remote`: the session came in over SSH or Claude Desktop (or was
+    /// first seen outside the main checkout), while sbxw's terminal is
+    /// another session's (`tty` 1) or none it can name (`tty` 0).
     /// `old_hook`: several sessions, and one at least was reported by a
     /// hook older than v3, whose dead records cannot be told from live ones.
     /// `several_sessions`: several sessions share the sandbox and none or
@@ -1411,7 +1412,9 @@ impl AgentBook {
         if siblings.len() == 1 || (tty_keys.len() == 1 && **tty_keys[0] == *key) {
             return Ok(());
         }
-        why.reason = if me.is_some_and(|s| s.origin == SessionOrigin::Remote) && tty_keys.len() == 1 {
+        // Not a tty session itself: sbxw's terminal holds another one, or
+        // none it can name (the rest are threads, each in its own terminal).
+        why.reason = if me.is_some_and(|s| s.origin == SessionOrigin::Remote) && tty_keys.len() <= 1 {
             "remote"
         } else if siblings.iter().filter_map(|k| self.statuses.get(*k)).any(|s| s.hook_version < crate::history::HOOK_VERSION_TRANSCRIPT) {
             "old_hook"
@@ -2902,6 +2905,25 @@ mod tests {
                 let out = book.apply("n", &ev(&term("SessionStart", "ssh", "11:1")), SessionOrigin::Remote, true, 2);
                 assert_eq!(info_of(&out, "ssh").unanswerable.as_deref().map(|u| u.reason), Some("remote"));
                 assert!(info_of(&out, "a").answerable);
+            }),
+            ("the_only_main_session_beside_threads_and_not_a_tty_one_says_remote", &|| {
+                // T-49: the main checkout's one session reads as not the tty's, and
+                // its threads run beside it, each in its own terminal. Said as remote
+                // with no terminal session (tty 0), never several_sessions of one.
+                let mut book = AgentBook::new();
+                book.apply("n", &ev(&term("SessionStart", "lead", "10:1")), SessionOrigin::Tty, true, 1);
+                for (n, t) in ["design", "screens", "audit"].iter().enumerate() {
+                    let mut v = term("SessionStart", &format!("t-{t}"), &format!("{}:1", 20 + n));
+                    v["sbxw_thread"] = (*t).into();
+                    v["cwd"] = "/w/.sbxw-worktrees/team-p-1".into();
+                    book.apply("n", &ev(&v), SessionOrigin::Remote, true, 2 + n as u64);
+                }
+                let mut ssh = term("PreToolUse", "lead", "10:1");
+                ssh["ssh_env"] = json!(["SSH_TTY"]);
+                let out = book.apply("n", &ev(&ssh), SessionOrigin::Remote, true, 9);
+                let u = info_of(&out, "lead").unanswerable.as_deref().copied().expect("a reason");
+                assert_eq!((u.reason, u.sessions, u.tty), ("remote", 1, 0));
+                assert!(book.can_type_into("n").is_err());
             }),
         ]);
     }
