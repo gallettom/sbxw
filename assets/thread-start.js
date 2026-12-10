@@ -94,8 +94,8 @@ function main() {
   }
   lines.push("Commit before long builds, so a restart costs little.");
   lines.push(
-    "Tests: run only the tests of what you touched, then report done. The plan's whole battery " +
-      "runs once, on its CI branch, after the lead proposes the merge: not by you.",
+    "Tests: run only the tests of what you touched. In a lead's plan, the whole battery is " +
+      "not yours to run: sbxw's test queue runs it before the merge.",
   );
   return lines.join("\n");
 }

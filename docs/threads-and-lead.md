@@ -282,7 +282,7 @@ against main before reporting done, do nothing if another session of the same
 name already works in the worktree, send what the lead must read by
 `SendMessage`, stop at a refused hook, a blocked host or a pending
 approval, and run only the tests of what the thread touched, then report done:
-the whole battery runs once, on the plan's CI branch, after `propose_merge`. A repository's own rules (build commands, what not to touch) go in
+the plan's whole battery is not the thread's to run, sbxw's test queue runs it before the merge. A repository's own rules (build commands, what not to touch) go in
 its root `CLAUDE.md`, which every session reads by itself; sbxw's own is the
 example. The lead's goal then says only what is specific to the thread.
 
@@ -891,6 +891,19 @@ decisions and warnings follow the same order, newest first.
 - **A person decides the plan and the merge.** Approve, refuse and merge exist
   only on the daemon's UI listener, which sandboxes can't reach. No agent can
   approve its own plan.
+- **The lead changes nothing in the project, and sbxw refuses it when it
+  tries.** `/lead` says so in words; the daemon's hook route holds it: a tool
+  call of the lead's own process is refused before it runs when it is an
+  edit tool (Edit, Write, MultiEdit, NotebookEdit) on a file of the workspace
+  outside `.sbxw-artifacts/`, or a `git` command that commits, merges,
+  rebases, pushes, or deletes a branch or a worktree (`commit`, `merge`,
+  `pull`, `rebase`, `cherry-pick`, `revert`, `am`, `push`, `branch -d`,
+  `worktree remove`). The refusal says what to do instead. It names the lead
+  by its agent process, so a thread, another main session, and a session
+  whose hook does not say its process are never refused; ending lead mode
+  ends it. Not caught: a file written by a shell command (`sed -i`, `>`),
+  and a command inside `bash -c "..."` or `$(...)`. A daemon that does not
+  answer the hook in time lets the call run.
 - **After approval, the lead and its threads write to each other without a
   click.** That's Claude Code's own messaging, and the sandbox is the boundary:
   any session in it can already write to any other. Nothing reaches another

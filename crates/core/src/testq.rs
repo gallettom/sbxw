@@ -585,7 +585,7 @@ impl Book {
 /// cut it into segments. Each segment also loses its leading variable
 /// assignments (`X=1 cmd`) and its trailing redirections (`2>&1`,
 /// `> out.log`): neither changes which command runs.
-fn segments(command: &str) -> Vec<String> {
+pub(crate) fn segments(command: &str) -> Vec<String> {
     let mut out = vec![];
     let mut cur = String::new();
     let (mut quote, mut chars) = (None::<char>, command.chars().peekable());

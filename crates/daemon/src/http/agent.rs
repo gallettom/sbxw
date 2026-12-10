@@ -61,7 +61,8 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// Answered with what the hook should print: on a thread's Bash call that
-/// is its plan's whole test command, a deny; otherwise what sbxw holds for
+/// is its plan's whole test command, a deny; on a call of the lead's own
+/// session that would change the project, a deny; otherwise what sbxw holds for
 /// the session as context (svc::inbox: its inbox on PostToolUse,
 /// UserPromptSubmit, SessionStart and, as the reason to go on, Stop; the
 /// lead's instructions on a new conversation; a low-battery note for a
@@ -73,7 +74,8 @@ async fn hook(State(app): S, Agent(me): Agent, Json(body): Json<Value>) -> Json<
     // A thread about to run its plan's whole test command is sent to the
     // queue (svc::testq). The hook prints this answer; a daemon that does
     // not answer within the hook's limit lets the command run.
-    let refused = app.tests_gate(&me, &body);
+    // The lead's own session changes nothing in the project (svc::lead).
+    let refused = app.tests_gate(&me, &body).or_else(|| app.lead_gate(&me, &body));
     let event = body["hook_event_name"].as_str().unwrap_or("").to_string();
     let ev = body.clone();
     app.ingest_hook(&me, body);

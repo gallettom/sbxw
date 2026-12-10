@@ -440,7 +440,7 @@ impl App {
 /// What a thread is told when it runs the plan's whole test command itself.
 pub const GATE_REASON: &str = "sbxw: this is your plan's whole test command, which a thread does not run. \
 Run only the tests of what you touched (one test, one package: fine to run yourself), commit, and report done: \
-the whole battery runs once, on the plan's CI branch, after the lead proposes the merge. \
+the whole battery runs once before the merge, through sbxw's test queue (on the plan's CI branch, when it has one). \
 For a risky change, commit and call run_tests (MCP sbxw-relay): it answers a stored result at once when the code did not change.";
 
 /// The refusal outside any plan with an approved test command.
