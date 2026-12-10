@@ -2,6 +2,7 @@
 # The one place that knows this repository's test commands.
 #
 #   scripts/run-suite.sh crates|js|desktop|all
+#   scripts/run-suite.sh crates|js|desktop FILTER...
 #
 #   crates   CARGO_PROFILE_DEV_DEBUG=0 cargo test -p sbxw-core -p sbxw-daemon
 #            -p sbxw-sbx -p sbxw
@@ -13,6 +14,14 @@
 #            (--no-fail-fast: without it a failing lib test makes cargo skip
 #            desktop/tests/*, which once hid failures)
 #   all      the three, one after the other, none skipped because another failed
+#
+# FILTER (not with all): only the matching tests of that suite. For crates
+# and desktop, cargo's test name filters (a test runs when its full name,
+# `shell::resize_tests::...`, contains one of them); for js, test file names
+# (`markdown` runs tests/js/*markdown*.test.mjs). A filtered run says so in
+# its header and its summary line (`..., filtered by <filters>`), so it is
+# never mistaken for a full one, and fails when no test matched. A thread
+# runs only filtered suites; the whole battery runs on the plan's CI branch.
 #
 # Why these settings (measured 2026-12-07, 10 cores, 11 GB; details in
 # desktop/docs/testing.md, "Running them"):
@@ -58,7 +67,8 @@
 # the format). They are printed as skipped; a bad line stops the run before
 # anything starts. Exits non-zero when any suite fails; ends with one summary
 # line per suite: `suite <name>: PASS|FAIL (<n> passed, <n> failed, <n>
-# quarantined) <s>s`.
+# quarantined) <s>s` (a filtered run: `... quarantined, filtered by <filters>)
+# <s>s`).
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -66,15 +76,22 @@ root="$(cd "$here/.." && pwd)"
 target="${SBXW_TEST_TARGET:-$root/target/run-suite}"
 
 usage() {
-  echo "usage: scripts/run-suite.sh crates|js|desktop|all" >&2
+  echo "usage: scripts/run-suite.sh crates|js|desktop|all, or crates|js|desktop FILTER..." >&2
   exit 2
 }
-[ $# -eq 1 ] || usage
+[ $# -ge 1 ] || usage
 case "$1" in
   crates | js | desktop) suites=("$1") ;;
-  all) suites=(crates js desktop) ;;
+  all) [ $# -eq 1 ] || { echo "run-suite: all takes no filter (it is the whole battery)" >&2; usage; }; suites=(crates js desktop) ;;
   *) usage ;;
 esac
+shift
+filters=("$@")
+for f in ${filters[@]+"${filters[@]}"}; do
+  case "$f" in
+    "" | -*) echo "run-suite: a filter is a test name or file name part, not \"$f\"" >&2; usage ;;
+  esac
+done
 
 log="$(mktemp)"
 tmp_root="${TMPDIR:-/tmp}"
@@ -108,7 +125,11 @@ run_one() {
     [ -n "$name" ] && names+=("$name")
   done <<< "$out"
 
-  echo "== suite $suite =="
+  if [ "${#filters[@]}" -gt 0 ]; then
+    echo "== suite $suite, filtered by ${filters[*]} =="
+  else
+    echo "== suite $suite =="
+  fi
   for name in ${names[@]+"${names[@]}"}; do echo "quarantined, skipped: $name"; done
 
   case "$suite" in
@@ -116,13 +137,26 @@ run_one() {
       local skip=()
       for name in ${names[@]+"${names[@]}"}; do skip+=(--skip "$name"); done
       if [ "$suite" = crates ]; then
-        (cd "$root" && CARGO_TARGET_DIR="$target/crates" CARGO_PROFILE_DEV_DEBUG=0 cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw -- ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
+        (cd "$root" && CARGO_TARGET_DIR="$target/crates" CARGO_PROFILE_DEV_DEBUG=0 cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw -- ${filters[@]+"${filters[@]}"} ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
       else
-        (cd "$root/desktop" && CARGO_TARGET_DIR="$target/desktop" CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --no-fail-fast -- ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
+        (cd "$root/desktop" && CARGO_TARGET_DIR="$target/desktop" CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --no-fail-fast -- ${filters[@]+"${filters[@]}"} ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
       fi
       ;;
     js)
-      local flags=() pattern
+      local flags=() pattern files=() f
+      if [ "${#filters[@]}" -gt 0 ]; then
+        for f in "$root"/tests/js/*.test.mjs; do
+          for pattern in "${filters[@]}"; do
+            case "$(basename "$f")" in *"$pattern"*) files+=("tests/js/$(basename "$f")"); break ;; esac
+          done
+        done
+        if [ "${#files[@]}" -eq 0 ]; then
+          echo "run-suite: no test file of tests/js matches ${filters[*]}" | tee "$log" >&2
+          return 1
+        fi
+      else
+        files=(tests/js/*.test.mjs)
+      fi
       if [ "${#names[@]}" -gt 0 ]; then
         # --test-skip-pattern needs node 22.1 or later.
         node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 1) ? 0 : 1)' \
@@ -139,7 +173,7 @@ run_one() {
       (cd "$root" && ${bound[@]+"${bound[@]}"} node --test --test-timeout=60000 \
         --test-reporter=spec --test-reporter-destination=stdout \
         --test-reporter="$here/js-ledger.mjs" --test-reporter-destination="$ledger" \
-        ${flags[@]+"${flags[@]}"} tests/js/*.test.mjs) 2>&1 | tee "$log"
+        ${flags[@]+"${flags[@]}"} "${files[@]}") 2>&1 | tee "$log"
       local status=$?
       if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
         echo "run-suite: the js suite was still running after ${js_limit} s (it normally takes under 10 s): stopped, a failure" | tee -a "$log" >&2
@@ -150,7 +184,7 @@ run_one() {
         return 2
       fi
       # A file cut short is a failure, though node said nothing.
-      (cd "$root" && node "$here/js-ledger.mjs" check "$ledger" tests/js/*.test.mjs) 2>&1 | tee -a "$log" >&2
+      (cd "$root" && node "$here/js-ledger.mjs" check "$ledger" "${files[@]}") 2>&1 | tee -a "$log" >&2
       [ "${PIPESTATUS[0]}" -eq 0 ] || [ "$status" -ne 0 ] || status=1
       return "$status"
       ;;
@@ -173,9 +207,18 @@ for suite in "${suites[@]}"; do
   rm -rf "$suite_tmp"
   suite_tmp=""
   read -r passed failed < <(count "$suite")
+  filtered=""
+  if [ "${#filters[@]}" -gt 0 ]; then
+    filtered=", filtered by ${filters[*]}"
+    # A filter that matched nothing is a typo, not a pass.
+    if [ "$status" -eq 0 ] && [ "$((passed + failed))" -eq 0 ]; then
+      echo "run-suite: no $suite test matched ${filters[*]}" >&2
+      status=1
+    fi
+  fi
   [ "$status" -ne 0 ] && overall=1
   if [ "$status" -eq 0 ]; then verdict=PASS; else verdict=FAIL; fi
-  summary+=("suite $suite: $verdict ($passed passed, $failed failed, ${#names[@]} quarantined) $((SECONDS - start))s")
+  summary+=("suite $suite: $verdict ($passed passed, $failed failed, ${#names[@]} quarantined$filtered) $((SECONDS - start))s")
 done
 
 echo
