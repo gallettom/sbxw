@@ -321,6 +321,32 @@ async fn a_thread_s_message_never_reaches_another_session() {
     let mut ssh = ev(None, "PostToolUse");
     ssh["ssh_env"] = json!(["SSH_CONNECTION"]);
     assert!(app.inbox_recipient(&sb, &ssh).is_none(), "an SSH session is not the main session");
+    // T-49: the session sbxw's live main terminal started (its attach) works in
+    // a thread's worktree: still the main session. No attach, a stale one, a
+    // thread's name, SSH, or the terminal closed: read by its cwd, as before.
+    let moved = SandboxRef::parse("inboxmoved").unwrap();
+    app.store.update(&moved, |r| r.workspace = Some("/w".into())).unwrap();
+    let pty = echo_main(&app, &moved).await;
+    let stale = app.note_attach(&moved);
+    let nonce = app.note_attach(&moved);
+    let mut away = ev(None, "PostToolUse");
+    away["cwd"] = "/w/.sbxw-worktrees/team-p-1".into();
+    assert!(app.inbox_recipient(&moved, &away).is_none(), "no attach: a cwd outside the checkout, as before");
+    away["sbxw_attach"] = stale.into();
+    assert!(app.inbox_recipient(&moved, &away).is_none(), "a stale attach proves nothing");
+    away["sbxw_attach"] = nonce.into();
+    assert_eq!(app.inbox_recipient(&moved, &away), Some(To::Main), "the terminal's own process");
+    app.deliver(&moved, &SessionKind::Agent, Kind::Answer, "relay request r-9", "for main only", None).unwrap();
+    assert!(context(&answer(&app, &moved, &away)).contains("for main only"), "reached where it works");
+    let mut named = away.clone();
+    named["sbxw_thread"] = "a".into();
+    assert_eq!(app.inbox_recipient(&moved, &named), Some(To::Thread("a".into())), "a thread's name wins over the attach");
+    let mut over_ssh = away.clone();
+    over_ssh["ssh_env"] = json!(["SSH_CONNECTION"]);
+    assert!(app.inbox_recipient(&moved, &over_ssh).is_none(), "SSH wins over the attach");
+    pty.kill();
+    assert!(until(|| !app.sessions.is_live(&SessionKey::agent(&moved))).await, "the terminal closed");
+    assert!(app.inbox_recipient(&moved, &away).is_none(), "no live terminal: nothing proven");
     // Another sandbox's thread a.
     let other = SandboxRef::parse("inboxother").unwrap();
     assert_eq!(answer(&app, &other, &ev(Some("a"), "PostToolUse")), json!({}));

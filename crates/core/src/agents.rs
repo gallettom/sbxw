@@ -381,21 +381,51 @@ pub struct OriginEvidence<'a> {
 /// rest. Silence is never evidence: a hook that reported nothing leaves
 /// `Unknown`, not `Tty`.
 pub fn classify_origin(ev: &OriginEvidence<'_>) -> SessionOrigin {
-    let client = ev.ancestry.iter().any(|name| {
-        let n = name.trim().to_ascii_lowercase();
-        n == "server" || n == "sshd" || n == "ssh" || n.starts_with("sshd:")
-    });
-    if client || !ev.ssh_env.is_empty() {
-        return SessionOrigin::Remote;
-    }
-    // Named by sbxw, so not its main agent — even when it works in the same
-    // checkout, where the cwd below would read it as the tty's.
-    if ev.thread.is_some() {
+    if client_marker(ev.ssh_env, ev.ancestry, ev.thread) {
         return SessionOrigin::Remote;
     }
     match classify_by_cwd(ev.cwd, ev.workspace) {
         SessionOrigin::Unknown if ev.hook_version >= 2 => SessionOrigin::Tty,
         other => other,
+    }
+}
+
+/// The evidence of [`classify_origin`] that holds wherever the session works
+/// now: a client in its ancestry or sshd's environment, or a thread's name
+/// (named by sbxw, so not its main agent, even when it works in the same
+/// checkout, where the cwd would read it as the tty's). The cwd is not in it.
+pub fn client_marker(ssh_env: &[String], ancestry: &[String], thread: Option<&str>) -> bool {
+    let client = ancestry.iter().any(|name| {
+        let n = name.trim().to_ascii_lowercase();
+        n == "server" || n == "sshd" || n == "ssh" || n.starts_with("sshd:")
+    });
+    client || !ssh_env.is_empty() || thread.is_some()
+}
+
+/// sbxw's proof that `event` comes from the process its live main terminal
+/// started: the event carries the attach sbxw put in that terminal's
+/// environment (`SBXW_ATTACH`, hook v6), `nonce` is the sandbox's current
+/// one, the terminal is live (`live`), and no client marker says otherwise
+/// ([`client_marker`]). A hook older than v6, no attach since the daemon
+/// started, or a stale one prove nothing.
+pub fn terminal_proof(event: &HookEvent<'_>, nonce: Option<&str>, live: bool) -> bool {
+    live && nonce.is_some_and(|n| !n.is_empty() && event.attach() == Some(n))
+        && !client_marker(&event.strings("ssh_env"), &event.strings("ancestry"), event.thread())
+}
+
+/// A record's origin after one more event read as `origin`. Only ever moved
+/// away from Unknown: one unreadable read must not demote a session whose
+/// origin was already established. A tty record also resists a Remote
+/// reading when sbxw proves the event its terminal's (`proof`,
+/// [`terminal_proof`]): the hook's cwd is where the session works now (its
+/// shell `cd`s), so the main session that works in a thread's worktree stays
+/// the terminal's. Without the proof, today's reading stands.
+fn fold_origin(was: SessionOrigin, origin: SessionOrigin, proof: bool) -> SessionOrigin {
+    let resists = proof && was == SessionOrigin::Tty && origin == SessionOrigin::Remote;
+    if origin == SessionOrigin::Unknown || resists {
+        was
+    } else {
+        origin
     }
 }
 
@@ -948,6 +978,19 @@ pub struct AgentBook {
     /// The account's latest usage reading, as the daemon last handed it
     /// ([`AgentBook::set_usage`]): evidence for a usage limit.
     usage: Usage,
+    /// Per sandbox, the attach of its main terminal's last start
+    /// ([`AgentBook::set_attach`]): what [`terminal_proof`] checks.
+    attaches: BTreeMap<String, Secret>,
+}
+
+/// A value kept out of `Debug` output (and so out of logs).
+#[derive(Clone, Default)]
+struct Secret(String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1009,13 +1052,20 @@ impl AgentBook {
         Self::default()
     }
 
+    /// sbxw starts `sandbox`'s main terminal with this `SBXW_ATTACH`: the
+    /// process whose hook reports it is that terminal's. Never served.
+    pub fn set_attach(&mut self, sandbox: &str, nonce: &str) {
+        self.attaches.insert(sandbox.to_string(), Secret(nonce.to_string()));
+    }
+
     /// Sbxw is about to type `text` into one of `sandbox`'s sessions.
     pub fn note_typed(&mut self, sandbox: &str, text: &str, now: u64) {
         self.typed.note(sandbox, text, now);
     }
 
     /// File what a hook event says of its agent process `proc`.
-    fn note_proc(&mut self, sandbox: &str, proc: &str, event: &HookEvent<'_>, session_id: &str, origin: SessionOrigin, now: u64) {
+    #[allow(clippy::too_many_arguments)]
+    fn note_proc(&mut self, sandbox: &str, proc: &str, event: &HookEvent<'_>, session_id: &str, origin: SessionOrigin, proof: bool, now: u64) {
         let pk = (sandbox.to_string(), proc.to_string());
         if !self.procs.contains_key(&pk) && self.procs.keys().filter(|(sb, _)| sb == sandbox).count() >= PROCS_MAX {
             if let Some(old) = self.procs.iter().filter(|((sb, _), _)| sb == sandbox).min_by_key(|(_, r)| r.event_ms).map(|(k, _)| k.clone()) {
@@ -1038,9 +1088,7 @@ impl AgentBook {
             r.thread = Some(t.to_string());
         }
         r.bg |= event.harness_background();
-        if origin != SessionOrigin::Unknown {
-            r.origin = origin;
-        }
+        r.origin = fold_origin(r.origin, origin, proof);
     }
 
     /// The agent processes of `sandbox`'s main checkout that could hold its
@@ -1146,8 +1194,9 @@ impl AgentBook {
                 self.procs.retain(|(sb, pr), r| sb != sandbox || Some(pr.as_str()) == proc || !covers(r.agent_name.as_deref()) || l.iter().any(|x| x == pr));
             }
         }
+        let proof = terminal_proof(event, self.attaches.get(sandbox).map(|n| n.0.as_str()), has_pty);
         if let Some(p) = proc {
-            self.note_proc(sandbox, p, event, &key.session_id, origin, now);
+            self.note_proc(sandbox, p, event, &key.session_id, origin, proof, now);
         }
         let typed = &self.typed;
         let st = self.statuses.entry(key.clone()).or_default();
@@ -1186,11 +1235,7 @@ impl AgentBook {
         if let Some(thread) = event.thread() {
             st.thread = Some(thread.to_string());
         }
-        // Only ever upgraded away from Unknown: one unreadable read must not
-        // demote a session whose origin was already established.
-        if origin != SessionOrigin::Unknown {
-            st.origin = origin;
-        }
+        st.origin = fold_origin(st.origin, origin, proof);
         let ended = apply(event, st, now, &self.usage, &|t| typed.typed(sandbox, t, now));
         out.extend(self.emit(sandbox, has_pty, now));
         if ended {
@@ -2924,6 +2969,78 @@ mod tests {
                 let u = info_of(&out, "lead").unanswerable.as_deref().copied().expect("a reason");
                 assert_eq!((u.reason, u.sessions, u.tty), ("remote", 1, 0));
                 assert!(book.can_type_into("n").is_err());
+            }),
+            ("the_terminal_s_own_process_stays_its_terminal_s_in_a_thread_s_worktree", &|| {
+                // T-49: the lead, started by sbxw's main terminal (its attach), `cd`s
+                // into a shared plan's worktree; its next events carry that cwd,
+                // which the daemon reads as Remote. Threads run beside it.
+                let lead_in = |book: &mut AgentBook| {
+                    book.set_attach("n", "c0ffee01");
+                    let mut v = term("SessionStart", "lead", "10:1");
+                    v["sbxw_attach"] = "c0ffee01".into();
+                    book.apply("n", &ev(&v), SessionOrigin::Tty, true, 1);
+                    for (n, t) in ["design", "screens"].iter().enumerate() {
+                        let mut v = term("SessionStart", &format!("t-{t}"), &format!("{}:1", 20 + n));
+                        v["sbxw_thread"] = (*t).into();
+                        v["cwd"] = "/w/.sbxw-worktrees/team-p-1".into();
+                        book.apply("n", &ev(&v), SessionOrigin::Remote, true, 2 + n as u64);
+                    }
+                    let mut away = term("PreToolUse", "lead", "10:1");
+                    away["cwd"] = "/w/.sbxw-worktrees/team-p-1".into();
+                    away
+                };
+                // With the terminal's attach, live: still the terminal's, typed into.
+                let mut book = AgentBook::new();
+                let mut away = lead_in(&mut book);
+                away["sbxw_attach"] = "c0ffee01".into();
+                let out = book.apply("n", &ev(&away), SessionOrigin::Remote, true, 9);
+                let lead = info_of(&out, "lead");
+                assert!(lead.answerable, "the terminal's own process: {:?}", lead.unanswerable);
+                assert_eq!(lead.origin, SessionOrigin::Tty);
+                assert_eq!(book.answerable("n").unwrap().session_id, "lead");
+                assert!(book.can_type_into("n").is_ok());
+                assert_eq!(book.main_procs("n").iter().map(|p| p.session_id.as_str()).collect::<Vec<_>>(), ["lead"]);
+                // The attach is never on the wire.
+                assert!(!serde_json::to_string(&out).unwrap().contains("c0ffee01"));
+                // A child `claude -p` of the lead inherits its attach; first seen in
+                // the checkout it is a second tty session: read-only, as today.
+                let mut child = term("SessionStart", "child", "11:1");
+                child["sbxw_attach"] = "c0ffee01".into();
+                let out = book.apply("n", &ev(&child), SessionOrigin::Tty, true, 10);
+                assert!(out.iter().all(|i| !i.answerable), "two tty sessions: nobody's");
+                assert!(book.can_type_into("n").is_err());
+                // Without proof, today's reading: no attach, a stale one, a closed
+                // terminal, or a client marker beside the attach.
+                let unproven: [(&str, &dyn Fn(&mut Value), bool); 5] = [
+                    ("no attach", &|_| {}, true),
+                    ("a stale attach", &|v| v["sbxw_attach"] = "c0ffee00".into(), true),
+                    ("no live terminal", &|v| v["sbxw_attach"] = "c0ffee01".into(), false),
+                    ("ssh", &|v| {
+                        v["sbxw_attach"] = "c0ffee01".into();
+                        v["ssh_env"] = json!(["SSH_TTY"]);
+                    }, true),
+                    ("desktop", &|v| {
+                        v["sbxw_attach"] = "c0ffee01".into();
+                        v["ancestry"] = json!(["server", "claude"]);
+                    }, true),
+                ];
+                for (what, f, live) in unproven {
+                    let mut book = AgentBook::new();
+                    let mut away = lead_in(&mut book);
+                    f(&mut away);
+                    let out = book.apply("n", &ev(&away), SessionOrigin::Remote, live, 9);
+                    assert_eq!(info_of(&out, "lead").origin, SessionOrigin::Remote, "{what}");
+                    assert!(!info_of(&out, "lead").answerable, "{what}");
+                    assert!(book.main_procs("n").is_empty(), "{what}");
+                }
+                // A thread's name beside the attach: a thread, never the terminal's.
+                let mut book = AgentBook::new();
+                let mut away = lead_in(&mut book);
+                away["sbxw_attach"] = "c0ffee01".into();
+                away["sbxw_thread"] = "design".into();
+                let out = book.apply("n", &ev(&away), SessionOrigin::Remote, true, 9);
+                assert_eq!(info_of(&out, "lead").origin, SessionOrigin::Remote);
+                assert!(book.answerable("n").is_err());
             }),
         ]);
     }
