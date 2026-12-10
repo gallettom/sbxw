@@ -56,10 +56,12 @@ fn on_ime(s: &mut App, ime: &rune::Ime, tx: &mut Tx) -> bool {
 
 // The status bar asks for stats only while the window shows.
 fn on_visibility(s: &mut App, shown: bool, _tx: &mut Tx) {
+    windows::stall::note(|| format!("main: {}", if shown { "shown" } else { "hidden" }));
     s.statusbar_visible(shown);
 }
 
 fn view(s: &App, cx: &mut Cx<App>) -> El {
+    windows::stall::note(|| "main: view".into());
     let t = sbxw_desktop::perf::start();
     let el = shell::view(s, cx);
     sbxw_desktop::perf::done(t, || "view (the core's element tree)".to_string());

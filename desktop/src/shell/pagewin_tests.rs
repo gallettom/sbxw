@@ -70,6 +70,7 @@ impl Step {
 /// exit ends it.
 fn watchdog(bound: std::time::Duration, body: impl FnOnce(&Step) + Send + 'static) {
     let step = Step::default();
+    step.at("its start, before any step");
     let last = step.clone();
     let (done, finished) = mpsc::channel::<()>();
     let t = std::thread::Builder::new()
