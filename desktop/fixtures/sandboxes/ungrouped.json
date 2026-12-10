@@ -1,0 +1,471 @@
+{
+  "about": "No groups, as in the person's picture: shop open with its session lines (each state), the others ungrouped; a long name and several stopped sandboxes below (sidebar-inset).",
+  "daemon": {
+    "sandboxes": [
+      {
+        "name": "shop",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/shop",
+        "model": "claude-opus-5-5",
+        "model_name": "Opus 5.5"
+      },
+      {
+        "name": "shop-ci",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/shop-ci",
+        "model": "claude-opus-5-5",
+        "model_name": "Opus 5.5"
+      },
+      {
+        "name": "notes",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/notes",
+        "model": "claude-opus-5-5",
+        "model_name": "Opus 5.5"
+      },
+      {
+        "name": "api",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/api",
+        "model": "claude-sonnet-5-5",
+        "model_name": "Opus 5.5"
+      },
+      {
+        "name": "docs-site",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/docs-site",
+        "model": "claude-opus-5-5",
+        "model_name": "Opus 5.5"
+      },
+      {
+        "name": "billing-reconciliation-service",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/billing-reconciliation-service",
+        "model": "claude-sonnet-5-5",
+        "model_name": "Sonnet 5.5"
+      },
+      {
+        "name": "cli",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/cli",
+        "model": "claude-sonnet-5-5",
+        "model_name": "Sonnet 5.5"
+      },
+      {
+        "name": "player",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/player",
+        "model": "claude-sonnet-5-5",
+        "model_name": "Sonnet 5.5"
+      },
+      {
+        "name": "streamer",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/streamer",
+        "model": "claude-sonnet-5-5",
+        "model_name": "Sonnet 5.5"
+      },
+      {
+        "name": "terraform",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/terraform",
+        "model": "claude-sonnet-5-5",
+        "model_name": "Sonnet 5.5"
+      },
+      {
+        "name": "transcode",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/transcode",
+        "model": "claude-sonnet-5-5",
+        "model_name": "Sonnet 5.5"
+      }
+    ],
+    "sessions": [
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "overlay-switch",
+        "cwd": "/Users/me/dev/shop/.sbxw-worktrees/overlay-switch",
+        "title": "Switch overlays without a flash"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "ticket-move",
+        "cwd": "/Users/me/dev/shop/.sbxw-worktrees/ticket-move"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "attention",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "kanban-drag",
+        "cwd": "/Users/me/dev/shop/.sbxw-worktrees/kanban-drag"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "harness-audit",
+        "cwd": "/Users/me/dev/shop/.sbxw-worktrees/harness-audit",
+        "title": "Audit the harness for stale hooks"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "search-index",
+        "cwd": "/Users/me/dev/shop/.sbxw-worktrees/search-index"
+      },
+      {
+        "sandbox": "api",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001
+      },
+      {
+        "sandbox": "api",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "rate-limits"
+      },
+      {
+        "sandbox": "shop-ci",
+        "mode": "claude",
+        "state": "attention",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001
+      },
+      {
+        "sandbox": "docs-site",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "title": "Rewrite the install page"
+      }
+    ],
+    "threads": {
+      "shop": {
+        "ok": true,
+        "threads": [
+          {
+            "name": "overlay-switch",
+            "open": true,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "ticket-move",
+            "open": true,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "kanban-drag",
+            "open": true,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "harness-audit",
+            "open": true,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "search-index",
+            "open": true,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "refunds",
+            "open": false,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "old-import",
+            "open": false,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "docs-pass",
+            "open": false,
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "worktree": "own"
+          }
+        ],
+        "open": 6,
+        "max": 10
+      },
+      "api": {
+        "ok": true,
+        "threads": [
+          {
+            "name": "rate-limits",
+            "open": true,
+            "repo": "",
+            "model": "claude-sonnet-5-5",
+            "worktree": "same"
+          }
+        ],
+        "open": 2,
+        "max": 5
+      },
+      "shop-ci": {
+        "ok": true,
+        "threads": [],
+        "open": 1,
+        "max": 5
+      },
+      "notes": {
+        "ok": true,
+        "threads": [],
+        "open": 0,
+        "max": 5
+      },
+      "docs-site": {
+        "ok": true,
+        "threads": [],
+        "open": 1,
+        "max": 5
+      }
+    },
+    "plans": [
+      {
+        "id": "p-dots",
+        "sandbox": "shop",
+        "summary": "Every state.",
+        "threads": [
+          {
+            "name": "overlay-switch",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "working",
+            "summary": ""
+          },
+          {
+            "name": "ticket-move",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "working",
+            "summary": ""
+          },
+          {
+            "name": "kanban-drag",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "blocked",
+            "summary": ""
+          },
+          {
+            "name": "harness-audit",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "idle",
+            "summary": ""
+          },
+          {
+            "name": "search-index",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "starting",
+            "summary": ""
+          },
+          {
+            "name": "refunds",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "done",
+            "summary": ""
+          },
+          {
+            "name": "old-import",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "failed",
+            "summary": ""
+          },
+          {
+            "name": "docs-pass",
+            "goal": "g",
+            "scope": "s",
+            "repo": "",
+            "model": "claude-opus-5-5",
+            "state": "stopped",
+            "summary": ""
+          }
+        ],
+        "state": "approved",
+        "variant": "split",
+        "justification": "j",
+        "lead": "shop lead",
+        "created_ms": 1763290000000,
+        "updated_ms": 1763290000000
+      }
+    ],
+    "leads": []
+  },
+  "app": {
+    "selected": "shop",
+    "panes": 2,
+    "open": [
+      "shop",
+      "api"
+    ],
+    "focused": 1
+  }
+}

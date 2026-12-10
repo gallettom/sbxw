@@ -1132,7 +1132,7 @@ pub fn to_json() -> serde_json::Value {
         "tree": { "line": tree::LINE, "elbow": tree::ELBOW, "lead": tree::LEAD },
         "drag": { "threshold": drag::THRESHOLD, "offset": drag::OFFSET, "source": drag::SOURCE, "mark": drag::MARK },
         "layout": {
-            "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W,
+            "top_bar_h": layout::TOP_BAR_H, "gutter": layout::GUTTER, "sidebar_w": layout::SIDEBAR_W, "sidebar_pad": layout::SIDEBAR_PAD,
             "pane_bar_h": layout::PANE_BAR_H, "traffic_lights_w": layout::TRAFFIC_LIGHTS_W,
             "rail_w": layout::RAIL_W, "pager_h": layout::PAGER_H, "control_h": layout::CONTROL_H, "dense_h": layout::DENSE_H, "large_h": layout::LARGE_H, "sidebar_min": layout::SIDEBAR_MIN, "sidebar_max": layout::SIDEBAR_MAX,
             "short_h": layout::SHORT_H, "avatar": layout::AVATAR,

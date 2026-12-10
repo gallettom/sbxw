@@ -355,12 +355,18 @@ fn several_sessions_hang_from_a_line_in_their_colour_and_one_takes_none() {
     let mut g = vec![];
     tree_colors(find(&n, "block-atlas").unwrap(), &mut g);
     assert!(!g.is_empty() && g.iter().all(|c| *c == hex(&groups["atlas-web"])), "the group's line: {g:?}");
-    // Every name starts at one x, in a group or not: the tree's lead column
-    // before every sandbox's stack.
+    // In a group, the tree's lead column before the sandbox's stack (the
+    // group's line hangs in it); out of a group none: nothing to hang from,
+    // the stack starts at the list's inset.
     let lead = Some(crate::luau::Size::Pt(crate::theme::tree::LEAD));
-    for k in ["sb-row-atlas-api", "sb-row-atlas-web", "sb-row-ivy", "sb-row-ember"] {
+    for k in ["sb-row-atlas-api", "sb-row-atlas-web"] {
         let r = find(&n, k).unwrap_or_else(|| panic!("{k}"));
         assert_eq!(r.children.first().and_then(|c| c.style.w), lead, "{k}");
+    }
+    for k in ["ivy", "ember"] {
+        let r = find(&n, &format!("sb-row-{k}")).unwrap_or_else(|| panic!("{k}"));
+        assert_eq!(r.children.len(), 1, "{k}: no lead column");
+        assert_eq!(key(&r.children[0]).as_deref(), Some(format!("sb-{k}").as_str()), "{k}: the stack first");
     }
     // Down to one session: the name's colour goes (the core drops the hue
     // too: a_sandboxs_own_colour_is_the_same_everywhere_and_goes_with_its_block).
@@ -925,14 +931,24 @@ fn twenty_sandboxes_draw_within_the_budgets() {
 /// One recipe for every sandbox (the person's screenshot: a lone stopped
 /// sandbox last in the list drew no card). A team leader (fjord, three
 /// sessions), lone running sandboxes, a group of stopped ones and a lone
-/// stopped one last: every sandbox's stack, out of a group or in one, has
-/// the same x and width, and every name starts at one x (the tree's lead
-/// column before each, no card).
+/// stopped one last: rows of one kind have the same x and width and their
+/// names one x. Out of a group a stack starts at the list's inset, the
+/// filter field's x and width (nothing to hang from, no lead column: the
+/// person's "room to take back at the left"); in a group it keeps the
+/// tree's lead for the group's line, no more. At 264 pt and at the least
+/// width, 200.
 #[test]
 fn every_sandbox_has_the_same_x_and_width_and_its_name_one_x() {
+    for win in [1284.0f32, 600.0] {
+        every_sandbox_lines_up(win);
+    }
+}
+
+fn every_sandbox_lines_up(win: f32) {
+    let lead = crate::theme::tree::LEAD;
     let mut a = app();
     a.feats.data.insert("leads".into(), serde_json::json!(["fjord"]));
-    let mut rt = rune::Runtime::new(a, view, (1284.0, 2400.0), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(a, view, (win, 2400.0), rune::Env::new(true, 1.0));
     crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
     let side = rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap();
     let n = side.last_good.clone().unwrap();
@@ -955,12 +971,23 @@ fn every_sandbox_has_the_same_x_and_width_and_its_name_one_x() {
     let status = |n: &str| sbs.as_array().unwrap().iter().find(|s| s["name"] == n).map(|s| s["status"].clone()).unwrap();
     assert_eq!(status(last), "stopped", "{last} last");
     assert_eq!(status("atlas-api"), "stopped");
-    let mut first: Option<([f32; 4], f32)> = None;
-    for (sb, _) in &cards {
+    let sidebar = rt.state.sidebar_w();
+    assert_eq!(sidebar, if win > 1000.0 { crate::theme::layout::SIDEBAR_W } else { crate::theme::layout::SIDEBAR_MIN });
+    let (field, _) = rt.presented("filter").expect("the filter field");
+    assert!((field[2] - (sidebar - 2.0 * crate::theme::layout::SIDEBAR_PAD)).abs() < 0.5, "{win}: the field {field:?}");
+    let mut kinds: [Option<([f32; 4], f32)>; 2] = [None, None];
+    for (sb, block) in &cards {
+        let grouped = !block.starts_with("block-ungrouped");
         let (r, _) = rt.presented(&format!("sb-{sb}")).unwrap_or_else(|| panic!("{sb}'s stack drawn"));
         let (t, _) = rt.presented(&format!("name-{sb}")).unwrap_or_else(|| panic!("{sb}'s name drawn"));
-        let (f, fx) = *first.get_or_insert((r, t[0]));
-        assert!((r[0] - f[0]).abs() < 0.5 && (r[2] - f[2]).abs() < 0.5, "{sb}'s stack {r:?}, the first {f:?}");
-        assert!((t[0] - fx).abs() < 0.5, "{sb}'s name at {}, the first at {fx}", t[0]);
+        // Its x and width: the list's inset, plus the lead in a group.
+        let inset = if grouped { lead } else { 0.0 };
+        assert!((r[0] - (field[0] + inset)).abs() < 0.5 && (r[2] - (field[2] - inset)).abs() < 0.5, "{win} {sb} (grouped {grouped}): {r:?}, the field {field:?}");
+        let (f, fx) = *kinds[grouped as usize].get_or_insert((r, t[0]));
+        assert!((r[0] - f[0]).abs() < 0.5 && (r[2] - f[2]).abs() < 0.5, "{sb}'s stack {r:?}, the first of its kind {f:?}");
+        assert!((t[0] - fx).abs() < 0.5, "{sb}'s name at {}, the first of its kind at {fx}", t[0]);
     }
+    // Both kinds drawn, their names a lead apart.
+    let [Some((_, out)), Some((_, inn))] = kinds else { panic!("{win}: both kinds: {cards:?}") };
+    assert!((inn - out - lead).abs() < 0.5, "{win}: names at {out} and {inn}");
 }
