@@ -80,9 +80,14 @@ icons! {
     THREADS "threads" concat!(st!("circle", r#"cx="8" cy="3" r="1.5""#), st!("circle", r#"cx="3.5" cy="13" r="1.5""#), st!("circle", r#"cx="8" cy="13" r="1.5""#), st!("circle", r#"cx="12.5" cy="13" r="1.5""#), st!("path", r#"d="M8 4.5v7M8 6.5c0 2.5-4.5 2.2-4.5 5M8 6.5c0 2.5 4.5 2.2 4.5 5""#));
     SHIELD "shield" st!("path", r#"d="M8 1.75l5.25 2v4c0 3.2-2.2 5.4-5.25 6.5-3.05-1.1-5.25-3.3-5.25-6.5v-4z""#);
     PROMPT "prompt" concat!(st!("polyline", r#"points="2.5,4 6.5,8 2.5,12""#), st!("line", r#"x1="8.5" y1="12.25" x2="13.5" y2="12.25""#));
-    // A request: a filled disc with the question mark cut out (evenodd), so it never reads as
-    // Help's thin outlined circle; the hook is Help's, outlined at the set's 1.7 stroke.
-    ASK "ask" r#"<path d="M1.1 8a6.9 6.9 0 1 0 13.8 0a6.9 6.9 0 1 0 -13.8 0z M6.98 6.54 L7.08 6.3 7.18 6.15 7.31 6.02 7.46 5.91 7.62 5.83 7.8 5.78 7.98 5.76 8.17 5.77 8.35 5.82 8.51 5.89 8.67 6 8.8 6.13 8.91 6.28 8.98 6.44 9.03 6.62 9.05 6.79 9.04 6.9 9 6.99 8.93 7.1 8.8 7.24 8.63 7.4 8.41 7.58 8.16 7.79 7.9 8.02 7.64 8.31 7.39 8.66 7.22 9.1 7.16 9.49 A0.85 0.85 0 0 1 8.84 9.71 L8.86 9.53 8.89 9.47 8.96 9.37 9.09 9.24 9.27 9.08 9.49 8.89 9.75 8.68 10.01 8.43 10.28 8.13 10.52 7.76 10.69 7.31 10.75 6.81 10.71 6.32 10.58 5.85 10.37 5.41 10.09 5.02 9.75 4.68 9.35 4.41 8.91 4.21 8.44 4.09 7.96 4.06 7.48 4.11 7.01 4.24 6.58 4.45 6.19 4.74 5.86 5.08 5.59 5.49 5.42 5.86 A0.85 0.85 0 0 1 6.98 6.54z M7 11.6a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z" fill="currentColor" fill-rule="evenodd"/>"#;
+    // A request: Help's ring and question mark, heavier (2.0 against the set's 1.7) and upright:
+    // the hook a half circle on x = 8, the stem under it vertical on x = 8, the dot on x = 8 and
+    // larger. Outline only, so the ground shows through; nothing is filled but the dot.
+    ASK "ask" concat!(
+        r#"<circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        r#"<path d="M6.4 6.1a1.6 1.6 0 0 1 3.2 0c0 1.05-1.6 1.15-1.6 2.1v0.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        r#"<circle cx="8" cy="11.3" r="1.05" fill="currentColor"/>"#
+    );
     JARVIS "jarvis" concat!(st!("circle", r#"cx="8" cy="8" r="6.25""#), st!("path", r#"d="M5.25 7v2M8 5v6M10.75 6.25v3.5""#));
     // The sbxw mark's prompt (the app icon's green ">", packaging/make-icon.py),
     // heavier than the set so it holds at 14 pt; the top bar draws it on the
@@ -165,6 +170,43 @@ pub fn names() -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// The request sign (`ask`): an outline (a ring and a stroked mark,
+    /// nothing filled but the dot), upright (the hook's extent, the stem's
+    /// end and the dot on one x, the ring's centre), and told apart from
+    /// Help's ring by a heavier stroke.
+    #[test]
+    fn ask_is_an_upright_outline_heavier_than_help() {
+        let (ask, help) = (super::get("ask").unwrap().body, super::get("help").unwrap().body);
+        let attr = |el: &str, a: &str| -> Option<f32> {
+            let at = el.find(&format!(" {a}=\""))? + a.len() + 3;
+            el[at..].split('"').next()?.parse().ok()
+        };
+        let els: Vec<&str> = ask.split('<').filter(|e| !e.trim().is_empty()).collect();
+        let filled: Vec<&&str> = els.iter().filter(|e| e.contains(r#"fill="currentColor""#)).collect();
+        assert_eq!(filled.len(), 1, "only the dot is filled: {ask}");
+        assert!(filled[0].starts_with("circle"), "the filled part is the dot");
+        let dot_x = attr(filled[0], "cx").unwrap();
+        let ring = els.iter().find(|e| e.starts_with("circle") && e.contains(r#"fill="none""#)).expect("a ring");
+        assert_eq!(attr(ring, "cx"), Some(8.0));
+        // The hook: M x y, a r r 0 0 1 dx 0 (a half circle, flat ends), c ... dx dy, v dy.
+        let path = els.iter().find(|e| e.starts_with("path")).expect("the mark");
+        let d = path.split("d=\"").nth(1).unwrap().split('"').next().unwrap();
+        let n: Vec<f32> = d.replace(['M', 'a', 'c', 'v'], " ").replace('-', " -").split([' ', ',']).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect();
+        let (x0, r, dx, dy) = (n[0], n[2], n[7], n[8]);
+        assert!(dy.abs() < 1e-3, "the hook's ends are level (it does not tilt): {d}");
+        assert!((dx - 2.0 * r).abs() < 1e-3, "the hook is a half circle: {d}");
+        let hook_x = x0 + dx / 2.0;
+        let (c1x, c2x, ex) = (x0 + dx + n[9], x0 + dx + n[11], x0 + dx + n[13]);
+        assert!((c2x - ex).abs() < 1e-3, "the stem leaves the curve vertically: {d}");
+        assert!(c1x >= x0 + dx - 1e-3, "the curve starts down the hook's right side: {d}");
+        for (what, x) in [("hook", hook_x), ("stem", ex), ("dot", dot_x)] {
+            assert!((x - 8.0).abs() < 0.05, "the {what} sits at x {x}, not on the ring's centre 8: {d}");
+        }
+        let w = |b: &str| attr(b, "stroke-width").unwrap();
+        assert!(w(ask) > w(help), "ask is heavier than help");
+        assert_ne!(ask, help);
+    }
+
     #[test]
     fn every_icon_is_documented() {
         let doc = include_str!("../docs/screens.md");

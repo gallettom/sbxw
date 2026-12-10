@@ -301,7 +301,7 @@ lighter under the pointer, and a press darkens it and shrinks it a little
 (0.97; the shrink is off under reduced motion). The common `border` prop
 gives it a 1 pt edge (`border = "border"`) where a few buttons sit on the
 ground with nothing around them and must read as buttons at rest: the
-sidebar's header (New, Hide sandboxes). That edge is decorative, a hairline
+sidebar's header (New, Hide sandboxes), the top bar's Leads only and Dashboard. That edge is decorative, a hairline
 in `border`, not the 3:1 edge a field takes (`control-border`): the
 button's label and icon say what it is. An icon alone on the `primary` face is round
 (the composer's Send).
@@ -322,6 +322,7 @@ button's label and icon say what it is. An icon alone on the `primary` face is r
 | `tone` | `green`, `red`, `amber`, `blue`, `purple`, `neutral` | Its colour by meaning ([Colour by meaning](#colour-by-meaning)): the icon (and a ghost button's label) in that colour, its tint under it on hover and keyboard focus |
 | `compact` | bool | One text line tall: a 20 pt face inside a 24 pt target (a row's start, stop and +) |
 | `large` | bool | 32 pt, a 16 pt inset: a control in content (a dialog's or a form's buttons, the composer's Send). The chrome (bars, rows) keeps 28 and 24 |
+| `label` | string | The name screen readers read, in place of its text (an icon alone reads its `help`): where the visible word is only a state (the top bar's Leads only shows "off", reads "Leads only: off") |
 
 ```lua
 button{ icon = "stop", on = "stop", arg = sb.name, color = "red", help = "Stop", keys = { "Space" } }
@@ -1331,7 +1332,7 @@ One mark per meaning, everywhere (rail, pane bars, menus, panels, palette):
 | `threads` | a sandbox's sessions and threads (`branch` is one worktree) |
 | `globe` | the sandbox's browser |
 | `shield` | network: hosts sbx asks about, rules |
-| `ask` | an agent's question waiting for you (Requests) |
+| `ask` | an agent's question waiting for you (Requests): a ring and an upright question mark, outline only (the ground shows through), heavier than `help`'s ring |
 | `key` | the environment file (sbxenv.yaml) |
 | `remote` | remote control from claude.ai |
 | `prompt` | a shell (Bash) |
@@ -3749,9 +3750,10 @@ it goes back to the terminals; Escape never leaves it. The choice is kept
 in the app's state file (`base_view`) and comes back at start, its `open`
 run once the first lists and `data.sessions` are in.
 
-Leads only, beside the switch (`top-lead`, "Leads only: on" purple on its
-tint, "Leads only: off" quiet, the `leader` mark; disabled while no session
-leads), is the `team_leads` intent, a view filter only (it never calls the
+Leads only, beside the switch (`top-lead`: the `leader` mark and its
+state, "on" purple on its tint, "off" in `text` on the button's face; the
+name "Leads only" is its tooltip's, `bar::LEAD_ON`, `LEAD_OFF`; disabled
+while no session leads, with the same look dimmed and its help), is the `team_leads` intent, a view filter only (it never calls the
 daemon; "lead mode" is a session's own state, the pane bar's name pill):
 one state for both views (TUI: only the leaders' panes, the layout before
 back when it goes off; GUI: only their sessions). A leader is a session
@@ -3760,9 +3762,13 @@ under its old key (`lead_mode`, so older files still load), restored at
 start when a session still leads. `data.app.leads`: `on`, `can`, `leaders`.
 
 The Kanban, after Leads only (`top-kanban`, the same pill: height, radius,
-8 pt gap; the `kanban` mark; "Kanban", its icon alone in a compact bar with
-the words in its tooltip), is `kanban_toggle` (also ⌃⌥K / Alt+K and the
-palette's "Show the Kanban"). Quiet at rest; lit (purple on its tint) only
+8 pt gap; the word "Dashboard" with no mark, `bar::KANBAN`; the `kanban`
+mark alone in a compact bar, the words in its tooltip, which begins
+"Dashboard"), is `kanban_toggle` (also ⌃⌥K / Alt+K and the palette's "Show
+the Kanban"). Both buttons have a face at rest and a 1 pt edge in `border`,
+as the sidebar header's New and Hide sandboxes (no `ghost`): they sit on the
+bar's ground with nothing around them, beside the GUI | TUI switch's track.
+At rest, the label in `text` on the face; lit (purple on its tint) only
 while the Kanban is the screen drawn (`data.app.overlay.screen ==
 "kanban"`), not while the Dashboard's conversation shows. A press opens the
 Kanban overlay on the sandbox in context: in TUI the focused pane's
