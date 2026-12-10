@@ -2244,8 +2244,8 @@ mod tests {
         }
         let notes = upgrade_notes("0.53.0", "0.55.1");
         assert!(notes[0].contains("can remove existing sandboxes"), "the warning comes first: {notes:?}");
-        let restart = notes.iter().position(|n| n.contains("`sbx daemon restart`")).unwrap();
-        assert!(restart > 0 && notes[restart].contains("0.55.2"));
+        let advice: Vec<&&str> = notes[1..].iter().filter(|n| n.contains("then `sbx daemon restart`") || n.contains("run `sbx daemon restart`")).collect();
+        assert!(!advice.is_empty() && advice.iter().all(|n| n.contains("0.55.2")), "every later restart advice names 0.55.2: {notes:?}");
         assert_eq!(upgrade_notes("0.55.0", "0.55.1"), [version_warning("0.55.1").unwrap()], "still said within 0.55");
     }
 
