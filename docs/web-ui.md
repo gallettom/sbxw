@@ -909,8 +909,9 @@ tooltip says so, and says why it is off when it is (a build without voice,
 models not installed, a page not on `127.0.0.1`).
 
 Two local models do the work, and no language model sits between you and
-the agent: Parakeet turns speech into text, and Voxtral TTS reads an agent's
-message aloud as it was written. Nothing is reworded in either direction.
+the agent: Parakeet turns speech into text (or Cohere Transcribe 2 Nano, in a
+build with `--features voice-nano` and `[voice] stt` set to it), and Voxtral
+TTS reads an agent's message aloud as it was written. Nothing is reworded in either direction.
 
 Until the models are downloaded the panel shows the command that downloads
 them, `sbxw voice install`, and an **Install voice** button that asks first,

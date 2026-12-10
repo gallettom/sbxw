@@ -1,5 +1,6 @@
 //! The voice concierge's host side: downloading its models, turning speech
-//! into text (a build with the `voice` feature) and text into speech.
+//! into text (a build with the `voice` feature; Nano also needs
+//! `voice-nano`) and text into speech.
 //!
 //! * **Downloads are `curl`, like `sbxw update`.** No TLS stack in the binary;
 //!   `-C -` resumes a `.part` file, so a cancelled or interrupted install
@@ -286,6 +287,10 @@ impl App {
 
     /// Start downloading every model the config names that is not ready.
     pub fn voice_install(self: &Arc<Self>) -> Result<(), String> {
+        // Not a download this build could never use.
+        for m in self.voice_models() {
+            voice::engine_built(m, cfg!(feature = "voice-nano"))?;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut rt = self.voice.lock().unwrap();
@@ -509,9 +514,11 @@ impl App {
         }
     }
 
-    /// The installed model for `role`, or why not.
+    /// The installed model for `role`, or why not: first, that this build
+    /// cannot run it.
     fn ready_model(&self, role: voice::Role) -> Result<(&'static Model, PathBuf), String> {
         let m = self.cfg.voice.models().into_iter().find(|m| m.role == role).ok_or("no model configured for this role")?;
+        voice::engine_built(m, cfg!(feature = "voice-nano"))?;
         let root = self.models_root();
         if !matches!(voice::installed(&root, m), Installed::Ready { .. }) {
             return Err(format!("the voice models are not installed: run `{}`", voice::INSTALL_HINT));
@@ -531,8 +538,8 @@ impl App {
         if let Some(s) = self.voice.lock().unwrap().stt.as_ref() {
             return Ok(s.clone());
         }
-        let (_, dir) = self.ready_model(voice::Role::Stt)?;
-        let s = tokio::task::spawn_blocking(move || crate::voice_engine::Stt::load(&dir)).await.map_err(|e| e.to_string())??;
+        let (m, dir) = self.ready_model(voice::Role::Stt)?;
+        let s = tokio::task::spawn_blocking(move || crate::voice_engine::Stt::load(m, &dir)).await.map_err(|e| e.to_string())??;
         let s = Arc::new(std::sync::Mutex::new(s));
         self.voice.lock().unwrap().stt = Some(s.clone());
         Ok(s)
