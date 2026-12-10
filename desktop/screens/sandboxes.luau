@@ -35,8 +35,9 @@
 -- group) under its sessions' chevron; an elbow to each, a rounded corner at
 -- the last. A sandbox in a group keeps the tree's lead column
 -- (theme.tree.lead) for its group's line; one out of a group hangs from
--- nothing and keeps none: its row starts at the list's own inset, the x of
--- the title and the filter above. Rows of one kind start at one x; a
+-- nothing and keeps no tree column, only the focus ring's room
+-- (theme.tree.inset): its row's ground starts where the title's word does,
+-- its ring on the filter field's edge. Rows of one kind start at one x; a
 -- session line: its elbow, its dot, its text.
 --
 -- Keys: row-<name>, start-<name>, stop-<name>, remove-<name> (stopped only), add-<name>, model-<name>,
@@ -265,11 +266,12 @@ end
 -- `child` is drawn after a lead column `theme.tree.lead` wide, the line at
 -- `x` in it, the elbow at `y` from the child's top (its first line's
 -- middle). The lines are marks, out of the flow: nothing moves.
-local TREE = theme.tree or { line = 1.5, elbow = 6, lead = 16 }
+local TREE = theme.tree or { line = 1.5, elbow = 6, lead = 16, inset = 4 }
 -- The sidebar's padding, each side (theme.layout.sidebar_pad).
 local PAD = (theme.layout or {}).sidebar_pad or 12
--- The lead column before the sandbox being drawn: the tree's in a group,
--- none out of one (sandbox_rows sets it before its row and its sessions).
+-- The column before the sandbox being drawn: the tree's lead in a group,
+-- out of one only the focus ring's room (theme.tree.inset; sandbox_rows
+-- sets it before its row and its sessions).
 local hang = 0
 -- The amber target is 4 pt wider than a dot (12 against 8, both centred
 -- in the 12 pt mark column): its elbow ends 2 pt sooner.
@@ -565,8 +567,9 @@ local function item(sb, app, data, ncolor)
   -- Line 2: the state word and the model, never cut while they fit the
   -- line; then the badges that fit whole (the rest are "+N", whose tooltip
   -- names them); the row's two buttons at its right end.
-  -- The text column: the sidebar less its padding (2 PAD), the lead column
-  -- the sandbox keeps (`hang`: the tree's in a group, none out of one), the
+  -- The text column: the sidebar less its padding (2 PAD), the column
+  -- the sandbox keeps (`hang`: the tree's lead in a group, the ring's room
+  -- out of one), the
   -- row's own empty columns and gaps (24).
   local col_w = ((app.sidebar or {}).w or 264) - 2 * PAD - hang - 24
   -- Under 240 pt of sidebar the + goes (it is the menu's "Open in new
@@ -888,7 +891,7 @@ local function session_line(sb, e, data, base_model)
   local color = done and "text-muted" or (wants and "amber" or "text")
   local word_c = done and "text-muted" or (word_color[tone] or "text-muted")
   -- The line's text: the sidebar less its padding (2 PAD), the sandbox's
-  -- lead column (`hang`: in a group only) and the sessions' (the tree's),
+  -- column (`hang`) and the sessions' lead (the tree's),
   -- the dot's column and its gap (16), and the 8 before the row's right
   -- edge (where the sandbox row's buttons end).
   local text_w = ((data.app.sidebar or {}).w or 264) - 2 * PAD - hang - TREE.lead - 24
@@ -1327,9 +1330,9 @@ return {
     -- sessions sit on the sidebar's ground, tied by the tree's lines
     -- (branch): a group's sandboxes hang from the group's line, a sandbox's
     -- sessions from its own. A sandbox in a group keeps the tree's lead
-    -- column for the group's line; one out of a group keeps none (nothing
-    -- to hang from): it starts at the list's inset. Rows of one kind start
-    -- at one x.
+    -- column for the group's line; one out of a group keeps no tree column
+    -- (nothing to hang from), only the focus ring's room. Rows of one kind
+    -- start at one x.
     local function sandbox_rows(sb, blk, look, gline, last)
       local multi = session_count(sb, app) >= 2
       local gc = colors[sb.name]
@@ -1338,7 +1341,7 @@ return {
       -- several sessions (the label's colour: 4.5:1 on every ground).
       local ncolor = (look or multi) and own and own.label or nil
       local stack = { key = "sb-" .. sb.name, gap = 2, grow = 1, folds = true }
-      hang = gline and TREE.lead or 0
+      hang = gline and TREE.lead or TREE.inset
       -- Its sessions first, so the row knows which pane chips its drawn
       -- lines carry (in_pane), then the row before them.
       sessions_block(sb, app, data, state, stack, (model_of(sb, data)))
@@ -1346,7 +1349,7 @@ return {
       if gline then
         table.insert(blk, branch(column(stack), gline, last, 14, 8, "sb-row-" .. sb.name))
       else
-        table.insert(blk, row{ key = "sb-row-" .. sb.name, w = "full", gap = 0, column(stack) })
+        table.insert(blk, row{ key = "sb-row-" .. sb.name, w = "full", gap = 0, column{ w = TREE.inset }, column(stack) })
       end
     end
     local index = {}

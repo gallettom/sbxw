@@ -356,8 +356,8 @@ fn several_sessions_hang_from_a_line_in_their_colour_and_one_takes_none() {
     tree_colors(find(&n, "block-atlas").unwrap(), &mut g);
     assert!(!g.is_empty() && g.iter().all(|c| *c == hex(&groups["atlas-web"])), "the group's line: {g:?}");
     // In a group, the tree's lead column before the sandbox's stack (the
-    // group's line hangs in it); out of a group none: nothing to hang from,
-    // the stack starts at the list's inset.
+    // group's line hangs in it); out of a group no tree column, nothing to
+    // hang from: only the focus ring's room (`tree::INSET`).
     let lead = Some(crate::luau::Size::Pt(crate::theme::tree::LEAD));
     for k in ["sb-row-atlas-api", "sb-row-atlas-web"] {
         let r = find(&n, k).unwrap_or_else(|| panic!("{k}"));
@@ -365,8 +365,9 @@ fn several_sessions_hang_from_a_line_in_their_colour_and_one_takes_none() {
     }
     for k in ["ivy", "ember"] {
         let r = find(&n, &format!("sb-row-{k}")).unwrap_or_else(|| panic!("{k}"));
-        assert_eq!(r.children.len(), 1, "{k}: no lead column");
-        assert_eq!(key(&r.children[0]).as_deref(), Some(format!("sb-{k}").as_str()), "{k}: the stack first");
+        assert_eq!(r.children.len(), 2, "{k}: the ring's room, then the stack");
+        assert_eq!(r.children[0].style.w, Some(crate::luau::Size::Pt(crate::theme::tree::INSET)), "{k}: no lead column, the ring's room");
+        assert_eq!(key(&r.children[1]).as_deref(), Some(format!("sb-{k}").as_str()), "{k}: the stack");
     }
     // Down to one session: the name's colour goes (the core drops the hue
     // too: a_sandboxs_own_colour_is_the_same_everywhere_and_goes_with_its_block).
@@ -932,11 +933,11 @@ fn twenty_sandboxes_draw_within_the_budgets() {
 /// sandbox last in the list drew no card). A team leader (fjord, three
 /// sessions), lone running sandboxes, a group of stopped ones and a lone
 /// stopped one last: rows of one kind have the same x and width and their
-/// names one x. Out of a group a stack starts at the list's inset, the
-/// filter field's x and width (nothing to hang from, no lead column: the
-/// person's "room to take back at the left"); in a group it keeps the
-/// tree's lead for the group's line, no more. At 264 pt and at the least
-/// width, 200.
+/// names one x. Out of a group a stack starts at the list's inset (the
+/// filter field's x) plus only the focus ring's room, no tree column:
+/// nothing to hang from (the person's "room to take back at the left");
+/// in a group it keeps the tree's lead for the group's line, no more. At
+/// 264 pt and at the least width, 200.
 #[test]
 fn every_sandbox_has_the_same_x_and_width_and_its_name_one_x() {
     for win in [1284.0f32, 600.0] {
@@ -985,7 +986,7 @@ fn every_sandbox_lines_up(win: f32) {
         let (r, _) = rt.presented(&format!("sb-{sb}")).unwrap_or_else(|| panic!("{sb}'s stack drawn"));
         let (t, _) = rt.presented(&format!("name-{sb}")).unwrap_or_else(|| panic!("{sb}'s name drawn"));
         // Its x and width: the list's inset, plus the lead in a group.
-        let inset = if grouped { lead } else { 0.0 };
+        let inset = if grouped { lead } else { crate::theme::tree::INSET };
         assert!((r[0] - (field[0] + inset)).abs() < 0.5 && (r[2] - (field[2] - inset)).abs() < 0.5, "{win} {sb} (grouped {grouped}): {r:?}, the field {field:?}");
         let (f, fx) = *kinds[grouped as usize].get_or_insert((r, t[0]));
         assert!((r[0] - f[0]).abs() < 0.5 && (r[2] - f[2]).abs() < 0.5, "{sb}'s stack {r:?}, the first of its kind {f:?}");
@@ -993,5 +994,5 @@ fn every_sandbox_lines_up(win: f32) {
     }
     // Both kinds drawn, their names a lead apart.
     let [Some((_, out)), Some((_, inn))] = kinds else { panic!("{win}: both kinds: {cards:?}") };
-    assert!((inn - out - lead).abs() < 0.5, "{win}: names at {out} and {inn}");
+    assert!((inn - out - (lead - crate::theme::tree::INSET)).abs() < 0.5, "{win}: names at {out} and {inn}");
 }
