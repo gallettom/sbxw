@@ -92,6 +92,7 @@ pub const FEATURE: Feature = Feature {
     act,
     on_event: Some(on_event),
     on_answer: Some(on_answer),
+    on_sent: Some(on_sent),
     extras: Some(extras),
     standin: Some(standin::route),
     // The host-access lines go out only from the core's dialog, on Allow.
@@ -178,6 +179,9 @@ fn on_event(ctx: &Ctx, name: &str, data: &J) -> Vec<Action> {
 }
 fn on_answer(ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action> {
     state().on_answer(ctx, call, r)
+}
+fn on_sent(ctx: &Ctx, tag: &str) -> Vec<Action> {
+    state().on_sent(ctx, tag)
 }
 
 /// "New sandbox" (the sidebar's header, or the rail when it is hidden).
@@ -534,7 +538,8 @@ impl State {
             job.state = JobState::Asking("Waiting for your answer: the sandbox reaches more of this machine than its workspace.".into());
             job.posting = false;
             self.add_job(job);
-            let mut c = Confirm::new(format!("Create {name}?"), call).line(summary).line("It will also be able to:").labels("Create", "Cancel");
+            // It closes on Create: the job's chip shows the rest (`on_sent`).
+            let mut c = Confirm::new(format!("Create {name}?"), call).line(summary).line("It will also be able to:").labels("Create", "Cancel").own_progress();
             for g in grants {
                 c = c.line(format!("• {g}"));
             }
@@ -620,6 +625,18 @@ impl State {
         }
         out.push(self.set(&taken(ctx)));
         out
+    }
+
+    /// The core's dialog sent a bring-up the person confirmed and closed
+    /// (`Confirm::own_progress`): its job runs from now, in the status bar.
+    pub fn on_sent(&mut self, ctx: &Ctx, tag: &str) -> Vec<Action> {
+        let Some((_, name)) = tag.split_once(':').filter(|(k, _)| matches!(*k, "up" | "clone")) else { return vec![] };
+        let Some(j) = self.jobs.iter_mut().find(|j| j.sandbox == name) else { return vec![] };
+        if matches!(j.state, JobState::Asking(_)) {
+            j.state = JobState::Running;
+            j.posting = true;
+        }
+        vec![self.set(&taken(ctx))]
     }
 
     pub fn on_answer(&mut self, ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action> {
@@ -786,7 +803,9 @@ impl State {
                     .line("This file can be edited from inside a sandbox. Allow only what you expect. `sbxw config grants --revoke` forgets the approval.")
                     .grant_lines("approved", c.grants)
                     .labels("Allow", "Cancel")
-                    .danger();
+                    .danger()
+                    // It closes on Allow: the job's chip shows the rest (`on_sent`).
+                    .own_progress();
                 vec![d.into_action()]
             }
             Answer::Failed(e) => {
