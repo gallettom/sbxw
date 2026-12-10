@@ -57,6 +57,10 @@ fn window(reduced: bool) -> Runtime<App> {
     rt.update(|s, _| s.screens.iter_mut().find(|x| x.name == "topbar").unwrap().load_file(dir.join("topbar.luau")));
     rt.set_system_reduced_motion(reduced);
     settle(&mut rt);
+    // The features' periodic reads too (approvals, threads, usage: real
+    // time): a slow run set their wakes within the pulse's two frames
+    // (`pulse_wake`), 13 times in 40 beside 24 busy cores.
+    rt.update(|s, _| s.feats_hold_reads());
     std::fs::remove_dir_all(&dir).ok();
     rt
 }

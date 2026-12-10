@@ -1162,6 +1162,18 @@ impl App {
     }
 
     /// Due reads; returns when to wake next.
+    /// Tests: the features' periodic reads held off for an hour. Their
+    /// timers are of real time; a window test runs on Rune's virtual clock,
+    /// where each poll sets them at "now on that clock plus the real time
+    /// left", so on a loaded machine they land at any moment of it.
+    #[cfg(test)]
+    pub(crate) fn feats_hold_reads(&mut self) {
+        let later = Instant::now() + Duration::from_secs(3600);
+        for t in self.feats.every.values_mut() {
+            *t = later;
+        }
+    }
+
     pub(super) fn feats_poll(&mut self) -> Option<Instant> {
         let now = Instant::now();
         let due: Vec<String> = self.feats.due.iter().filter(|(_, t)| **t <= now).map(|(k, _)| k.clone()).collect();
