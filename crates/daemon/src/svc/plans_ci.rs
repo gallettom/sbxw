@@ -274,8 +274,7 @@ impl App {
                 // Main is where it was; a thread's branch may not be.
                 if m.state == MergeState::MergedCi {
                     if let Ok(Some(why)) = self.ci_untested(p).await {
-                        let r = self.plans.lock().unwrap().ci_stale_because(&p.id, &main, Some(&why), now_ms());
-                        if let Ok(p) = r {
+                        if let Ok(p) = self.ci_stale_seen(p, &main, Some(&why)) {
                             self.plan_changed(p);
                         }
                     }
@@ -284,8 +283,7 @@ impl App {
             }
             match m.state {
                 MergeState::MergedCi => {
-                    let r = self.plans.lock().unwrap().ci_stale(&p.id, &main, now_ms());
-                    if let Ok(p) = r {
+                    if let Ok(p) = self.ci_stale_seen(p, &main, None) {
                         self.plan_changed(p);
                     }
                 }
@@ -311,6 +309,20 @@ impl App {
         if let Some((p, run)) = next {
             self.ci_rebuilt(p, run);
         }
+    }
+
+    /// Plan `seen`, as [`Self::ci_schedule`] read it before its awaits,
+    /// marked stale on `main` (`because`: a thread's branch moved, not
+    /// main), only if its CI run is still the one seen: checked under the
+    /// lock. Another look at main meanwhile (the end of a CI run, the
+    /// watch) may have rebuilt it on this very main; marking that run stale
+    /// cost one more rebuild and one more battery.
+    pub(crate) fn ci_stale_seen(&self, seen: &Plan, main: &str, because: Option<&str>) -> Result<Plan, String> {
+        let mut b = self.plans.lock().unwrap();
+        if b.get(&seen.id).and_then(Plan::ci).map(|c| c.run) != seen.ci().map(|c| c.run) {
+            return Err(format!("plan {}: rebuilt since it was read", seen.id));
+        }
+        b.ci_stale_because(&seen.id, main, because, now_ms())
     }
 
     async fn ci_rebuild(self: &Arc<Self>, id: &str, main: &str) {
