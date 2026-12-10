@@ -1074,6 +1074,30 @@ impl App {
         self.feats.dialog = Some(d);
     }
 
+    /// A confirmed call whose progress shows elsewhere
+    /// ([`Confirm::own_progress`]): its dialog closes now, sent or not. Sent,
+    /// the feature hears it (`on_sent`); not sent, its `on_answer` gets the
+    /// words the dialog would have shown, as an error.
+    fn sent_on(&mut self, f: &'static Feature, call: Call, id: u64) {
+        let Some(d) = self.feats.dialog.take() else { return };
+        let data = self.feat_ctx_data();
+        let ctx = Ctx { data: &data };
+        let acts = match (id, d.error) {
+            (0, why) => {
+                let why = why.unwrap_or_else(|| format!("Not connected: {}", self.connection.text));
+                match f.on_answer {
+                    Some(on) => on(&ctx, &call, Err(why)),
+                    None => {
+                        self.notify(format!("{}: {why}", call.what), true);
+                        vec![]
+                    }
+                }
+            }
+            _ => f.on_sent.map(|on| on(&ctx, &call.tag)).unwrap_or_default(),
+        };
+        self.feature_actions(f, &format!("feature:{}", f.name), acts);
+    }
+
     /// Closes the core's dialog; if its call never went out, its feature
     /// hears it (`on_dismiss`, with the call's tag).
     pub(super) fn dismiss_dialog(&mut self) -> bool {
@@ -1797,6 +1821,7 @@ impl ConfirmAnswers for App {
         log::info!("{}: confirmed '{}' ({:?} {})", f.name, confirm.title, call.method, call.path);
         let dont_ask = d.dont_ask;
         self.record_dont_ask(f, &confirm, &call, dont_ask);
+        let sent = call.clone();
         let id = self.feature_call(f, call, true);
         if let Some(d) = self.feats.dialog.as_mut() {
             for e in &mut d.secrets {
@@ -1808,6 +1833,9 @@ impl ConfirmAnswers for App {
                 d.running = Some(id);
                 d.error = None;
             }
+        }
+        if confirm.own_progress {
+            self.sent_on(f, sent, id);
         }
         for ev in std::mem::take(&mut self.feats.core_done) {
             self.feats_link(ev);
@@ -2292,5 +2320,57 @@ mod tests {
         let preset = Confirm::new("t", sneaky.clone()).grant("approved");
         let mut b2 = preset.call.body.clone();
         assert!(feat::put_at(&mut b2, "approved", J::Bool(true)).is_err());
+    }
+
+    /// A Confirm whose call has its own progress (`Confirm::own_progress`,
+    /// the create confirmation's) closes on the press, once, and the job
+    /// runs from then; a call that could not go out fails the job with the
+    /// dialog's words. Any other Confirm stays open, busy, until its answer.
+    #[test]
+    fn a_confirm_with_its_own_progress_closes_on_the_press() {
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/files/standin.json");
+        let mut a = App::new(super::super::Args { fixture: Some(fixture.into()), ..Default::default() });
+        a.drain(Some(Duration::from_secs(3)), true);
+        let create = |a: &mut App, name: &'static str, args: J| {
+            a.run_feature_intent("create", Intent::Feature(Asked { name, args: match args { J::Object(m) => m, _ => Map::new() } }));
+            a.drain(Some(Duration::from_secs(3)), true);
+        };
+        let ask = |a: &mut App, name: &str| {
+            a.feats.dialog = None;
+            create(a, "create_open", json!({ "dialog": "workspace" }));
+            create(a, "create_browse", json!({ "path": "/home/you/dev/shop" }));
+            create(a, "create_repo", json!({ "action": "toggle", "path": "/home/you/dev/shop/backend" }));
+            create(a, "create_repo", json!({ "action": "toggle", "path": "/home/you/dev/shop/frontend" }));
+            create(a, "create_set", json!({ "field": "name", "value": name }));
+            create(a, "create_submit", json!({}));
+        };
+        let job = |a: &App, name: &str| a.feats.data[crate::feat::create::KEY]["jobs"].as_array().and_then(|j| j.iter().find(|j| j["sandbox"] == name).cloned()).unwrap_or_default();
+
+        ask(&mut a, "shop");
+        let c = a.feats.dialog.as_ref().and_then(|d| d.confirm.clone()).expect("Create shop?");
+        assert!(c.title == "Create shop?" && c.own_progress, "{}", c.title);
+        assert_eq!(job(&a, "shop")["state"], "asking");
+        a.confirm_click();
+        assert!(a.feats.dialog.is_none(), "closed on the press, before the answer");
+        assert_eq!(job(&a, "shop")["state"], "running", "no gap waiting for the answer");
+        a.confirm_click();
+        assert!(a.feats.dialog.is_none(), "a second press finds nothing to send");
+
+        // Not sent (no link): closed all the same, the job failed with the dialog's words.
+        ask(&mut a, "docs");
+        assert!(a.feats.dialog.as_ref().is_some_and(|d| d.title == "Create docs?"));
+        let link = a.link.take();
+        a.confirm_click();
+        a.link = link;
+        assert!(a.feats.dialog.is_none());
+        let j = job(&a, "docs");
+        assert_eq!((j["state"].as_str(), j["can_retry"].as_bool()), (Some("failed"), Some(true)), "{j}");
+        assert_eq!(j["error"].as_str(), Some(format!("Not connected: {}", a.connection.text).as_str()), "{j}");
+
+        // Any other Confirm: open and busy until its call answers.
+        let f = App::feature_of("create").unwrap();
+        a.feature_actions(f, "create", vec![Confirm::new("Something else?", Call::post("/api/x", json!({}), "x")).into_action()]);
+        a.confirm_click();
+        assert!(a.feats.dialog.as_ref().is_some_and(|d| d.running.is_some() && d.state((800.0, 600.0), 0.0).busy), "stays, busy");
     }
 }

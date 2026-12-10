@@ -111,6 +111,10 @@ pub struct Feature {
     /// for that dialog. Not called once the call went out (its answer comes
     /// to `on_answer`).
     pub on_dismiss: Option<fn(&Ctx, &str) -> Vec<Action>>,
+    /// A dialog of its whose `Confirm` has [`Confirm::own_progress`] closed
+    /// because its call went out (the person's press of Confirm). The
+    /// argument is the call's tag. Its answer still comes to `on_answer`.
+    pub on_sent: Option<fn(&Ctx, &str) -> Vec<Action>>,
 }
 
 /// Files dropped on a pane ([`Feature::on_pane_drop`]).
@@ -227,7 +231,7 @@ pub enum Incoming {
 
 impl Feature {
     /// A feature with nothing declared, to fill with `..Feature::EMPTY`.
-    pub const EMPTY: Feature = Feature { name: "", data: &[], events: &[], screens: &[], intents: &[], act: no_act, on_event: None, on_answer: None, on_data: None, extras: None, standin: None, core_only: &[], on_files: None, shortcuts: &[], surfaces: &[], on_surface: None, on_socket: None, standin_ws: None, on_bytes: None, on_pane_drop: None, on_dismiss: None };
+    pub const EMPTY: Feature = Feature { name: "", data: &[], events: &[], screens: &[], intents: &[], act: no_act, on_event: None, on_answer: None, on_data: None, extras: None, standin: None, core_only: &[], on_files: None, shortcuts: &[], surfaces: &[], on_surface: None, on_socket: None, standin_ws: None, on_bytes: None, on_pane_drop: None, on_dismiss: None, on_sent: None };
 }
 
 fn no_act(_: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
@@ -553,12 +557,17 @@ pub struct Confirm {
     /// Body fields the core sets on Confirm, and only then (see
     /// [`Feature::core_only`]). The feature cannot put them in the body itself.
     pub grants: Vec<Grant>,
+    /// Its call has its own progress UI (a job in the status bar): the
+    /// dialog closes as soon as the call is sent, instead of staying open,
+    /// busy, until it answers. The feature hears it (`on_sent`), and a call
+    /// that could not go out reaches its `on_answer` as an error. Opt-in.
+    pub own_progress: bool,
     pub call: Call,
 }
 
 impl Confirm {
     pub fn new(title: impl Into<String>, call: Call) -> Confirm {
-        Confirm { title: title.into(), lines: vec![], preview: None, ack: None, dont_ask: None, secrets: vec![], confirm: "Confirm".into(), cancel: "Cancel".into(), danger: false, grants: vec![], call }
+        Confirm { title: title.into(), lines: vec![], preview: None, ack: None, dont_ask: None, secrets: vec![], confirm: "Confirm".into(), cancel: "Cancel".into(), danger: false, grants: vec![], own_progress: false, call }
     }
     pub fn line(mut self, l: impl Into<String>) -> Confirm {
         self.lines.push(l.into());
@@ -571,6 +580,11 @@ impl Confirm {
     }
     pub fn danger(mut self) -> Confirm {
         self.danger = true;
+        self
+    }
+    /// See [`Confirm::own_progress`]: the dialog closes once its call is sent.
+    pub fn own_progress(mut self) -> Confirm {
+        self.own_progress = true;
         self
     }
     pub fn dont_ask(mut self, text: &str) -> Confirm {
