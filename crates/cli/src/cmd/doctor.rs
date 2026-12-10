@@ -57,7 +57,10 @@ pub fn run(config: &Path, json: bool) -> Result<()> {
     println!("sbxw");
     let sbx_version = match check_sbx(&rt) {
         Ok(Some(v)) => {
-            r.line(Level::Ok, "sbx", &format!("version {v}"));
+            match sbxw_sbx::version_warning(&v) {
+                Some(w) => r.line(Level::Warn, "sbx", &format!("version {v}: {w}")),
+                None => r.line(Level::Ok, "sbx", &format!("version {v}")),
+            }
             v
         }
         Ok(None) => {
@@ -154,6 +157,21 @@ pub fn run(config: &Path, json: bool) -> Result<()> {
             "off — text an agent copies in a sandbox does not reach your clipboard: `sbx settings set clipboard.textCopy true`",
         ),
         Err(e) => r.line(Level::Warn, "clipboard.textCopy", &format!("could not read it: {e:#}")),
+    }
+    // sbx 0.55 reads the kit policy only from its settings (the
+    // DOCKER_SANDBOXES_KIT_* variables are ignored): every sbxw kit is a
+    // local, unsigned directory, so either setting below refuses them all.
+    // Unset is fine (local allowed, signatures optional); an older sbx
+    // refuses the read: nothing to report.
+    for (key, bad, why) in [
+        ("kit.allowLocalKits", "false", "sbx refuses local kits, and every sbxw kit is one: `sbx settings set kit.allowLocalKits true`"),
+        ("kit.requireSignature", "true", "sbx requires signed kits, and sbxw's own are not signed: creating a sandbox will fail"),
+    ] {
+        if let Ok(v) = rt.block_on(sbx.setting_get(key)) {
+            if v.trim() == bad {
+                r.line(Level::Warn, key, &format!("{bad} — {why}"));
+            }
+        }
     }
     // sbx 0.53: two Claude features are off until their setting is on. An
     // older sbx knows neither key and refuses the read: nothing to report.

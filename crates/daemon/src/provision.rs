@@ -1791,9 +1791,18 @@ impl App {
             ));
             return Ok(());
         }
+        // On this machine no program listened on those ports (asked above):
+        // sbx 0.55 also refuses a mapping that overlaps another sandbox's,
+        // a stopped one's included, which no probe of the OS can see.
+        let overlap = if sb.is_local() {
+            " No program listens on those host ports here: another sandbox may keep a mapping on one \
+             (sbx 0.55 refuses overlapping mappings, a stopped sandbox's included; `sbx port ls <sandbox>` shows them)."
+        } else {
+            ""
+        };
         run.warn(format!(
             "creating '{name}' with its port mappings failed ({first:#}) — retrying without them; each \
-             port is then published on its own, so a busy host port costs that port, not the sandbox"
+             port is then published on its own, so a busy host port costs that port, not the sandbox.{overlap}"
         ));
         let bare = CreateOpts { publish: vec![], ..opts.clone() };
         sbx
@@ -1843,8 +1852,9 @@ impl App {
                         app.forward_port(&name, spec).await;
                     }
                     Err(e) => tracing::warn!(
-                        "could not publish {spec} for '{name}': {e:#}\nif that host port is taken, free \
-                         it (or change host_port) and run `sbxw ports {name}`"
+                        "could not publish {spec} for '{name}': {e:#}\nif that host port is taken (by a \
+                         program, or since sbx 0.55 by another sandbox's mapping, kept while it is stopped: \
+                         `sbx port ls <sandbox>`), free it (or change host_port) and run `sbxw ports {name}`"
                     ),
                 }
             }
@@ -3131,6 +3141,7 @@ mod tests {
             .await
             .unwrap();
         assert!(w.iter().any(|w| w.contains("retrying without them")));
+        assert!(w.iter().any(|w| w.contains("another sandbox may keep a mapping")), "a local create names sbx 0.55's overlap: {w:?}");
         assert_eq!(fake.log().iter().filter(|c| c.starts_with("create claude") && c.contains("--name w ")).count(), 2);
     }
 

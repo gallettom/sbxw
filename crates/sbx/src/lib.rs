@@ -679,13 +679,38 @@ pub fn parse_rm_json(raw: &str) -> Option<Vec<RmResult>> {
     )
 }
 
+/// sbx 0.55 substitutes no custom secret shorter than this (in characters),
+/// a dynamic source's value included; built-in provider keys are exempt.
+pub const CUSTOM_SECRET_MIN_LEN: usize = 8;
+pub const CUSTOM_SECRET_MIN_LEN_SINCE: (u32, u32, u32) = (0, 55, 0);
+
+/// The first release whose daemon restart cannot remove sandboxes: 0.55.0
+/// and 0.55.1 could, when legacy network allocations collided with saved
+/// subnets (fixed in 0.55.2, per its release notes).
+pub const RESTART_SAFE_SINCE: (u32, u32, u32) = (0, 55, 2);
+
+/// What sbxw must say about this sbx every time it reads its version: on
+/// 0.55.0 and 0.55.1, move to 0.55.2 before anything restarts sbx's daemon.
+/// Said, never acted on: sbxw neither upgrades sbx nor restarts its daemon.
+pub fn version_warning(raw: &str) -> Option<&'static str> {
+    let v = parse_version(raw)?;
+    ((0, 55, 0) <= v && v < RESTART_SAFE_SINCE).then_some(
+        "this sbx (0.55.0 or 0.55.1) can remove existing sandboxes when its daemon restarts (legacy network \
+         allocations colliding with saved subnets). Upgrade sbx to 0.55.2 or newer before restarting its daemon, \
+         your machine, or sbx itself; until then do not run `sbx daemon restart`.",
+    )
+}
+
 /// What to tell the person once, on the first run after sbx moved from
-/// `before` to `now`: the upgrade's costs that sbxw cannot hide.
+/// `before` to `now`: the upgrade's costs that sbxw cannot hide. On 0.55.0
+/// or 0.55.1 the [`version_warning`] comes first, since a later note may
+/// advise a daemon restart.
 pub fn upgrade_notes(before: &str, now: &str) -> Vec<&'static str> {
-    let (Some(before), Some(now)) = (parse_version(before), parse_version(now)) else {
+    let (Some(before), Some(now_v)) = (parse_version(before), parse_version(now)) else {
         return Vec::new();
     };
-    let mut notes = Vec::new();
+    let mut notes: Vec<&'static str> = version_warning(now).into_iter().collect();
+    let now = now_v;
     if before < (0, 51, 0) && now >= (0, 51, 0) {
         notes.push(
             "sbx 0.51 runs Claude Code from the published kit docker.io/sbx/claude (Debian 13), and v1/v2 kits no \
@@ -734,7 +759,31 @@ pub fn upgrade_notes(before: &str, now: &str) -> Vec<&'static str> {
         );
         notes.push(
             "If HTTPS from sandboxes stalls behind a firewall or a TLS-inspecting proxy since sbx 0.54, it may drop \
-             post-quantum key exchange: `sbx settings set tls.postQuantumKeyExchange false`, then `sbx daemon restart`.",
+             post-quantum key exchange: `sbx settings set tls.postQuantumKeyExchange false`, then `sbx daemon restart` \
+             (on sbx 0.55.2 or newer, never 0.55.0 or 0.55.1).",
+        );
+    }
+    if before < (0, 55, 0) && now >= (0, 55, 0) {
+        notes.push(
+            "sbx 0.55 refuses a client and a daemon of different builds: if every sbx command now asks for a \
+             restart, run `sbx daemon restart` once, on sbx 0.55.2 or newer (0.55.0 and 0.55.1 can remove \
+             sandboxes when the daemon restarts). sbxw never restarts it.",
+        );
+        notes.push(
+            "sbx 0.55 puts a custom secret only into Authorization, X-Api-Key and the other auth headers it lists \
+             (`secret.custom.defaultHeaders`), only over HTTPS, and only when the value has at least 8 characters. \
+             A secret sent in another header needs `sbx secret set-custom --placeholder P --header NAME`; a \
+             shorter one must be replaced.",
+        );
+        notes.push(
+            "sbx 0.55 reads its settings only from `sbx settings`: DOCKER_SANDBOXES_KIT_*, _SSH_*, \
+             _MODEL_PROVIDERS and _CLIPBOARD_IMAGE_PASTE are ignored now (the proxy variables still work). If you \
+             set one, use `sbx settings set` (kit.allowLocalKits must stay true: every sbxw kit is local).",
+        );
+        notes.push(
+            "sbx 0.55 refuses a workspace or mount that overlaps its own configuration, state, kits or credentials \
+             (a home folder as workspace can), and a port mapping that overlaps another on the same host port \
+             (0.0.0.0:7070 against 127.0.0.1:7070). sbxw shows sbx's message; ports sbxw writes are on 127.0.0.x.",
         );
     }
     notes
@@ -753,9 +802,23 @@ pub fn ssh_refresh_due(refreshed_at: Option<&str>, now: &str) -> bool {
     parse_version(now).is_some_and(|v| v >= SSH_CONFIG_SINCE) && refreshed_at.and_then(parse_version).is_none_or(|v| v < SSH_CONFIG_SINCE)
 }
 
-/// The first `MAJOR.MINOR[.PATCH]` in `raw`, however it is framed; a digit run
-/// inside a longer token ("sha256") or a four-digit year is not one.
+/// The sbx version in `raw`, however it is framed: the first `MAJOR.MINOR[.PATCH]`
+/// on a line that says "version", read before any "build" on it (0.55 adds a
+/// build ID, whose shape is unverified), else the first one anywhere. A digit
+/// run inside a longer token ("sha256") or a four-digit year is not one.
 pub fn parse_version(raw: &str) -> Option<(u32, u32, u32)> {
+    raw.lines()
+        .filter_map(|line| {
+            let lower = line.to_ascii_lowercase();
+            let at = lower.find("version")?;
+            let end = lower[at..].find("build").map_or(line.len(), |b| at + b);
+            first_version(&line[at..end])
+        })
+        .next()
+        .or_else(|| first_version(raw))
+}
+
+fn first_version(raw: &str) -> Option<(u32, u32, u32)> {
     let chars: Vec<char> = raw.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -1095,7 +1158,7 @@ pub fn assigned_mapping(said: &str, host_ip: &str, sandbox_port: u16) -> Option<
         .filter_map(|w| w.trim_start_matches("http://").strip_prefix(prefix.as_str()))
         .filter_map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u16>().ok())
         .find(|p| *p != 0)
-        .map(|host_port| PortMapping { sandbox_port, proto: AUTO_PORT_PROTO.into(), host_ip: host_ip.to_string(), host_port })
+        .map(|host_port| PortMapping { sandbox_port, proto: AUTO_PORT_PROTO.into(), host_ip: host_ip.to_string(), host_port, active: true })
 }
 
 /// The protocol of a spec without one, on sbx 0.54: `tcp4` (127.0.0.1 only).
@@ -1504,7 +1567,7 @@ impl Sbx {
             self.publish(name, &format!("{host_ip}:{hp}:{sandbox_port}")).await?;
             // No protocol in the spec: 0.54 reads it as tcp4, older sbx as tcp.
             let proto = if self.has_port_command().await { AUTO_PORT_PROTO } else { "tcp" };
-            return Ok(PortMapping { sandbox_port, proto: proto.into(), host_ip: host_ip.to_string(), host_port: hp });
+            return Ok(PortMapping { sandbox_port, proto: proto.into(), host_ip: host_ip.to_string(), host_port: hp, active: true });
         }
         if host_ip != AUTO_PORT_IP {
             bail!("{AUTO_PORT_LOOPBACK_ONLY}");
@@ -2165,6 +2228,25 @@ mod tests {
         assert_eq!(upgrade_notes("0.53.1", "0.54.0").len(), 3, "kit permissions, saved mounts, post-quantum TLS");
         assert!(upgrade_notes("0.54.0", "0.54.1").is_empty());
         assert!(upgrade_notes("", "0.50.0").is_empty(), "a first install has nothing to upgrade from");
+        assert_eq!(upgrade_notes("0.54.0", "0.55.2").len(), 4, "daemon build, custom secrets, settings, mounts and ports");
+        assert!(upgrade_notes("0.55.0", "0.55.2").is_empty());
+    }
+
+    /// 0.55.0 and 0.55.1 can remove sandboxes when their daemon restarts:
+    /// said at every read, and before any note that advises a restart.
+    #[test]
+    fn sbx_0_55_0_and_0_55_1_are_warned_about_before_any_restart_advice() {
+        for bad in ["0.55.0", "sbx version v0.55.1 (build 7f3c2a1)"] {
+            assert!(version_warning(bad).is_some_and(|w| w.contains("0.55.2")), "{bad}");
+        }
+        for fine in ["0.54.3", "0.55.2", "0.56.0", "nothing"] {
+            assert_eq!(version_warning(fine), None, "{fine}");
+        }
+        let notes = upgrade_notes("0.53.0", "0.55.1");
+        assert!(notes[0].contains("can remove existing sandboxes"), "the warning comes first: {notes:?}");
+        let advice: Vec<&&str> = notes[1..].iter().filter(|n| n.contains("then `sbx daemon restart`") || n.contains("run `sbx daemon restart`")).collect();
+        assert!(!advice.is_empty() && advice.iter().all(|n| n.contains("0.55.2")), "every later restart advice names 0.55.2: {notes:?}");
+        assert_eq!(upgrade_notes("0.55.0", "0.55.1"), [version_warning("0.55.1").unwrap()], "still said within 0.55");
     }
 
     #[test]
@@ -2188,6 +2270,11 @@ mod tests {
                 assert_eq!(parse_version("Version: v0.50"), Some((0, 50, 0)));
                 assert_eq!(parse_version("built 2026-01-02 sha256 abc, 1.2.3-rc1"), Some((1, 2, 3)));
                 assert_eq!(parse_version("nothing"), None);
+                // sbx 0.55 adds a build ID (shape unverified): never read as the version.
+                assert_eq!(parse_version("Build ID: 1.4.2-7f3c2a1\nVersion: v0.55.2"), Some((0, 55, 2)));
+                assert_eq!(parse_version("sbx version 0.55.2, build 2026.11.30.4"), Some((0, 55, 2)));
+                assert_eq!(parse_version("sbx version v0.55.2 (build 7f3c2a1)"), Some((0, 55, 2)));
+                assert_eq!(parse_version("Client version: 0.55.2\nDaemon version: 0.54.1"), Some((0, 55, 2)), "the client's comes first");
             }),
             ("the_ls_json_is_a_bare_array", &|| {
                 let raw = r#"[{"name":"myapp","agent":"claude","status":"running","created_at":"2026-10-20T10:00:00Z","detached":false},

@@ -67,6 +67,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+pub mod stall;
+
 /// A window of the app: the main one, the canvas window, or a page window
 /// (shell/pagewin.rs) by its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -581,6 +583,7 @@ pub fn install(p: Box<dyn Platform>) {
 
 /// The primary's waker (its `setup`).
 pub fn set_primary_waker(w: Waker) {
+    stall::start(w.clone());
     set_waker(PRIMARY, w);
 }
 
@@ -616,7 +619,10 @@ pub fn run_native() {
         return;
     }
     PLATFORM.with(|p| match &mut *p.borrow_mut() {
-        Some(p) => ops.iter().for_each(|op| p.run(op)),
+        Some(p) => ops.iter().for_each(|op| {
+            stall::note(|| format!("window op {op:?}"));
+            p.run(op)
+        }),
         None => DONE.with(|d| d.borrow_mut().extend(ops)),
     });
 }
@@ -727,6 +733,7 @@ pub fn copy_id(o: &crate::approval::CopyOffer) -> String {
 /// `App::screens`, a confirmation another window held to `feats.dialog`,
 /// and the page windows' pages to `App::windowed`.
 pub fn primary_enter(app: &mut App) {
+    stall::note(|| "main: turn in".into());
     if let Some((i, sc)) = SLOT.with(|s| s.borrow_mut().take()) {
         let i = i.min(app.screens.len());
         app.screens.insert(i, sc);
@@ -775,6 +782,7 @@ pub fn primary_leave(app: &mut App) {
     for w in with(|h| h.dirty_windows()) {
         wake(w);
     }
+    stall::note(|| "main: turn out".into());
 }
 
 /// The confirmation that belongs to window `w`, for its turn.
@@ -949,6 +957,7 @@ impl Host for CanvasWin {
 /// The canvas window's turn starts: the Canvas screen comes from the slot,
 /// and its confirmation when it has one.
 pub fn canvas_enter(s: &mut CanvasWin) {
+    stall::note(|| "canvas: turn in".into());
     if s.screen.is_none() {
         s.screen = SLOT.with(|sl| sl.borrow_mut().take());
     }
@@ -968,6 +977,7 @@ pub fn canvas_leave(s: &mut CanvasWin) {
         put_dialog_of(CANVAS, d);
     }
     secondary_leave();
+    stall::note(|| "canvas: turn out".into());
 }
 
 pub fn canvas_setup(_s: &mut CanvasWin, waker: Waker) {

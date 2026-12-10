@@ -31,10 +31,12 @@ impl Approval {
     }
 }
 
-/// `sbx policy approval ls --format json`, a bare array. `None` when `raw` is
-/// not one; entries without an id or options are skipped (nothing to answer).
+/// `sbx policy approval ls --format json`: a bare array (0.51), or an
+/// object holding it under `approvals`, `pending` or `items` (0.55 lists
+/// approvals in JSON and YAML; its shape is unverified). `None` when `raw` is
+/// neither; entries without an id or options are skipped (nothing to answer).
 pub fn parse(raw: &str) -> Option<Vec<Approval>> {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(raw.trim()).ok()?;
+    let rows = crate::table::json_rows(raw, &["approvals", "pending", "items"])?;
     let text = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
     Some(
         rows.iter()
@@ -78,5 +80,8 @@ mod tests {
         assert!(a[0].offers("allow") && !a[0].offers("deny"));
         assert_eq!(parse("ID TITLE"), None);
         assert_eq!(parse("[]"), Some(vec![]));
+        // An object around the list (a possible 0.55 shape, unverified) reads the same.
+        assert_eq!(parse(&format!(r#"{{"approvals":{raw}}}"#)), Some(a));
+        assert_eq!(parse(r#"{"count":0}"#), None);
     }
 }

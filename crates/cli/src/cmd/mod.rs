@@ -167,6 +167,7 @@ pub(crate) fn check_sbx(rt: &tokio::runtime::Runtime) -> Result<Option<String>> 
     if let (Some(key), Ok(saved)) = (&key, std::fs::read_to_string(&cache)) {
         if let Some((k, v)) = saved.split_once('\n') {
             if k == key && !v.trim().is_empty() {
+                warn_about_sbx(v.trim());
                 return Ok(Some(v.trim().to_string()));
             }
         }
@@ -174,7 +175,10 @@ pub(crate) fn check_sbx(rt: &tokio::runtime::Runtime) -> Result<Option<String>> 
     let v = rt.block_on(Sbx::process().check_version(skip))?;
     // The cache holds the sbx it was written for: a different one is an upgrade.
     let before = std::fs::read_to_string(&cache).ok().and_then(|s| s.lines().nth(1).map(str::to_string)).unwrap_or_default();
-    for note in sbxw_sbx::upgrade_notes(&before, v.as_deref().unwrap_or_default()) {
+    let now = v.as_deref().unwrap_or_default();
+    warn_about_sbx(now);
+    let warning = sbxw_sbx::version_warning(now);
+    for note in sbxw_sbx::upgrade_notes(&before, now).into_iter().filter(|n| Some(*n) != warning) {
         eprintln!("sbxw  note: {note}");
     }
     if let Some(now) = &v {
@@ -184,6 +188,15 @@ pub(crate) fn check_sbx(rt: &tokio::runtime::Runtime) -> Result<Option<String>> 
         let _ = sbxw_daemon::store::write_atomic(&cache, format!("{key}\n{v}\n").as_bytes());
     }
     Ok(v)
+}
+
+/// Said at every command while sbx is 0.55.0 or 0.55.1 (see
+/// [`sbxw_sbx::version_warning`]): a restart of its daemon can remove
+/// sandboxes there. Said only; sbxw changes nothing.
+fn warn_about_sbx(version: &str) {
+    if let Some(w) = sbxw_sbx::version_warning(version) {
+        eprintln!("sbxw  warning: {w}");
+    }
 }
 
 /// sbx 0.54 writes an SSH configuration that crafted host or user names
