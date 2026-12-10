@@ -70,8 +70,9 @@ test('an unknown suite or no argument is a usage error', withCheckout({}, (c) =>
   assert.equal(c.run('web').status, 2);
   // all is the whole battery: it takes no filter. A filter is not a flag.
   assert.equal(c.run(['all', 'theme']).status, 2);
-  assert.equal(c.run(['desktop', '--lib']).status, 2);
-  assert.deepEqual(c.cargo, [], 'nothing ran');
+  const flag = c.run(['desktop', '--lib']);
+  assert.equal(flag.status, 2);
+  assert.deepEqual(flag.cargo, [], 'nothing ran');
 }));
 
 test('crates runs the four packages without debug info, in the target directory SBXW_TEST_TARGET names', withCheckout({}, (c) => {
