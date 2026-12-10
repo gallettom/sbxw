@@ -15,7 +15,8 @@
 //   const r = growth((src) => render(src), (n) => '*'.repeat(n), 2000);
 //   r.ratio        // cost per character at 20,000 / at 2,000
 //   r.ok           // r.ratio < GROWTH_LIMIT
-//   r.say          // "x 1.1 per character (0.21 ms at 2000 to 2.35 ms at 20000)"
+//   r.say          // "x 1.1 per character (0.21 ms at 2000 to 2.35 ms at 20000)",
+//                  // each measure taken when one was over the limit
 //   r.large        // the large input, for the caller's other checks
 //
 // Used by: chat-file-links, markdown, remote-core, status-hook-history.
@@ -44,9 +45,27 @@ function cost(fn, input, times) {
 // 100 ms of CPU per case at most, and never fewer than 3.
 const CASE_MS = 100;
 
+// A case over the limit is measured again, up to ATTEMPTS times in all, and
+// fails only when every measure is over it. A loaded machine's noise only
+// ever raises the ratio (a run beside 30 busy cores once gave x 3.2 for a
+// linear case, 2026-12-10), and it does so at random; a quadratic pass gives
+// about 10 every time, so it still fails.
+const ATTEMPTS = 3;
+
 export function growth(fn, make, n) {
   const small = make(n);
   const large = make(10 * n);
+  let r;
+  const said = [];
+  for (let i = 0; i < ATTEMPTS; i++) {
+    r = measure(fn, small, large);
+    said.push(r.say);
+    if (r.ok) break;
+  }
+  return { ...r, say: said.join('; then '), large };
+}
+
+function measure(fn, small, large) {
   // Warm up both, so the first measure is not the one that compiles the code.
   fn(small);
   fn(large);
@@ -66,6 +85,5 @@ export function growth(fn, make, n) {
     ratio,
     ok: ratio < GROWTH_LIMIT,
     say: `x ${ratio.toFixed(1)} per character (${a.toFixed(2)} ms at ${small.length} to ${b.toFixed(2)} ms at ${large.length})`,
-    large,
   };
 }
