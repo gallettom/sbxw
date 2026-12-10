@@ -382,7 +382,7 @@ mod tests {
         // The fixture's first lists in, then the running sandboxes again.
         r.rt.update(|s, tx| {
             s.poll(0.5, tx);
-            s.sandboxes = ["a", "b", "c", "d", "e"].iter().map(|n| crate::client::Sandbox::new(n, "claude", "running")).collect();
+            crate::test_support::set_sandboxes(s, |l| *l = ["a", "b", "c", "d", "e"].iter().map(|n| crate::client::Sandbox::new(n, "claude", "running")).collect());
         });
         r.rt.update(|s, tx| {
             s.store.set(LEAD_KEY, J::Bool(true));
@@ -417,7 +417,7 @@ mod tests {
         let mut r = Rig::new(&["a", "b"], 1284.0, 816.0);
         quiet(&mut r);
         r.rt.update(|s, tx| {
-            s.sandboxes = ["a", "b"].iter().map(|n| crate::client::Sandbox::new(n, "claude", "running")).collect();
+            crate::test_support::set_sandboxes(s, |l| *l = ["a", "b"].iter().map(|n| crate::client::Sandbox::new(n, "claude", "running")).collect());
             s.feats.data.insert("plans".into(), serde_json::json!([{ "id": "p", "sandbox": "a", "state": "approved", "threads": [{ "state": "working" }] }]));
             s.feats.data.insert("leads".into(), serde_json::json!([]));
             s.feats.data.remove("lead_states");

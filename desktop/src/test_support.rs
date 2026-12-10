@@ -103,6 +103,20 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
     }
 }
 
+/// Changes the sandbox list the app holds (`f`), and makes the fixture
+/// daemon answer the same list. The link reads the list again every 15 s of
+/// real time (client.rs, `REFRESH_EVERY`): a list changed in the app alone
+/// came back as the fixture's on a loaded machine, a sandbox it does not
+/// list had its panes emptied (shell.rs, "A sandbox gone from the list"),
+/// and the test checked a window it had not built. Use it in every test
+/// whose waits run `App::poll` (it takes the link's news).
+pub fn set_sandboxes(a: &mut App, f: impl FnOnce(&mut Vec<crate::client::Sandbox>)) {
+    f(&mut a.sandboxes);
+    if let Some(fx) = a.fixture_daemon() {
+        fx.set_sandboxes(a.sandboxes.clone());
+    }
+}
+
 /// At least `n` frames at the usual pace, the last `n` of them with the
 /// fixture's link quiet: a step that waits for a press's answer, not for a
 /// count of frames a loaded machine may not reach.

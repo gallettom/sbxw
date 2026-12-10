@@ -384,23 +384,25 @@ fn the_scope_follows_the_core_s_data_without_running_the_screen_again() {
     assert_eq!(renders(&rt, "files"), r0, "an unchanged push renders nothing");
     // Its state: the label (and the dot) follow at once; the script did not run.
     rt.update(|s, _| {
-        s.sandboxes.iter_mut().find(|x| x.name == "web-app").unwrap().status = "stopped".into();
+        crate::test_support::set_sandboxes(s, |l| l.iter_mut().find(|x| x.name == "web-app").unwrap().status = "stopped".into());
         crate::screen::Host::intents(s, "test", vec![crate::intent::Intent::Select { sandbox: Some("billing".into()) }]);
     });
     settle(&mut rt);
     assert_eq!(label_of(&rt, "files-sandbox").as_deref(), Some("Scope: web-app (stopped)"));
     // Its group: another workspace, another colour on the frame.
     rt.update(|s, _| {
-        s.sandboxes.iter_mut().find(|x| x.name == "web-app").unwrap().workspace = Some("/Users/ana/dev/elsewhere".into());
+        crate::test_support::set_sandboxes(s, |l| l.iter_mut().find(|x| x.name == "web-app").unwrap().workspace = Some("/Users/ana/dev/elsewhere".into()));
         crate::screen::Host::intents(s, "test", vec![crate::intent::Intent::Select { sandbox: Some("search".into()) }]);
     });
     settle(&mut rt);
     assert_ne!(fill_of(&rt, "overlay-strip-files"), strip0, "the frame takes the new group's colour");
     // A sandbox added: in the open list.
     rt.update(|s, _| {
-        let mut x = s.sandboxes[0].clone();
-        x.name = "fresh-one".into();
-        s.sandboxes.push(x);
+        crate::test_support::set_sandboxes(s, |l| {
+            let mut x = l[0].clone();
+            x.name = "fresh-one".into();
+            l.push(x);
+        });
         crate::screen::Host::intents(s, "test", vec![crate::intent::Intent::Select { sandbox: Some("mobile".into()) }]);
     });
     settle(&mut rt);
@@ -820,8 +822,10 @@ fn the_order_stays_put_while_the_list_is_open() {
     press(&mut rt, "commits-sandbox");
     assert_eq!(ids(&rt, "commits-sandbox"), ORDER);
     rt.update(|s, _| {
-        s.sandboxes.iter_mut().find(|x| x.name == "ember").unwrap().status = "stopped".into();
-        s.sandboxes.iter_mut().find(|x| x.name == "birch").unwrap().status = "running".into();
+        crate::test_support::set_sandboxes(s, |l| {
+            l.iter_mut().find(|x| x.name == "ember").unwrap().status = "stopped".into();
+            l.iter_mut().find(|x| x.name == "birch").unwrap().status = "running".into();
+        });
         crate::screen::Host::intents(s, "test", vec![crate::intent::Intent::Select { sandbox: Some("cobalt".into()) }]);
     });
     settle(&mut rt);

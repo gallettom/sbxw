@@ -1060,6 +1060,15 @@ impl App {
     /// Tests: the link's first list is in and nothing asked of it is still
     /// under way (its answers wait in the channel for the next poll).
     #[cfg(test)]
+    /// Tests: the fixture daemon this window reads, if it reads one.
+    #[cfg(test)]
+    pub(crate) fn fixture_daemon(&self) -> Option<&Arc<crate::client::FixtureDaemon>> {
+        match &self.target {
+            Target::Fixture(f) => Some(f),
+            Target::Http { .. } => None,
+        }
+    }
+
     pub(crate) fn link_quiet(&self) -> bool {
         self.listed && self.link.as_ref().is_some_and(|l| l.pending.load(std::sync::atomic::Ordering::SeqCst) == 0)
     }
