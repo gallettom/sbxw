@@ -46,7 +46,13 @@ It installs Node.js (`nodejs-24` from the image's Docker Hardened Images
 repository, else Debian's `nodejs`) in an install hook, once, before the
 agent starts: sbx 0.51's image ships none, and sbxw's relay, session hooks,
 status line and the bundled kits' scripts all run on it. It opens
-`deb.debian.org`, `security.debian.org` and `dhi.io` for that hook only. It is
+`deb.debian.org`, `security.debian.org` and `dhi.io` for that hook only.
+Before any apt call it writes `/etc/apt/apt.conf.d/99sbxw-no-srv`
+(`Acquire::EnableSrvRecords "false";`): apt otherwise looks up a DNS SRV
+record for the host it connects to, which behind sbx's proxy is
+`_http._tcp.gateway.docker.internal`, and sbx 0.55 asks you to approve that
+name for every new sandbox. The file covers the other kits' apt calls and the
+agent's too. It is
 never listed in `kits` and the Kits dialog does not offer it. It also carries, as `agent-context@2`, the agent's
 instructions for the relay (asking another sandbox, asking you for a
 screenshot). sbx 0.53 does not copy a kit's context into
