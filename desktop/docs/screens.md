@@ -1638,6 +1638,15 @@ title, call, asked, build }` shows the dialog loading, reads `call` itself,
 and `build` makes the `Confirm` from the answer (a host key's fingerprints),
 so a screen cannot forge what is shown. A Direct intent may also answer a
 `Confirm` (more confirmation, never less). Screens never see the dialog.
+While its call runs the dialog stays open, its Confirm busy (a spinner),
+until the answer closes it or shows why not. `.own_progress()` is the
+opt-in exception, for a call whose progress the app already shows
+elsewhere (create's job in the status bar): the dialog closes as soon as
+the call is sent, the feature hears it (`Feature::on_sent`, with the call's
+tag), and a call that could not go out reaches its `on_answer` as an error
+with the words the dialog would have shown. Lines, labels, ticks, secret
+fields, grants, focus and keys are the same; only the closing differs, in
+the main window and in a page window alike.
 
 **Press.** An intent of risk `Press` runs like a Direct one, but the core
 first checks where it came from: only the person's own press on its
@@ -1922,6 +1931,19 @@ its card fades out (the status bar says "created"). The cards give way
 while the popover is open; menus, popovers, modals and the core's dialogs
 draw above them. Main window only: a page window shows its page's panes,
 no status bar and no cards.
+
+**Its confirmation.** When the sandbox reaches more of this machine than
+its workspace, `create_submit` first lists what in the core's dialog
+("Create <name>?", Create and Cancel), and the job waits in the bar as
+`asking` ("Waiting for you"). The dialog is a `Confirm::own_progress` one:
+Create sends the call once and closes it at once, and the job runs in the
+bar from that moment (`on_sent`), so the person can go on working. A call
+that could not go out (not connected) closes it too: the job fails with the
+dialog's words ("Not connected: ..."), with Retry and Dismiss; a refusal or
+an error of the daemon fails it the same way through its answer. Cancel, the
+x or Escape send nothing and leave the job `asking`, with Retry (asks again)
+and Dismiss. The daemon's later "Allow host access?" for the same job is
+the same kind of dialog.
 
 **Extras.** `create` ("New", opens the chooser): drawn in the sidebar's
 header (`sidebar-new`), on the rail under Files while the sidebar is hidden

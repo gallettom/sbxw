@@ -67,8 +67,16 @@ impl Run {
         self.run(out);
     }
 
-    /// Presses Confirm on the oldest dialog.
+    /// Presses Confirm on the oldest dialog and answers its call.
     fn confirm(&mut self) {
+        let call = self.press();
+        self.call(call);
+    }
+
+    /// Presses Confirm on the oldest dialog: the call it sends, not answered
+    /// yet. A dialog with its own progress closed with the press, and the
+    /// feature heard it was sent.
+    fn press(&mut self) -> Call {
         let c = self.confirms.remove(0);
         let mut call = c.call;
         // As the core does on Confirm (shell/features.rs, confirm_click).
@@ -78,7 +86,12 @@ impl Run {
                 None => J::Bool(true),
             };
         }
-        self.call(call);
+        if c.own_progress {
+            let d = self.ctx_data();
+            let out = self.st.on_sent(&Ctx { data: &d }, &call.tag);
+            self.run(out);
+        }
+        call
     }
 
     fn c(&self) -> &J {
@@ -172,9 +185,44 @@ fn extra_folders_are_confirmed_with_what_they_grant() {
     assert_eq!(c.call.body["mounts"], json!([{ "path": "/home/you/dev/shop/frontend", "readonly": false }]));
     assert_eq!(r.c()["jobs"][0]["state"], "asking", "shown as waiting for the answer");
     assert!(r.daemon["sandboxes"].as_array().unwrap().is_empty(), "nothing created before Confirm");
-    r.confirm();
+    assert!(c.own_progress, "the dialog closes on Create: the job's chip shows the rest");
+    let submitted = r.st.jobs[0].body.clone();
+    // Create pressed: the call goes out once, and the job runs from that moment.
+    let call = r.press();
+    assert_eq!(r.c()["jobs"][0]["state"], "running", "no gap where it still waits for the answer");
+    assert_eq!(Some(&call.body), submitted.as_ref(), "the body as submitted");
+    r.call(call);
     assert_eq!(r.daemon["sandboxes"][0]["name"], "shop");
     assert_eq!(r.daemon["sandboxes"][0]["workspace"], "/home/you/dev/shop/backend");
+
+    let asked = || {
+        let mut r = Run::new(json!({ "sandboxes": [] }));
+        r.ask("create_open", json!({ "dialog": "workspace" })).unwrap();
+        r.ask("create_browse", json!({ "path": "/home/you/dev/shop" })).unwrap();
+        r.ask("create_repo", json!({ "action": "toggle", "path": "/home/you/dev/shop/frontend" })).unwrap();
+        r.ask("create_set", json!({ "field": "name", "value": "shop" })).unwrap();
+        r.ask("create_submit", json!({})).unwrap();
+        r
+    };
+    // Cancel (or the x): nothing is sent, the job stays waiting, with Retry and Dismiss.
+    let mut r = asked();
+    r.confirms.clear();
+    let job = &r.c()["jobs"][0];
+    assert_eq!((job["state"].as_str(), job["can_retry"].as_bool()), (Some("asking"), Some(true)), "{job}");
+    assert!(r.daemon["sandboxes"].as_array().unwrap().is_empty());
+
+    // The call could not go out (the core hands `on_answer` the dialog's words):
+    // the job is not left running, it fails with those words and Retry.
+    let mut r = asked();
+    let call = r.press();
+    assert_eq!(r.c()["jobs"][0]["state"], "running");
+    let d = r.ctx_data();
+    let out = r.st.on_answer(&Ctx { data: &d }, &call, Err("Not connected: the daemon is not running".into()));
+    r.run(out);
+    let job = &r.c()["jobs"][0];
+    assert_eq!((job["state"].as_str(), job["error"].as_str(), job["can_retry"].as_bool()), (Some("failed"), Some("Not connected: the daemon is not running"), Some(true)), "{job}");
+    assert!(r.asked.iter().any(|a| matches!(a, Action::Notice { error: true, .. })), "said in a notice too");
+    assert!(r.daemon["sandboxes"].as_array().unwrap().is_empty());
 }
 
 #[test]
