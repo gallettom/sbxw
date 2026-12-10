@@ -116,9 +116,11 @@ end
 local function kanban_button(app, compact)
   local on = ((app.overlay or {}).screen) == "kanban"
   local keys = app.platform == "macos" and { "⌃", "⌥", "K" } or { "Alt", "K" }
-  return button{ (not compact) and "Kanban" or nil, icon = "kanban", key = "top-kanban", on = "kanban", radius = "pill", keys = keys,
-    tone = "purple", variant = on and "neutral" or "ghost", color = on and "purple" or "text-muted", fill = on and "purple-tint" or nil,
-    help = on and "Kanban: shown. Press to close it" or "Kanban: the tickets planned, in progress, in test, ready to merge and merged" }
+  -- Its word alone ("Dashboard", no mark); a compact bar has no room for
+  -- the word, so the mark stands for it there, the word in the tooltip.
+  return button{ (not compact) and "Dashboard" or nil, icon = compact and "kanban" or nil, key = "top-kanban", on = "kanban", radius = "pill", keys = keys,
+    tone = "purple", border = "border", color = on and "purple" or "text", fill = on and "purple-tint" or nil,
+    help = on and "Dashboard: the Kanban shown. Press to close it" or "Dashboard: the Kanban of the tickets planned, in progress, in test, ready to merge and merged" }
 end
 
 local function modes(app, compact)
@@ -132,13 +134,15 @@ local function modes(app, compact)
     select{ id = "top-view", switch = true, value = gui and "gui" or "tui", on = "view",
       items = { { id = "gui", label = (not compact) and "GUI" or "", icon = "inbox" }, { id = "tui", label = (not compact) and "TUI" or "", icon = "terminal" } },
       help = (gui and "GUI: Sessions, every session's conversation in one view" or "TUI: the terminals") .. ". Press, or " .. keys .. ", for the other" },
-    button{ (not compact) and (on and "Leads only: on" or "Leads only: off") or nil, icon = "leader", key = "top-lead", on = "lead", radius = "pill",
-      tone = "purple", variant = on and "neutral" or "ghost", color = on and "purple" or "text-muted", fill = on and "purple-tint" or nil,
+    -- Its mark and its state ("on", "off"); the words "Leads only" are its
+    -- tooltip's. A face at rest with a hairline edge, as the Dashboard's.
+    button{ (not compact) and (on and "on" or "off") or nil, icon = "leader", key = "top-lead", on = "lead", radius = "pill",
+      tone = "purple", border = "border", color = on and "purple" or "text", fill = on and "purple-tint" or nil,
       disabled = (not on) and lead.can ~= true,
       help = on and "Leads only is on: only the sessions that lead a team (their terminals, their sessions and threads). Press for everything again"
         or (lead.can == true and "Leads only is off: press to show only the sessions that lead a team, in the terminals and in Sessions" or "Leads only: no session leads a team") },
-    -- The Kanban: quiet at rest, lit only while it is the screen drawn (the
-    -- Dashboard's conversation does not light it). A press opens it on the
+    -- The Dashboard button (the Kanban): lit only while the Kanban is the
+    -- screen drawn (the Dashboard's conversation does not light it). A press opens it on the
     -- sandbox in context, or closes it (kanban_toggle).
     kanban_button(app, compact) }
 end
