@@ -1669,8 +1669,10 @@ sandbox's row; a feature extra there replaces the plain approvals flag),
 `extra-row-<sandbox>-<id>` (a session sub-row: a dot of `tone`, or `icon`,
 the label, a badge of `count` or else `help` in dim text, the whole row
 pressable; a live session no pane shows, starting, working, wanting you or
-idle, has instead of the count a green "+" `session-add-<sandbox>-<id>`
-that runs the row's own `open_terminal` with `pane: "spare"`), and `pane-<n>-x-<id>` (pane bars, drawn by the core). An extra with an
+idle, or a thread that reported done or failed while its session still
+runs, has instead of the count a green "+" `session-add-<sandbox>-<id>`
+that runs the row's own `open_terminal` with `pane: "spare"`, which
+attaches to the running session), and `pane-<n>-x-<id>` (pane bars, drawn by the core). An extra with an
 `intent` is a button, without one a badge.
 
 **What fits in a bar** (`src/shell/bar.rs`). A pane bar always shows its
@@ -3464,6 +3466,12 @@ session lines are the conversations.
   nothing else (the core reads what closing would lose and asks in its
   Confirm); its help is the Threads panel's words. None on the main
   session or a live thread.
+- A thread that reported done or failed but whose session still runs (the
+  same test as the ×'s, `thread_live`), with no pane showing it, has the
+  green + instead (`session-add-<sandbox>-<id>`, `session_spare`, help
+  "Open <name> in a new pane"): it opens that session in a new pane, as a
+  working line's + does. With its session ended it has the × and no +;
+  shown in a pane, its P chip and neither.
 - At the least width (200 pt) every session line keeps the head of its
   title or name, never "…" alone or two letters. What gives way first: on
   the line shown, the room its + or × keeps (it then lies over the text's
