@@ -579,6 +579,15 @@ fn ask_says_its_own_reason_and_the_button_and_the_press_agree() {
             d["sessions"][0]["answerable"] = false.into();
             d["sessions"][0]["unanswerable"] = json!({ "reason": "several_sessions", "sessions": 3, "tty": 3, "hook_version": 3 });
         }), "3 Claude sessions are open in"),
+        // T-49: what an older daemon said of a main session working in a thread's worktree.
+        ("one of one", Box::new(|d: &mut J| {
+            d["sessions"][0]["answerable"] = false.into();
+            d["sessions"][0]["unanswerable"] = json!({ "reason": "several_sessions", "sessions": 1, "tty": 0, "hook_version": 3 });
+        }), "may work in a thread's worktree"),
+        ("remote, no terminal session", Box::new(|d: &mut J| {
+            d["sessions"][0]["answerable"] = false.into();
+            d["sessions"][0]["unanswerable"] = json!({ "reason": "remote", "sessions": 1, "tty": 0, "hook_version": 3 });
+        }), "so it is not the one in sbxw's terminal"),
         ("no terminal", Box::new(|d: &mut J| {
             d["sessions"][0]["answerable"] = false.into();
             d["sessions"][0]["unanswerable"] = json!({ "reason": "no_terminal", "sessions": 1, "tty": 1, "hook_version": 3 });

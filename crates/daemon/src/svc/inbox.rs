@@ -32,7 +32,7 @@
 use crate::app::{now_ms, App};
 use crate::bus::Event;
 use crate::pty::PtySession;
-use sbxw_core::agents::{classify_origin, HookEvent, OriginEvidence, SessionOrigin, SessionState};
+use sbxw_core::agents::{classify_origin, terminal_proof, HookEvent, OriginEvidence, SessionOrigin, SessionState};
 use sbxw_core::inbox::{Book, Kind, Offer, Refused, Skip, To};
 use sbxw_core::session::{SessionKey, SessionKind};
 use sbxw_core::{SandboxRef, ThreadName};
@@ -205,7 +205,8 @@ impl App {
 
     /// Which inbox a hook event's session reads: a thread's (`sbxw_thread`),
     /// or the main session's when the event comes from the terminal sbxw
-    /// attached. Never a subagent's call, a background session's, or a
+    /// attached (proven by its attach wherever its cwd is, else read from the
+    /// evidence of `classify_origin`). Never a subagent's call, a background session's, or a
     /// session driven over SSH: those are not the recipient's conversation.
     pub(crate) fn inbox_recipient(&self, sandbox: &SandboxRef, ev: &Value) -> Option<To> {
         let he = HookEvent::new(ev);
@@ -215,6 +216,12 @@ impl App {
         let thread = ev["sbxw_thread"].as_str().map(str::trim).filter(|t| !t.is_empty());
         if let Some(t) = thread {
             return ThreadName::parse(t).ok().map(|t| To::Thread(t.to_string()));
+        }
+        // The process sbxw's live main terminal started (its attach) is the
+        // main session's wherever its cwd is: it may work in a thread's worktree.
+        let nonce = self.attaches.lock().unwrap().get(sandbox).map(|(n, _)| n.clone());
+        if terminal_proof(&he, nonce.as_deref(), self.sessions.is_live(&SessionKey::agent(sandbox))) {
+            return Some(To::Main);
         }
         let workspace = self.store.workspace(sandbox);
         let origin = classify_origin(&OriginEvidence {

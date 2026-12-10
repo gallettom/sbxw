@@ -515,6 +515,9 @@ impl App {
     pub(crate) fn note_attach(&self, sandbox: &SandboxRef) -> String {
         let nonce = sbxw_core::ids::random_hex(16);
         self.attaches.lock().unwrap().insert(sandbox.clone(), (nonce.clone(), now_ms()));
+        // The book's proof of the terminal (agents::terminal_proof): a main
+        // session that works in a thread's worktree stays the terminal's.
+        self.agents.lock().unwrap().set_attach(&sandbox.to_string(), &nonce);
         nonce
     }
 
