@@ -57,26 +57,38 @@ pub fn settle(rt: &mut Runtime<App>) {
 /// Frames the window, each followed (or preceded) by the app's per-frame
 /// work as main.rs runs it (`App::poll`), until the fixture's link has been
 /// quiet for `pace.quiet` frames in a row; while a call is under way it
-/// polls without drawing. Panics with what was still pending once
-/// [`DEADLINE`] passes.
+/// polls without drawing. Panics with what was still pending when one wait
+/// for the link lasts [`DEADLINE`].
+///
+/// Only answers that changed the window start the quiet frames again. The
+/// features read some data again on timers of real time (`feats_poll`,
+/// every few seconds: approvals, threads, usage); on a loaded machine where
+/// a frame took over a second, one of those reads came within every 12
+/// frames, and a wait that counted any call as noise never ended
+/// (`text_and_very_long_files_scroll_and_stay_inside_the_budgets` reached
+/// the deadline with hundreds of answers of under a millisecond each). An
+/// answer that changes nothing needs no frame drawn after it.
 pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
-    let end = Instant::now() + DEADLINE;
     let start = Instant::now();
     let (mut waited, mut frames) = (Duration::ZERO, 0);
     let mut quiet = 0;
     loop {
         // The link's answers come on threads of its own: wait for them
         // without drawing (a frame drawn meanwhile only costs time), taking
-        // what arrives as the window's loop does.
+        // what arrives as the window's loop does. The deadline counts one
+        // wait: a call that is never answered, not the frames drawn between
+        // answers.
+        let end = Instant::now() + DEADLINE;
+        let mut brought = false;
         while let Some(what) = pending(&rt.state) {
-            quiet = 0;
-            assert!(Instant::now() < end, "the window never settled in {DEADLINE:?}: {what}");
+            assert!(Instant::now() < end, "the window waited {DEADLINE:?} for its link: {what}");
             std::thread::sleep(Duration::from_millis(5));
             waited += Duration::from_millis(5);
             let c = *clock;
-            rt.update(|s, tx| {
-                s.poll(c, tx);
-            });
+            rt.update(|s, tx| brought |= s.poll(c, tx));
+        }
+        if brought {
+            quiet = 0;
         }
         if quiet >= pace.quiet {
             break;
