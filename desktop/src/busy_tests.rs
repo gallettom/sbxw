@@ -59,8 +59,20 @@ fn window(reduced: bool) -> Runtime<App> {
     settle(&mut rt);
     // The features' periodic reads too (approvals, threads, usage: real
     // time): a slow run set their wakes within the pulse's two frames
-    // (`pulse_wake`), 13 times in 40 beside 24 busy cores.
+    // (`pulse_wake`), 13 times in 40 beside 24 busy cores; 0 in 40 with the
+    // hold and the frames below.
     rt.update(|s, _| s.feats_hold_reads());
+    // Rune keeps each wake the app asked for until its clock passes it
+    // (`wake_deadlines`): those asked before the hold are spent here, a frame
+    // at each, up to the held reads an hour away.
+    for _ in 0..1000 {
+        match rt.wake_deadline().map(|d| d - rt.t) {
+            Some(left) if left < 600.0 => {
+                rt.frame(left.max(0.0) + 0.001);
+            }
+            _ => break,
+        }
+    }
     std::fs::remove_dir_all(&dir).ok();
     rt
 }
