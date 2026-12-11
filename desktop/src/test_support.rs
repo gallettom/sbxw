@@ -15,6 +15,14 @@ use std::time::{Duration, Instant};
 /// never reach it.
 pub const DEADLINE: Duration = Duration::from_secs(240);
 
+/// How many answers may start a wait's quiet frames again before the test
+/// says the window never settles: a count, not a time, so a loaded machine
+/// cannot stretch it. With the deadline, a wait draws at most
+/// `(RESTARTS + 1) * pace.quiet` frames. Measured: at most 2 in a wait of
+/// `text_and_very_long_files_scroll_and_stay_inside_the_budgets` beside 24
+/// busy cores (2026-12-11).
+pub const RESTARTS: usize = 50;
+
 /// How the frames of a wait run.
 #[derive(Clone, Copy)]
 pub struct Pace {
@@ -72,6 +80,9 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
     let start = Instant::now();
     let (mut waited, mut frames) = (Duration::ZERO, 0);
     let mut quiet = 0;
+    let mut restarts = 0;
+    // What the last answers that changed the window changed, for the panic.
+    let mut changed: Vec<String> = vec![];
     loop {
         // The link's answers come on threads of its own: wait for them
         // without drawing (a frame drawn meanwhile only costs time), taking
@@ -80,6 +91,7 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
         // answers.
         let end = Instant::now() + DEADLINE;
         let mut brought = false;
+        let before = pending(&rt.state).map(|_| rt.state.feats.data.clone());
         while let Some(what) = pending(&rt.state) {
             assert!(Instant::now() < end, "the window waited {DEADLINE:?} for its link: {what}");
             std::thread::sleep(Duration::from_millis(5));
@@ -89,6 +101,14 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
         }
         if brought {
             quiet = 0;
+            restarts += 1;
+            let data = &rt.state.feats.data;
+            let keys: Vec<&str> = data.iter().filter(|(k, v)| before.as_ref().and_then(|b| b.get(*k)) != Some(*v)).map(|(k, _)| k.as_str()).collect();
+            changed.push(if keys.is_empty() { "no feature's data (the list, a pane, the app's own state)".into() } else { keys.join(", ") });
+            if changed.len() > 5 {
+                changed.remove(0);
+            }
+            assert!(restarts <= RESTARTS, "the window kept changing: {RESTARTS} answers in a row started its quiet frames again; the last ones changed: {}", changed.join(" | "));
         }
         if quiet >= pace.quiet {
             break;
@@ -111,7 +131,7 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
     }
     if std::env::var_os("SBXW_TEST_WAITLOG").is_some() {
         let test = std::thread::current().name().unwrap_or("?").to_string();
-        eprintln!("WAITLOG {test} {} {frames} {} {}", pace.quiet, waited.as_millis(), start.elapsed().as_millis());
+        eprintln!("WAITLOG {test} {} {frames} {restarts} {} {} {}", pace.quiet, waited.as_millis(), start.elapsed().as_millis(), changed.join(" | "));
     }
 }
 
