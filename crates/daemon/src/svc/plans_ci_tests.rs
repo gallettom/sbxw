@@ -555,6 +555,8 @@ async fn a_commit_the_ci_did_not_test_is_refused_at_the_click_and_rebuilt() {
     r.until("p1", MergeState::MergedCi).await;
     let before = r.main();
     branch_commit(r.ws.path(), "a", "more.txt", "after the pass");
+    // p1 as a second click reads it now, before the first one's rebuild.
+    let seen = r.app.plan("p1").unwrap();
     // The click, from the desktop or the web UI: no pins.
     let e = r.app.plan_merge("p1", false, None).await.unwrap_err();
     assert!(e.starts_with("sbxw/a has 1 commit the CI branch did not test"), "{e}");
@@ -563,6 +565,15 @@ async fn a_commit_the_ci_did_not_test_is_refused_at_the_click_and_rebuilt() {
     let c = p.ci().unwrap();
     assert_eq!((c.builds, c.rebuilt_because.as_deref()), (2, Some("sbxw/a has 1 commit the CI branch did not test")));
     assert!(r.lead_line("[sbxw] Plan p1").await.contains("did not test"), "the lead hears of the rebuild");
+    // The overlap: that second click, holding p1 as it was before run 2,
+    // comes after run 2 was built and tested with the commit. Refused with
+    // the same words, nothing merged, and run 2 is not marked stale: no
+    // build more, Merge still offered on the tested tip.
+    let e = r.app.plan_merge_ci(seen, &r.sb, false, None, None).await.unwrap_err();
+    assert!(e.starts_with("sbxw/a has 1 commit the CI branch did not test: sbxw rebuilds the CI branch"), "{e}");
+    assert_eq!(r.main(), before, "nothing reached main");
+    let p = r.app.plan("p1").unwrap();
+    assert_eq!((p.merge.as_ref().unwrap().state, p.ci().unwrap().builds), (MergeState::MergedCi, 2));
     r.app.plan_merge("p1", false, None).await.unwrap();
     assert!(r.ws.path().join("more.txt").exists(), "the commit landed once tested");
 }

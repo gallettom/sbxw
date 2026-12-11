@@ -485,7 +485,10 @@ impl App {
         // with it, as when main moves. Pins or not.
         let untested = self.ci_untested(&plan).await.map_err(|e| format!("sbxw could not read the thread branches, so Merge did not run (the plan stays Merged to CI): {e}"))?;
         if let Some(why) = untested {
-            let r = self.plans.lock().unwrap().ci_stale_because(&id, &base, Some(&why), now_ms());
+            // Marked stale only if its CI run is still the one this click
+            // read: a look at main meanwhile (a run's end, the watch) may have
+            // rebuilt it with that very commit. Refused either way.
+            let r = self.ci_stale_seen(&plan, &base, Some(&why));
             if let Ok(p) = r {
                 self.plan_changed(p);
             }
