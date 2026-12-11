@@ -2,7 +2,9 @@
 //! they are on disk. Plain data and pure functions — the daemon downloads.
 //!
 //! Two local models, no language model: speech becomes text (Parakeet, in the
-//! daemon through sherpa-onnx) and an agent's text becomes speech (Voxtral
+//! daemon through sherpa-onnx; or, in a build with the daemon's `voice-nano`
+//! feature, Cohere Transcribe 2 Nano through transcribe.cpp) and an agent's
+//! text becomes speech (Voxtral
 //! TTS, in a local `mlx-audio` server the daemon starts on Apple Silicon).
 //! What is said goes to an agent as it was said, once the person has read it.
 //!
@@ -31,12 +33,26 @@ pub enum Role {
     Tts,
 }
 
+/// What runs a model. The daemon's build decides which are there: see
+/// [`engine_built`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Engine {
+    /// sherpa-onnx, in the daemon (its `voice` feature).
+    Sherpa,
+    /// transcribe.cpp, one GGUF file, in the daemon (its `voice-nano` feature).
+    TranscribeCpp,
+    /// `mlx-audio`'s speech server, a side process (Apple Silicon).
+    MlxAudio,
+}
+
 /// One downloadable model: a Hugging Face repo, at a revision, filtered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Model {
     /// Stable, used as the directory name under `~/.sbxw/models`.
     pub id: &'static str,
     pub role: Role,
+    pub engine: Engine,
     pub label: &'static str,
     pub repo: &'static str,
     /// A full commit SHA, never a branch: see the module doc.
@@ -57,6 +73,7 @@ pub const CATALOG: &[Model] = &[
     Model {
         id: "parakeet-tdt-0.6b-v3-int8",
         role: Role::Stt,
+        engine: Engine::Sherpa,
         label: "Parakeet TDT 0.6B v3 (int8)",
         repo: "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
         // The repo's `sha` from huggingface.co/api/models/<repo>, 2026-11-10.
@@ -65,12 +82,40 @@ pub const CATALOG: &[Model] = &[
         license: "CC-BY-4.0",
         approx_mb: 670,
     },
+    // Cohere Transcribe 2 Nano, for a trial beside Parakeet (the default):
+    // one GGUF file, run by transcribe.cpp in a daemon built with
+    // `voice-nano`. 14 languages, detected. The sha256 comes from the
+    // listing at the pinned commit, like every LFS file.
+    Model {
+        id: "cohere-transcribe-2-nano-q8",
+        role: Role::Stt,
+        engine: Engine::TranscribeCpp,
+        label: "Cohere Transcribe 2 Nano (GGUF, 8-bit)",
+        repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+        // The commit read for `.sbxw-artifacts/reports/voice-models.md`, 2026-12-10.
+        revision: "e964315c3683c5c767418452ccce0819f455ac11",
+        include: &["cohere-transcribe-2.0-nano-Q8_0.gguf"],
+        license: "Apache-2.0",
+        approx_mb: 528,
+    },
+    Model {
+        id: "cohere-transcribe-2-nano-q4",
+        role: Role::Stt,
+        engine: Engine::TranscribeCpp,
+        label: "Cohere Transcribe 2 Nano (GGUF, 4-bit)",
+        repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+        revision: "e964315c3683c5c767418452ccce0819f455ac11",
+        include: &["cohere-transcribe-2.0-nano-Q4_K_M.gguf"],
+        license: "Apache-2.0",
+        approx_mb: 335,
+    },
     // Voxtral TTS (Mistral, 4B), converted for MLX: one model, three sizes.
     // French and English in the same sentence, which a French-only voice
     // reads badly. Non-commercial licence: personal use.
     Model {
         id: "voxtral-tts-4bit",
         role: Role::Tts,
+        engine: Engine::MlxAudio,
         label: "Voxtral TTS 4B (MLX, 4-bit)",
         repo: "mlx-community/Voxtral-4B-TTS-2603-mlx-4bit",
         // The repo's `sha` from huggingface.co/api/models/<repo>, 2026-11-10.
@@ -82,6 +127,7 @@ pub const CATALOG: &[Model] = &[
     Model {
         id: "voxtral-tts-6bit",
         role: Role::Tts,
+        engine: Engine::MlxAudio,
         label: "Voxtral TTS 4B (MLX, 6-bit)",
         repo: "mlx-community/Voxtral-4B-TTS-2603-mlx-6bit",
         // The repo's `sha` from huggingface.co/api/models/<repo>, 2026-11-10.
@@ -93,6 +139,7 @@ pub const CATALOG: &[Model] = &[
     Model {
         id: "voxtral-tts-bf16",
         role: Role::Tts,
+        engine: Engine::MlxAudio,
         label: "Voxtral TTS 4B (MLX, full precision)",
         repo: "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16",
         // The repo's `sha` from huggingface.co/api/models/<repo>, 2026-11-10.
@@ -105,6 +152,23 @@ pub const CATALOG: &[Model] = &[
 
 pub fn model(id: &str) -> Option<&'static Model> {
     CATALOG.iter().find(|m| m.id == id)
+}
+
+/// Whether a daemon built with `voice-nano` (`nano`) or without can run `m`:
+/// the one sentence that says how to get a build that can. Checked when the
+/// recogniser loads and before an install, not by [`VoiceSettings::validate`],
+/// which knows nothing of the daemon's build.
+pub fn engine_built(m: &Model, nano: bool) -> Result<(), String> {
+    if m.engine == Engine::TranscribeCpp && !nano {
+        return Err(format!(
+            "[voice] stt '{}' needs an sbxw built with the voice-nano feature \
+             (`cargo build --release -p sbxw --features voice-nano`, which needs CMake and a C++17 compiler); \
+             set stt back to '{}' to use this build",
+            m.id,
+            VoiceSettings::default().stt
+        ));
+    }
+    Ok(())
 }
 
 /// The voices Voxtral TTS ships (`voice_embedding/<name>.safetensors`).
@@ -444,6 +508,7 @@ mod tests {
         static M: Model = Model {
             id: "listed",
             role: Role::Tts,
+            engine: Engine::MlxAudio,
             label: "test",
             repo: "someone/listed",
             revision: "0123456789abcdef0123456789abcdef01234567",
@@ -605,6 +670,29 @@ mod tests {
         };
         assert!(voice.validate().unwrap_err().contains("fr_male"));
         assert_eq!(VoiceSettings::default().models().len(), 2);
+        // Nano: a Stt, one pinned GGUF file, selectable, and refused by a
+        // build without `voice-nano` in one sentence that says how to build.
+        for (id, file) in [
+            ("cohere-transcribe-2-nano-q8", "cohere-transcribe-2.0-nano-Q8_0.gguf"),
+            ("cohere-transcribe-2-nano-q4", "cohere-transcribe-2.0-nano-Q4_K_M.gguf"),
+        ] {
+            let m = model(id).unwrap();
+            assert_eq!((m.role, m.engine), (Role::Stt, Engine::TranscribeCpp));
+            assert_eq!((m.repo, m.include), ("handy-computer/cohere-transcribe-2.0-nano-gguf", &[file][..]));
+            assert_eq!(m.revision, "e964315c3683c5c767418452ccce0819f455ac11");
+            let nano = VoiceSettings { stt: id.into(), ..Default::default() };
+            assert!(nano.validate().is_ok(), "{id} is chosen through `stt`");
+            let e = engine_built(m, false).unwrap_err();
+            assert!(e.contains("--features voice-nano") && e.contains("CMake") && e.contains("parakeet-tdt-0.6b-v3-int8"), "{e}");
+            assert!(engine_built(m, true).is_ok());
+            let tts = VoiceSettings { tts: id.into(), ..Default::default() };
+            assert!(tts.validate().unwrap_err().contains("not a Tts"));
+        }
+        for m in CATALOG.iter().filter(|m| m.engine != Engine::TranscribeCpp) {
+            assert!(engine_built(m, false).is_ok(), "{} runs without voice-nano", m.id);
+        }
+        let unknown = VoiceSettings { stt: "cohere-transcribe-2-nano".into(), ..Default::default() };
+        assert!(unknown.validate().unwrap_err().contains("cohere-transcribe-2-nano-q8"), "the error lists what exists");
         let old: VoiceSettings = toml::from_str("llm = \"x\"\nretention_days = 7\ndictate_key = \"F10\"").unwrap();
         assert_eq!(old.dictate_key, "F10", "keys of the LLM era are ignored");
     }

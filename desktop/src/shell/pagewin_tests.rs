@@ -705,6 +705,24 @@ fn a_page_windows_confirmation_and_copy_offer_are_answered_there_alone() {
         assert!(r.rt.state.notice.as_ref().is_none_or(|n| !n.0.contains("/tmp/sbxw-uploads")), "nothing uploaded");
         assert_eq!(r.main_names(), [vec!["docs"], vec!["web-app"]]);
     }));
+    // A confirmation whose call has its own progress (the create one) closes
+    // in its page window on Confirm, as in the main window.
+    bad.extend(crate::test_support::row("a_confirmation_with_its_own_progress_closes_in_its_page_window", || {
+        let mut r = Rig::new(&["web-app", "docs"], 1);
+        let id = r.move_out(0);
+        let raise = |a: &mut App| {
+            let c = crate::feat::Confirm::new("Create pw?", crate::feat::Call::post("/api/x", serde_json::json!({}), "x").tag("up:pw")).own_progress();
+            a.feature_actions(App::feature_of("create").unwrap(), "create", vec![c.into_action()]);
+        };
+        assert!(r.run_from(id, raise));
+        r.settle();
+        assert_eq!(w::with(|h| h.dialog_owner()), Some(Win::Page(id)));
+        assert!(r.drawn_win(0, "cf-confirm"));
+        r.tap_win(0, "cf-confirm");
+        r.settle();
+        assert!(r.app(|a| a.feats.dialog.is_none()), "closed on the press");
+        assert!(!r.drawn_win(0, "cf-dialog") && !r.drawn_main("cwin-elsewhere"));
+    }));
     // A long copy asked by a page window's program is offered in that window:
     // the main window shows where; Copy there copies it.
     bad.extend(crate::test_support::row("a_page_windows_copy_offer_is_answered_there", || {

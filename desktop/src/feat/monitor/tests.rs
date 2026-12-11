@@ -2009,6 +2009,12 @@ fn the_reason_lines_say_what_is_true() {
     assert!(line("no_terminal", 1).contains("open sbxw-2's terminal in sbxw"));
     assert_eq!(line("old_hook", 2), "This sandbox runs an older sbxw hook, so sbxw cannot tell its sessions apart: run sbxw up sbxw-2");
     assert!(line("remote", 2).contains("SSH or Claude Desktop"));
+    // T-49: the only main-checkout session, not a tty one, threads beside it.
+    let mut lone = rep("a", "idle", 1, 1);
+    lone["unanswerable"] = json!({ "reason": "remote", "sessions": 1, "tty": 0, "hook_version": 3 });
+    assert_eq!(model::unreachable_line(&lone).unwrap(), "This session came in over SSH or Claude Desktop, or started outside sbxw-2's main checkout, so it is not the one in sbxw's terminal: answer in its own window");
+    // What a daemon from before T-49 said for it: named, not the generic line.
+    assert_eq!(line("several_sessions", 1), "sbxw's terminal in sbxw-2 holds no session it can name (this one may work in a thread's worktree): answer in its terminal");
     // An older daemon (no reason): the line from before.
     let mut old = rep("a", "idle", 1, 1);
     old.as_object_mut().unwrap().remove("unanswerable");

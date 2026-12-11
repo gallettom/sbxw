@@ -20,6 +20,9 @@ futures-util.workspace = true
 portable-pty.workspace = true
 async-trait.workspace = true
 sha2.workspace = true
+# transcribe.cpp (C++/ggml), built from the sources the crate ships: CMake and
+# a C++17 compiler. Its default feature is Metal on Apple, a no-op elsewhere.
+transcribe-cpp = { version = "=0.6.0", optional = true }
 
 # sherpa-onnx, linked statically. macOS: its prebuilt universal2 libraries.
 # Linux: its prebuilt "static" archives hold no libraries (only tools), so it
@@ -33,6 +36,9 @@ sherpa-rs = { version = "0.6.8", default-features = false, features = ["static"]
 # The voice concierge's speech recognition: sherpa-onnx (built with cmake).
 # Release builds enable it; plain `cargo build` stays fast without.
 voice = ["dep:sherpa-rs"]
+# Cohere Transcribe 2 Nano as a second recogniser beside Parakeet, for a trial:
+# transcribe.cpp (CMake and a C++17 compiler). Release builds leave it out.
+voice-nano = ["voice", "dep:transcribe-cpp"]
 
 [dev-dependencies]
 sbxw-core = { workspace = true, features = ["test-authenticator"] }

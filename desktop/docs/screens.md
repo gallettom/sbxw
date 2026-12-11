@@ -1569,7 +1569,7 @@ What a feature declares:
 | `name` | Short name, the notices' prefix |
 | `data` | `Data { key, path, on, every, lazy }`: a `GET` route read into `data.<key>` at connection, again 300 ms after a stream event in `on`, every `every` seconds, or when an action asks (`lazy`: only then). `{sandbox}` in the path: read for each running sandbox, `data.<key>` is then an object by sandbox name. A fixture holds the same key in its `daemon` object |
 | `events` | Stream events handed to `on_event`, which answers actions |
-| `screens` | `ScreenDecl { name, src: include_str!(..), slot }`; `Slot::Modal { width }` (a dialog over the window) or `Slot::Panel { title, icon, width }` (docked on the right, beside Jarvis; several open show as tabs) or `Slot::Overlay { title, icon }` (a full view over the pane area, below) or `Slot::Base { title, icon, open }` (a base view of the pane area instead of the terminals, below) |
+| `screens` | `ScreenDecl { name, src: include_str!(..), slot }`; `Slot::Modal { width }` (a dialog over the window) or `Slot::Panel { title, icon, width }` (docked on the right, beside Jarvis; several open show as tabs; the shell draws the one header, alone its icon on the body's left edge at the panel's inset, so the screen draws no title of its own) or `Slot::Overlay { title, icon }` (a full view over the pane area, below) or `Slot::Base { title, icon, open }` (a base view of the pane area instead of the terminals, below) |
 | `intents` | Rows of the closed list (`intent::Spec`: name, typed arguments, risk, doc). Exported to `intents.json` |
 | `<screen>_key` and `<screen>_ui.popup` | By name, for an overlay or base view: its `<screen>_key` intent gets Up, Down, Enter (and what its `key` list takes) while none of its controls has the keyboard; while the feature's data `<screen>_ui.popup` is true and that list takes `escape`, Escape goes to it (`{key: "escape"}`) before the view is closed (below) |
 | `act` | `fn(&Ctx, &Asked) -> Result<Vec<Action>, String>`: runs one of its intents, already checked |
@@ -1638,6 +1638,15 @@ title, call, asked, build }` shows the dialog loading, reads `call` itself,
 and `build` makes the `Confirm` from the answer (a host key's fingerprints),
 so a screen cannot forge what is shown. A Direct intent may also answer a
 `Confirm` (more confirmation, never less). Screens never see the dialog.
+While its call runs the dialog stays open, its Confirm busy (a spinner),
+until the answer closes it or shows why not. `.own_progress()` is the
+opt-in exception, for a call whose progress the app already shows
+elsewhere (create's job in the status bar): the dialog closes as soon as
+the call is sent, the feature hears it (`Feature::on_sent`, with the call's
+tag), and a call that could not go out reaches its `on_answer` as an error
+with the words the dialog would have shown. Lines, labels, ticks, secret
+fields, grants, focus and keys are the same; only the closing differs, in
+the main window and in a page window alike.
 
 **Press.** An intent of risk `Press` runs like a Direct one, but the core
 first checks where it came from: only the person's own press on its
@@ -1670,8 +1679,10 @@ sandbox's row; a feature extra there replaces the plain approvals flag),
 `extra-row-<sandbox>-<id>` (a session sub-row: a dot of `tone`, or `icon`,
 the label, a badge of `count` or else `help` in dim text, the whole row
 pressable; a live session no pane shows, starting, working, wanting you or
-idle, has instead of the count a green "+" `session-add-<sandbox>-<id>`
-that runs the row's own `open_terminal` with `pane: "spare"`), and `pane-<n>-x-<id>` (pane bars, drawn by the core). An extra with an
+idle, or a thread that reported done or failed while its session still
+runs, has instead of the count a green "+" `session-add-<sandbox>-<id>`
+that runs the row's own `open_terminal` with `pane: "spare"`, which
+attaches to the running session), and `pane-<n>-x-<id>` (pane bars, drawn by the core). An extra with an
 `intent` is a button, without one a badge.
 
 **What fits in a bar** (`src/shell/bar.rs`). A pane bar always shows its
@@ -1920,6 +1931,20 @@ its card fades out (the status bar says "created"). The cards give way
 while the popover is open; menus, popovers, modals and the core's dialogs
 draw above them. Main window only: a page window shows its page's panes,
 no status bar and no cards.
+
+**Its confirmation.** When the sandbox reaches more of this machine than
+its workspace, `create_submit` first lists what in the core's dialog
+("Create <name>?", Create and Cancel), and the job waits in the bar as
+`asking` ("Waiting for you"). The dialog is a `Confirm::own_progress` one:
+Create sends the call once and closes it at once, and the job runs in the
+bar from that moment (`on_sent`), so the person can go on working. A call
+that could not go out (not connected) closes it too: the job fails with the
+dialog's words ("Not connected: ..."), with Retry and Dismiss; a refusal or
+an error of the daemon fails it the same way through its answer. Cancel, the
+x or Escape send nothing and leave the job `asking`, with Retry (asks again)
+and Dismiss. The daemon's later "Allow host access?" for the same job is
+the same kind of dialog: Allow sends the lines shown and closes it, the job
+runs; Cancel leaves it `asking`.
 
 **Extras.** `create` ("New", opens the chooser): drawn in the sidebar's
 header (`sidebar-new`), on the rail under Files while the sidebar is hidden
@@ -2461,7 +2486,10 @@ request, each in its state), those out with another sandbox, and agents
 waiting on a choice. It opens by itself when a request arrives. A
 request the daemon reminded the person of (it waited 10 minutes for them,
 `reminded_ms`) shows "10+ min" in the list (`relay-req-<id>`) and "Waiting for
-you for over 10 minutes" on its card (`relay-waited-<id>`).
+you for over 10 minutes" on its card (`relay-waited-<id>`). Its one title
+is the panel's header (the shell's icon and "Requests"); the screen draws
+none of its own. When something waits for the person, a small amber line
+at the top (`relay-waiting`) gives the count ("2 wait for you").
 
 **Notices and the Mac's notification** (D17 of the reliability audit). A
 request that starts to wait for the person (pending, or answered for review)
@@ -3465,6 +3493,12 @@ session lines are the conversations.
   nothing else (the core reads what closing would lose and asks in its
   Confirm); its help is the Threads panel's words. None on the main
   session or a live thread.
+- A thread that reported done or failed but whose session still runs (the
+  same test as the ×'s, `thread_live`), with no pane showing it, has the
+  green + instead (`session-add-<sandbox>-<id>`, `session_spare`, help
+  "Open <name> in a new pane"): it opens that session in a new pane, as a
+  working line's + does. With its session ended it has the × and no +;
+  shown in a pane, its P chip and neither.
 - At the least width (200 pt) every session line keeps the head of its
   title or name, never "…" alone or two letters. What gives way first: on
   the line shown, the room its + or × keeps (it then lies over the text's
