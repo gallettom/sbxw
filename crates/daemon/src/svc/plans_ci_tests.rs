@@ -336,17 +336,21 @@ async fn main_moving_under_two_plans_rebuilds_one_at_a_time_and_the_watch_sees_i
     r.until("p1", MergeState::MergedCi).await;
     r.propose("p2", &["b"]).await;
     r.until("p2", MergeState::MergedCi).await;
-    commit(r.ws.path(), "c.txt", "elsewhere");
-    let main = r.main();
     // p1 as a look at main read it before main moved: the look that p2's
     // own end starts (`ci_schedule` after its tests) can still hold this
-    // while the watch below rebuilds p1, and act on it after.
+    // while the watch below rebuilds p1, and act on it after. Read before
+    // the commit: after it, that look may have rebuilt p1 already.
     let seen = r.app.plan("p1").unwrap();
+    assert_eq!(seen.ci().unwrap().run, 1);
+    commit(r.ws.path(), "c.txt", "elsewhere");
+    let main = r.main();
     r.app.ci_watch(None).await;
-    // p1 passed first: it rebuilds, p2 waits its turn, then follows.
-    assert_ne!(r.state("p1"), MergeState::CiStale, "p1 is rebuilt first");
+    // p1 passed first: it rebuilds, p2 waits its turn, then follows. The
+    // order is read from the logs below, not at this instant: p2's end
+    // look may have marked both stale and not yet started p1's rebuild
+    // (the watch then finds nothing to do).
     // While p2 waits, it says why (a loaded machine may be past that
-    // moment already: the order itself is read from the logs below).
+    // moment already).
     if r.state("p2") == MergeState::CiStale {
         let why = r.app.plan_view(&r.app.plan("p2").unwrap())["merge_status"]["why_not"].as_str().unwrap_or("").to_string();
         assert!(why.contains("waits its turn"), "{why}");
