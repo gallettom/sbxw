@@ -14,7 +14,13 @@ const README: &str = "/Users/me/web/README.md";
 fn fixture_with(text: &str) -> crate::test_support::TempPath {
     let mut v: J = serde_json::from_str(include_str!("../../../fixtures/files/standin.json")).unwrap();
     v["daemon"]["files_content"][README] = J::String(text.into());
-    let p = crate::test_support::TempPath::named(&format!("sbxw-files-scroll-{}-{}.json", std::process::id(), text.len()));
+    // One file per call: tests open the same text at once (four of them
+    // the spec), and a name of the text's length alone was shared: one
+    // test's file removed under another's load, and the app's
+    // `exit(2)` on a fixture it cannot read ended the whole test run.
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let p = crate::test_support::TempPath::named(&format!("sbxw-files-scroll-{}-{n}.json", std::process::id()));
     std::fs::write(&*p, serde_json::to_string(&v).unwrap()).unwrap();
     p
 }
