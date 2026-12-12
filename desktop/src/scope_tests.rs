@@ -479,7 +479,7 @@ return {
 "#).unwrap();
     let mut rt = window("scope/many", 1284.0, 816.0);
     run(&mut rt, "commits_show", json!({}));
-    rt.update(|s, _| s.screens.iter_mut().find(|x| x.name == "commits").unwrap().load_file(path.clone()));
+    crate::test_support::load_screen(&mut rt, "commits", &path);
     settle(&mut rt);
     let mut extra = vec![];
     for sb in ["billing", "search", "mobile"] {
@@ -711,7 +711,7 @@ return {
     let (w, h) = (720.0, 480.0);
     let mut rt = window("scope/many", w, h);
     run(&mut rt, "commits_show", json!({}));
-    rt.update(|s, _| s.screens.iter_mut().find(|x| x.name == "commits").unwrap().load_file(path.clone()));
+    crate::test_support::load_screen(&mut rt, "commits", &path);
     settle(&mut rt);
     press(&mut rt, "many");
     std::fs::remove_dir_all(&dir).ok();

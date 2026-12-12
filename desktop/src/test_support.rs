@@ -135,6 +135,23 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
     }
 }
 
+/// Loads `path` as the screen `name`, recorded in the app's store as an
+/// override it already knows. The app marks an override file older than its
+/// own binary as made for an older version (shell.rs, `check_overrides`):
+/// stale, with a notice over the window. The binary's time is the host's (the
+/// worktree is mounted) and a temp file's the guest's; after a pause of the
+/// VM the guest's clock lags the host's (72 s seen on 2026-12-12), and a
+/// test's fresh screen, written just after a build, read as stale. That check
+/// is not these tests' subject.
+pub fn load_screen(rt: &mut Runtime<App>, name: &str, path: &std::path::Path) {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    rt.update(|s, _| {
+        let builtin = crate::shell::store::hash(crate::screen::builtin(name).unwrap_or(""));
+        s.store.set_in("overrides", name, serde_json::json!({ "builtin": builtin, "override": crate::shell::store::hash(&text) }));
+        s.screens.iter_mut().find(|x| x.name == name).unwrap_or_else(|| panic!("no screen {name}")).load_file(path.to_path_buf());
+    });
+}
+
 /// Changes the sandbox list the app holds (`f`), and makes the fixture
 /// daemon answer the same list. The link reads the list again every 15 s of
 /// real time (client.rs, `REFRESH_EVERY`): a list changed in the app alone

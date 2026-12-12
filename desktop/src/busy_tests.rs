@@ -54,7 +54,7 @@ fn window(reduced: bool) -> Runtime<App> {
     a.statusbar_visible(false);
     let mut rt = Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
     settle(&mut rt);
-    rt.update(|s, _| s.screens.iter_mut().find(|x| x.name == "topbar").unwrap().load_file(dir.join("topbar.luau")));
+    crate::test_support::load_screen(&mut rt, "topbar", &dir.join("topbar.luau"));
     rt.set_system_reduced_motion(reduced);
     settle(&mut rt);
     // The features' periodic reads too (approvals, threads, usage: real
