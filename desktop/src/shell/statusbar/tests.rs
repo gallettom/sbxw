@@ -207,7 +207,7 @@ fn a_theme_switch_renders_the_screens_again() {
     std::fs::write(&probe, r#"return { render = function() return column{ key = "probe", fill = "surface", text{ theme.color.bg, key = "probe-bg", color = "text" } } end }"#).unwrap();
     let a = App::new(Args { fixture: Some(format!("{}/fixtures/shell/design-2.json", env!("CARGO_MANIFEST_DIR")).into()), ..Args::default() });
     let mut rt = rune::Runtime::new(a, view, (1284.0, 816.0), rune::Env::new(true, 1.0));
-    rt.update(|s, _| s.screens.iter_mut().find(|x| x.name == "sandboxes").unwrap().load_file(probe.clone()));
+    crate::test_support::load_screen(&mut rt, "sandboxes", &probe);
     for _ in 0..4 {
         rt.frame(0.016);
     }
