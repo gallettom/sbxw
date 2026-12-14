@@ -1,14 +1,12 @@
 -- The plan dialog (modal, `data.app.modal.arg` = the plan's id), the web
--- UI's plans.js: a plan the lead proposes, its threads with goal, scope,
--- repository, model and effort, editable before approval (remove, add, edit text,
--- change the variant, approve without the proposed test command); then its threads' state and reports once approved;
+-- UI's plans.js: a plan once approved, its threads' state and reports (its
+-- review before that is `plan-review.luau`, which fills the window);
 -- then the merge the lead proposes, with its order and note, and how it went;
 -- a CI merge (`merge.ci`) with its CI branch, build, tests and failure, its
 -- status in the daemon's words (`merge_status`).
 --
--- The draft is the core's (`data.threads_ui.drafts[id]`): every edit is an
--- intent, and Approve and Merge only open the core's own dialog, which lists
--- what this file cannot change.
+-- Merge only opens the core's own dialog, which lists what this file
+-- cannot change.
 
 local hues = { "group-1", "group-2", "group-3", "group-4" }
 local state_marks = { starting = "…", working = "●", blocked = "?", done = "✓", failed = "✕" }
@@ -27,8 +25,7 @@ local function find_plan(data, id)
 end
 
 -- A goal's first lines and the rest: the first sentence, or (a long one, or
--- none) the first ~160 characters cut at a space, so every card's goal is
--- collapsed the same way with "Show more".
+-- none) the first ~160 characters cut at a space (a thread's row shows the first).
 local GOAL_SHOWN = 160
 local function first_sentence(goal)
   goal = goal or ""
@@ -40,39 +37,13 @@ local function first_sentence(goal)
   return string.sub(goal, 1, cut - 1) .. "…", string.sub(goal, cut + 1)
 end
 
--- A scope chip's text: whole when short; a long one (a scope written as a
--- sentence) cut in its middle, its full text in the tooltip.
+-- A chip's text: whole when short; a long one cut in its middle.
 local CHIP_MAX = 44
 local function chip_text(s)
   if utf8.len(s) == nil or utf8.len(s) <= CHIP_MAX then return s end
   local head = string.sub(s, 1, utf8.offset(s, 21) - 1)
   local tail = string.sub(s, utf8.offset(s, -20))
   return head .. "…" .. tail
-end
-
-local function scope_items(scope)
-  local out = {}
-  for item in string.gmatch(scope or "", "[^,;\n]+") do
-    local t = item:match("^%s*(.-)%s*$")
-    if t ~= "" then table.insert(out, t) end
-  end
-  return out
-end
-
-local function repo_label(path, ws)
-  if path and path ~= "" then return path end
-  return (ws or ""):match("([^/]+)/?$") or "workspace"
-end
-
-local function model_label(data, id)
-  for _, m in ipairs(((data.models or {}).models) or {}) do if m.id == id then return m.label end end
-  return id
-end
-
-local function default_repo(repos)
-  if #repos == 1 then return repos[1].path end
-  for _, r in ipairs(repos) do if r.path == "" then return "" end end
-  return nil
 end
 
 local function header(title, sub)
@@ -83,180 +54,16 @@ local function header(title, sub)
   }
 end
 
--- ── Review ──────────────────────────────────────────────────────────────
-
-local function card(state, data, p, t, i, repos)
-  local id = p.id
-  local key = "pt-" .. i
-  local editing = (state.editing or {})[id .. ":" .. i]
-  local hue = hues[((i - 1) % 4) + 1]
-  local items = { gap = 8, w = "full", pad = 12, radius = "md", fill = "surface-alt", border = hue, key = key }
-  table.insert(items, row{ gap = 8, w = "full",
-    text{ (t.name ~= "" and t.name) or "Unnamed thread", weight = "semibold", color = t.name ~= "" and "text-bright" or "text-muted", truncate = true, grow = 1 },
-    button{ editing and "Done" or "Edit", variant = "ghost", on = "edit_toggle", arg = { id = id, i = i }, key = key .. "-edit" },
-    button{ icon = "close", variant = "ghost", on = "remove", arg = { id = id, i = i }, help = "Remove this thread from the plan", key = key .. "-remove" },
-  })
-  local ws = repos and repos.workspace
-  local list = (repos and repos.ok ~= false and repos.repos) or {}
-  local needs_repo = t.repo == nil and #list > 1 and default_repo(list) == nil
-  local function repo_select()
-    local ritems = {}
-    if t.repo == nil then
-      local d = default_repo(list)
-      table.insert(ritems, { id = "", label = needs_repo and "Choose a repository…" or ("Default: " .. repo_label(d, ws)) })
-    end
-    for _, r in ipairs(list) do
-      table.insert(ritems, { id = "=" .. r.path, label = repo_label(r.path, ws) .. "  (" .. ((r.detached and "detached") or (r.branch or "")) .. ", " .. (((r.dirty or 0) > 0) and (r.dirty .. " uncommitted") or "clean") .. ")" })
-    end
-    return select{ id = key .. "-repo", items = ritems, value = t.repo and ("=" .. t.repo) or "", on = "set_repo", arg = { id = id, i = i } }
-  end
-  if editing then
-    table.insert(items, text{ "Name", size = "sm", color = "text-muted" })
-    table.insert(items, input{ id = key .. "-name", value = t.name or "", placeholder = "name", on = "set", arg = { id = id, i = i, field = "name" } })
-    table.insert(items, text{ "Goal", size = "sm", color = "text-muted" })
-    table.insert(items, input{ id = key .. "-goal", value = t.goal or "", placeholder = "What this thread must do", on = "set", arg = { id = id, i = i, field = "goal" } })
-    table.insert(items, text{ "Owns", size = "sm", color = "text-muted" })
-    table.insert(items, input{ id = key .. "-scope", value = t.scope or "", placeholder = "Files or areas only this thread edits, separated by commas", on = "set", arg = { id = id, i = i, field = "scope" } })
-    if #list > 0 then
-      table.insert(items, text{ "Repository", size = "sm", color = "text-muted" })
-      table.insert(items, repo_select())
-    end
-  else
-    if t.repo ~= nil then
-      table.insert(items, row{ gap = 8, text{ "In", size = "sm", color = "text-muted" }, badge{ repo_label(t.repo, ws), tone = "neutral" } })
-    elseif needs_repo then
-      -- Asked on the card itself: the one thing that holds Approve.
-      table.insert(items, row{ gap = 8, w = "full", text{ "No repository yet:", size = "sm", color = "amber" }, repo_select() })
-    end
-    local lead, rest = first_sentence(t.goal)
-    table.insert(items, text{ lead ~= "" and lead or "No goal yet", color = lead ~= "" and "text" or "text-muted", wrap = true })
-    if rest ~= "" then
-      local open = (state.more or {})[id .. ":" .. i]
-      if open then table.insert(items, text{ rest, size = "sm", color = "text-soft", wrap = true }) end
-      table.insert(items, button{ open and "Show less" or "Show more", variant = "ghost", on = "more", arg = { id = id, i = i }, key = key .. "-more" })
-    end
-    -- What it owns: chips on as many lines as they need, inside the card;
-    -- past 12, a "+N more" that opens the rest.
-    local chips = { gap = 4, w = "full", wrap = true, key = key .. "-owns", text{ "Owns", size = "sm", color = "text-muted" } }
-    local sc = scope_items(t.scope)
-    if #sc == 0 then table.insert(chips, text{ "Nothing named", size = "sm", color = "text-muted" }) end
-    local all = (state.owns or {})[id .. ":" .. i]
-    for k, s in ipairs(sc) do
-      if k > 12 and not all then
-        table.insert(chips, button{ "+" .. (#sc - 12) .. " more", variant = "ghost", dense = true, on = "owns", arg = { id = id, i = i }, key = key .. "-owns-more" })
-        break
-      end
-      local shown = chip_text(s)
-      table.insert(chips, row{ key = key .. "-scope-" .. k, help = shown ~= s and s or nil, badge{ shown, tone = "neutral" } })
-    end
-    table.insert(items, row(chips))
-  end
-  local models = data.models or {}
-  local pick = { gap = 8, w = "full", wrap = true, key = key .. "-pick" }
-  if models.ok and #(models.models or {}) > 0 then
-    local mitems = { { id = "", label = "Default (" .. model_label(data, models.default) .. ")" } }
-    local known = false
-    for _, m in ipairs(models.models) do table.insert(mitems, { id = m.id, label = m.label }); if m.id == t.model then known = true end end
-    if t.model and not known then table.insert(mitems, { id = t.model, label = t.model }) end
-    table.insert(pick, text{ "Model", size = "sm", color = "text-muted" })
-    table.insert(pick, select{ id = key .. "-model", items = mitems, value = t.model or "", on = "set_model", arg = { id = id, i = i } })
-  end
-  -- The reasoning effort, from the daemon's levels (`claude --effort`); an
-  -- older daemon lists none, and the select is not drawn.
-  if models.ok and #(models.efforts or {}) > 0 then
-    local eitems = { { id = "", label = "Default" } }
-    local known = false
-    for _, e in ipairs(models.efforts) do table.insert(eitems, { id = e, label = e }); if e == t.effort then known = true end end
-    if t.effort and not known then table.insert(eitems, { id = t.effort, label = t.effort }) end
-    table.insert(pick, text{ "Effort", size = "sm", color = "text-muted" })
-    table.insert(pick, select{ id = key .. "-effort", items = eitems, value = t.effort or "", on = "set_effort", arg = { id = id, i = i } })
-  end
-  if #pick > 0 then table.insert(items, row(pick)) end
-  return column(items), needs_repo
-end
-
-local function review(state, data, p)
-  local ui = data.threads_ui or {}
-  local draft = (ui.drafts or {})[p.id] or { threads = p.threads, variant = p.variant }
-  local repos = (ui.repos_for == p.sandbox) and data.thread_repos or nil
-  local v = (data.threads_view or {})[p.sandbox] or {}
-  local out = { gap = 12, w = "full", h = "full" }
-  -- A short window (under 600 pt): only the title stays fixed; the summary,
-  -- the variant and the counts scroll with the threads, so the cards keep room.
-  local short = (((data.app or {}).window or {}).h or 900) < 600
-  local fixed = out
-  local cards = { gap = 8, w = "full" }
-  if short then
-    table.insert(out, header("Plan from the lead of " .. p.sandbox, nil))
-    out = cards
-    if p.summary and p.summary ~= "" then table.insert(out, markdown{ p.summary, color = "text-soft" }) end
-  else
-    table.insert(out, header("Plan from the lead of " .. p.sandbox, p.summary))
-  end
-  -- The variant, as the lead proposed it with its reason; the choice here is what Approve sends.
-  local variant = draft.variant or "split"
-  table.insert(out, row{ gap = 8, w = "full",
-    text{ "Variant", size = "sm", color = "text-muted" },
-    select{ id = "plan-variant", value = variant, on = "variant", arg = p.id, items = {
-      { id = "split", label = "Split: a worktree and a branch per thread" },
-      { id = "shared", label = "Shared: one worktree, one branch, files claimed on a board" } } },
-  })
-  if p.justification and p.justification ~= "" then
-    table.insert(out, row{ gap = 8, w = "full", text{ "Why", size = "sm", color = "text-muted" }, text{ p.justification, size = "sm", wrap = true, grow = 1 } })
-  end
-  -- The test command the lead proposed: approving the plan approves it, and
-  -- sbxw then runs it on the threads' commits. Drawn in full, as text.
-  local tests = p.proposed_tests
-  if tests and tests.command and tests.command ~= "" then
-    local cleared = draft.no_tests == true
-    table.insert(out, row{ gap = 8, w = "full", align = "start", key = "plan-tests",
-      text{ "Tests", size = "sm", color = "text-muted" },
-      column{ gap = 4, grow = 1,
-        text{ tests.command, size = "sm", mono = true, wrap = true, color = cleared and "text-muted" or "text", key = "plan-test-command" },
-        text{ "Time limit " .. tostring(tests.timeout_minutes or 60) .. " min, run by sbxw on the threads' commits", size = "sm", color = "text-muted", wrap = true },
-        checkbox{ "Approve without tests", value = cleared, on = "no_tests", arg = p.id, key = "plan-no-tests" } } })
-  end
-  local n = #(draft.threads or {})
-  local open, max = v.open, v.max
-  local running = {}
-  for _, s in ipairs(v.sessions or {}) do if s.running then running[s.thread or "main"] = true end end
-  local new = 0
-  for _, t in ipairs(draft.threads or {}) do if not running[t.name] then new = new + 1 end end
-  local line = plural(n, "thread")
-  if max then line = line .. " · " .. tostring(open or 0) .. " of " .. tostring(max) .. " Claude sessions open now" end
-  table.insert(out, text{ line, size = "sm", color = "text-muted", key = "plan-count" })
-  if max and (open or 0) + new > max then
-    local free = math.max(0, max - (open or 0))
-    table.insert(out, note("Too many for now: these threads need " .. plural(new, "new session") .. " and " .. p.sandbox .. " has " ..
-      (free == 1 and "1 place" or (free .. " places")) .. " free (max_agent_sessions = " .. max .. "). Remove " .. plural(new - free, "thread") ..
-      ", close a thread in the Threads panel, or raise max_agent_sessions in sbxw.toml.", "amber"))
-  end
-  if repos and repos.ok ~= false and #(repos.repos or {}) == 0 then
-    table.insert(out, note(repo_label("", repos.workspace) .. " holds no git repository, and every thread needs one: run git init there, or clone one into it.", "amber"))
-  end
-  out = fixed
-  local missing = 0
-  for i, t in ipairs(draft.threads or {}) do
-    local c, needs = card(state, data, p, t, i, repos)
-    if needs then missing = missing + 1 end
-    table.insert(cards, c)
-  end
-  if n == 0 then table.insert(cards, note("No thread left: add one, or refuse the plan.")) end
-  table.insert(cards, row{ gap = 8, button{ "Add thread", icon = "plus", on = "add", arg = p.id, key = "plan-add" },
-    button{ "Undo my changes", variant = "ghost", on = "reset", arg = p.id, key = "plan-reset" } })
-  -- The threads are the part that scrolls, between the fixed header and
-  -- footer; its edges fade where cards are hidden.
-  table.insert(out, scroll{ gap = 8, grow = 1, fade = 24, key = "plan-cards", column(cards) })
-  local err = (ui.plan_error or {})[p.id]
-  if err then table.insert(out, text{ err, color = "red", wrap = true, key = "plan-error" }) end
-  if missing > 0 then table.insert(out, note("Choose a repository for " .. plural(missing, "thread") .. " first.", "amber")) end
-  table.insert(out, row{ gap = 8, w = "full",
-    input{ id = "plan-note", value = state.note or "", placeholder = "Why you refuse (optional, the lead reads it)", on = "note_text", grow = 1 },
-    button{ "Refuse", variant = "danger", on = "refuse", arg = p.id, key = "plan-refuse" },
-    button{ "Later", on = "later", key = "plan-later" },
-    button{ "Approve and start", variant = "primary", on = "approve", arg = p.id, key = "plan-approve", disabled = n == 0 or missing > 0 },
-  })
-  return column(out)
+-- The review of a plan waiting for the person (or for the lead's next
+-- version) is `plan-review.luau`, filling the window: this dialog hands it
+-- over, should it be opened on such a plan.
+local function handover(p)
+  local asked = p.state == "changes_asked"
+  return column{ gap = 12, w = "full",
+    header("Plan from the lead of " .. p.sandbox, p.summary),
+    note(asked and "You asked for changes: the plan waits for the lead's next version." or "This plan waits for your review."),
+    row{ gap = 8, spacer{}, button{ "Later", on = "later", key = "plan-later" },
+      button{ "Review plan", variant = "primary", on = "review", arg = p.id, key = "plan-review-open" } } }
 end
 
 -- ── Status and merge ────────────────────────────────────────────────────
@@ -499,7 +306,7 @@ local function approved(state, data, p)
 end
 
 return {
-  init = function() return { editing = {}, more = {}, note = "" } end,
+  init = function() return {} end,
 
   render = function(state, data)
     local id = data.app.modal and data.app.modal.arg
@@ -509,7 +316,7 @@ return {
         row{ spacer{}, button{ "Close", on = "later", key = "plan-close" } } }
     end
     local body
-    if p.state == "pending" and not p.closed then body = review(state, data, p)
+    if (p.state == "pending" or p.state == "changes_asked") and not p.closed then body = handover(p)
     elseif p.state == "approved" then body = approved(state, data, p)
     else
       body = column{ gap = 12, w = "full", header("Plan of " .. p.sandbox, p.summary),
@@ -523,55 +330,7 @@ return {
   actions = {
     later = function() return intent("close_modal", {}) end,
     reload = function() return intent("plans_reload", {}) end,
-    edit_toggle = function(state, a)
-      state.editing = state.editing or {}
-      local k = a.id .. ":" .. a.i
-      state.editing[k] = not state.editing[k]
-    end,
-    owns = function(state, a)
-      state.owns = state.owns or {}
-      local k = a.id .. ":" .. a.i
-      state.owns[k] = not state.owns[k]
-    end,
-    more = function(state, a)
-      state.more = state.more or {}
-      local k = a.id .. ":" .. a.i
-      state.more[k] = not state.more[k]
-    end,
-    remove = function(state, a)
-      state.editing = {}
-      return intent("plan_remove", { id = a.id, index = a.i })
-    end,
-    add = function(state, id)
-      return intent("plan_add", { id = id })
-    end,
-    reset = function(state, id) state.editing = {}; return intent("plan_reset", { id = id }) end,
-    set = function(_, a, v)
-      if v == nil or v == "" then return intent("plan_edit", { id = a.id, index = a.i, field = a.field }) end
-      return intent("plan_edit", { id = a.id, index = a.i, field = a.field, value = v })
-    end,
-    set_repo = function(_, a, v)
-      if v == "" then return intent("plan_edit", { id = a.id, index = a.i, field = "repo" }) end
-      return intent("plan_edit", { id = a.id, index = a.i, field = "repo", value = v })
-    end,
-    set_model = function(_, a, v)
-      if v == "" then return intent("plan_edit", { id = a.id, index = a.i, field = "model" }) end
-      return intent("plan_edit", { id = a.id, index = a.i, field = "model", value = v })
-    end,
-    set_effort = function(_, a, v)
-      if v == "" then return intent("plan_edit", { id = a.id, index = a.i, field = "effort" }) end
-      return intent("plan_edit", { id = a.id, index = a.i, field = "effort", value = v })
-    end,
-    variant = function(_, id, v) return intent("plan_variant", { id = id, variant = v }) end,
-    no_tests = function(_, id, on) return intent("plan_no_tests", { id = id, on = on }) end,
-    note_text = function(state, _, v) state.note = v end,
-    refuse = function(state, id)
-      local n = state.note
-      state.note = ""
-      if n and n ~= "" then return intent("plan_refuse", { id = id, note = n }) end
-      return intent("plan_refuse", { id = id })
-    end,
-    approve = function(_, id) return intent("plan_approve", { id = id }) end,
+    review = function(_, id) return intent("plan_review", { id = id }) end,
     merge = function(_, id) return intent("plan_merge", { id = id }) end,
     abandon = function(_, id) return intent("plan_merge_abandon", { id = id }) end,
     close_set = function(_, id, on) return intent("merge_close_set", { id = id, on = on }) end,

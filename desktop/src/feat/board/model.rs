@@ -617,6 +617,11 @@ pub fn row(ev: &J, o: &Opts) -> J {
             if kind == "plan_refused" && text.is_none() {
                 r["text"] = "No reason given".into();
             }
+            // The person's note to the lead with the approval: their words,
+            // drawn as plain text under the approval.
+            if let Some(n) = data["note"].as_str().filter(|n| kind == "plan_approved" && !n.trim().is_empty()) {
+                r["approval_note"] = breakable(n).into();
+            }
         }
     }
     // The person's act with no words of theirs: what they did, as its words.

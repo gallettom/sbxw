@@ -327,6 +327,11 @@ local function rowview(r, sb)
       if nz(r.label) and r.side ~= "right" then kids[#kids + 1] = kind_line(r.label, { color = r.tone == "neutral" and "text-muted" or r.tone }) end
       if nz(r.text) then kids[#kids + 1] = r.side == "right" and text{ r.text, size = "sm", wrap = true, color = "text" } or words(r.text, sb, { size = "sm" }) end
     end
+    -- An approval's note to the lead: the person's words, plain text (no pills, no link).
+    if nz(r.approval_note) then
+      kids[#kids + 1] = text{ "Note to the lead", size = "xs", color = "text-muted", key = "board-note-label-" .. (r.id or "") }
+      kids[#kids + 1] = text{ r.approval_note, size = "sm", wrap = true, color = "text", key = "board-note-" .. (r.id or "") }
+    end
     kids[#kids + 1] = fold_button(r)
     return bubble(r, kids, { fill = TINT[r.tint or ""] })
   elseif r.type == "question" then

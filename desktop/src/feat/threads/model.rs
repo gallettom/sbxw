@@ -303,7 +303,7 @@ pub fn plan_under_way(data: &J, sandbox: &str) -> bool {
     data["plans"].as_array().into_iter().flatten().any(|p| {
         p["sandbox"] == sandbox
             && p["closed"] != true
-            && (p["state"] == "pending" || (p["state"] == "approved" && p["threads"].as_array().is_some_and(|t| t.iter().any(|t| t["state"] != "done" && t["state"] != "failed"))))
+            && (p["state"] == "pending" || p["state"] == "changes_asked" || (p["state"] == "approved" && p["threads"].as_array().is_some_and(|t| t.iter().any(|t| t["state"] != "done" && t["state"] != "failed"))))
     })
 }
 
@@ -829,6 +829,213 @@ pub fn live_merge_plan<'a>(data: &'a J, sandbox: &str) -> Option<&'a J> {
         .iter()
         .filter(|p| p["sandbox"] == sandbox && p["closed"] != true && MERGE_LIVE.contains(&p["merge"]["state"].as_str().unwrap_or("")))
         .max_by_key(|p| p["created_ms"].as_u64().unwrap_or(0))
+}
+
+// ---------------------------------------------------------------------------
+// The plan review (T-57): versions, remarks, the review screen's texts
+
+/// The kinds of remark the person writes; `global` is the general comment's.
+pub const REMARK_KINDS: &[&str] = &["comment", "remove", "replace", "unclear", "split"];
+
+/// The most an approval note may hold, as the daemon (`approval_note`).
+pub const NOTE_MAX: usize = 2000;
+/// The most a remark's words may hold, as the daemon (`MAX_TEXT`).
+pub const REMARK_MAX: usize = 4000;
+
+/// A plan the person is still reviewing: waiting for them, or for the
+/// lead's next version after they asked for changes.
+pub fn in_review(plan: &J) -> bool {
+    matches!(plan["state"].as_str(), Some("pending" | "changes_asked")) && plan["closed"] != true
+}
+
+/// The plan of `sandbox` whose changes the person asked for, waiting for
+/// the lead's next version.
+pub fn changes_asked_plan<'a>(data: &'a J, sandbox: &str) -> Option<&'a J> {
+    data["plans"].as_array()?.iter().filter(|p| p["sandbox"] == sandbox && p["state"] == "changes_asked" && p["closed"] != true).max_by_key(|p| p["created_ms"].as_u64().unwrap_or(0))
+}
+
+/// The plan's current version: its earlier versions, plus this one.
+pub fn version_n(plan: &J) -> u64 {
+    plan["versions"].as_array().map_or(0, |v| v.len()) as u64 + 1
+}
+
+/// The review the core read for plan `id` (`data.plan_review`, the answer
+/// of `GET /api/plans/:id/review`: `{ok, review}`), when it is that plan's.
+pub fn review<'a>(data: &'a J, id: &str) -> Option<&'a J> {
+    let r = &data["plan_review"]["review"];
+    (r["id"] == id).then_some(r)
+}
+
+/// The remarks written and not sent: the review's, else the plan's own.
+pub fn drafts(data: &J, plan: &J) -> Vec<J> {
+    let id = plan["id"].as_str().unwrap_or("");
+    match review(data, id) {
+        Some(r) => r["drafts"].as_array().cloned().unwrap_or_default(),
+        None => plan["remarks"].as_array().into_iter().flatten().filter(|r| r["draft"] == true).cloned().collect(),
+    }
+}
+
+/// One field of the version the review screen draws, as its texts are
+/// keyed: `rv-summary`, `rv-note` (Markdown: each block `-b<n>` after it),
+/// `rv-why` (the variant's why), `plan-test-command`, `pt-<i>-name`,
+/// `pt-<i>-goal`, `pt-<i>-scope` (`i` from 1, in the version's order); `-d`
+/// after a key: the same field drawn with its changes (removed words kept).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Field {
+    Summary,
+    Note,
+    Why,
+    Tests,
+    Name(usize),
+    Goal(usize),
+    Scope(usize),
+}
+
+impl Field {
+    /// Whether the screen draws it as Markdown (its offsets are a block's).
+    pub fn markdown(self) -> bool {
+        matches!(self, Field::Summary | Field::Note)
+    }
+}
+
+/// The field a drawn text's key names, and whether it was drawn with its
+/// changes. `None`: not a text of the plan (a label, a remark).
+pub fn text_field(key: &str) -> Option<(Field, bool)> {
+    let block = |rest: &str| rest.is_empty() || rest.starts_with("-b");
+    for (pre, f) in [("rv-summary", Field::Summary), ("rv-note", Field::Note)] {
+        if let Some(rest) = key.strip_prefix(pre) {
+            if rest == "-d" {
+                return Some((f, true));
+            }
+            if block(rest) {
+                return Some((f, false));
+            }
+        }
+    }
+    match key {
+        "rv-why" => return Some((Field::Why, false)),
+        "rv-why-d" => return Some((Field::Why, true)),
+        "plan-test-command" => return Some((Field::Tests, false)),
+        _ => {}
+    }
+    let rest = key.strip_prefix("pt-")?;
+    let (i, part) = rest.split_once('-')?;
+    let i: usize = i.parse().ok().filter(|i| *i >= 1)?;
+    let (part, diff) = match part.strip_suffix("-d") {
+        Some(p) => (p, true),
+        None => (part, false),
+    };
+    let f = match part {
+        "name" if !diff => Field::Name(i),
+        "goal" => Field::Goal(i),
+        "scope" => Field::Scope(i),
+        _ => return None,
+    };
+    Some((f, diff))
+}
+
+/// The remark target of a field of plan `plan`'s current version.
+pub fn field_target(plan: &J, f: Field) -> Option<String> {
+    let name = |i: usize| plan["threads"].as_array().and_then(|a| a.get(i - 1)).and_then(|t| t["name"].as_str()).map(str::to_string);
+    Some(match f {
+        Field::Summary => "summary".into(),
+        Field::Note => "note".into(),
+        Field::Why => "variant".into(),
+        Field::Tests => "tests".into(),
+        Field::Name(i) => format!("thread:{}", name(i)?),
+        Field::Goal(i) => format!("thread:{}:goal", name(i)?),
+        Field::Scope(i) => format!("thread:{}:scope", name(i)?),
+    })
+}
+
+/// The text a field holds in plan `plan`'s current version, as drawn
+/// without its changes (`None` for a Markdown field: drawn per block).
+pub fn field_text(plan: &J, f: Field) -> Option<String> {
+    let thread = |i: usize, k: &str| plan["threads"].as_array().and_then(|a| a.get(i - 1)).map(|t| t[k].as_str().unwrap_or("").to_string());
+    match f {
+        Field::Summary | Field::Note => None,
+        Field::Why => Some(plan["justification"].as_str().unwrap_or("").to_string()),
+        Field::Tests => Some(plan["proposed_tests"]["command"].as_str().unwrap_or("").to_string()),
+        Field::Name(i) => thread(i, "name"),
+        Field::Goal(i) => thread(i, "goal"),
+        Field::Scope(i) => thread(i, "scope"),
+    }
+}
+
+/// The changes of a field from the version before (`[{op, text}]`), from a
+/// diff of the daemon's ([`VersionDiff`]); `None` when it did not change.
+///
+/// [`VersionDiff`]: sbxw_core's `plans::VersionDiff`, as `GET .../review` sends it.
+pub fn field_words<'a>(diff: &'a J, plan: &J, f: Field) -> Option<&'a Vec<J>> {
+    let thread = |i: usize, k: &str| {
+        let name = plan["threads"].as_array().and_then(|a| a.get(i - 1)).and_then(|t| t["name"].as_str())?;
+        diff["threads"].as_array()?.iter().find(|t| t["name"] == name && t["change"] != "removed").and_then(|t| t[k].as_array())
+    };
+    match f {
+        Field::Summary => diff["summary"].as_array(),
+        Field::Note => diff["note"].as_array(),
+        Field::Why => diff["justification"].as_array(),
+        Field::Goal(i) => thread(i, "goal"),
+        Field::Scope(i) => thread(i, "scope"),
+        Field::Tests | Field::Name(_) => None,
+    }
+}
+
+/// A byte range of the text drawn with its changes (every run, removed ones
+/// included, one after the other) as a range of the new text (the `same`
+/// and `added` runs). A bound inside a removed run moves to where that run
+/// stood. `None`: the range holds removed words only.
+pub fn new_range(words: &[J], from: usize, to: usize) -> Option<(usize, usize, String)> {
+    // A bound of the drawn text, as the bytes of the new text before it.
+    let kept_before = |x: usize| {
+        let mut c = 0;
+        let mut n = 0;
+        for w in words {
+            let len = w["text"].as_str().map_or(0, str::len);
+            if w["op"] != "removed" {
+                n += x.saturating_sub(c).min(len);
+            }
+            c += len;
+        }
+        n
+    };
+    let new_text: String = words.iter().filter(|w| w["op"] != "removed").filter_map(|w| w["text"].as_str()).collect();
+    let (nf, nt) = (kept_before(from), kept_before(to));
+    (nt > nf).then(|| new_text.get(nf..nt).map(|q| (nf, nt, q.to_string()))).flatten()
+}
+
+/// How a remark's target reads: "Plan note", "api-routes · goal".
+pub fn target_label(target: &str) -> String {
+    match target {
+        "summary" => "Summary".into(),
+        "note" => "Plan note".into(),
+        "variant" => "Variant".into(),
+        "tests" => "Tests".into(),
+        "global" => "General comment".into(),
+        t => match t.strip_prefix("thread:").map(|r| r.split_once(':').unwrap_or((r, ""))) {
+            Some((n, "")) => format!("thread {n}"),
+            Some((n, part)) => format!("{n} · {part}"),
+            None => t.to_string(),
+        },
+    }
+}
+
+/// Whether `target` names an element of plan `plan`'s current version.
+pub fn valid_target(plan: &J, target: &str) -> bool {
+    match target {
+        "summary" | "note" | "variant" => true,
+        "tests" => plan["proposed_tests"]["command"].as_str().is_some_and(|c| !c.is_empty()),
+        t => {
+            let Some(r) = t.strip_prefix("thread:") else { return false };
+            let (n, part) = r.split_once(':').unwrap_or((r, ""));
+            matches!(part, "" | "goal" | "scope") && plan["threads"].as_array().is_some_and(|a| a.iter().any(|x| x["name"] == n))
+        }
+    }
+}
+
+/// "1 remark", "3 remarks".
+pub fn remarks_word(n: usize) -> String {
+    plural(n as u64, "remark", "remarks")
 }
 
 #[cfg(test)]

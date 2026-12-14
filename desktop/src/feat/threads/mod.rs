@@ -27,7 +27,7 @@ pub mod standin;
 #[cfg(test)]
 mod tests;
 
-use crate::feat::{Action, Asked, Call, Confirm, Ctx, Data, Extra, Feature, Place, Prepare, ScreenDecl, Slot};
+use crate::feat::{Action, Asked, Call, Confirm, Ctx, Data, Extra, Feature, Place, Prepare, ScreenDecl, Slot, MODAL_FILL};
 use crate::intent::{Arg, Risk, Spec};
 use model::{Budget, Session};
 use serde_json::{json, Map, Value as J};
@@ -40,6 +40,9 @@ pub const FEATURE: Feature = Feature {
     screens: &[
         ScreenDecl { name: "threads", src: include_str!("../../../screens/threads.luau"), slot: Slot::Panel { title: "Threads", icon: "threads", width: 360.0 } },
         ScreenDecl { name: "plans", src: include_str!("../../../screens/plans.luau"), slot: Slot::Modal { width: 760.0, light_dismiss: false } },
+        // The review of a plan waiting for the person (or for the lead's next
+        // version): the plan as one document beside the remarks, filling the window.
+        ScreenDecl { name: "plan-review", src: include_str!("../../../screens/plan-review.luau"), slot: Slot::Modal { width: MODAL_FILL, light_dismiss: false } },
         ScreenDecl { name: "threads-new", src: include_str!("../../../screens/threads-new.luau"), slot: Slot::Modal { width: 520.0, light_dismiss: false } },
     ],
     intents: INTENTS,
@@ -78,6 +81,7 @@ const KINDS: &[&str] = &["thread", "session"];
 const TABS: &[&str] = &["sessions", "worktrees", "board"];
 const FIELDS: &[&str] = &["name", "goal", "scope", "repo", "model", "effort"];
 const VARIANTS: &[&str] = &["split", "shared"];
+const REMARK_KINDS: &[&str] = model::REMARK_KINDS;
 
 use crate::intent::direct as d;
 const fn a(name: &'static str, asks: &'static str, args: &'static [(&'static str, Arg, bool)], doc: &'static str) -> Spec {
@@ -101,7 +105,40 @@ pub const INTENTS: &[Spec] = &[
     d("lead_start", &[("sandbox", Arg::Str, true)], "Team mode: makes the sandbox's main session lead (it plans threads and follows them)."),
     d("lead_end", &[("sandbox", Arg::Str, true)], "Ends Team mode, after the core's dialog says what that leaves behind (threads run on, a waiting plan is refused)."),
     d("lead_cancel", &[("sandbox", Arg::Str, true)], "Cancels a lead mode not yet on: waiting for the agent to be idle, or starting (the session has not confirmed it leads)."),
-    d("plan_review", &[("id", Arg::Str, true)], "Opens the plan dialog: the review while it waits, its threads' state once approved, the merge once proposed."),
+    d(
+        "plan_review",
+        &[("id", Arg::Str, true)],
+        "Opens the plan dialog: the review (`plan-review`, filling the window) while it waits for the person or for the lead's next version, its threads' state once approved, the merge once proposed.",
+    ),
+    d(
+        "plan_review_version",
+        &[("id", Arg::Str, true), ("version", Arg::Int(1, 9999), true)],
+        "The review shows that version of the plan (none past the current one); an earlier one reads its changes from the version before it.",
+    ),
+    d(
+        "plan_remark",
+        &[
+            ("id", Arg::Str, false),
+            ("kind", Arg::OneOf(REMARK_KINDS), true),
+            ("key", Arg::Str, false),
+            ("target", Arg::Str, false),
+            ("from", Arg::Int(0, 16_000_000), false),
+            ("to", Arg::Int(0, 16_000_000), false),
+            ("quote", Arg::Text, false),
+            ("text", Arg::Text, false),
+        ],
+        "A remark on the plan's current version (`id`; none: the plan the review dialog shows), drafted at once by the daemon: on a passage (`key` of the text drawn, `from`, `to`, `quote` as the selection gave them) or on a whole element (`target`: `summary`, `note`, `variant`, `tests`, `thread:<name>`, `thread:<name>:goal`, `thread:<name>:scope`). `comment` and `replace` without `text` open the field for the person's words first.",
+    ),
+    d("plan_remark_save", &[("id", Arg::Str, true), ("text", Arg::Text, true)], "Drafts the remark whose field is open, with these words."),
+    d("plan_remark_cancel", &[("id", Arg::Str, true)], "Closes the open remark's field; nothing is drafted."),
+    d("plan_remark_edit", &[("id", Arg::Str, true), ("remark", Arg::Str, true), ("text", Arg::Text, true)], "Changes the words of a remark not sent yet."),
+    d("plan_remark_drop", &[("id", Arg::Str, true), ("remark", Arg::Str, true)], "Deletes a remark not sent yet."),
+    d("plan_comment", &[("id", Arg::Str, true), ("text", Arg::Text, true)], "Drafts the general comment on the plan's current version (empty: deletes it)."),
+    d(
+        "plan_ask_changes",
+        &[("id", Arg::Str, true), ("comment", Arg::Text, false)],
+        "Ask for changes: sends every remark not sent, and the general comment (`comment`: its words as the field holds them, saved first), to the lead in one round. Nothing starts; the plan waits for the lead's next version.",
+    ),
     d("plans_reload", &[], "Reads the plans again."),
     d(
         "plan_edit",
@@ -115,7 +152,12 @@ pub const INTENTS: &[Spec] = &[
     d("plan_reset", &[("id", Arg::Str, true)], "Puts the draft back as the lead proposed it."),
     d("plan_refuse", &[("id", Arg::Str, true), ("note", Arg::Str, false)], "Refuses a waiting plan; the lead is told, with the note."),
     d("merge_close_set", &[("id", Arg::Str, true), ("on", Arg::Bool, true)], "Whether the merge closes each thread (session, worktree, branch) once all merged."),
-    a("plan_approve", "Approve a plan and start its threads", &[("id", Arg::Str, true)], "Opens the core's dialog with the draft as it stands and the sessions it starts; Approve there starts the threads."),
+    a(
+        "plan_approve",
+        "Approve a plan and start its threads",
+        &[("id", Arg::Str, true), ("note", Arg::Text, false), ("comment", Arg::Text, false)],
+        "Opens the core's dialog with the draft as it stands and the sessions it starts; Approve there starts the threads. `note`: the person's note to the lead, sent with the approval (2000 characters at most). Remarks not sent are dropped: the dialog says how many (counting the general comment's field) and asks to tick that first; `comment` is the general comment's field as typed, counted when it is not the one saved.",
+    ),
     a("plan_merge", "Merge a plan's threads", &[("id", Arg::Str, true)], "Opens the core's dialog with the lead's merge order and note; Merge there merges each thread in order, stopping at the first failure."),
     a("plan_merge_abandon", "Abandon a plan's proposed merge", &[("id", Arg::Str, true)], "Opens the core's dialog; Abandon merge there withdraws the merge proposed (or failed): nothing is merged, closed or deleted, and the lead is told. Refused while merging, or while a CI branch is being built."),
     a(
@@ -306,6 +348,9 @@ fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             if model::pending_plan(ctx.data, sb).is_some() {
                 c = c.line("The plan waiting for your approval will be refused.");
             }
+            if model::changes_asked_plan(ctx.data, sb).is_some() {
+                c = c.line("The plan waiting for the lead's next version will be refused.");
+            }
             Ok(vec![c.labels("End Team mode", "Cancel").into_action()])
         }
         "session_end_copy" => {
@@ -336,14 +381,16 @@ fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             }
             let sb = p["sandbox"].as_str().unwrap_or("");
             u["repos_for"] = json!(sb);
-            Ok(vec![
+            let mut out = vec![
                 set_ui(u),
                 Action::Refresh("plans"),
                 Action::Set { key: "thread_repos".into(), value: J::Null },
                 Action::Fetch { key: "thread_repos".into(), path: format!("{}/repos", sb_path(sb)) },
-                Action::OpenModal { screen: "plans".into(), arg: json!(id) },
-            ])
+            ];
+            out.extend(open_dialog(p));
+            Ok(out)
         }
+        "plan_review_version" | "plan_remark" | "plan_remark_save" | "plan_remark_cancel" | "plan_remark_edit" | "plan_remark_drop" | "plan_comment" | "plan_ask_changes" => review_act(ctx, q),
         "plans_reload" => Ok(vec![Action::Refresh("plans"), Action::Refresh("board")]),
         "plan_edit" | "plan_remove" | "plan_add" | "plan_variant" | "plan_no_tests" | "plan_reset" => edit_draft(ctx, q),
         "plan_refuse" => {
@@ -522,6 +569,204 @@ fn edit_draft(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
     Ok(vec![set_ui(u)])
 }
 
+/// The dialog a plan opens in: the review while the person reviews it
+/// (read first, so it shows the drafts and rounds the daemon keeps), the
+/// plan dialog otherwise.
+fn open_dialog(p: &J) -> Vec<Action> {
+    let id = p["id"].as_str().unwrap_or("");
+    if model::in_review(p) {
+        vec![review_fetch(id), Action::OpenModal { screen: "plan-review".into(), arg: json!(id) }]
+    } else {
+        vec![Action::OpenModal { screen: "plans".into(), arg: json!(id) }]
+    }
+}
+
+fn review_fetch(id: &str) -> Action {
+    Action::Fetch { key: REVIEW.into(), path: format!("/api/plans/{}/review", enc(id)) }
+}
+
+/// The review the core holds (`data.plan_review`, `GET /api/plans/:id/review`).
+pub const REVIEW: &str = "plan_review";
+
+/// A remark's call to the daemon: its answer carries the review again.
+fn remark_call(id: &str, path: &str, body: J, what: &str, tag: &str) -> Action {
+    Action::Call(Call::post(format!("/api/plans/{}{path}", enc(id)), body, what.to_string()).tag(tag).quiet())
+}
+
+/// The review's own intents: the version shown, remarks drafted, edited,
+/// dropped, the general comment, Ask for changes. Every one checks the plan
+/// is the person's to review; the daemon checks it again and its refusal is
+/// shown in the dialog as it comes.
+fn review_act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
+    // A selection's menu hands its screen no argument: the plan is the one
+    // its dialog shows.
+    let modal = &ctx.data["app"]["modal"];
+    let shown = (modal["screen"] == "plan-review").then(|| modal["arg"].as_str()).flatten();
+    let id = q.s("id").or(shown).ok_or("No plan review is open.")?;
+    let p = model::plan(ctx.data, id).ok_or_else(|| format!("no plan {id}"))?;
+    let sb = p["sandbox"].as_str().unwrap_or("?");
+    let mut u = ui(ctx);
+    if q.name == "plan_review_version" {
+        let cur = model::version_n(p);
+        let v = q.i("version").unwrap_or(1) as u64;
+        if v > cur {
+            return Err(format!("the plan of {sb} has no version {v}"));
+        }
+        let mut out = vec![];
+        if v == cur {
+            obj(&mut u, "review_version").remove(id);
+        } else {
+            obj(&mut u, "review_version").insert(id.into(), json!(v));
+            if v > 1 {
+                out.push(Action::Set { key: "plan_diff".into(), value: J::Null });
+                out.push(Action::Fetch { key: "plan_diff".into(), path: format!("/api/plans/{}/diff?from={}&to={v}", enc(id), v - 1) });
+            }
+        }
+        out.insert(0, set_ui(u));
+        return Ok(out);
+    }
+    if q.name == "plan_remark_cancel" {
+        obj(&mut u, "remark_new").remove(id);
+        return Ok(vec![set_ui(u)]);
+    }
+    if p["state"] == "changes_asked" {
+        return Err(format!("the plan of {sb} waits for the lead's next version: you asked for changes"));
+    }
+    if p["state"] != "pending" || p["closed"] == true {
+        return Err(format!("the plan of {sb} is no longer waiting"));
+    }
+    let words = |t: &str| -> Result<String, String> {
+        let t = t.trim().to_string();
+        if t.chars().count() > model::REMARK_MAX {
+            return Err(format!("{} characters: a remark holds {} at most", t.chars().count(), model::REMARK_MAX));
+        }
+        Ok(t)
+    };
+    match q.name {
+        "plan_remark" => {
+            let kind = q.req("kind");
+            let mut body = json!({ "kind": kind });
+            let mut key = String::new();
+            match (q.s("key"), q.s("target")) {
+                (Some(k), None) => {
+                    let (f, diff) = model::text_field(k).ok_or_else(|| "Select words of the plan itself to remark on them.".to_string())?;
+                    body["target"] = json!(model::field_target(p, f).ok_or_else(|| format!("{k}: not a text of this version"))?);
+                    let quote = q.s("quote").unwrap_or("");
+                    let range = match (q.i("from"), q.i("to")) {
+                        (Some(a), Some(b)) if b > a => Some((a as usize, b as usize)),
+                        _ => None,
+                    };
+                    if diff {
+                        // Drawn with its changes: the passage as the version holds it.
+                        let rv = model::review(ctx.data, id).ok_or("The review is still being read: try again in a moment.")?;
+                        let w = model::field_words(&rv["diff"], p, f).ok_or_else(|| format!("{k}: no change to map"))?;
+                        let (a, b) = range.ok_or("Select words within one text to remark on a change.")?;
+                        let (nf, nt, quote) = model::new_range(w, a, b).ok_or("These words were removed in this version: select words it holds.")?;
+                        body["quote"] = json!(quote);
+                        // A Markdown field drawn with its changes shows its
+                        // source: the quote is kept, the range would not paint.
+                        if !f.markdown() {
+                            body["range"] = json!({ "start": nf, "end": nt });
+                        }
+                    } else {
+                        if quote.is_empty() {
+                            return Err("Select the words to remark on first.".into());
+                        }
+                        body["quote"] = json!(quote);
+                        if let Some((a, b)) = range {
+                            // A plain text's range is checked against the text drawn;
+                            // a Markdown block's is the block's own.
+                            let ok = f.markdown() || model::field_text(p, f).is_some_and(|t| t.get(a..b) == Some(quote));
+                            if ok {
+                                body["range"] = json!({ "start": a, "end": b });
+                                key = k.to_string();
+                            }
+                        }
+                    }
+                }
+                (None, Some(t)) => {
+                    if !model::valid_target(p, t) {
+                        return Err(format!("{t}: not an element of this plan"));
+                    }
+                    body["target"] = json!(t);
+                }
+                _ => return Err("plan_remark: a passage (`key`) or an element (`target`), one of them".into()),
+            }
+            let text = words(q.s("text").unwrap_or(""))?;
+            if matches!(kind, "comment" | "replace") && text.is_empty() {
+                // The person's words first: the field opens, under the menu's choice.
+                let mut open = body.clone();
+                open["key"] = json!(key);
+                open["label"] = json!(model::target_label(open["target"].as_str().unwrap_or("")));
+                obj(&mut u, "remark_new").insert(id.into(), open);
+                return Ok(vec![set_ui(u), Action::Focus("rv-new-text".into())]);
+            }
+            if !text.is_empty() {
+                body["text"] = json!(text);
+            }
+            Ok(vec![remark_call(id, "/remarks", body, &format!("remark on the plan of {sb}"), &format!("remark:{id}\n{key}"))])
+        }
+        "plan_remark_save" => {
+            let open = u["remark_new"][id].clone();
+            if !open.is_object() {
+                return Err("No remark is being written.".into());
+            }
+            let text = words(q.s("text").unwrap_or(""))?;
+            if text.is_empty() {
+                return Err("Write your words first, or Cancel.".into());
+            }
+            let key = open["key"].as_str().unwrap_or("").to_string();
+            let mut body = json!({ "target": open["target"], "kind": open["kind"], "text": text });
+            for k in ["quote", "range"] {
+                if !open[k].is_null() {
+                    body[k] = open[k].clone();
+                }
+            }
+            Ok(vec![remark_call(id, "/remarks", body, &format!("remark on the plan of {sb}"), &format!("remark:{id}\n{key}"))])
+        }
+        "plan_remark_edit" => {
+            let rid = q.req("remark");
+            Ok(vec![remark_call(id, &format!("/remarks/{}", enc(rid)), json!({ "text": words(q.req("text"))? }), &format!("edit remark {rid}"), &format!("remark-edit:{id}"))])
+        }
+        "plan_remark_drop" => {
+            let rid = q.req("remark");
+            obj(&mut u, "mark_keys").get_mut(id).and_then(|m| m.as_object_mut()).map(|m| m.remove(rid));
+            Ok(vec![set_ui(u), remark_call(id, &format!("/remarks/{}/drop", enc(rid)), json!({}), &format!("delete remark {rid}"), &format!("remark-drop:{id}"))])
+        }
+        "plan_comment" => {
+            let text = words(q.s("text").unwrap_or(""))?;
+            let global = model::drafts(ctx.data, p).into_iter().find(|r| r["kind"] == "global");
+            match (text.is_empty(), global) {
+                (true, Some(g)) => {
+                    let rid = g["id"].as_str().unwrap_or("");
+                    Ok(vec![remark_call(id, &format!("/remarks/{}/drop", enc(rid)), json!({}), "delete the general comment", &format!("comment:{id}"))])
+                }
+                (true, None) => Ok(vec![]),
+                (false, _) => Ok(vec![remark_call(id, "/remarks", json!({ "target": "global", "kind": "global", "text": text }), "save the general comment", &format!("comment:{id}"))]),
+            }
+        }
+        "plan_ask_changes" => {
+            let comment = words(q.s("comment").unwrap_or(""))?;
+            let drafts = model::drafts(ctx.data, p);
+            let saved = drafts.iter().find(|r| r["kind"] == "global").and_then(|r| r["text"].as_str()).unwrap_or("").to_string();
+            let fresh = !comment.is_empty() && comment != saved;
+            if drafts.is_empty() && !fresh {
+                return Err("No remark to send: write one, or approve or refuse the plan.".into());
+            }
+            obj(&mut u, "remark_new").remove(id);
+            let ask = remark_call(id, "/ask_changes", json!({}), &format!("ask for changes to the plan of {sb}"), &format!("ask:{id}"));
+            if fresh {
+                // The general comment as the field holds it, saved first; the
+                // round is asked for once the daemon has it.
+                let save = remark_call(id, "/remarks", json!({ "target": "global", "kind": "global", "text": comment }), "save the general comment", &format!("ask-comment:{id}"));
+                return Ok(vec![set_ui(u), save]);
+            }
+            Ok(vec![set_ui(u), ask])
+        }
+        other => Err(format!("{other}: not a review intent")),
+    }
+}
+
 fn check_draft(draft: &J) -> Result<(), String> {
     let list = draft["threads"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
@@ -547,12 +792,16 @@ fn check_draft(draft: &J) -> Result<(), String> {
 fn plan_approve(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
     let id = q.req("id");
     let p = model::plan(ctx.data, id).ok_or_else(|| format!("no plan {id}"))?;
+    if p["state"] == "changes_asked" && p["closed"] != true {
+        return Err(format!("the plan of {} waits for the lead's next version: you asked for changes. Refuse it, or wait for that version", p["sandbox"].as_str().unwrap_or("?")));
+    }
     if p["state"] != "pending" || p["closed"] == true {
         return Err(format!("the plan of {} is no longer waiting", p["sandbox"].as_str().unwrap_or("?")));
     }
     let draft = ui(ctx)["drafts"][id].clone();
     let draft = if draft.is_object() { draft } else { model::draft_of(p) };
     check_draft(&draft)?;
+    approval_note(q)?;
     let sb = p["sandbox"].as_str().unwrap_or("");
     // The sessions open now are read by the core itself, then the dialog is built.
     Ok(vec![Action::Prepare(Box::new(Prepare {
@@ -561,6 +810,17 @@ fn plan_approve(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
         asked: q.clone(),
         build: approve_build,
     }))])
+}
+
+/// The person's note to the lead with an approval, trimmed; `None` when
+/// empty. Refused over the daemon's limit, never cut.
+fn approval_note(q: &Asked) -> Result<Option<String>, String> {
+    let n = q.s("note").unwrap_or("").trim().to_string();
+    let len = n.chars().count();
+    if len > model::NOTE_MAX {
+        return Err(format!("Your note to the lead is {len} characters, over the limit of {}: shorten it.", model::NOTE_MAX));
+    }
+    Ok(Some(n).filter(|n| !n.is_empty()))
 }
 
 /// The approval dialog, from the plan the daemon holds, the draft this file
@@ -583,9 +843,14 @@ fn approve_build(ctx: &Ctx, q: &Asked, view: &J) -> Result<Confirm, String> {
     let shared = draft["variant"] == "shared";
     let models = ctx.get("models");
     let model_label = |m: &str| models["models"].as_array().and_then(|l| l.iter().find(|x| x["id"] == m)).and_then(|x| x["label"].as_str()).unwrap_or(m).to_string();
+    let note = approval_note(q)?;
+    let mut body = model::approve_body(&draft);
+    if let Some(n) = &note {
+        body["note"] = json!(n);
+    }
     let mut c = Confirm::new(
         format!("Approve the plan of {sb}?"),
-        Call::post(format!("/api/plans/{}/approve", enc(id)), model::approve_body(&draft), format!("approve the plan of {sb}")).then(&["plans", "threads"]).tag(&format!("approve:{id}")),
+        Call::post(format!("/api/plans/{}/approve", enc(id)), body, format!("approve the plan of {sb}")).then(&["plans", "threads"]).tag(&format!("approve:{id}")),
     );
     if let Some(s) = p["summary"].as_str().filter(|s| !s.is_empty()) {
         c = c.line(s.to_string());
@@ -608,6 +873,21 @@ fn approve_build(ctx: &Ctx, q: &Asked, view: &J) -> Result<Confirm, String> {
     let changes = model::draft_changes(p, &draft);
     if !changes.is_empty() {
         c = c.line(format!("Your changes: {}.", changes.join("; ")));
+    }
+    if let Some(n) = &note {
+        c = c.line(format!("Your note to the lead, sent with the approval: {n}"));
+    }
+    // Remarks written and not sent are dropped by the approval (the person's
+    // choice, Q6): said, and ticked before Approve works.
+    let drafts = model::drafts(ctx.data, p);
+    let saved = drafts.iter().find(|r| r["kind"] == "global").and_then(|r| r["text"].as_str()).unwrap_or("");
+    let typed = q.s("comment").map(str::trim).unwrap_or("");
+    // A comment typed and not saved is one more, unless a saved one is counted already.
+    let unsent = drafts.len() + usize::from(!typed.is_empty() && saved.is_empty());
+    if unsent > 0 {
+        let what = model::remarks_word(unsent);
+        c = c.line(format!("{what} not sent will be dropped: approving sends none of them to the lead. To send them, Cancel and choose Ask for changes."));
+        c = c.ack(&format!("Drop {what} not sent"));
     }
     if let Some(b) = &budget {
         let which = if b.names.is_empty() { String::new() } else { format!(" ({})", b.names.join(", ")) };
@@ -866,6 +1146,13 @@ fn refusal(r: &Result<(u16, J), String>) -> Option<String> {
 // row opens its pane (`open_terminal`). A thread the person starts from
 // New thread still opens its pane: they asked for that one, now.
 
+/// What the feature kept of a plan's review, once it is settled or replaced.
+fn forget_review(u: &mut J, id: &str) {
+    for k in ["remark_new", "mark_keys", "review_version", "review_error"] {
+        obj(u, k).remove(id);
+    }
+}
+
 fn on_answer(ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action> {
     let (kind, rest) = call.tag.split_once(':').unwrap_or((call.tag.as_str(), ""));
     let err = refusal(&r);
@@ -877,11 +1164,13 @@ fn on_answer(ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action>
                 let sb = model::plan(ctx.data, rest).and_then(|p| p["sandbox"].as_str()).unwrap_or("").to_string();
                 let text = model::explain_refusal(ctx.data, &sb, &e);
                 obj(&mut u, "plan_error").insert(rest.into(), json!(text));
-                vec![set_ui(u), Action::OpenModal { screen: "plans".into(), arg: json!(rest) }, Action::error(text)]
+                let screen = if model::plan(ctx.data, rest).is_some_and(model::in_review) { "plan-review" } else { "plans" };
+                vec![set_ui(u), Action::OpenModal { screen: screen.into(), arg: json!(rest) }, Action::error(text)]
             }
             None => {
                 obj(&mut u, "plan_error").remove(rest);
                 obj(&mut u, "drafts").remove(rest);
+                forget_review(&mut u, rest);
                 let plan = &body["plan"];
                 let n = plan["threads"].as_array().map(|a| a.len()).unwrap_or(0);
                 vec![set_ui(u), Action::CloseModal, Action::notice(format!("Plan approved: {n} thread{} starting", if n == 1 { "" } else { "s" }))]
@@ -984,7 +1273,52 @@ fn on_answer(ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action>
             Some(e) => vec![Action::error(format!("Could not refuse the plan: {e}"))],
             None => {
                 obj(&mut u, "drafts").remove(rest);
+                forget_review(&mut u, rest);
                 vec![set_ui(u), Action::CloseModal, Action::notice("Plan refused; the lead is told")]
+            }
+        },
+        "remark" | "remark-edit" | "remark-drop" | "comment" | "ask-comment" => {
+            let (id, key) = rest.split_once('\n').unwrap_or((rest, ""));
+            if let Some(e) = err {
+                obj(&mut u, "review_error").insert(id.into(), json!(e));
+                return vec![set_ui(u), Action::error(format!("{}: {e}", call.what))];
+            }
+            obj(&mut u, "review_error").remove(id);
+            if kind == "remark" {
+                obj(&mut u, "remark_new").remove(id);
+                if let (false, Some(rid)) = (key.is_empty(), body["remark"].as_str()) {
+                    let keys = obj(&mut u, "mark_keys");
+                    let m = keys.entry(id.to_string()).or_insert_with(|| json!({}));
+                    m[rid] = json!(key);
+                }
+            }
+            let mut out = vec![set_ui(u)];
+            if body["review"].is_object() {
+                out.push(Action::Set { key: REVIEW.into(), value: json!({ "ok": true, "review": body["review"] }) });
+            }
+            if kind == "ask-comment" {
+                // The general comment is saved: now the round.
+                let sb = model::plan(ctx.data, id).and_then(|p| p["sandbox"].as_str()).unwrap_or("?").to_string();
+                out.push(remark_call(id, "/ask_changes", json!({}), &format!("ask for changes to the plan of {sb}"), &format!("ask:{id}")));
+            }
+            out
+        }
+        "ask" => match err {
+            Some(e) => {
+                obj(&mut u, "review_error").insert(rest.into(), json!(e));
+                vec![set_ui(u), Action::error(format!("Could not ask for changes: {e}"))]
+            }
+            None => {
+                obj(&mut u, "review_error").remove(rest);
+                obj(&mut u, "remark_new").remove(rest);
+                let n = body["round"]["remarks"].as_array().map_or(0, |a| a.len());
+                let v = body["round"]["version"].as_u64().unwrap_or(1);
+                vec![
+                    set_ui(u),
+                    Action::Refresh("plans"),
+                    review_fetch(rest),
+                    Action::notice(format!("Changes asked on v{v}: {} sent to the lead. Nothing starts; the dialog shows v{} when the lead proposes it", model::remarks_word(n), v + 1)),
+                ]
             }
         },
         "rc-look" => {
@@ -1146,7 +1480,16 @@ fn plans_changed(ctx: &Ctx, old: &J, new: &J) -> Vec<Action> {
         let Some(id) = p["id"].as_str() else { continue };
         let prev = old.as_array().and_then(|a| a.iter().find(|x| x["id"] == id));
         let sb = p["sandbox"].as_str().unwrap_or("");
-        if p["state"] == "pending" && p["closed"] != true && prev.is_none() {
+        // The lead's next version of a plan whose changes were asked: the
+        // person's edits were on the version before, so the draft starts
+        // again from this one, and so does what the review kept of it.
+        let new_version = prev.is_some_and(|x| model::version_n(x) != model::version_n(p));
+        if new_version {
+            obj(&mut u, "drafts").insert(id.into(), model::draft_of(p));
+            forget_review(&mut u, id);
+            changed = true;
+        }
+        if p["state"] == "pending" && p["closed"] != true && (prev.is_none() || new_version) {
             if !u["drafts"][id].is_object() {
                 obj(&mut u, "drafts").insert(id.into(), model::draft_of(p));
                 changed = true;
@@ -1157,8 +1500,18 @@ fn plans_changed(ctx: &Ctx, old: &J, new: &J) -> Vec<Action> {
                 changed = true;
                 out.push(Action::Set { key: "thread_repos".into(), value: J::Null });
                 out.push(Action::Fetch { key: "thread_repos".into(), path: format!("{}/repos", sb_path(sb)) });
-                out.push(Action::OpenModal { screen: "plans".into(), arg: json!(id) });
+                out.extend(open_dialog(p));
+            } else if new_version && !(ctx.data["app"]["modal"]["screen"] == "plan-review" && ctx.data["app"]["modal"]["arg"] == id) {
+                let text = format!("The lead of {sb} proposes v{} of its plan", model::version_n(p));
+                out.push(Action::Notice { text, error: false, then: Some(("plan_review".into(), json!({ "id": id }))) });
             }
+        }
+        // The review shown (or about to be) follows the plan: read again
+        // whenever the daemon's plan changed (a draft, a round, a version).
+        let shown = ctx.data["app"]["modal"]["screen"] == "plan-review" && ctx.data["app"]["modal"]["arg"] == id;
+        let held = model::review(ctx.data, id).is_some();
+        if (held && prev != Some(p)) || (shown && !held) {
+            out.push(review_fetch(id));
         }
         // A new proposal: the first, a late one after a merge, or one that
         // replaces the proposal before it (another order). The words of the
@@ -1270,6 +1623,10 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
             let id = p["id"].as_str().unwrap_or("");
             waiting.push(id.to_string());
             out.push(extra(on_session(sb, None), "plan", "Review plan", Some("flag"), "amber", "This lead's plan waits for you", Some(("plan_review", json!({ "id": id })))));
+        } else if let Some(p) = model::changes_asked_plan(ctx.data, sb) {
+            // Not the person's turn: said quietly, the review one click away.
+            let help = format!("You asked for changes to v{}: waiting for the lead's next version. Click to see the plan and your remarks", model::version_n(p));
+            out.push(extra(on_session(sb, None), "plan", "Changes asked", Some("flag"), "blue", &help, Some(("plan_review", json!({ "id": p["id"] })))));
         }
         if let Some(p) = model::merge_plan(ctx.data, sb) {
             let label = match p["merge"]["state"].as_str() {

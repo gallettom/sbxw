@@ -1,0 +1,390 @@
+{
+  "daemon": {
+    "sandboxes": [
+      {
+        "name": "web-app",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/work/web-app"
+      },
+      {
+        "name": "api",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/work/api"
+      },
+      {
+        "name": "docs",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/work/docs"
+      }
+    ],
+    "sessions": [
+      {
+        "sandbox": "web-app",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001
+      }
+    ],
+    "threads": {
+      "web-app": {
+        "ok": true,
+        "threads": [],
+        "open": 1,
+        "max": 5
+      },
+      "api": {
+        "ok": true,
+        "threads": [],
+        "open": 1,
+        "max": 5
+      }
+    },
+    "plans": [
+      {
+        "id": "p-1",
+        "sandbox": "web-app",
+        "summary": "Orders v2: the API returns totals in cents, the page shows them, the guide documents the new routes.",
+        "note_md": "## Why this split\nThree threads because the API, the page and the guide touch disjoint folders; the page only needs the response shape, which the API thread fixes first in `schemas/order.json`.\n\n## Out of scope\nRefunds and the admin export stay on v1. No migration of stored orders: old rows keep their float totals and are converted on read.\n\n## Risks\nRounding of old totals may differ by one cent from the invoices; the page caches responses for 60 s.\n\n## Merge order\napi-routes, then web-page, then docs-update.",
+        "threads": [
+          {
+            "name": "api-routes",
+            "goal": "Return order totals as integer cents in GET /orders and GET /orders/:id; keep the float field one release, marked deprecated.",
+            "scope": "crates/api, schemas/order.json",
+            "repo": "api",
+            "model": "claude-sonnet-5-5",
+            "effort": "high"
+          },
+          {
+            "name": "web-page",
+            "goal": "Show totals from the new cents field on the orders page and the receipt; format with the locale's currency.",
+            "scope": "web/src/orders, web/src/receipt",
+            "repo": "web",
+            "effort": "high"
+          },
+          {
+            "name": "docs-update",
+            "goal": "Document the v2 routes in the guide, one section per route with a request and its answer, and add the changelog entry.",
+            "scope": "docs/guide, CHANGELOG.md",
+            "repo": "docs"
+          }
+        ],
+        "state": "changes_asked",
+        "variant": "split",
+        "justification": "The folders do not overlap, so a branch each merges cleanly.",
+        "proposed_tests": {
+          "command": "scripts/run-suite.sh all",
+          "timeout_minutes": 60
+        },
+        "lead": "web-app lead",
+        "created_ms": 1765700000000,
+        "updated_ms": 1765700000000,
+        "remarks": [
+          {
+            "id": "r1",
+            "version": 1,
+            "target": "note",
+            "kind": "comment",
+            "quote": "Rounding of old totals may differ by one cent from the invoices",
+            "range": {
+              "start": 0,
+              "end": 63
+            },
+            "text": "Which wins when they differ? The invoice is the legal amount: round the way invoices do.",
+            "created_ms": 1765700060000,
+            "round": 1
+          },
+          {
+            "id": "r2",
+            "version": 1,
+            "target": "thread:api-routes:goal",
+            "kind": "replace",
+            "quote": "keep the float field one release, marked deprecated",
+            "range": {
+              "start": 73,
+              "end": 124
+            },
+            "text": "remove the float field now; no client reads it outside this repo",
+            "created_ms": 1765700120000,
+            "round": 1
+          },
+          {
+            "id": "r3",
+            "version": 1,
+            "target": "thread:web-page:scope",
+            "kind": "unclear",
+            "quote": "web/src/orders",
+            "range": {
+              "start": 0,
+              "end": 14
+            },
+            "created_ms": 1765700180000,
+            "round": 1
+          },
+          {
+            "id": "r4",
+            "version": 1,
+            "target": "thread:docs-update",
+            "kind": "split",
+            "text": "The changelog belongs with the merge, not with the guide.",
+            "created_ms": 1765700240000,
+            "round": 1
+          },
+          {
+            "id": "r5",
+            "version": 1,
+            "target": "global",
+            "kind": "global",
+            "text": "Good split overall. Before v2, say how the page behaves while the API still sends both fields.",
+            "created_ms": 1765700300000,
+            "round": 1
+          }
+        ],
+        "last_remark": 5,
+        "rounds": [
+          {
+            "n": 1,
+            "version": 1,
+            "sent_ms": 1765700400000,
+            "remarks": [
+              "r1",
+              "r2",
+              "r3",
+              "r4",
+              "r5"
+            ]
+          }
+        ]
+      }
+    ],
+    "leads": [],
+    "models": {
+      "ok": true,
+      "default": "claude-opus-5-5",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "label": "Opus 5.5"
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "label": "Sonnet 5.5"
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "label": "Haiku 5.5"
+        }
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "board": {},
+    "thread_repos": {
+      "ok": true,
+      "workspace": "/work/web-app",
+      "repos": [
+        {
+          "path": "api",
+          "branch": "main",
+          "dirty": 0,
+          "ahead": 0,
+          "behind": 0,
+          "detached": false
+        },
+        {
+          "path": "web",
+          "branch": "main",
+          "dirty": 2,
+          "ahead": 1,
+          "behind": 0,
+          "detached": false
+        },
+        {
+          "path": "docs",
+          "branch": "main",
+          "dirty": 0,
+          "ahead": 0,
+          "behind": 0,
+          "detached": false
+        }
+      ]
+    },
+    "threads_ui": {
+      "repos_for": "web-app",
+      "drafts": {},
+      "mark_keys": {
+        "p-1": {
+          "r1": "rv-note-b5",
+          "r6": "rv-note-b3"
+        }
+      }
+    },
+    "plan_review": {
+      "ok": true,
+      "review": {
+        "id": "p-1",
+        "sandbox": "web-app",
+        "state": "changes_asked",
+        "version": 1,
+        "line": "Changes asked, waiting for the lead's next version",
+        "approvable": false,
+        "note_md": "## Why this split\nThree threads because the API, the page and the guide touch disjoint folders; the page only needs the response shape, which the API thread fixes first in `schemas/order.json`.\n\n## Out of scope\nRefunds and the admin export stay on v1. No migration of stored orders: old rows keep their float totals and are converted on read.\n\n## Risks\nRounding of old totals may differ by one cent from the invoices; the page caches responses for 60 s.\n\n## Merge order\napi-routes, then web-page, then docs-update.",
+        "approval_note": null,
+        "versions": [
+          {
+            "n": 1,
+            "summary": "Orders v2: the API returns totals in cents, the page shows them, the guide documents the new routes.",
+            "variant": "split",
+            "justification": "The folders do not overlap, so a branch each merges cleanly.",
+            "threads": [
+              {
+                "name": "api-routes",
+                "goal": "Return order totals as integer cents in GET /orders and GET /orders/:id; keep the float field one release, marked deprecated.",
+                "scope": "crates/api, schemas/order.json",
+                "repo": "api",
+                "model": "claude-sonnet-5-5",
+                "effort": "high"
+              },
+              {
+                "name": "web-page",
+                "goal": "Show totals from the new cents field on the orders page and the receipt; format with the locale's currency.",
+                "scope": "web/src/orders, web/src/receipt",
+                "repo": "web",
+                "effort": "high"
+              },
+              {
+                "name": "docs-update",
+                "goal": "Document the v2 routes in the guide, one section per route with a request and its answer, and add the changelog entry.",
+                "scope": "docs/guide, CHANGELOG.md",
+                "repo": "docs"
+              }
+            ],
+            "proposed_ms": 1765700000000,
+            "note_md": "## Why this split\nThree threads because the API, the page and the guide touch disjoint folders; the page only needs the response shape, which the API thread fixes first in `schemas/order.json`.\n\n## Out of scope\nRefunds and the admin export stay on v1. No migration of stored orders: old rows keep their float totals and are converted on read.\n\n## Risks\nRounding of old totals may differ by one cent from the invoices; the page caches responses for 60 s.\n\n## Merge order\napi-routes, then web-page, then docs-update.",
+            "proposed_tests": {
+              "command": "scripts/run-suite.sh all",
+              "timeout_minutes": 60
+            }
+          }
+        ],
+        "drafts": [],
+        "rounds": [
+          {
+            "n": 1,
+            "version": 1,
+            "sent_ms": 1765700400000,
+            "remarks": [
+              {
+                "id": "r1",
+                "version": 1,
+                "target": "note",
+                "kind": "comment",
+                "quote": "Rounding of old totals may differ by one cent from the invoices",
+                "range": {
+                  "start": 0,
+                  "end": 63
+                },
+                "text": "Which wins when they differ? The invoice is the legal amount: round the way invoices do.",
+                "created_ms": 1765700060000,
+                "round": 1
+              },
+              {
+                "id": "r2",
+                "version": 1,
+                "target": "thread:api-routes:goal",
+                "kind": "replace",
+                "quote": "keep the float field one release, marked deprecated",
+                "range": {
+                  "start": 73,
+                  "end": 124
+                },
+                "text": "remove the float field now; no client reads it outside this repo",
+                "created_ms": 1765700120000,
+                "round": 1
+              },
+              {
+                "id": "r3",
+                "version": 1,
+                "target": "thread:web-page:scope",
+                "kind": "unclear",
+                "quote": "web/src/orders",
+                "range": {
+                  "start": 0,
+                  "end": 14
+                },
+                "created_ms": 1765700180000,
+                "round": 1
+              },
+              {
+                "id": "r4",
+                "version": 1,
+                "target": "thread:docs-update",
+                "kind": "split",
+                "text": "The changelog belongs with the merge, not with the guide.",
+                "created_ms": 1765700240000,
+                "round": 1
+              },
+              {
+                "id": "r5",
+                "version": 1,
+                "target": "global",
+                "kind": "global",
+                "text": "Good split overall. Before v2, say how the page behaves while the API still sends both fields.",
+                "created_ms": 1765700300000,
+                "round": 1
+              }
+            ]
+          }
+        ],
+        "unanswered": [
+          "r1",
+          "r2",
+          "r3",
+          "r4",
+          "r5"
+        ],
+        "diff": null
+      }
+    }
+  },
+  "app": {
+    "selected": "web-app",
+    "panes": 2,
+    "open": [
+      "web-app"
+    ],
+    "modal": [
+      "plan-review",
+      "p-1"
+    ]
+  }
+}
