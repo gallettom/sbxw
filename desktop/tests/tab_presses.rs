@@ -77,8 +77,8 @@ fn every_tab_like_control_changes_what_is_drawn() {
         ("kits/basic", vec![], vec!["kit-sel-codemap"]),
         // The Requests panel: one waiting request, then another.
         ("relay/basic", vec![], vec!["relay-req-r-2", "relay-req-r-3", "relay-req-r-1"]),
-        // The plan dialog's "Show more" on a long goal and on many scope chips, and back.
-        ("threads/plan-long", vec![], vec!["pt-1-more", "pt-1-owns-more", "pt-1-more"]),
+        // The plan review's version switch and its Hide / Show changes.
+        ("threads/plan-review-v2", vec![], vec!["rv-changes-toggle", "rv-changes-toggle", "rv-version-1", "rv-version-2"]),
         // The Board: its kind filter and the narrow tabs' content (wide here: the filter).
         ("board/basic", vec![intent("board_show", json!({ "team": "p-run" }))], vec!["board-group-notes", "board-group-questions", "board-group-all", "board-thread-web-page"]),
         // The Board's Conversation | Kanban switch, both ways; a Kanban card opens its ticket.
