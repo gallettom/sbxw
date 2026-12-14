@@ -135,7 +135,8 @@ fn a_pending_plan_opens_in_the_review_filling_the_window_with_the_whole_plan() {
     let (h, tree) = review_screen(&d);
     assert!(find_key(&tree, "pt-1-summary").is_some() && find_key(&tree, "pt-1-goal").is_none(), "cards start collapsed");
     let mut d = d.clone();
-    run_all(&mut d, intent(&d, press(&h, &tree, "plan-expand-all", J::Null)).unwrap());
+    let acts = intent(&d, press(&h, &tree, "plan-expand-all", J::Null)).unwrap();
+    run_all(&mut d, acts);
     let tree = redraw(&h, &d);
     assert!(find_key(&tree, "rv-split").is_some(), "the plan beside the remarks");
     let s = find_key(&tree, "rv-summary").expect("the summary");

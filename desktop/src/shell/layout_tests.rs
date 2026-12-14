@@ -1089,14 +1089,22 @@ fn the_configure_overlays_use_the_width_with_the_picker_in_the_header() {
 /// report, then T-57): every card's goal and scope inside its card (they
 /// wrap; the goal in full), the plan the part that scrolls between the
 /// header and the footer, and the footer at the dialog's bottom edge (no
-/// empty band under it). At 720 and 1284 wide.
+/// empty band under it). At 720 and 1284 wide, the cards collapsed (each
+/// one line inside its card) and unfolded (Expand all).
 #[test]
 fn the_plan_dialog_keeps_long_threads_inside_and_its_footer_at_the_bottom() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/threads");
-    for fx in ["plan-long", "plan-three"] {
+    for (fx, open) in [("plan-long", false), ("plan-three", false), ("plan-long", true), ("plan-three", true)] {
+        // Unfolded: the fixture with Expand all in the feature's state.
+        let mut f: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(format!("{fx}.json"))).unwrap()).unwrap();
+        if open {
+            f["daemon"]["threads_ui"]["review_open"] = serde_json::json!({ "p-1": { "1:*": true } });
+        }
+        let tmp = crate::test_support::TempPath::named(&format!("sbxw-layout-{fx}-{open}-{}.json", std::process::id()));
+        std::fs::write(&tmp, f.to_string()).unwrap();
         for (w, h) in [(720.0, 480.0), (1284.0, 816.0)] {
-            let path = root.join(format!("{fx}.json"));
-            let a = App::new(Args { fixture: Some(path.to_string_lossy().to_string().into()), ..Args::default() });
+            let fx = format!("{fx}{}", if open { " unfolded" } else { "" });
+            let a = App::new(Args { fixture: Some(tmp.arg().into()), ..Args::default() });
             let mut rt = rune::Runtime::new(a, view, (w, h), rune::Env::new(true, 1.0));
             for _ in 0..60 {
                 rt.frame(0.016);
@@ -1107,9 +1115,15 @@ fn the_plan_dialog_keeps_long_threads_inside_and_its_footer_at_the_bottom() {
             let cards = rt.presented("plan-cards").expect("the cards scroll").0;
             for i in 1..=2 {
                 let Some((card, _)) = rt.presented(&format!("pt-{i}")) else { continue };
-                for part in ["goal", "scope"] {
+                assert_eq!(rt.presented(&format!("pt-{i}-goal")).is_some(), open, "{fx} at {w}: card {i} unfolded: {open}");
+                for part in ["goal", "scope", "summary", "facts", "edit"] {
                     let Some((r, _)) = rt.presented(&format!("pt-{i}-{part}")) else { continue };
                     assert!(r[0] >= card[0] - 0.5 && r[0] + r[2] <= card[0] + card[2] + 0.5, "{fx} at {w}: the {part} of card {i} at {r:?} outside its card {card:?}");
+                }
+                if !open {
+                    let (s, _) = rt.presented(&format!("pt-{i}-summary")).unwrap_or_else(|| panic!("{fx} at {w}: card {i}'s summary"));
+                    let (n, _) = rt.presented(&format!("pt-{i}-name")).unwrap();
+                    assert!(s[3] <= n[3] + 8.0, "{fx} at {w}: card {i}'s summary on one line: {s:?} beside the name {n:?}");
                 }
             }
             let foot = rt.presented("plan-approve").expect("the footer").0;
