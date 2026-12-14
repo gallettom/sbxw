@@ -199,6 +199,8 @@ Children side by side. Children are centred vertically.
 | `selected` | bool | With `on`: the selected item (screen readers say so) |
 | `keep_focus` | bool | With `on`: a press leaves the keyboard focus where it is (the rows of a completion list, under a field that keeps the keyboard) |
 | `selection_group` | bool | false. The `selectable` texts inside are one selection of their own, in order: a drag crosses from one into the next, Cmd+C copies them joined by new lines (Sessions' conversation). Every screen is already one (below); a group inside it keeps its own selection |
+| `selection_menu` | `{ items = { ... }, on = "<action>" }` | With `selection_group` and a `key`: a small menu over the last line of a selection made inside it, once the button is released. `items` as a `menu`'s (1 to 12). A pick calls `on` with the item's id and what was selected (below) |
+| `marks` | list of `{ key, from, to, quote, tone }` | With `selection_group`: ranges painted on its texts in a tone's tint (default `amber`). A mark paints only while its text still holds `quote` at `from`..`to` (below) |
 | `clip` | bool | What overflows it is cut at its edges (a line of badges that may not fit) |
 | `shortcuts` | list of `{ what, key, ... }` | Lines under its `help` in the tooltip, each what a key does with its keycaps: `shortcuts = { { "Open its terminal", "Enter" }, { "Start or stop", "Space" } }` |
 | `paint` | `{ strokes = { { points = { x1, y1, x2, y2, ... }, width = 2, color = "blue" } }, dots = { { x =, y =, r =, color =, hollow = } } }` | Vector drawing in the element's own points from its top-left, under its children (Rune's `Shape`: round-capped polylines, dots as filled discs or rings). At most 400 strokes, 600 dots, 8000 points. Give the element its `w` and `h`; put pressable parts over it as `pin`ned children. The Worktrees graph draws with it |
@@ -238,6 +240,45 @@ results) and the notice's message can be selected, each dialog one
 selection; their buttons, boxes and secret fields cannot, and a click
 answers or runs nothing more than before (a click on the notice still runs
 it; a drag selects it, and Cmd+C copies its whole message).
+
+**A menu on a selection, and marks.** A `row` or `column` with
+`selection_group = true` and a `key` (no `/`, not starting with `#`) may
+offer a `selection_menu`. When a selection inside it is released (never
+while the button is held), the core draws a small menu over the
+selection's last line, as the app's other menus are drawn: Escape or a
+press elsewhere closes it, a press on it leaves the selection alone. On the
+keyboard, Cmd+Shift+R (Ctrl+Shift+R off the Mac) opens it, its first item
+focused; the arrows move along it, Enter picks. The chord is the
+selection's only while a selection lies in such a box and no terminal grid
+has the keyboard; otherwise it goes on untouched (a terminal keeps it). A
+pick calls the screen's action `on` with the item's id as `arg` and as
+`value`:
+
+```lua
+{ item = "comment", texts = { { key = "t1", from = 6, to = 10, quote = "beta" } } }
+```
+
+One entry per text the selection touches, in reading order. `from` and
+`to` are byte offsets (0-based, `to` excluded) in the text as drawn, and
+`quote` is that part of it, so the screen gets nothing it did not draw. A
+`text` gives its `key`. A `markdown` gives one entry per block, keyed
+`<its key>-b<n>` (a list item `-i<n>` after it, a table cell `-r<n>-c<i>`),
+with offsets in the block as drawn (no `**` or backticks); a code block has
+no key (`key` is nil). A text without a key gives `key = nil`.
+
+`marks` paint ranges on the texts of the same box, keyed as above:
+`{ key, from, to, quote, tone }`, where `to - from` is `#quote` (1 to 16000
+bytes), `tone` one of `neutral`, `blue`, `green`, `amber`, `red`, `purple`
+(the theme's tints; default `amber`). A mark paints only while its text
+still holds `quote` at `from`..`to`: when the text changes under it, it
+stops painting, and the screen decides what to do with it. At most 1000.
+
+```lua
+column{ key = "doc", selection_group = true,
+  selection_menu = { on = "remark", items = { { id = "comment", label = "Comment", icon = "chat" } } },
+  marks = state.marks,
+  markdown{ key = "body", data.text } }
+```
 
 A field on a row (an `input` or `select` without its own `w`, `grow` or
 `min_w`) takes the room its neighbours leave, down to 160 pt, so a button
@@ -860,6 +901,7 @@ Every event calls an action of the screen: **`action(state, arg, value)`**.
 | `checkbox` | press | its `arg` | the new bool |
 | `markdown` with `on` | a link pressed | its `arg` | the link's URL |
 | `row` / `column` with `drop` | `on_drop`: a dragged element released over it | its `drop` name | `{ drag = <the dragged element's string>, at = "before" or "after" }` |
+| `row` / `column` with `selection_menu` | an item picked | the item's id | `{ item = <id>, texts = { { key, from, to, quote } } }` |
 
 An action may change `state` (the screen renders again) and may **return**:
 nothing, one intent, or a list of intents. Anything else is an error. A
@@ -950,7 +992,9 @@ buttons run, through the same checks), Cmd/Ctrl+B the sandboxes sidebar
 (the left rail stays and shows "Show sandboxes"; its header's button hides it too), Cmd/Ctrl+1 to 9 a pane of the current page, Ctrl+Tab and
 Ctrl+Shift+Tab the next and previous page (also Cmd+Option+Right/Left on
 macOS; in a terminal Ctrl+Tab was a plain Tab, so nothing is lost), Cmd/Ctrl+Shift+W closes the focused pane, Cmd/Ctrl with + − 0 zooms the
-app (in a terminal: its text), Escape closes the top-most menu, palette,
+app (in a terminal: its text), Cmd+Shift+R (Ctrl+Shift+R elsewhere) opens
+the menu of a selection in a box with a `selection_menu` (otherwise the key
+goes on: a terminal keeps it), Escape closes the top-most menu, palette,
 dialog or modal. While a terminal's grid has the keyboard only Cmd chords
 (macOS) or Ctrl+Shift chords (elsewhere) are the app's. `data.app.shortcuts`
 lists them all (Help draws it). What a screen does for the keyboard:
@@ -1569,7 +1613,7 @@ What a feature declares:
 | `name` | Short name, the notices' prefix |
 | `data` | `Data { key, path, on, every, lazy }`: a `GET` route read into `data.<key>` at connection, again 300 ms after a stream event in `on`, every `every` seconds, or when an action asks (`lazy`: only then). `{sandbox}` in the path: read for each running sandbox, `data.<key>` is then an object by sandbox name. A fixture holds the same key in its `daemon` object |
 | `events` | Stream events handed to `on_event`, which answers actions |
-| `screens` | `ScreenDecl { name, src: include_str!(..), slot }`; `Slot::Modal { width }` (a dialog over the window) or `Slot::Panel { title, icon, width }` (docked on the right, beside Jarvis; several open show as tabs; the shell draws the one header, alone its icon on the body's left edge at the panel's inset, so the screen draws no title of its own) or `Slot::Overlay { title, icon }` (a full view over the pane area, below) or `Slot::Base { title, icon, open }` (a base view of the pane area instead of the terminals, below) |
+| `screens` | `ScreenDecl { name, src: include_str!(..), slot }`; `Slot::Modal { width }` (a dialog over the window; `width: feat::MODAL_FILL` fills it, 48 pt from its sides and 24 pt from its bottom, under the top bar, following the window as it is resized, at least 560 pt wide while the window has room) or `Slot::Panel { title, icon, width }` (docked on the right, beside Jarvis; several open show as tabs; the shell draws the one header, alone its icon on the body's left edge at the panel's inset, so the screen draws no title of its own) or `Slot::Overlay { title, icon }` (a full view over the pane area, below) or `Slot::Base { title, icon, open }` (a base view of the pane area instead of the terminals, below) |
 | `intents` | Rows of the closed list (`intent::Spec`: name, typed arguments, risk, doc). Exported to `intents.json` |
 | `<screen>_key` and `<screen>_ui.popup` | By name, for an overlay or base view: its `<screen>_key` intent gets Up, Down, Enter (and what its `key` list takes) while none of its controls has the keyboard; while the feature's data `<screen>_ui.popup` is true and that list takes `escape`, Escape goes to it (`{key: "escape"}`) before the view is closed (below) |
 | `act` | `fn(&Ctx, &Asked) -> Result<Vec<Action>, String>`: runs one of its intents, already checked |
