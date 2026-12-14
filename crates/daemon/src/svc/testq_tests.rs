@@ -51,7 +51,7 @@ fn local_exec_in(homes: Vec<(String, PathBuf)>) -> impl Fn(&[String]) -> Output 
                     rest[7] = "=1".into();
                 }
             }
-            let out = std::process::Command::new("bash").env("HOME", &home).args(["-c", &a[5], &a[6]]).args(&rest).output().unwrap();
+            let out = std::process::Command::new("bash").env("HOME", home).args(["-c", &a[5], &a[6]]).args(&rest).output().unwrap();
             Output { code: out.status.code(), stdout: out.stdout, stderr: out.stderr }
         }
         _ => sbx_answer(a),
