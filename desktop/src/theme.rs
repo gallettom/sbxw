@@ -706,8 +706,7 @@ pub fn tracking(size: f32) -> f32 {
 /// every system; a glyph it lacks falls back to a system face), the
 /// terminal's monospace stack for terminals, code, paths, commands, ids and
 /// keys (`.mono()`, `mono = true`). `SBXW_DESKTOP_PROSE=mono` is the way
-/// back to monospace everywhere. The sans slot is [`UI_SLOT`], not
-/// [`UI_FAMILY`]: see there why monospace text needs it.
+/// back to monospace everywhere. The sans slot is [`UI_SLOT`].
 pub fn families() -> (&'static str, &'static str) {
     if prose_sans() {
         (UI_SLOT, crate::terminal::MONO_FAMILIES)
@@ -717,24 +716,18 @@ pub fn families() -> (&'static str, &'static str) {
 }
 /// The UI face.
 pub const UI_FAMILY: &str = "Inter";
-/// The sans slot as Rune gets it: [`UI_FAMILY`] in quotes, as CSS allows.
-/// It still means Inter.
+/// The sans slot as Rune gets it: [`UI_FAMILY`].
 ///
-/// **The quotes are what keep Rune's embedded faces (Inter) among the
-/// fallbacks. Do not remove them.** Rune's `register_cjk_fallbacks`
-/// (`rune/src/text/system_fonts.rs`) leaves out of the fallbacks every
-/// embedded face whose family is a slot's exact name: it asks `family_id` of
-/// the whole slot string. A bare `"Inter"` is that name, so Inter leaves the
-/// fallbacks. `'Inter'` is not a family's name, so Inter stays one, as on
-/// main, where both slots were the monospace list.
-///
-/// Inter, as a fallback, draws what a monospace face lacks. On Linux,
-/// Liberation Mono has no ✓ ✗ ⏎ ⌘: without Inter, the shell prompt's ✓ in
-/// a terminal, and the same glyphs in `mono = true` text, code blocks and
-/// inline code, came out as the missing-glyph box, one cell wide.
-/// `theme::tests::mono_text_falls_back_as_with_mono_in_both_slots` fails if
-/// the quotes go.
-pub const UI_SLOT: &str = "'Inter'";
+/// Rune keeps its embedded faces (Inter) among the fallbacks of the other
+/// slot, so Inter draws what a monospace face lacks. On Linux, Liberation
+/// Mono has no ✓ ✗ ⏎ ⌘: without Inter, the shell prompt's ✓ in a terminal,
+/// and the same glyphs in `mono = true` text, code blocks and inline code,
+/// come out as the missing-glyph box, one cell wide. Before Rune cd10678f
+/// the name had to be quoted (`'Inter'`) for that: Rune then dropped from the
+/// fallbacks an embedded face whose family was a slot's whole string; it now
+/// reads each slot as a CSS family list. `theme::tests::mono_text_falls_back_as_with_mono_in_both_slots`
+/// fails if Inter leaves the fallbacks.
+pub const UI_SLOT: &str = UI_FAMILY;
 /// Inter's tabular figures: numbers that line up in a column without mono.
 pub const TABULAR: &str = "'tnum' 1";
 
@@ -2515,7 +2508,7 @@ mod tests {
     /// ([`UI_SLOT`]): each probe measures the same in a text system built
     /// with the app's families as in one built with main's. Where the
     /// monospace face has these glyphs (the Mac) the two agree anyway; where
-    /// it lacks them (Liberation Mono on Linux), a bare "Inter" in the sans
+    /// it lacks them (Liberation Mono on Linux), before Rune cd10678f a bare "Inter" in the sans
     /// slot drew the missing-glyph box, one cell wide (the terminal's ✓ was
     /// 8.40 pt, Inter's is 12.38).
     #[test]
