@@ -1054,12 +1054,6 @@ impl App {
         }
     }
 
-    /// Takes what the link sent. Headless (`wait`), first waits up to `wait`
-    /// while the first connection or list is on its way, or (`pending`) while
-    /// a background job runs: the virtual clock does not wait for the daemon.
-    /// Tests: the link's first list is in and nothing asked of it is still
-    /// under way (its answers wait in the channel for the next poll).
-    #[cfg(test)]
     /// Tests: the fixture daemon this window reads, if it reads one.
     #[cfg(test)]
     pub(crate) fn fixture_daemon(&self) -> Option<&Arc<crate::client::FixtureDaemon>> {
@@ -1069,10 +1063,16 @@ impl App {
         }
     }
 
+    /// Tests: the link's first list is in and nothing asked of it is still
+    /// under way (its answers wait in the channel for the next poll).
+    #[cfg(test)]
     pub(crate) fn link_quiet(&self) -> bool {
         self.listed && self.link.as_ref().is_some_and(|l| l.pending.load(std::sync::atomic::Ordering::SeqCst) == 0)
     }
 
+    /// Takes what the link sent. Headless (`wait`), first waits up to `wait`
+    /// while the first connection or list is on its way, or (`pending`) while
+    /// a background job runs: the virtual clock does not wait for the daemon.
     fn drain(&mut self, wait: Option<Duration>, pending: bool) -> bool {
         let mut changed = false;
         let deadline = wait.map(|w| Instant::now() + w);
@@ -2654,6 +2654,14 @@ fn view_inner(s: &App, cx: &mut Cx<App>) -> El {
         // Escape closes the top-most thing even while a control inside it
         // has the keyboard (Rune would only take the focus off it).
         .on_key(|s: &mut App, ev: &KeyEvent, _tx: &mut Tx| ev.key == Key::Escape && ev.mods == rune::Mods::default() && s.escape())
+        // A dictation's Escape too when a field has the keyboard: Rune now
+        // hands it the focus when the pressed mic leaves the tree, and a
+        // field keeps Escape for its blur (it reaches no `on_key`). Not
+        // while a terminal's grid has it: its Escape goes to the terminal,
+        // as before (a preview runs ahead of the grid's own `on_key`).
+        .on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+            ev.key == Key::Escape && ev.mods == rune::Mods::default() && s.dictation.on.is_some() && !tx.focused().is_some_and(|k| k.starts_with("grid")) && s.escape()
+        })
         .on_window_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
             s.window_focused = focused;
             // A key held while the window loses focus never comes up here.
@@ -4012,8 +4020,9 @@ fn name_pill<S: WinSide>(s: &App, i: usize, label: &str, team: Option<&bar::Team
         }
         return r.child(name.key(format!("pane-{n}-name")).help(label.to_string()));
     };
-    let pad = bar::name_pad(Some(t), leads);
-    let mut b = row().key(format!("pane-{n}-name")).gap(bar::CHIP_GAP).px(bar::CHIP_PX).h(layout::DENSE_H).items_center().min_w(name_min + pad).shrink().radius(theme::radius("xs").unwrap());
+    // No floor of its own: before Rune cd10678f, `shrink` after `min_w`
+    // reset it to 0, and the bar's fit (bar::pane_fit) counts on that.
+    let mut b = row().key(format!("pane-{n}-name")).gap(bar::CHIP_GAP).px(bar::CHIP_PX).h(layout::DENSE_H).items_center().shrink().radius(theme::radius("xs").unwrap());
     // An in-between state (waiting for idle, starting, a plan without a
     // lead): outlined in its tone, the icon and the word after the name in
     // it, under `pane-<n>-team-word`.

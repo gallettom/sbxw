@@ -46,7 +46,7 @@ doctest = false
 [dependencies]
 # Rune, pinned to one rev of its `dev` branch (never rewritten). Pre-release, git only.
 # `tooling` keeps the headless flags (--snap, --tree, --script) in release builds too.
-rune = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac", features = ["tooling", "native-file-dialog"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6", features = ["tooling", "native-file-dialog"] }
 alacritty_terminal = "=0.26.0"
 mlua = { version = "=0.12.2", features = ["luau"] }
 tungstenite = "=0.30.0"
@@ -85,11 +85,17 @@ opt-level = 3
 opt-level = 3
 strip = true
 
-# Rune patches these four crates in its own workspace; a dependency's [patch]
-# does not reach the app, so the app repeats it from the same rev
-# (crates/rune/README.md, "Depending on Rune").
+# Rune patches these nine crates in its own workspace; a dependency's [patch]
+# does not reach the app, so the app repeats every one from the same rev
+# (crates/rune/README.md, "Depending on Rune"). winit and sctk-adwaita go
+# together, as do accesskit_atspi_common and accesskit_unix.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "09ab92a5c83b906adb6fbf92637323b49e86d7ac" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "cd10678fe8d175fb58527dd3a7871983a7b887d6" }

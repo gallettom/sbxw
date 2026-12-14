@@ -1020,7 +1020,7 @@ pub(crate) fn button<S: 'static>(key: &str, label: &str, help: &str, primary: bo
         .pressable()
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .on_press_tx(press)
+        .on_press(press)
         .child(text(label.to_string()).font(small(theme::font_size::BODY, 500.0)).color(fg))
 }
 

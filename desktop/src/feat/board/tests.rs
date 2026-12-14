@@ -336,12 +336,14 @@ fn bubbles(rt: &Runtime<App>, tag: &str) -> (usize, Vec<String>) {
         let in_overlay = e.path.contains("overlay") || bubble.is_some() || e.key.as_deref().is_some_and(|k| k.starts_with("board-"));
         if let Some(b) = bubble {
             // A text's box is laid out to its parent; its ink is not. Its
-            // widest unbreakable run (in the prose face and in mono, the
-            // wider) must fit the box it was given (8 pt of slack: a chip's
-            // word is measured here at 13 pt, drawn at 12).
+            // widest unbreakable run, in the face it is drawn in (mono
+            // when Rune resolved another face than Inter: a path, an id),
+            // must fit the box it was given (8 pt of slack: a chip's word
+            // is measured here at 13 pt, drawn at 12).
             if let Some(t) = e.text.as_deref().filter(|_| e.role == "text") {
+                let mono = e.text_style.as_ref().and_then(|s| s.family.as_deref()).is_some_and(|f| f != crate::theme::UI_FAMILY);
                 let st = crate::screen::body(13.0, 400.0);
-                let run = rune::text::content_widths(t, &[], st).0.max(rune::text::content_widths(t, &[], st.mono()).0);
+                let run = rune::text::content_widths(t, &[], if mono { st.mono() } else { st }).0;
                 if run > r[2] + 8.0 {
                     bad.push(format!("{tag}: a run of {run} pt in a text {} wide ({:?})", r[2], t.chars().take(30).collect::<String>()));
                 }
