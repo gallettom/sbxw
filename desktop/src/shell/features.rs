@@ -1532,6 +1532,23 @@ impl App {
         }
     }
 
+    /// The selection chord ([`crate::screen::selection_menu_chord`]): opens
+    /// the menu of a selection in a `selection_menu` box of the screen on top.
+    /// Never while a terminal's grid has the keyboard (the chord stays its),
+    /// nor under the core's dialog, Jarvis's proposal or the palette; under a
+    /// modal, only the modal's own screen. False: the key goes on untouched.
+    pub(super) fn selection_menu_key(&mut self, focused: Option<&str>) -> bool {
+        if focused.is_some_and(|k| k.starts_with("grid")) || self.feats.dialog.is_some() || self.jarvis.shown.is_some() || self.palette.is_some() || crate::windows::dialog_elsewhere() {
+            return false;
+        }
+        let modal = self.feats.modal.as_ref().map(|(n, _)| n.clone());
+        let opened = self.screens.iter_mut().filter(|sc| modal.as_ref().is_none_or(|m| *m == sc.name)).any(|sc| sc.open_selection_menu());
+        if opened {
+            self.push_data();
+        }
+        opened
+    }
+
     // ---- drawing ----
 
     /// The confirmation, centred over the window.
@@ -1544,11 +1561,20 @@ impl App {
     /// The modal screen over a dimmed window.
     /// `lists`: the screen's open lists ([`crate::screen::view_parts`]).
     /// `fits`: the screen's height is its content's ([`crate::screen::sized_by_content`]).
+    /// `width` [`feat::MODAL_FILL`]: the card fills the window (less
+    /// [`FILL_MARGIN`] each side, the top bar and a 24 pt foot), never
+    /// narrower than [`FILL_MIN_W`] where the window has the room, whatever
+    /// its content.
     pub(super) fn modal_view(&self, screen: El, lists: Vec<El>, width: f32, light_dismiss: bool, fits: bool) -> El {
-        let w = width.min(self.window.0 - 32.0);
-        let side = ((self.window.0 - w) / 2.0).max(16.0);
+        let fill = width == feat::MODAL_FILL;
         let top = layout::GUTTER * 2.0 + layout::TOP_BAR_H + 16.0;
-        let max = (self.window.1 - top - 24.0).clamp(160.0, 720.0);
+        let (w, max) = if fill {
+            ((self.window.0 - 2.0 * FILL_MARGIN).max(FILL_MIN_W).min(self.window.0 - 32.0), (self.window.1 - top - 24.0).max(160.0))
+        } else {
+            (width.min(self.window.0 - 32.0), (self.window.1 - top - 24.0).clamp(160.0, 720.0))
+        };
+        let fits = fits && !fill;
+        let side = ((self.window.0 - w) / 2.0).max(16.0);
         let card = col()
             .key("modal")
             .role("dialog")
@@ -1594,7 +1620,7 @@ impl App {
         let scrim = super::scrim_with("modal-scrim", card, |s: &mut App| {
             // An open list takes the first Escape (and the first outside press): it closes, the dialog stays.
             if let Some(name) = s.feats.modal.as_ref().map(|(n, _)| n.clone()) {
-                if crate::screen::Host::screen(s, &name).ui.open.take().is_some() {
+                if crate::screen::Host::screen(s, &name).close_menus() {
                     return;
                 }
             }
@@ -1894,6 +1920,10 @@ impl DropGrant {
 /// The store's key for uploads, and its one entry.
 /// The overlay's header says "Esc closes" from this width (points).
 const OVERLAY_HINT_MIN: f32 = 560.0;
+/// A filling modal's margin on each side of the window ([`feat::MODAL_FILL`]).
+pub(super) const FILL_MARGIN: f32 = 48.0;
+/// A filling modal's least width, where the window has it.
+pub(super) const FILL_MIN_W: f32 = 560.0;
 /// Between the title band and the screen under it (the column's gap adds 8).
 const HEAD_AFTER: f32 = crate::scope::BAND_PAD - 4.0;
 const UPLOADS_KEY: &str = "uploads";

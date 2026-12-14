@@ -1606,6 +1606,11 @@ impl App {
                 return true;
             }
         }
+        // A selection's menu from the keyboard (screen.rs, "Selection menu"):
+        // only with a selection in a box that has one, else the key goes on.
+        if crate::screen::selection_menu_chord(ev) && self.selection_menu_key(tx.focused()) {
+            return true;
+        }
         // The app's chords (palette.rs): never a terminal's.
         if self.app_key(ev, tx.focused()) {
             return true;
@@ -2623,6 +2628,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 fn view_inner(s: &App, cx: &mut Cx<App>) -> El {
     // The theme first: every colour below reads the active palette.
     theme::set_mode(s.theme_choice);
+    // Where an open selection menu hangs from (screen.rs, "Selection menu").
+    for sc in &s.screens {
+        screen::read_selection(sc, cx);
+    }
     // Keyboard focus as a web page has it: every pressable control is a Tab
     // stop in reading order, and shows a 2 pt ring 2 pt outside it when the
     // keyboard put it there (never for a click).

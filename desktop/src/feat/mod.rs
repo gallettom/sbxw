@@ -289,6 +289,10 @@ pub enum Slot {
     /// that holds nothing the person may have typed or changed (Help): a
     /// form keeps its cross, Cancel and Escape, so a stray click loses
     /// nothing. The safe default is false.
+    /// `width`: points (the window's width less 32 at most), or
+    /// [`MODAL_FILL`]: the window less a 48 pt margin on each side and
+    /// as tall as the window's room, no 720 pt cap, following the window as
+    /// it is resized (a plan's review: a document beside its remarks).
     Modal { width: f32, light_dismiss: bool },
     /// A panel docked on the right, beside Jarvis's (`open_panel`,
     /// `close_panel`). Several open show as tabs; one is shown at a time.
@@ -311,6 +315,10 @@ pub enum Slot {
     /// it (run by the switch and once at start when it was the last base).
     Base { title: &'static str, icon: &'static str, open: &'static str },
 }
+
+/// A [`Slot::Modal`]'s `width` that fills the window: as wide and as tall
+/// as the window allows, less margins (`shell/features.rs`, `modal_view`).
+pub const MODAL_FILL: f32 = f32::INFINITY;
 
 /// One of a feature's intents, checked against its [`Spec`].
 #[derive(Debug, Clone, PartialEq)]

@@ -1053,6 +1053,7 @@ pub fn canvas_view(s: &CanvasWin, cx: &mut Cx<CanvasWin>) -> El {
     let mut overlays = vec![];
     let body = match &s.screen {
         Some((_, sc)) => {
+            screen::read_selection(sc, cx);
             let (panel, more, slot) = screen::view_slot::<CanvasWin>(sc);
             overlays = more;
             let mut head = row().key("cwin-head").w_full().h(layout::CONTROL_H).gap(8.0).items_center().window_drag();

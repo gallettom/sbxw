@@ -119,6 +119,7 @@ pub fn shortcuts(ptt: &str) -> Vec<(Vec<String>, String)> {
         (chord_keys("+ / − / 0"), "Zoom the app in, out, back to 100% (in a terminal: its text size)".into()),
         (vec![ptt.to_string()], "Push to talk to Jarvis (hold)".into()),
         (vec!["Escape".into()], "Close the menu, dialog or palette on top".into()),
+        (crate::screen::selection_menu_keys(), "Open the menu of the text selected (where a view offers one)".into()),
         (vec!["↑".into(), "↓".into()], "Move in the sandbox list".into()),
         (vec!["Enter".into()], "Open the sandbox's terminal".into()),
         (vec!["Space".into()], "Start or stop the sandbox".into()),
