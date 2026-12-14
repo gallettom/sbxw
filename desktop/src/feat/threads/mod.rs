@@ -116,6 +116,11 @@ pub const INTENTS: &[Spec] = &[
         "The review shows that version of the plan (none past the current one); an earlier one reads its changes from the version before it.",
     ),
     d(
+        "plan_review_fold",
+        &[("id", Arg::Str, true), ("version", Arg::Int(1, 9999), true), ("thread", Arg::Str, false), ("open", Arg::Bool, true), ("reveal", Arg::Str, false)],
+        "Folds or unfolds a thread's card in the review of that version (`thread`; none: every card of it, Expand all and Collapse all). The person's, kept while the app runs (`data.threads_ui.review_open`), never sent to the daemon. `reveal` (a card's key, `pt-...`) scrolls that card into view once drawn.",
+    ),
+    d(
         "plan_remark",
         &[
             ("id", Arg::Str, false),
@@ -390,7 +395,7 @@ fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             out.extend(open_dialog(p));
             Ok(out)
         }
-        "plan_review_version" | "plan_remark" | "plan_remark_save" | "plan_remark_cancel" | "plan_remark_edit" | "plan_remark_drop" | "plan_comment" | "plan_ask_changes" => review_act(ctx, q),
+        "plan_review_version" | "plan_review_fold" | "plan_remark" | "plan_remark_save" | "plan_remark_cancel" | "plan_remark_edit" | "plan_remark_drop" | "plan_comment" | "plan_ask_changes" => review_act(ctx, q),
         "plans_reload" => Ok(vec![Action::Refresh("plans"), Action::Refresh("board")]),
         "plan_edit" | "plan_remove" | "plan_add" | "plan_variant" | "plan_no_tests" | "plan_reset" => edit_draft(ctx, q),
         "plan_refuse" => {
@@ -625,6 +630,38 @@ fn review_act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
         out.insert(0, set_ui(u));
         return Ok(out);
     }
+    if q.name == "plan_review_fold" {
+        let v = q.i("version").unwrap_or(1) as u64;
+        if v > model::version_n(p) {
+            return Err(format!("the plan of {sb} has no version {v}"));
+        }
+        let open = q.b("open").unwrap_or(false);
+        let folds = obj(&mut u, "review_open");
+        if !folds.get(id).is_some_and(J::is_object) {
+            folds.insert(id.into(), json!({}));
+        }
+        let mine = folds.get_mut(id).and_then(J::as_object_mut).unwrap();
+        match q.s("thread") {
+            Some(t) => {
+                mine.insert(format!("{v}:{t}"), json!(open));
+            }
+            None => {
+                // Expand all, Collapse all: every card of that version, the
+                // person's choices on single cards of it replaced.
+                let pre = format!("{v}:");
+                mine.retain(|k, _| !k.starts_with(&pre));
+                mine.insert(format!("{v}:*"), json!(open));
+            }
+        }
+        let mut out = vec![set_ui(u)];
+        if let Some(k) = q.s("reveal") {
+            if !k.starts_with("pt-") {
+                return Err(format!("{k}: not a thread's card"));
+            }
+            out.push(Action::ScrollIntoView(k.into()));
+        }
+        return Ok(out);
+    }
     if q.name == "plan_remark_cancel" {
         obj(&mut u, "remark_new").remove(id);
         return Ok(vec![set_ui(u)]);
@@ -692,6 +729,16 @@ fn review_act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
                 }
                 _ => return Err("plan_remark: a passage (`key`) or an element (`target`), one of them".into()),
             }
+            // A remark on a thread unfolds its card, so it is seen with it.
+            if let Some(name) = body["target"].as_str().and_then(|t| t.strip_prefix("thread:")) {
+                let name = name.split(':').next().unwrap_or(name);
+                let v = model::version_n(p);
+                let folds = obj(&mut u, "review_open");
+                if !folds.get(id).is_some_and(J::is_object) {
+                    folds.insert(id.into(), json!({}));
+                }
+                folds.get_mut(id).and_then(J::as_object_mut).unwrap().insert(format!("{v}:{name}"), json!(true));
+            }
             let text = words(q.s("text").unwrap_or(""))?;
             if matches!(kind, "comment" | "replace") && text.is_empty() {
                 // The person's words first: the field opens, under the menu's choice.
@@ -704,7 +751,7 @@ fn review_act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             if !text.is_empty() {
                 body["text"] = json!(text);
             }
-            Ok(vec![remark_call(id, "/remarks", body, &format!("remark on the plan of {sb}"), &format!("remark:{id}\n{key}"))])
+            Ok(vec![set_ui(u), remark_call(id, "/remarks", body, &format!("remark on the plan of {sb}"), &format!("remark:{id}\n{key}"))])
         }
         "plan_remark_save" => {
             let open = u["remark_new"][id].clone();
@@ -1148,7 +1195,7 @@ fn refusal(r: &Result<(u16, J), String>) -> Option<String> {
 
 /// What the feature kept of a plan's review, once it is settled or replaced.
 fn forget_review(u: &mut J, id: &str) {
-    for k in ["remark_new", "mark_keys", "review_version", "review_error"] {
+    for k in ["remark_new", "mark_keys", "review_version", "review_error", "review_open"] {
         obj(u, k).remove(id);
     }
 }
