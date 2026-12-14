@@ -3,7 +3,7 @@
 // records its arguments. Nothing here runs the repository's real suites.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,11 +32,13 @@ function checkout({ quarantine = '', failing = false, js = '' } = {}) {
   if (js) fs.writeFileSync(path.join(dir, 'tests/js/b.test.mjs'), js);
   // the fake cargo: log "<cwd>|<target dir>|<debug>|<incremental>|<args>", print a libtest
   // summary (none run on CARGO_NONE, as a filter that matched nothing), fail on
-  // CARGO_FAIL, leave a temp folder on CARGO_LEAK
+  // CARGO_FAIL, leave a temp folder on CARGO_LEAK; on CARGO_SLEEP, write
+  // "start <ms>" and "end <ms>" to CARGO_TIMES around a sleep of that many seconds
   fs.writeFileSync(
     path.join(dir, 'bin/cargo'),
     `#!/bin/sh
 echo "$PWD|$CARGO_TARGET_DIR|$CARGO_PROFILE_DEV_DEBUG|$CARGO_INCREMENTAL|$*" >> "$CARGO_LOG"
+if [ -n "$CARGO_SLEEP" ]; then echo "start $(date +%s%3N)" >> "$CARGO_TIMES"; sleep "$CARGO_SLEEP"; echo "end $(date +%s%3N)" >> "$CARGO_TIMES"; fi
 if [ -n "$CARGO_NONE" ]; then echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out"; else echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"; fi
 [ -z "$CARGO_LEAK" ] || mkdir "$TMPDIR/sbxw-left-behind-1"
 [ -z "$CARGO_FAIL" ] || { echo "test result: FAILED. 3 passed; 2 failed; 0 ignored"; exit 101; }
@@ -44,22 +46,34 @@ if [ -n "$CARGO_NONE" ]; then echo "test result: ok. 0 passed; 0 failed; 0 ignor
   );
   fs.chmodSync(path.join(dir, 'bin/cargo'), 0o755);
   // `suite`: one argument, or an array of them (a suite and its filters).
-  const run = (suite, env = {}) => {
-    const r = spawnSync(path.join(dir, 'scripts/run-suite.sh'), suite === undefined ? [] : [suite].flat(), {
-      cwd: dir,
-      encoding: 'utf8',
-      env: { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, HOME: dir, TMPDIR: path.join(dir, 'tmp'), CARGO_LOG: path.join(dir, 'cargo.log'), ...env },
-    });
+  const argv = (suite) => (suite === undefined ? [] : [suite].flat());
+  const opts = (env) => ({
+    cwd: dir,
+    encoding: 'utf8',
+    env: { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, HOME: dir, TMPDIR: path.join(dir, 'tmp'), CARGO_LOG: path.join(dir, 'cargo.log'), ...env },
+  });
+  const finish = (r) => {
     const cargo = fs.existsSync(path.join(dir, 'cargo.log')) ? fs.readFileSync(path.join(dir, 'cargo.log'), 'utf8').trim().split('\n') : [];
     return { ...r, cargo, summary: r.stdout.split('\n').filter((l) => l.startsWith('suite ') && l.includes(':')) };
   };
-  return { dir, run, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  const run = (suite, env = {}) => finish(spawnSync(path.join(dir, 'scripts/run-suite.sh'), argv(suite), opts(env)));
+  // The same, not waited for: a promise of what `run` returns.
+  const start = (suite, env = {}) =>
+    new Promise((resolve) => {
+      const p = spawn(path.join(dir, 'scripts/run-suite.sh'), argv(suite), opts(env));
+      let stdout = '';
+      let stderr = '';
+      p.stdout.on('data', (d) => (stdout += d));
+      p.stderr.on('data', (d) => (stderr += d));
+      p.on('close', (status) => resolve(finish({ status, stdout, stderr })));
+    });
+  return { dir, run, start, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-const withCheckout = (opts, fn) => () => {
+const withCheckout = (opts, fn) => async () => {
   const c = checkout(opts);
   try {
-    return fn(c);
+    return await fn(c);
   } finally {
     c.done();
   }
@@ -235,3 +249,64 @@ test('a quarantined line without a ticket stops the run before anything starts',
     assert.match(r.summary.join('\n'), /FAIL/);
   },
 ));
+
+// The heavy-job lock: $HOME/.sbxw/tests/queue.lock, the test queue's own.
+// A stand-in for the queue: holds the lock and says who it is, as the
+// queue's script does, until stopped.
+async function holdLock(dir) {
+  const lock = path.join(dir, '.sbxw/tests/queue.lock');
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  // One process: killed, the lock goes with it.
+  const p = spawn('sh', ['-c', `exec 9>>'${lock}'; flock 9; echo "$$ a stand-in queue" > '${lock}.holder'; echo ready; exec sleep 60`]);
+  await new Promise((resolve) => p.stdout.once('data', resolve));
+  return { lock, stop: () => p.kill('SIGKILL') };
+}
+const hasFlock = spawnSync('sh', ['-c', 'command -v flock']).status === 0;
+
+test('two runs started together do not overlap: the second waits, says for whom, then runs', { skip: !hasFlock && 'no flock here' }, withCheckout({}, async (c) => {
+  const times = path.join(c.dir, 'times');
+  const env = { CARGO_SLEEP: '2', CARGO_TIMES: times, RUN_SUITE_LOCK_EVERY: '1' };
+  const [a, b] = await Promise.all([c.start('crates', env), c.start(['crates', 'x'], env)]);
+  assert.equal(a.status, 0, a.stderr);
+  assert.equal(b.status, 0, b.stderr);
+  const t = fs.readFileSync(times, 'utf8').trim().split('\n').map((l) => l.split(' '));
+  assert.deepEqual(t.map(([k]) => k), ['start', 'end', 'start', 'end'], `one after the other: ${t.join(' ')}`);
+  assert.ok(Number(t[2][1]) >= Number(t[1][1]), 'the second started once the first was over');
+  const waited = [a, b].find((r) => /waiting for the heavy-job lock/.test(r.stderr));
+  assert.ok(waited, 'one of them waited, and said so');
+  assert.match(waited.stderr, /^run-suite: waiting for the heavy-job lock, held by run-suite\.sh crates( x)? in .* \(pid \d+\); giving up after 1800 s$/m);
+  assert.match(waited.stderr, /still waiting for the heavy-job lock after 1 s, held by run-suite\.sh/, 'and again while it waits');
+  assert.match(waited.stderr, /got the heavy-job lock after \d+ s/);
+}));
+
+test('a run under the queue\'s lock does not wait for its own parent; another one gives up at its limit', { skip: !hasFlock && 'no flock here' }, withCheckout({}, async (c) => {
+  const q = await holdLock(c.dir);
+  try {
+    // The queue's script exports SBXW_HEAVY_LOCK_HELD for its command.
+    const inner = c.run('crates', { SBXW_HEAVY_LOCK_HELD: q.lock, RUN_SUITE_LOCK_WAIT: '2' });
+    assert.equal(inner.status, 0, inner.stderr);
+    assert.doesNotMatch(inner.stderr, /heavy-job lock/);
+    assert.equal(inner.cargo.length, 1);
+    // Anyone else waits, says so every RUN_SUITE_LOCK_EVERY seconds, and
+    // gives up with 75: neither a failure (1) nor a usage error (2).
+    const t0 = Date.now();
+    const out = c.run('crates', { SBXW_HEAVY_LOCK_HELD: '/elsewhere/queue.lock', RUN_SUITE_LOCK_WAIT: '3', RUN_SUITE_LOCK_EVERY: '1' });
+    assert.equal(out.status, 75, out.stderr);
+    assert.ok(Date.now() - t0 >= 2900, 'it waited its limit');
+    assert.match(out.stderr, /^run-suite: waiting for the heavy-job lock, held by a stand-in queue \(pid \d+\); giving up after 3 s$/m);
+    assert.match(out.stderr, /still waiting for the heavy-job lock after [12] s, held by a stand-in queue/);
+    assert.match(out.stderr, /gave up after 3 s waiting for the heavy-job lock \(.*queue\.lock\), held by a stand-in queue \(pid \d+\): nothing ran\. Run again later; RUN_SUITE_NO_LOCK=1 runs without it/);
+    assert.equal(out.cargo.length, 1, 'nothing more ran');
+    assert.deepEqual(out.summary, []);
+    // A holder that is gone is not named.
+    fs.writeFileSync(`${q.lock}.holder`, '999999999 an old run\n');
+    assert.match(c.run('crates', { RUN_SUITE_LOCK_WAIT: '1' }).stderr, /held by a job that did not say who it is/);
+    // RUN_SUITE_NO_LOCK: runs at once, and says it.
+    const skip = c.run('crates', { RUN_SUITE_NO_LOCK: '1', RUN_SUITE_LOCK_WAIT: '1' });
+    assert.equal(skip.status, 0, skip.stderr);
+    assert.match(skip.stderr, /RUN_SUITE_NO_LOCK is set: running without the heavy-job lock/);
+    assert.equal(skip.cargo.length, 2);
+  } finally {
+    q.stop();
+  }
+}));
