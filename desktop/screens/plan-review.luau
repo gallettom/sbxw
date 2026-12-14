@@ -536,7 +536,7 @@ local function document(state, data, m)
         local old = m.versions[m.diff.from] or {}
         local goal = ""
         for _, t in ipairs(old.threads or {}) do if t.name == d.name then goal = t.goal or "" end end
-        table.insert(out, column{ gap = 6, w = "full", pad = 12, radius = "md", border = "red", key = "pt-removed-" .. d.name,
+        table.insert(out, column{ gap = 8, w = "full", pad = 12, radius = "md", border = "red", key = "pt-removed-" .. d.name,
           row{ gap = 8, text{ d.name, weight = "semibold", color = "text-muted" }, badge{ "removed in v" .. m.shown, tone = "red" } },
           note(goal, "text-muted") })
       end
@@ -576,7 +576,7 @@ local function remark_card(state, m, x, open)
   local k = KINDS[x.kind] or { x.kind or "", "neutral" }
   local key = "rv-r-" .. x.id
   local editing = (state.redit or {})[x.id]
-  local head = { gap = 6, w = "full",
+  local head = { gap = 8, w = "full",
     badge{ tostring(m.num[x.id] or "?"), tone = x.draft and "amber" or "blue" },
     badge{ k[1], tone = k[2] },
     text{ target_label(x.target), size = "sm", color = "text-muted", truncate = true, grow = 1 } }
@@ -588,7 +588,7 @@ local function remark_card(state, m, x, open)
     table.insert(head, button{ "Edit", variant = "ghost", dense = true, on = "redit", arg = { id = m.p.id, rid = x.id, text = x.text or "" }, key = key .. "-edit" })
     table.insert(head, button{ icon = "close", variant = "ghost", dense = true, on = "rdrop", arg = { id = m.p.id, rid = x.id }, help = "Delete this remark", key = key .. "-drop" })
   end
-  local items = { gap = 6, w = "full", pad = 10, radius = "md", fill = "surface-alt", border = x.draft and "amber" or nil, key = key, row(head) }
+  local items = { gap = 8, w = "full", pad = 12, radius = "md", fill = "surface-alt", border = x.draft and "amber" or nil, key = key, row(head) }
   if nz(x.quote) then
     table.insert(items, row{ gap = 8, w = "full", align = "stretch",
       column{ w = 2, fill = x.draft and "amber" or "blue" },
@@ -613,7 +613,7 @@ end
 local function remarks(state, m)
   local p = m.p
   local ui = m.ui
-  local out = { gap = 10, w = "full", key = "rv-remarks-list" }
+  local out = { gap = 8, w = "full", key = "rv-remarks-list" }
   -- The rounds sent.
   for _, s in ipairs(m.sections) do
     local r = s.round
@@ -657,8 +657,8 @@ local function remarks(state, m)
   local nw = (ui.remark_new or {})[p.id]
   if nw then
     local k = KINDS[nw.kind] or { nw.kind, "neutral" }
-    local box = { gap = 6, w = "full", pad = 10, radius = "md", fill = "surface-alt", border = "blue", key = "rv-new",
-      row{ gap = 6, w = "full", badge{ k[1], tone = k[2] }, text{ nw.label or target_label(nw.target), size = "sm", color = "text-muted", truncate = true, grow = 1 } } }
+    local box = { gap = 8, w = "full", pad = 12, radius = "md", fill = "surface-alt", border = "blue", key = "rv-new",
+      row{ gap = 8, w = "full", badge{ k[1], tone = k[2] }, text{ nw.label or target_label(nw.target), size = "sm", color = "text-muted", truncate = true, grow = 1 } } }
     if nz(nw.quote) then
       table.insert(box, row{ gap = 8, w = "full", align = "stretch", column{ w = 2, fill = "blue" },
         text{ clip(nw.quote, QUOTE_SHOWN), size = "sm", color = "text-muted", wrap = true, grow = 1, key = "rv-new-quote" } })
@@ -785,7 +785,7 @@ return {
     if wide then
       table.insert(out, split{ id = "rv-split", vertical = true, ratio = 0.64, min_a = 420, min_b = 320, grow = 1,
         column{ h = "full", w = "full", scroll{ key = "plan-cards", gap = 12, fade = 24, column{ w = "full", px = 4, doc } } },
-        column{ h = "full", w = "full", px = 8, scroll{ key = "rv-remarks", gap = 10, fade = 24, rcol } } })
+        column{ h = "full", w = "full", px = 8, scroll{ key = "rv-remarks", gap = 8, fade = 24, rcol } } })
     else
       table.insert(out, scroll{ key = "plan-cards", gap = 16, grow = 1, fade = 24, column{ gap = 16, w = "full", doc, divider{}, rcol } })
     end
