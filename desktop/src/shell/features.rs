@@ -1532,6 +1532,25 @@ impl App {
         }
     }
 
+    /// The selection chord ([`crate::screen::selection_menu_chord`]): opens
+    /// the menu of a selection in a `selection_menu` box of the screen on top.
+    /// Never while a terminal's grid has the keyboard (the chord stays its),
+    /// nor under the core's dialog, Jarvis's proposal or the palette; under a
+    /// modal, only the modal's own screen. False: the key goes on untouched.
+    pub(super) fn selection_menu_key(&mut self, tx: &mut rune::Tx) -> bool {
+        if tx.focused().is_some_and(|k| k.starts_with("grid")) || self.feats.dialog.is_some() || self.jarvis.shown.is_some() || self.palette.is_some() || crate::windows::dialog_elsewhere() {
+            return false;
+        }
+        let modal = self.feats.modal.as_ref().map(|(n, _)| n.clone());
+        // The menu opens modal with its first item autofocused, as a select's
+        // list does: the arrows move along it, Enter picks the item they show.
+        if !self.screens.iter_mut().filter(|sc| modal.as_ref().is_none_or(|m| *m == sc.name)).any(|sc| sc.open_selection_menu()) {
+            return false;
+        }
+        self.push_data();
+        true
+    }
+
     // ---- drawing ----
 
     /// The confirmation, centred over the window.
@@ -1544,11 +1563,20 @@ impl App {
     /// The modal screen over a dimmed window.
     /// `lists`: the screen's open lists ([`crate::screen::view_parts`]).
     /// `fits`: the screen's height is its content's ([`crate::screen::sized_by_content`]).
+    /// `width` [`feat::MODAL_FILL`]: the card fills the window (less
+    /// [`FILL_MARGIN`] each side, the top bar and a 24 pt foot), never
+    /// narrower than [`FILL_MIN_W`] where the window has the room, whatever
+    /// its content.
     pub(super) fn modal_view(&self, screen: El, lists: Vec<El>, width: f32, light_dismiss: bool, fits: bool) -> El {
-        let w = width.min(self.window.0 - 32.0);
-        let side = ((self.window.0 - w) / 2.0).max(16.0);
+        let fill = width == feat::MODAL_FILL;
         let top = layout::GUTTER * 2.0 + layout::TOP_BAR_H + 16.0;
-        let max = (self.window.1 - top - 24.0).clamp(160.0, 720.0);
+        let (w, max) = if fill {
+            ((self.window.0 - 2.0 * FILL_MARGIN).max(FILL_MIN_W).min(self.window.0 - 32.0), (self.window.1 - top - 24.0).max(160.0))
+        } else {
+            (width.min(self.window.0 - 32.0), (self.window.1 - top - 24.0).clamp(160.0, 720.0))
+        };
+        let fits = fits && !fill;
+        let side = ((self.window.0 - w) / 2.0).max(16.0);
         let card = col()
             .key("modal")
             .role("dialog")
@@ -1594,7 +1622,7 @@ impl App {
         let scrim = super::scrim_with("modal-scrim", card, |s: &mut App| {
             // An open list takes the first Escape (and the first outside press): it closes, the dialog stays.
             if let Some(name) = s.feats.modal.as_ref().map(|(n, _)| n.clone()) {
-                if crate::screen::Host::screen(s, &name).ui.open.take().is_some() {
+                if crate::screen::Host::screen(s, &name).close_menus() {
                     return;
                 }
             }
@@ -1894,6 +1922,10 @@ impl DropGrant {
 /// The store's key for uploads, and its one entry.
 /// The overlay's header says "Esc closes" from this width (points).
 const OVERLAY_HINT_MIN: f32 = 560.0;
+/// A filling modal's margin on each side of the window ([`feat::MODAL_FILL`]).
+pub(super) const FILL_MARGIN: f32 = 48.0;
+/// A filling modal's least width, where the window has it.
+pub(super) const FILL_MIN_W: f32 = 560.0;
 /// Between the title band and the screen under it (the column's gap adds 8).
 const HEAD_AFTER: f32 = crate::scope::BAND_PAD - 4.0;
 const UPLOADS_KEY: &str = "uploads";
@@ -2372,5 +2404,172 @@ mod tests {
         a.feature_actions(f, "create", vec![Confirm::new("Something else?", Call::post("/api/x", json!({}), "x")).into_action()]);
         a.confirm_click();
         assert!(a.feats.dialog.as_ref().is_some_and(|d| d.running.is_some() && d.state((800.0, 600.0), 0.0).busy), "stays, busy");
+    }
+
+    /// The app with a live terminal in pane 1 and the fixture screen of the
+    /// selection menu (`fixtures/selection/menu.luau`) as Help's.
+    fn selection_window() -> (rune::Runtime<App>, std::sync::mpsc::Receiver<crate::client::TermInput>) {
+        let fixture = format!("{}/fixtures/shell/two-panes.json", env!("CARGO_MANIFEST_DIR"));
+        let mut a = App::new(super::super::Args { fixture: Some(fixture.into()), ..Default::default() });
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+        std::mem::forget(ev_tx);
+        let (in_tx, in_rx) = std::sync::mpsc::channel();
+        let mut t = crate::terminal::TerminalState::new(crate::client::TerminalConn { events: ev_rx, input: in_tx });
+        t.resize(40, 5);
+        t.id = "1".into();
+        a.panes[0].sandbox = Some("web-app".into());
+        a.panes[0].term = Some(t);
+        a.focused = 0;
+        let help = a.screens.iter_mut().find(|s| s.name == "help").expect("Help's screen");
+        help.load_file(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/selection/menu.luau").into());
+        assert!(help.error.is_none(), "{:?}", help.error);
+        let mut rt = rune::Runtime::new(a, super::super::view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.on_key = Some(|s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        (rt, in_rx)
+    }
+
+    fn frames(rt: &mut rune::Runtime<App>, n: usize) {
+        for _ in 0..n {
+            rt.frame(0.016);
+        }
+    }
+
+    fn chord() -> rune::KeyEvent {
+        let mac = cfg!(target_os = "macos");
+        rune::KeyEvent { key: rune::Key::Command('R'), mods: rune::Mods { cmd: true, logo: mac, ctrl: !mac, shift: true, alt: false } }
+    }
+
+    fn typed(rx: &std::sync::mpsc::Receiver<crate::client::TermInput>) -> Vec<u8> {
+        let mut out = vec![];
+        while let Ok(i) = rx.try_recv() {
+            if let crate::client::TermInput::Bytes(b) = i {
+                out.extend(b);
+            }
+        }
+        out
+    }
+
+    /// The selection menu in the app, in a modal: Escape closes the menu and
+    /// leaves the modal; the selection chord (Cmd+Shift+R, Ctrl+Shift+R off
+    /// the Mac) opens it with its first item focused and Enter picks it;
+    /// with no selection the chord opens nothing. With a terminal's grid
+    /// focused the chord reaches the terminal as it did, selection or not.
+    #[test]
+    fn the_selection_menu_takes_escape_and_its_chord_and_leaves_a_terminal_its_keys() {
+        assert!(crate::screen::selection_menu_chord(&chord()));
+        let (mut rt, input) = selection_window();
+        // The terminal's answer to the chord, before any selection exists.
+        let (x, y) = rt.find("grid-1").expect("the terminal");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt, 2);
+        let _ = typed(&input);
+        rt.key(chord());
+        frames(&mut rt, 2);
+        let before = typed(&input);
+        // In Help's modal: a selection opens the menu; Escape closes it only.
+        rt.update(|s, _| s.open_modal("help", J::Null));
+        frames(&mut rt, 3);
+        rt.update(|_, tx| tx.select_text("t1", 6..10));
+        frames(&mut rt, 3);
+        assert!(rt.find("doc-selmenu").is_some(), "the menu over the selection");
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        frames(&mut rt, 3);
+        assert!(rt.find("doc-selmenu").is_none(), "Escape closes the menu");
+        assert!(rt.state.feats.modal.is_some(), "and only the menu");
+        assert_eq!(rt.selected_text().as_deref(), Some("beta"), "the selection stays");
+        // The chord opens it again, its first item focused; the arrows move
+        // along it and Enter picks the item they show.
+        rt.key(chord());
+        frames(&mut rt, 3);
+        assert!(rt.find("doc-selmenu").is_some(), "the chord opens the menu");
+        let focused = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        assert_eq!(focused(&rt).as_deref(), Some("doc-selmenu-comment"), "its first item has the keyboard");
+        // The first arrow shows the highlight where it is, the next moves it.
+        for _ in 0..2 {
+            rt.key(rune::KeyEvent { key: rune::Key::Down, mods: rune::Mods::default() });
+            frames(&mut rt, 2);
+        }
+        assert_eq!(focused(&rt).as_deref(), Some("doc-selmenu-remove"));
+        assert_eq!(rt.selected_text().as_deref(), Some("beta"), "the keys in the menu leave the selection");
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::default() });
+        frames(&mut rt, 3);
+        let got = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("got")).and_then(|e| e.text);
+        assert_eq!(got.as_deref(), Some("remove t1:6-10=beta"));
+        assert!(rt.find("doc-selmenu").is_none() && rt.state.feats.modal.is_some(), "the pick closes the menu, not the modal");
+        // No selection: the chord opens nothing.
+        rt.update(|_, tx| tx.clear_text_selection());
+        frames(&mut rt, 3);
+        rt.key(chord());
+        frames(&mut rt, 3);
+        assert!(rt.find("doc-selmenu").is_none());
+        assert!(typed(&input).is_empty(), "nothing reached the terminal under the modal");
+        // The modal closed, a selection still held by Help's screen, the grid focused:
+        // the chord is the terminal's, as before.
+        rt.update(|s, _| s.feats.modal = None);
+        frames(&mut rt, 2);
+        rt.update(|s, _| {
+            let help = s.screens.iter_mut().find(|x| x.name == "help").unwrap();
+            help.ui.selection = Some(crate::screen::Selected { group: "doc".into(), texts: vec![], dragging: false, open: false, by_key: false });
+        });
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt, 2);
+        let _ = typed(&input);
+        rt.key(chord());
+        frames(&mut rt, 2);
+        assert_eq!(typed(&input), before, "the chord reached the terminal as before");
+        assert!(rt.state.screens.iter().find(|x| x.name == "help").and_then(|x| x.ui.selection.as_ref()).is_some_and(|x| !x.open), "no menu opened");
+    }
+
+    /// `Slot::Modal { width: MODAL_FILL }`: the card fills the window less
+    /// its margins, as tall as the room under the top bar (no 720 pt cap),
+    /// and follows the window as it is resized; an ordinary modal keeps its
+    /// width and its 720 pt cap.
+    #[test]
+    fn a_filling_modal_follows_the_window_and_an_ordinary_one_is_unchanged() {
+        thread_local! { static WIDTH: std::cell::Cell<(f32, bool)> = const { std::cell::Cell::new((0.0, true)) }; }
+        fn v(s: &App, _: &mut rune::Cx<App>) -> El {
+            col().w_full().h_full().on_layout(|s: &mut App, r: [f32; 4]| s.window = (r[2], r[3])).child(s.modal_view(el().key("fill-body").w_full().h(40.0), vec![], WIDTH.with(|w| w.get().0), false, WIDTH.with(|w| w.get().1)))
+        }
+        let fixture = format!("{}/fixtures/shell/two-panes.json", env!("CARGO_MANIFEST_DIR"));
+        let a = App::new(super::super::Args { fixture: Some(fixture.into()), ..Default::default() });
+        let top = layout::GUTTER * 2.0 + layout::TOP_BAR_H + 16.0;
+        WIDTH.with(|w| w.set((feat::MODAL_FILL, true)));
+        let mut rt = rune::Runtime::new(a, v, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.set_system_reduced_motion(true);
+        let card = |rt: &mut rune::Runtime<App>| {
+            for _ in 0..4 {
+                rt.frame(0.016);
+            }
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("modal")).map(|e| e.rect).expect("the card")
+        };
+        for (w, h) in [(1280.0f32, 800.0f32), (1800.0, 1200.0), (900.0, 600.0)] {
+            rt.set_viewport((w, h), 1.0);
+            let r = card(&mut rt);
+            let want = [FILL_MARGIN, top, w - 2.0 * FILL_MARGIN, h - top - 24.0];
+            assert!(r.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0), "{w}x{h}: {r:?}, want {want:?}");
+        }
+        // A window narrower than the least width plus margins: the least
+        // width (560), then the window less 16 pt each side.
+        rt.set_viewport((600.0, 480.0), 1.0);
+        let r = card(&mut rt);
+        assert!((r[0] - 20.0).abs() < 1.0 && (r[2] - FILL_MIN_W).abs() < 1.0, "{r:?}");
+        rt.set_viewport((500.0, 480.0), 1.0);
+        let r = card(&mut rt);
+        assert!((r[0] - 16.0).abs() < 1.0 && (r[2] - 468.0).abs() < 1.0, "{r:?}");
+        // An ordinary modal: its width, centred, its height capped at 720
+        // (a screen not sized by its content), or its content's.
+        WIDTH.with(|w| w.set((620.0, false)));
+        rt.set_viewport((1800.0, 1200.0), 1.0);
+        rt.update(|_, _| {});
+        let r = card(&mut rt);
+        assert!((r[2] - 620.0).abs() < 1.0 && (r[0] - 590.0).abs() < 1.0 && (r[3] - 720.0).abs() < 1.0, "{r:?}");
+        WIDTH.with(|w| w.set((620.0, true)));
+        rt.update(|_, _| {});
+        let r = card(&mut rt);
+        assert!((r[2] - 620.0).abs() < 1.0 && r[3] < 200.0, "sized by its content: {r:?}");
     }
 }

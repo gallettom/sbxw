@@ -16,7 +16,7 @@
 //! typed, a split's ratio, which menu is open) in [`Ui`].
 
 use crate::intent::{self, Intent};
-use crate::luau::{Align, Item, Justify, Kind, Limits, LuauHost, Node, Size, Style};
+use crate::luau::{Align, Item, Justify, Kind, Limits, LuauHost, Mark, Node, SelectionMenu, Size, Style};
 use crate::theme::{self, c, hex, Appear, Float, Lift, Press};
 use rune::{col, el, row, text, text_input, Cursor, El, ScrollSpec, Side, TextEdit, TextStyle};
 use serde_json::Value as J;
@@ -217,6 +217,12 @@ pub struct Ui {
     /// The element whose drag just ended over itself: the press Rune sends
     /// after the release is the drag's end, not a press.
     pub swallow: Option<String>,
+    /// A selection inside a box with `selection_menu`, and whether its menu
+    /// is open ("Selection menu" below).
+    pub selection: Option<Selected>,
+    /// The selection's line boxes while its menu is open, as the view that
+    /// draws this screen read them from Rune ([`read_selection`]).
+    pub sel_rects: std::cell::RefCell<Vec<[f32; 4]>>,
 }
 
 impl Ui {
@@ -404,6 +410,148 @@ fn ghost_of(n: &Node) -> Node {
     g.style.opacity = None;
     g.style.pin = None;
     g
+}
+
+// ---------------------------------------------------------------------------
+// Selection menu and marks (`selection_menu`, `marks`; docs/screens.md,
+// "Selection menu and marks")
+//
+// A `row` or `column` with `selection_group = true`, a `key` and
+// `selection_menu = { items, on }` hears the selection inside it (Rune's
+// `on_selection_change`, attached only to such a box: every other screen
+// selects and copies as before). While a drag makes the selection, nothing
+// shows; when the press releases (or code, Cmd+A, a double-click's release
+// made it), the core draws a menu under the selection's last line, as it
+// draws every menu (`menu_surface`, `menu_row`, a scrim under it), with
+// `keeps_text_selection` so a press on it leaves the selection alone. An
+// item's press calls `on(state, item, { item, texts })`, `texts` one entry
+// per text of the box the selection touches: its own `key` (nil for a text
+// without one), the bytes `from..to` of its content as drawn, and `quote`,
+// those bytes. Nothing outside the box is ever handed over. Escape or a
+// press elsewhere closes the menu; the selection chord
+// ([`selection_menu_chord`]) opens it from the keyboard, its first item
+// focused.
+//
+// `marks = { { key, from, to, quote, tone } }` paints passages of the box's
+// texts with a paint-only `TextHighlight` in the tone's tint, only while the
+// text keyed `key` still holds `quote` at `from..to` (Rune's mark rule, so a
+// text that changed lights up nothing). A Markdown block's key is
+// `<markdown key>-b<N>` (list items `-i<n>`, table cells `-r<n>-c<i>`).
+
+/// A selection inside a `selection_menu` box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Selected {
+    /// The box's key.
+    pub group: String,
+    pub texts: Vec<SelText>,
+    /// A press is still making it.
+    pub dragging: bool,
+    /// Its menu shows.
+    pub open: bool,
+    /// The chord opened it: its first item takes the keyboard.
+    pub by_key: bool,
+}
+
+/// One text a selection touches, as the screen's action receives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelText {
+    pub key: Option<String>,
+    pub from: usize,
+    pub to: usize,
+    pub quote: String,
+}
+
+/// The character of the chord that opens a selection's menu from the
+/// keyboard: Cmd+Shift+R on macOS, Ctrl+Shift+R elsewhere. Free of every app
+/// chord, feature shortcut and terminal shortcut (Cmd/Ctrl+Shift+M, first
+/// proposed, moves the page to its own window).
+pub const SELECTION_MENU_KEY: char = 'r';
+
+/// The chord's keycaps on this platform.
+pub fn selection_menu_keys() -> Vec<String> {
+    let k = SELECTION_MENU_KEY.to_ascii_uppercase().to_string();
+    if cfg!(target_os = "macos") { vec!["⌘".into(), "⇧".into(), k] } else { vec!["Ctrl".into(), "Shift".into(), k] }
+}
+
+/// Whether `ev` is the selection menu's chord ([`SELECTION_MENU_KEY`]).
+pub fn selection_menu_chord(ev: &rune::KeyEvent) -> bool {
+    let m = ev.mods;
+    let is = |c: char| c.eq_ignore_ascii_case(&SELECTION_MENU_KEY);
+    let key = match &ev.key {
+        rune::Key::Command(c) => is(*c),
+        rune::Key::Text(t) => t.chars().count() == 1 && t.chars().all(is),
+        _ => false,
+    };
+    key && m.shift && !m.alt && if cfg!(target_os = "macos") { m.logo && !m.ctrl } else { m.ctrl && !m.logo }
+}
+
+/// The texts of `sel` inside the box keyed `group` that hold some of it.
+fn selection_texts(sel: &rune::TextSelection, group: &str) -> Vec<SelText> {
+    sel.texts()
+        .iter()
+        .filter(|t| t.is_selected() && t.path().split('/').any(|seg| seg == group))
+        .map(|t| {
+            let r = t.range();
+            SelText { key: t.key().map(str::to_string), from: r.start, to: r.end, quote: t.mark().text().to_string() }
+        })
+        .collect()
+}
+
+/// The selection changed inside the `selection_menu` box `group` of `screen`.
+fn selection_heard<S: Host>(s: &mut S, screen: &str, group: &str, ch: &rune::SelectionChange) {
+    let ui = &mut s.screen(screen).ui;
+    let texts = ch.selection().map(|t| selection_texts(t, group)).unwrap_or_default();
+    let prev = ui.selection.take().filter(|x| x.group == group);
+    if texts.is_empty() {
+        return;
+    }
+    let dragging = ch.dragging();
+    // Open on the release, or when code made it; a selection the person
+    // closed the menu of stays closed until it changes or is made again.
+    let open = !dragging && prev.as_ref().is_none_or(|p| p.dragging || p.open || p.texts != texts);
+    ui.selection = Some(Selected { group: group.to_string(), texts, dragging, open, by_key: false });
+}
+
+/// What an item's action receives: `{ item, texts = { { key, from, to, quote } } }`.
+pub fn selection_value(sel: &Selected, item: &str) -> J {
+    let texts: Vec<J> = sel
+        .texts
+        .iter()
+        .map(|t| {
+            let mut o = serde_json::json!({ "from": t.from, "to": t.to, "quote": t.quote });
+            if let Some(k) = &t.key {
+                o["key"] = J::String(k.clone());
+            }
+            o
+        })
+        .collect();
+    serde_json::json!({ "item": item, "texts": texts })
+}
+
+/// The view that draws `sc` reads the selection's line boxes while its menu
+/// is open (and only then: reading them re-runs the view as they move).
+/// Call it before building the screen's view, in every window that draws one.
+pub fn read_selection<S>(sc: &ScreenState, cx: &rune::Cx<S>) {
+    let open = sc.ui.selection.as_ref().is_some_and(|x| x.open);
+    let rects = if open { cx.selection_rects() } else { Vec::new() };
+    *sc.ui.sel_rects.borrow_mut() = rects;
+}
+
+impl ScreenState {
+    /// The selection chord: opens the menu of a selection inside one of this
+    /// screen's `selection_menu` boxes, its first item autofocused. False when
+    /// it holds none (the key goes on untouched).
+    pub fn open_selection_menu(&mut self) -> bool {
+        let Some(sel) = self.ui.selection.as_mut().filter(|x| !x.dragging) else { return false };
+        // Only while its box is still drawn, with an item to pick.
+        let menu = self.last_good.as_ref().and_then(|n| find_keyed(n, &sel.group)).and_then(|n| n.selection_menu.as_ref());
+        if !menu.is_some_and(|m| m.items.iter().any(|i| !i.divider && !i.disabled)) {
+            return false;
+        }
+        sel.open = true;
+        sel.by_key = true;
+        true
+    }
 }
 
 /// A screen's memory ([`ScreenState::mem`]).
@@ -791,7 +939,8 @@ impl ScreenState {
 
     /// Closes an open menu (Escape). True when one was open.
     pub fn close_menus(&mut self) -> bool {
-        self.ui.open.take().is_some()
+        let sel = self.ui.selection.as_mut().is_some_and(|x| std::mem::replace(&mut x.open, false));
+        self.ui.open.take().is_some() | sel
     }
 }
 
@@ -1160,7 +1309,7 @@ pub fn view_slot<S: Host>(s: &ScreenState) -> (El, Vec<El>, Option<El>) {
 fn build_view<S: Host>(s: &ScreenState, slot: bool) -> (El, Vec<El>, Option<El>) {
     crate::perf::add(crate::perf::C::PanelBuilds, 1);
     let name: Rc<str> = s.name.as_str().into();
-    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0, framed: 0, line: None, drop_depth: 0, clip: None };
+    let mut b = Build { name: name.clone(), ui: &s.ui, data: &s.data, overlays: vec![], slot: None, take_slot: slot, nav: HashMap::new(), press: 0, framed: 0, line: None, drop_depth: 0, clip: None, marks: None };
     // The top bar is one line: what the core adds goes beside it, not under it.
     let mut panel = if s.name == "topbar" { row().items_center() } else { col() }.key(format!("screen-{}", s.name)).w_full().h_full().min_h(0.0).gap(8.0);
     // One selection per screen, as a web page: a drag crosses from one of its
@@ -1387,6 +1536,9 @@ struct Build<'a> {
     drop_depth: u32,
     /// The key of the scroll viewport around the node being built.
     clip: Option<String>,
+    /// The `marks` of the nearest box around the node being built that has
+    /// some, with that box's key (each painted mark is keyed `<box>-mark-<n>`).
+    marks: Option<(Rc<str>, Rc<[Mark]>)>,
 }
 
 /// The items of a list group, in reading order: rows and columns with `on`,
@@ -1410,6 +1562,18 @@ fn arg_key(v: &J) -> String {
         J::Bool(b) => b.to_string(),
         _ => String::new(),
     }
+}
+
+/// The highlights of a box's `marks` (those `which` names) on a text
+/// showing `content`: each where the content still holds its quote at its
+/// bytes, keyed `<box>-mark-<n>` (`n` its place in the box's list).
+fn marked((group, marks): &(Rc<str>, Rc<[Mark]>), content: &str, which: impl Fn(&Mark) -> bool) -> Vec<rune::TextHighlight> {
+    marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| which(m) && content.get(m.from..m.to) == Some(m.quote.as_str()))
+        .map(|(i, m)| rune::TextHighlight::new(m.from..m.to, hex(tone(&m.tone).1)).radius(theme::corner::MARK).key(format!("{group}-mark-{i}")))
+        .collect()
 }
 
 /// The element's Rune key: its `key`, else `<on>-<arg>` for anything that
@@ -1762,6 +1926,11 @@ impl Build<'_> {
                 if st.selectable.unwrap_or_else(|| self.selectable_default()) {
                     t = t.selectable(true);
                 }
+                // The box's marks on this text, while it holds their quotes.
+                if let (Some(marks), Some(k)) = (&self.marks, &key) {
+                    let (marks, k) = (marks.clone(), k.clone());
+                    t = t.highlight_texts(move |content| marked(&marks, content, |m| m.key == k));
+                }
                 t
             }
             Kind::Row | Kind::Column => {
@@ -1791,6 +1960,7 @@ impl Build<'_> {
                 self.framed += framed as u32;
                 let depth = self.drop_depth;
                 self.drop_depth += n.drop.is_some() as u32;
+                let outer_marks = if n.marks.is_empty() { None } else { self.marks.replace((key.as_deref().unwrap_or("marks").into(), n.marks.clone().into())) };
                 for k in n.children.iter() {
                     if self.take_slot && k.key.as_deref() == Some(TITLE_SLOT) && self.slot.is_none() {
                         self.slot = Some(self.node::<S>(k));
@@ -1805,6 +1975,16 @@ impl Build<'_> {
                 self.press -= pressable as u32;
                 self.framed -= framed as u32;
                 self.drop_depth = depth;
+                if !n.marks.is_empty() {
+                    self.marks = outer_marks;
+                }
+                if let (Some(menu), Some(group)) = (&n.selection_menu, &key) {
+                    let (name, g) = (self.name.clone(), group.clone());
+                    b = b.on_selection_change(move |s: &mut S, ch: &rune::SelectionChange, _tx: &mut rune::Tx| selection_heard(s, &name, &g, ch));
+                    if let Some(sel) = self.ui.selection.as_ref().filter(|x| x.open && &x.group == group) {
+                        self.selection_menu::<S>(menu, sel);
+                    }
+                }
                 if framed {
                     b = frame_ground(b, n);
                 }
@@ -2079,10 +2259,19 @@ impl Build<'_> {
                     Rc::new(move |s: &mut S, url: &str, _tx: &mut rune::Tx| fire(s, &name, &on, &arg, &J::String(url.to_string()))) as Rc<dyn Fn(&mut S, &str, &mut rune::Tx)>
                 });
                 let k = key.clone().unwrap_or_else(|| "md".into());
-                if st.selectable.unwrap_or_else(|| self.selectable_default()) {
+                let md = if st.selectable.unwrap_or_else(|| self.selectable_default()) {
                     crate::markdown::view_selectable::<S>(&n.text, &look, &k, on_link)
                 } else {
                     crate::markdown::view::<S>(&n.text, &look, &k, on_link)
+                };
+                // Its blocks' marks (keyed `<key>-b<N>...`): a block's text
+                // is matched by what it holds at the mark's bytes.
+                match &self.marks {
+                    Some(marks) if marks.1.iter().any(|m| m.key.starts_with(&format!("{k}-"))) => {
+                        let (marks, prefix) = (marks.clone(), format!("{k}-"));
+                        md.highlight_texts(move |content| marked(&marks, content, |m| m.key.starts_with(&prefix)))
+                    }
+                    _ => md,
                 }
             }
             Kind::Textarea => {
@@ -2203,6 +2392,71 @@ impl Build<'_> {
             e = e.help_row(what.clone()).help_keys(keys.clone());
         }
         e
+    }
+
+    /// The open menu of selection `sel` ("Selection menu"): under the
+    /// selection's last line (the boxes [`read_selection`] read), drawn and
+    /// dismissed as every menu is; a press on it keeps the selection.
+    fn selection_menu<S: Host>(&mut self, menu: &SelectionMenu, sel: &Selected) {
+        let Some([x, y, w, h]) = self.ui.sel_rects.borrow().last().copied() else { return };
+        let group = sel.group.clone();
+        let list = format!("{group}-selmenu");
+        let anchor = format!("{list}-at");
+        // What the menu hangs from: the last line's box, nothing to see or press.
+        self.overlays.push(el().key(anchor.clone()).pin(Some(x), Some(y), None, None).w(w.max(1.0)).h(h.max(1.0)).a11y_hidden().transition(theme::still()));
+        // A press outside closes it, and only that (the selection clears as
+        // a press elsewhere clears it).
+        let (name, g) = (self.name.clone(), group.clone());
+        self.overlays.push(menu_scrim(format!("{list}-scrim"), move |s: &mut S| {
+            if let Some(x) = s.screen(&name).ui.selection.as_mut().filter(|x| x.group == g) {
+                x.open = false;
+            }
+        }));
+        fn row_of<'a>(list: &str, it: &'a Item) -> MenuRow<'a> {
+            MenuRow { key: format!("{list}-{}", it.id), label: &it.label, icon: it.icon.as_deref(), tone: it.tone.as_deref(), help: it.help.as_deref(), keys: &it.keys, count: None, chosen: false, disabled: it.disabled }
+        }
+        let rows: Vec<MenuRow> = menu.items.iter().filter(|i| !i.divider).map(|it| row_of(&list, it)).collect();
+        let first = menu.items.iter().find(|i| !i.divider && !i.disabled).map(|i| i.id.clone());
+        let mut items = col().key(format!("{list}-items")).w_full().shrink().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false });
+        for it in &menu.items {
+            if it.divider {
+                items = items.child(menu_divider());
+                continue;
+            }
+            let mut r = menu_row(&row_of(&list, it));
+            if !it.disabled {
+                let (name, g, on, id) = (self.name.clone(), group.clone(), menu.on.clone(), it.id.clone());
+                r = r.on_press(move |s: &mut S| {
+                    let ui = &mut s.screen(&name).ui;
+                    let Some(sel) = ui.selection.as_mut().filter(|x| x.group == g && x.open) else { return };
+                    sel.open = false;
+                    let value = selection_value(sel, &id);
+                    fire(s, &name, &on, &J::String(id.clone()), &value);
+                });
+                if sel.by_key && first.as_deref() == Some(it.id.as_str()) {
+                    r = r.autofocus();
+                }
+            }
+            items = items.child(r);
+        }
+        // Modal, as a select's list: the keyboard goes into it (its first
+        // item when the chord opened it), Escape or a press outside closes it
+        // and only it. A menu's modal keeps the selection while it has the
+        // keyboard (Rune, as a context menu over a selection).
+        let (name, g) = (self.name.clone(), group.clone());
+        self.overlays.push(
+            menu_surface(list, anchor.clone(), rune::Align::End, menu_width(&rows))
+                .anchored_fit(anchor, Side::Bottom, rune::Align::End, 4.0)
+                .max_h(MENU_MAX_H)
+                .keeps_text_selection()
+                .label("Selection")
+                .modal(true, move |s: &mut S| {
+                    if let Some(x) = s.screen(&name).ui.selection.as_mut().filter(|x| x.group == g) {
+                        x.open = false;
+                    }
+                })
+                .child(items),
+        );
     }
 
     fn button<S: Host>(&mut self, n: &Node, key: Option<String>) -> El {
@@ -3296,6 +3550,226 @@ mod zone_tests {
         assert!(!z.tick(ms(2000)) && z.active.is_none(), "c did not open without a move");
         z.moved("sb:c", ms(2100));
         assert!(z.tick(ms(2300)) && z.active.as_deref() == Some("sb:c"), "the next move opens it");
+    }
+
+    /// A screen with a `selection_menu` box, drawn by a host whose view reads
+    /// the selection as the app's does (`read_selection`).
+    mod selection {
+        use super::*;
+        use crate::screen::{Host, ScreenState};
+
+        pub const SRC: &str = include_str!("../fixtures/selection/menu.luau");
+
+        pub struct W {
+            pub sc: ScreenState,
+        }
+        impl Host for W {
+            fn screen(&mut self, _: &str) -> &mut ScreenState {
+                &mut self.sc
+            }
+            fn intents(&mut self, _: &str, _: Vec<crate::intent::Intent>) {}
+        }
+        fn view(w: &W, cx: &mut rune::Cx<W>) -> rune::El {
+            read_selection(&w.sc, cx);
+            crate::screen::view::<W>(&w.sc)
+        }
+
+        pub fn window(tag: &str) -> (rune::Runtime<W>, crate::test_support::TempPath) {
+            let dir = crate::test_support::TempPath::named(&format!("sbxw-selmenu-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("selmenu.luau"), SRC).unwrap();
+            let sc = ScreenState::new("selmenu", &dir, serde_json::json!({}));
+            assert!(sc.error.is_none(), "{:?}", sc.error);
+            let mut rt = rune::Runtime::new(W { sc }, view, (600.0, 500.0), rune::Env::new(true, 1.0));
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.0);
+            (rt, dir)
+        }
+
+        pub fn tick(rt: &mut rune::Runtime<W>) {
+            rt.frame(1.0 / 60.0);
+        }
+
+        pub fn rect(rt: &rune::Runtime<W>, k: &str) -> Option<[f32; 4]> {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k) && !e.exiting).map(|e| e.rect)
+        }
+
+        pub fn text_of(rt: &rune::Runtime<W>, k: &str) -> String {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).and_then(|e| e.text).unwrap_or_default()
+        }
+
+        /// Code selects bytes `r` of text `key`, as a drag would have.
+        pub fn select(rt: &mut rune::Runtime<W>, key: &'static str, r: std::ops::Range<usize>) {
+            rt.update(move |_, tx| tx.select_text(key, r));
+            tick(rt);
+            tick(rt);
+        }
+
+        pub fn press(rt: &mut rune::Runtime<W>, k: &str) {
+            let (x, y) = rt.find(k).unwrap_or_else(|| panic!("{k} drawn"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            tick(rt);
+            rt.pointer_up(x, y);
+            tick(rt);
+            tick(rt);
+        }
+
+        pub fn menu_open(rt: &rune::Runtime<W>) -> bool {
+            rect(rt, "doc-selmenu").is_some()
+        }
+    }
+
+    /// The selection menu (`selection_menu`): nothing while a drag makes the
+    /// selection, the menu under its last line once the press releases; an
+    /// item's press hands the screen the item and, per text of the box the
+    /// selection touches, its key, the bytes as drawn and their quote (one
+    /// entry per text across two texts, a Markdown block keyed by block),
+    /// never a text outside the box; the press leaves the selection alone,
+    /// and a press elsewhere closes the menu. A box without one selects and
+    /// copies as before (core_selects_text_but_never_a_press_or_a_secret).
+    #[test]
+    fn a_selection_menu_opens_on_release_and_hands_over_what_was_selected() {
+        use selection::*;
+        let (mut rt, _dir) = window("menu");
+        assert!(!menu_open(&rt));
+        // A drag across the first text: no menu while it is under way.
+        let t1 = rect(&rt, "t1").unwrap();
+        let y = t1[1] + t1[3] / 2.0;
+        rt.pointer_move(t1[0] + 1.0, y);
+        rt.pointer_down(t1[0] + 1.0, y);
+        tick(&mut rt);
+        for k in 1..=6 {
+            rt.pointer_move(t1[0] + 1.0 + 12.0 * k as f32, y);
+            tick(&mut rt);
+            assert!(!menu_open(&rt), "no menu during the drag (step {k})");
+        }
+        assert!(rt.state.sc.ui.selection.as_ref().is_some_and(|s| s.dragging && !s.open));
+        rt.pointer_up(t1[0] + 73.0, y);
+        tick(&mut rt);
+        tick(&mut rt);
+        let m = rect(&rt, "doc-selmenu").expect("the menu opens on the release");
+        assert!(m[1] >= t1[1] + t1[3] - 2.0 && m[1] <= t1[1] + t1[3] + 12.0, "under the selection's last line: {m:?}, text {t1:?}");
+        let held = rt.selected_text().expect("a selection");
+        assert!(!held.is_empty() && "alpha beta gamma".starts_with(&held), "{held:?}");
+        // An item's press: the item and the text's key, range and quote.
+        press(&mut rt, "doc-selmenu-comment");
+        let got = text_of(&rt, "got");
+        assert_eq!(got, format!("comment t1:0-{}={held}", held.len()));
+        assert!(!menu_open(&rt), "the menu closes on a pick");
+        assert_eq!(rt.selected_text().as_deref(), Some(held.as_str()), "the press left the selection alone");
+
+        // Exact bytes, as code selects them (never dragging: the menu opens at once).
+        select(&mut rt, "t1", 6..10);
+        assert!(menu_open(&rt));
+        press(&mut rt, "doc-selmenu-remove");
+        assert_eq!(text_of(&rt, "got"), "remove t1:6-10=beta");
+
+        // Across two texts: one entry each, every quote the bytes of its range.
+        let (a, b) = (rect(&rt, "t1").unwrap(), rect(&rt, "t2").unwrap());
+        rt.pointer_move(a[0] + 30.0, a[1] + a[3] / 2.0);
+        rt.pointer_down(a[0] + 30.0, a[1] + a[3] / 2.0);
+        tick(&mut rt);
+        for k in 1..=6 {
+            let f = k as f32 / 6.0;
+            rt.pointer_move(a[0] + 30.0 + (b[0] + 40.0 - a[0] - 30.0) * f, a[1] + a[3] / 2.0 + (b[1] + b[3] / 2.0 - a[1] - a[3] / 2.0) * f);
+            tick(&mut rt);
+        }
+        assert!(!menu_open(&rt));
+        rt.pointer_up(b[0] + 40.0, b[1] + b[3] / 2.0);
+        tick(&mut rt);
+        tick(&mut rt);
+        assert!(menu_open(&rt), "open on the release of a drag across two texts");
+        let sel = rt.state.sc.ui.selection.clone().expect("held");
+        let keys: Vec<Option<&str>> = sel.texts.iter().map(|t| t.key.as_deref()).collect();
+        assert_eq!(keys, [Some("t1"), Some("t2")]);
+        for (t, content) in sel.texts.iter().zip(["alpha beta gamma", "delta epsilon zeta"]) {
+            assert_eq!(content.get(t.from..t.to), Some(t.quote.as_str()), "{t:?}");
+        }
+        assert_eq!(sel.texts[0].to, "alpha beta gamma".len(), "the first to its end");
+        assert_eq!(sel.texts[1].from, 0, "the second from its start");
+        press(&mut rt, "doc-selmenu-comment");
+        let got = text_of(&rt, "got");
+        assert!(got.starts_with("comment t1:") && got.contains("|t2:0-"), "{got}");
+
+        // A Markdown block: its own key, the bytes as drawn (no `**`).
+        select(&mut rt, "md-b0", 5..8);
+        press(&mut rt, "doc-selmenu-comment");
+        assert_eq!(text_of(&rt, "got"), "comment md-b0:5-8=one");
+
+        // A press elsewhere closes the menu (and, as any press, clears the selection).
+        select(&mut rt, "t2", 0..5);
+        assert!(menu_open(&rt));
+        let out = rect(&rt, "out").unwrap();
+        rt.pointer_move(out[0] + 2.0, out[1] + 2.0);
+        rt.pointer_down(out[0] + 2.0, out[1] + 2.0);
+        rt.pointer_up(out[0] + 2.0, out[1] + 2.0);
+        tick(&mut rt);
+        tick(&mut rt);
+        assert!(!menu_open(&rt), "closed by a press outside it");
+        assert_eq!(text_of(&rt, "got"), "comment md-b0:5-8=one", "the press ran nothing");
+        // A text outside the box is never handed over, nor heard.
+        select(&mut rt, "out", 0..7);
+        assert!(!menu_open(&rt) && rt.state.sc.ui.selection.is_none());
+    }
+
+    /// `marks`: each paints (a keyed highlight on its text) while the text
+    /// holds its quote at its bytes, in a text and in a Markdown block; a
+    /// text that changed under a mark lights up nothing, and lights it again
+    /// once it holds the quote there again.
+    #[test]
+    fn marks_paint_only_while_their_text_holds_the_quote() {
+        use selection::*;
+        let (mut rt, _dir) = window("marks");
+        select(&mut rt, "t1", 6..10);
+        press(&mut rt, "doc-selmenu-comment");
+        select(&mut rt, "md-b1", 5..8);
+        press(&mut rt, "doc-selmenu-comment");
+        assert_eq!(text_of(&rt, "got"), "comment md-b1:5-8=two");
+        tick(&mut rt);
+        assert!(rt.find("doc-mark-0").is_some(), "the mark on t1 paints");
+        assert!(rt.find("doc-mark-1").is_some(), "the mark on the Markdown block paints");
+        // The first text changes: its mark goes; the other stays.
+        rt.update(|w, _| w.sc.set_data(serde_json::json!({ "first": "alpha BETA gamma" })));
+        tick(&mut rt);
+        tick(&mut rt);
+        assert_eq!(text_of(&rt, "t1"), "alpha BETA gamma");
+        assert!(rt.find("doc-mark-0").is_none(), "a changed text lights up nothing");
+        assert!(rt.find("doc-mark-1").is_some());
+        // The same bytes elsewhere do not count: only the quote at its range.
+        rt.update(|w, _| w.sc.set_data(serde_json::json!({ "first": "beta alpha gamma" })));
+        tick(&mut rt);
+        tick(&mut rt);
+        assert!(rt.find("doc-mark-0").is_none());
+        rt.update(|w, _| w.sc.set_data(serde_json::json!({ "first": "alpha beta gamma" })));
+        tick(&mut rt);
+        tick(&mut rt);
+        assert!(rt.find("doc-mark-0").is_some(), "the quote back at its bytes paints again");
+    }
+
+    /// The props are checked: on a selection group only, the menu with a
+    /// key, 1 to 12 items and its action; a mark's range is its quote's
+    /// length; a tone is a tone.
+    #[test]
+    fn selection_menu_and_marks_are_checked() {
+        let render = |src: &str| -> Result<Node, String> {
+            let mut h = LuauHost::new(Limits::default()).unwrap();
+            h.load("s", &format!("return {{ render = function() return {src} end }}"))?;
+            h.render(&J::Null)
+        };
+        let ok = render(r#"column{ key = "d", selection_group = true, selection_menu = { on = "r", items = { "a", { id = "b", label = "B" } } }, marks = { { key = "t", from = 0, to = 3, quote = "abc" } } }"#).unwrap();
+        assert_eq!(ok.selection_menu.as_ref().map(|m| (m.on.as_str(), m.items.len())), Some(("r", 2)));
+        assert_eq!(ok.marks[0].tone, "amber", "the default tone");
+        let err = |src: &str| render(src).unwrap_err();
+        assert!(err(r#"column{ key = "d", selection_menu = { on = "r", items = { "a" } } }"#).contains("selection_group"));
+        assert!(err(r#"column{ selection_group = true, selection_menu = { on = "r", items = { "a" } } }"#).contains("needs a 'key'"));
+        assert!(err(r#"column{ key = "a/b", selection_group = true, selection_menu = { on = "r", items = { "a" } } }"#).contains("needs a 'key'"));
+        assert!(err(r#"column{ key = "d", selection_group = true, selection_menu = { items = { "a" } } }"#).contains("needs 'on'"));
+        assert!(err(r#"column{ key = "d", selection_group = true, selection_menu = { on = "r", items = {} } }"#).contains("1 to 12"));
+        assert!(err(r#"column{ key = "d", selection_group = true, selection_menu = { on = "r", items = { "a" }, x = 1 } }"#).contains("unknown key 'x'"));
+        assert!(err(r#"column{ selection_group = true, marks = { { key = "t", from = 0, to = 2, quote = "abc" } } }"#).contains("quote's length"));
+        assert!(err(r#"column{ selection_group = true, marks = { { key = "t", from = 0, to = 3, quote = "abc", tone = "pink" } } }"#).contains("tone"));
+        assert!(err(r#"text{ "x", marks = {} }"#).contains("unknown prop 'marks'"));
     }
 }
 

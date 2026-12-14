@@ -163,6 +163,33 @@ impl Item {
     }
 }
 
+/// `selection_menu` (`row`, `column` with `selection_group` and a `key`): a
+/// small menu the core draws over a selection inside the box once it is
+/// released (screen.rs, "Selection menu"). An item's press calls `on` with
+/// the item's id as `arg` and `{ item, texts }` as `value`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectionMenu {
+    pub items: Vec<Item>,
+    pub on: String,
+}
+
+/// One of `marks` (`row`, `column` with `selection_group`): bytes
+/// `from..to` of the text keyed `key` inside the box, painted in `tone`'s
+/// tint while that text still holds `quote` there (screen.rs, "Marks").
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    pub key: String,
+    pub from: usize,
+    pub to: usize,
+    pub quote: String,
+    pub tone: String,
+}
+
+/// At most this many items in a selection menu, marks on a box, and bytes in a mark's quote.
+pub const SELECTION_MENU_ITEMS: usize = 12;
+pub const MARKS: usize = 1000;
+pub const MARK_QUOTE: usize = 16000;
+
 /// One element, checked: every prop known, every value of the right type.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
@@ -294,6 +321,10 @@ pub struct Node {
     /// `row`/`column`: vector drawing under its children, in its own points
     /// from its top-left (Rune's `Shape`): the Worktrees view's branch graph.
     pub paint: Option<Paint>,
+    /// `row`/`column` with `selection_group`: the menu over a released selection.
+    pub selection_menu: Option<SelectionMenu>,
+    /// `row`/`column` with `selection_group`: passages painted in its texts.
+    pub marks: Vec<Mark>,
     pub style: Style,
     pub children: Vec<Node>,
 }
@@ -369,6 +400,8 @@ impl Node {
             drag: None,
             drop: None,
             on_drop: None,
+            selection_menu: None,
+            marks: vec![],
             style: Style::default(),
             children: vec![],
         }
@@ -394,7 +427,7 @@ pub enum Positional {
 /// Props every element takes.
 pub const COMMON: &[&str] = &["key", "help", "w", "h", "min_w", "max_w", "min_h", "max_h", "grow", "pad", "px", "py", "fill", "border", "radius", "opacity", "reveal", "conceal", "pin", "lift"];
 const TEXT_PROPS: &[&str] = &["color", "size", "weight", "mono", "tabular", "wrap", "truncate", "pills", "selectable"];
-const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group", "frame", "drag", "drop", "on_drop"];
+const BOX_PROPS: &[&str] = &["gap", "align", "justify", "hover", "on", "arg", "hover_group", "hover_zone", "group", "selected", "on_space", "on_left", "on_right", "clip", "folds", "shortcuts", "paint", "wrap", "keep_focus", "selection_group", "selection_menu", "marks", "frame", "drag", "drop", "on_drop"];
 
 /// The frozen element set: name, kind, positional entries, props beyond [`COMMON`].
 pub const SPEC: &[(&str, Kind, Positional, &[&str])] = &[
@@ -1031,6 +1064,14 @@ fn check(n: &Node, name: &str) -> Result<(), String> {
     if n.reveal && n.conceal {
         return Err(format!("{name}: 'reveal' and 'conceal' are opposites; give one"));
     }
+    if (n.selection_menu.is_some() || !n.marks.is_empty()) && !n.style.selection_group {
+        return Err(format!("{name}: 'selection_menu' and 'marks' go on a box with selection_group = true"));
+    }
+    // The menu is found again by the box's key, and a selected text's path
+    // names it as one segment (Rune escapes a key holding '/' or starting '#').
+    if n.selection_menu.is_some() && !n.key.as_deref().is_some_and(|k| !k.is_empty() && !k.contains('/') && !k.starts_with('#')) {
+        return Err(format!("{name}: 'selection_menu' needs a 'key' (no '/', not starting with '#')"));
+    }
     if matches!(n.kind, Kind::Button | Kind::Menu | Kind::Select | Kind::Checkbox) && n.on.is_none() && !n.disabled && !n.busy {
         return Err(format!("{name} needs 'on' (the action it calls) unless disabled"));
     }
@@ -1151,6 +1192,54 @@ fn one_of(v: &Value, allowed: &[&str]) -> Result<String, String> {
     } else {
         Err(format!("'{s}' is not one of {}", allowed.join(", ")))
     }
+}
+
+/// A `menu`'s or `select`'s `items` (and a `selection_menu`'s).
+fn items_of(v: &Value) -> Result<Vec<Item>, String> {
+    let Value::Table(t) = v else { return Err("expected a list of { id = ..., label = ... }".into()) };
+    let mut out = vec![];
+    for (i, x) in t.sequence_values::<Value>().enumerate() {
+        let x = x.map_err(|e| e.to_string())?;
+        let item = match &x {
+            Value::String(s) => Item::plain(&s.to_string_lossy(), &s.to_string_lossy(), None),
+            Value::Table(it) => {
+                let get = |k: &str| -> Result<Option<String>, String> { it.get::<Option<String>>(k).map_err(|_| format!("item {}: '{k}' must be a string", i + 1)) };
+                for pair in it.pairs::<String, Value>() {
+                    let (k, _) = pair.map_err(|_| format!("item {}: keys must be names", i + 1))?;
+                    if !["id", "label", "icon", "disabled", "help", "tone", "keys", "divider"].contains(&k.as_str()) {
+                        return Err(format!("item {}: unknown key '{k}' (id, label, icon, disabled, help, tone, keys, divider)", i + 1));
+                    }
+                }
+                if it.get::<Option<bool>>("divider").ok().flatten().unwrap_or(false) {
+                    out.push(Item { divider: true, ..Item::plain(&format!("divider-{}", i + 1), "", None) });
+                    continue;
+                }
+                let id = get("id")?.ok_or_else(|| format!("item {} has no id", i + 1))?;
+                let tone = get("tone")?;
+                if let Some(t) = &tone {
+                    if !TONES.contains(&t.as_str()) {
+                        return Err(format!("item {}: unknown tone '{t}' ({})", i + 1, TONES.join(", ")));
+                    }
+                }
+                let mut keys = vec![];
+                if let Some(Value::Table(kt)) = it.get::<Option<Value>>("keys").ok().flatten() {
+                    for k in kt.sequence_values::<String>() {
+                        keys.push(k.map_err(|_| format!("item {}: keys must be strings", i + 1))?);
+                    }
+                }
+                let icon = get("icon")?;
+                if let Some(ic) = &icon {
+                    if !crate::icons::exists(ic) {
+                        return Err(format!("item {}: unknown icon '{ic}'", i + 1));
+                    }
+                }
+                Item { label: get("label")?.unwrap_or_else(|| id.clone()), id, icon, disabled: it.get::<Option<bool>>("disabled").ok().flatten().unwrap_or(false), help: get("help")?, tone, keys, divider: false }
+            }
+            _ => return Err(format!("item {} must be a string or a table", i + 1)),
+        };
+        out.push(item);
+    }
+    Ok(out)
 }
 
 fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
@@ -1325,48 +1414,57 @@ fn prop(n: &mut Node, name: &str, k: &str, v: &Value) -> Result<(), String> {
                 n.keys.push(string_of(&k.map_err(|e| e.to_string())?)?);
             }
         }
-        "items" => {
-            let Value::Table(t) = v else { return Err("expected a list of { id = ..., label = ... }".into()) };
-            for (i, x) in t.sequence_values::<Value>().enumerate() {
-                let x = x.map_err(|e| e.to_string())?;
-                let item = match &x {
-                    Value::String(s) => Item::plain(&s.to_string_lossy(), &s.to_string_lossy(), None),
-                    Value::Table(it) => {
-                        let get = |k: &str| -> Result<Option<String>, String> { it.get::<Option<String>>(k).map_err(|_| format!("item {}: '{k}' must be a string", i + 1)) };
-                        for pair in it.pairs::<String, Value>() {
-                            let (k, _) = pair.map_err(|_| format!("item {}: keys must be names", i + 1))?;
-                            if !["id", "label", "icon", "disabled", "help", "tone", "keys", "divider"].contains(&k.as_str()) {
-                                return Err(format!("item {}: unknown key '{k}' (id, label, icon, disabled, help, tone, keys, divider)", i + 1));
-                            }
-                        }
-                        if it.get::<Option<bool>>("divider").ok().flatten().unwrap_or(false) {
-                            n.items.push(Item { divider: true, ..Item::plain(&format!("divider-{}", i + 1), "", None) });
-                            continue;
-                        }
-                        let id = get("id")?.ok_or_else(|| format!("item {} has no id", i + 1))?;
-                        let tone = get("tone")?;
-                        if let Some(t) = &tone {
-                            if !TONES.contains(&t.as_str()) {
-                                return Err(format!("item {}: unknown tone '{t}' ({})", i + 1, TONES.join(", ")));
-                            }
-                        }
-                        let mut keys = vec![];
-                        if let Some(Value::Table(kt)) = it.get::<Option<Value>>("keys").ok().flatten() {
-                            for k in kt.sequence_values::<String>() {
-                                keys.push(k.map_err(|_| format!("item {}: keys must be strings", i + 1))?);
-                            }
-                        }
-                        let icon = get("icon")?;
-                        if let Some(ic) = &icon {
-                            if !crate::icons::exists(ic) {
-                                return Err(format!("item {}: unknown icon '{ic}'", i + 1));
-                            }
-                        }
-                        Item { label: get("label")?.unwrap_or_else(|| id.clone()), id, icon, disabled: it.get::<Option<bool>>("disabled").ok().flatten().unwrap_or(false), help: get("help")?, tone, keys, divider: false }
+        "items" => n.items = items_of(v)?,
+        "selection_menu" => {
+            let Value::Table(t) = v else { return Err("expected { items = {...}, on = \"<action>\" }".into()) };
+            for pair in t.pairs::<String, Value>() {
+                let (k, _) = pair.map_err(|_| "selection_menu: keys are items and on".to_string())?;
+                if !["items", "on"].contains(&k.as_str()) {
+                    return Err(format!("selection_menu: unknown key '{k}' (items, on)"));
+                }
+            }
+            let items = items_of(&t.get::<Value>("items").map_err(|e| e.to_string())?).map_err(|e| format!("selection_menu: {e}"))?;
+            if items.iter().all(|i| i.divider) || items.len() > SELECTION_MENU_ITEMS {
+                return Err(format!("selection_menu: 1 to {SELECTION_MENU_ITEMS} items"));
+            }
+            let on = match t.get::<Value>("on").map_err(|e| e.to_string())? {
+                Value::String(s) => s.to_string_lossy(),
+                _ => return Err("selection_menu needs 'on' (the action an item calls)".into()),
+            };
+            n.selection_menu = Some(SelectionMenu { items, on });
+        }
+        "marks" => {
+            let Value::Table(t) = v else { return Err("expected a list of { key, from, to, quote, tone }".into()) };
+            for (i, m) in t.sequence_values::<Value>().enumerate() {
+                let Value::Table(m) = m.map_err(|e| e.to_string())? else { return Err(format!("mark {}: expected {{ key, from, to, quote, tone }}", i + 1)) };
+                for pair in m.pairs::<String, Value>() {
+                    let (k, _) = pair.map_err(|_| format!("mark {}: keys must be names", i + 1))?;
+                    if !["key", "from", "to", "quote", "tone"].contains(&k.as_str()) {
+                        return Err(format!("mark {}: unknown key '{k}' (key, from, to, quote, tone)", i + 1));
                     }
-                    _ => return Err(format!("item {} must be a string or a table", i + 1)),
+                }
+                let g = |k: &str| m.get::<Value>(k).map_err(|e| e.to_string());
+                let key = string_of(&g("key")?).map_err(|e| format!("mark {}: key: {e}", i + 1))?;
+                let quote = string_of(&g("quote")?).map_err(|e| format!("mark {}: quote: {e}", i + 1))?;
+                let at = |k: &str| -> Result<usize, String> {
+                    let x = num_of(&g(k)?).map_err(|e| format!("mark {}: {k}: {e}", i + 1))?;
+                    if x.fract() != 0.0 || x < 0.0 {
+                        return Err(format!("mark {}: {k}: a byte offset, 0 or more", i + 1));
+                    }
+                    Ok(x as usize)
                 };
-                n.items.push(item);
+                let (from, to) = (at("from")?, at("to")?);
+                if from >= to || to - from != quote.len() || quote.len() > MARK_QUOTE {
+                    return Err(format!("mark {}: to - from is the quote's length in bytes (1 to {MARK_QUOTE})", i + 1));
+                }
+                let tone = match g("tone")? {
+                    Value::Nil => "amber".to_string(),
+                    x => one_of(&x, TONES).map_err(|e| format!("mark {}: tone: {e}", i + 1))?,
+                };
+                n.marks.push(Mark { key, from, to, quote, tone });
+            }
+            if n.marks.len() > MARKS {
+                return Err(format!("marks: at most {MARKS}"));
             }
         }
         _ => unreachable!("{name}.{k} is listed but not handled"),
