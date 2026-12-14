@@ -2341,14 +2341,52 @@ the same buttons (`job-allow-<sandbox>-<host>`), then `job-denied-more-<sandbox>
 
 Threads, plans and the lead (the web UI's thread parts of `panes.js`,
 `plans.js`, `board.js`, `worktrees.js`). Files: `src/feat/threads/`,
-`screens/threads.luau`, `plans.luau`, `threads-new.luau`,
+`screens/threads.luau`, `plans.luau`, `plan-review.luau`, `threads-new.luau`,
 `fixtures/threads/`. Report: `.sbxw-artifacts/desktop/THREADS.md` in the main checkout.
 
 **Screens.** `threads` (panel "Threads"): one sandbox's sessions, Team
 mode, its plans, and the Worktrees and Board tabs (the Board tab is the shared plan's claims board, not the Dashboard). `plans` (modal, `arg` =
-a plan id): the review while it waits, its threads' state once approved,
-the merge once proposed. `threads-new` (modal, `arg` = the sandbox): New
-thread, or a session on the main checkout.
+a plan id): its threads' state once approved, the merge once proposed;
+a plan still waiting shows a line and Review plan, which opens the review.
+`plan-review` (modal filling the window, `arg` = a plan id): a plan waiting
+for the person (`pending`) or for the lead's next version after they asked
+for changes (`changes_asked`); below. `threads-new` (modal, `arg` = the
+sandbox): New thread, or a session on the main checkout.
+
+**The plan review** (T-57, `screens/plan-review.luau`). Left, the plan as
+one document: the summary and the lead's plan note (the lead's Markdown,
+no link opens from it), the variant and its why, the test command, each
+thread with its goal in full, scope, repository, model and effort, with
+Edit (the goal in a multi-line field) and remove as before; right, the
+remarks in plan order: the general comment at the top, the drafts not
+sent, and the rounds sent with the lead's outcome and answer for each.
+Under 900 pt of room the two are one column. The whole document is one
+selection group (`rv-doc`): a selection opens a menu (Comment, Remove,
+Replace with, unclear, split; the chord opens it too); each element has its
+own Remark menu (`rv-summary-remark`, `rv-note-remark`, `rv-variant-remark`,
+`rv-tests-remark`, `pt-<i>-remark`). Comment and Replace with open a small
+field first (`rv-new`); the others draft at once. A remark names its
+passage by the key of the text it was made on (`rv-summary`, `rv-note`
+with `-b<n>` per Markdown block, `rv-why`, `plan-test-command`,
+`pt-<i>-name|goal|scope`, `-d` when drawn with its changes); the Rust turns
+that into the daemon's target and range (`threads::model::text_field`).
+Drafts are the daemon's (`POST /api/plans/:id/remarks`), painted with marks
+(amber not sent, blue sent) and numbered; Edit and delete on a draft's card
+until it is sent. The footer: Refuse (with its reason), Later, Approve and
+start with an optional note to the lead beside it, and Ask for changes,
+primary once a remark is written. Approve with remarks not sent says how
+many will be dropped and asks to tick it. Once changes are asked the dialog
+says "Changes asked, waiting for v<n+1>" and offers Refuse and Close only.
+From v2, the version switch (`rv-version-<n>`, the last five, then
+`rv-earlier`), the change line (`rv-changes-line`), each changed field drawn
+with its runs (added tinted green, removed tinted red), grouped to read:
+within a run of changed words separated only by whitespace, the removed
+words first, then the added ones, with one space (a `gap` run, not part of
+the new text) wherever a removed run would touch the added one or changed
+text unchanged text (`threads::model::group_changes`, and its twin `grouped`
+in the screen; `new_range` maps a selection on it to the new text), threads added
+(`new in v<n>`) and removed (`pt-removed-<name>`), Hide changes
+(`rv-changes-toggle`). An older version is read only.
 
 `threads-new` normalizes the name instead of refusing it (ticket T-37). The
 rule is `threads::model::clean_name` in Rust (the same as the web UI's
@@ -2376,7 +2414,9 @@ nothing only disables Open.
 | `lead_states` | `GET /api/lead-states`: `{ "<sandbox>": {state: waiting, activating or leading, since_ms, reason} }`, absent: off. Read again on `lead`, `lead-end`, `session` and at every connection. Before it is read (or from a daemon without the route), `leads` stands in |
 | `board` | By sandbox, `GET /api/sandboxes/:name/board`: `{plan, claims, entries}` |
 | `threads_view` | Set by the core: by sandbox, `{sessions: [{thread, kind, running, state, word, tone, label, summary, repo, model}], open, max, leading, lead, pending, merge, merge_line, merges}`. `merge`: the plan whose merge the bar offers (proposed, merging, failed, or Merged to CI); `merge_line`: the pane banner's line (below); `merges`: by plan id, the dialog's merge view (below). `leading`: the lead state is `leading`; `lead`: `leading`, `waiting`, `activating`, `unled` (off with a plan pending or a thread at work) or `off` |
-| `threads_ui` | Set by the core: `sandbox`, `tab`, `new` (`{sandbox, kind, suggest}`), `drafts` (by plan id: `{threads, variant}`), `plan_error`, `merge_close`, `merge_note` (by plan id), `repos_for`, `worktrees_for`, `remote` |
+| `threads_ui` | Set by the core: `sandbox`, `tab`, `new` (`{sandbox, kind, suggest}`), `drafts` (by plan id: `{threads, variant}`), `plan_error`, `merge_close`, `merge_note` (by plan id), `repos_for`, `worktrees_for`, `remote`; for the review, by plan id: `remark_new` (the remark whose words are being written), `mark_keys` (by remark id, the Markdown block it was made on), `review_version` (an older version shown), `review_error` |
+| `plan_review` | Read on demand: `GET /api/plans/:id/review` (`{ok, review}`: versions, drafts, rounds with outcomes, the diff from the version before), for the plan the review shows; read again whenever that plan changes |
+| `plan_diff` | Read on demand: `GET /api/plans/:id/diff?from=&to=`, for an older version shown |
 | `thread_repos`, `worktrees` | Read on demand: `GET .../repos` (for `threads_ui.repos_for`), `GET .../worktrees` (for `worktrees_for`) |
 
 **Merge status and CI merges.** A split plan with an approved test
@@ -2500,7 +2540,13 @@ draws the same states (`lead-end`, `lead-cancel`, `lead-resume`,
 | `worktrees_load` | `sandbox` | direct | Reads `data.worktrees` |
 | `lead_start`, `lead_end` | `sandbox` | direct | Asks for Team mode (also Resume lead); off after the core's dialog says what it leaves |
 | `lead_cancel` | `sandbox` | direct | `POST /api/sandboxes/{sandbox}/lead/cancel`: a lead mode waiting or starting does not start |
-| `plan_review` | `id` | direct | Opens the plan dialog (and its draft) |
+| `plan_review` | `id` | direct | Opens the plan's dialog (and its draft): the review (`plan-review`, its review read first) while the plan waits for the person or for the lead's next version, `plans` otherwise |
+| `plan_review_version` | `id`, `version` | direct | The version the review shows (an older one: its diff read) |
+| `plan_remark` | `id` (none: the review shown), `kind` (`comment`, `remove`, `replace`, `unclear`, `split`), `key`, `from`, `to`, `quote` (a passage) or `target` (an element), `text` | direct | Drafts a remark (`POST /api/plans/:id/remarks`); Comment and Replace with without words open the review's field first. Refused once changes are asked or the plan is settled |
+| `plan_remark_save`, `plan_remark_cancel` | `id`, `text` | direct | Saves the remark being written with its words, or drops it |
+| `plan_remark_edit`, `plan_remark_drop` | `id`, `remark`, `text` | direct | A draft's words changed, or the draft deleted (`POST .../remarks/:rid`, `.../remarks/:rid/drop`) |
+| `plan_comment` | `id`, `text` | direct | The general comment saved (empty: deleted) |
+| `plan_ask_changes` | `id`, `comment` | direct | Sends the drafts as a round (`POST .../ask_changes`), the comment as typed saved first; refused with nothing to send |
 | `plans_reload` | none | direct | Reads plans and boards again |
 | `plan_edit` | `id`, `index`, `field` (`name`, `goal`, `scope`, `repo`, `model`), `value` (none: empty, default repo, default model) | direct | Edits the draft |
 | `plan_remove`, `plan_add`, `plan_reset` | `id` (`index`) | direct | Removes, adds, resets |
@@ -2508,7 +2554,7 @@ draws the same states (`lead-end`, `lead-cancel`, `lead-resume`,
 | `plan_no_tests` | `id`, `on` | direct | Approve the plan without the test command the lead proposed (`clear_tests` in the approval) |
 | `plan_refuse` | `id`, `note` | direct | Refuses; the lead reads the note |
 | `merge_close_set` | `id`, `on` | direct | Close the threads once merged (default on) |
-| `plan_approve` | `id` | approval | The core reads the sessions, its dialog lists the draft, the changes and the sessions it starts; over the ceiling it says how many are open, which, how many are free, how to free one. Approved (here or elsewhere), its threads open no pane on their own and the focus stays: the daemon starts them, the sidebar (under the leader), the Board and the Threads view list them at once, and a click on a row opens its pane (unlike the web UI's `openPlanPanes`) |
+| `plan_approve` | `id`, `note`, `comment` | approval | The core reads the sessions, its dialog lists the draft, the changes and the sessions it starts; `note` (the person's note to the lead, 2000 characters at most, refused over it) goes with the approval and the dialog says it; remarks not sent (the drafts, and `comment` when typed and not saved) are said as dropped and must be ticked; refused while changes are asked; over the ceiling it says how many are open, which, how many are free, how to free one. Approved (here or elsewhere), its threads open no pane on their own and the focus stays: the daemon starts them, the sidebar (under the leader), the Board and the Threads view list them at once, and a click on a row opens its pane (unlike the web UI's `openPlanPanes`) |
 | `plan_merge` | `id` | approval | The core's dialog: order, note, base, distillate, whether threads close; refused while a shared plan's files are claimed, and while `merge_status.can_merge` is false, with its `why_not`. In `merged_ci` it says the click is a fast-forward to the tested tip of the CI branch; it posts the same route and body |
 | `plan_merge_abandon` | `id` | approval | The core's dialog, then the merge is withdrawn: nothing merged, closed or deleted. Refused while merging, while a CI branch is being built, once merged or abandoned |
 | `thread_close` | `sandbox`, `thread` | approval | Reads what closing loses; the dialog needs uncommitted files discarded explicitly; its panes go once closed |
@@ -3015,7 +3061,10 @@ the summary is one wrapping line: counters without their words (tooltips
 keep them), the links as icons, a thread's terminal and session in Details.
 Under it the conversation, the overlay's whole width: the team's timeline (`GET /api/teams/:id/timeline`) as a **conversation**,
 oldest at the top, opening at the newest: the person's acts on the right,
-the lead and threads on the left, sbxw's own events as centred lines. Each
+the lead and threads on the left, sbxw's own events as centred lines. An
+approval sent with a note to the lead (`plan_approved`, `data.note`) draws
+the note under it as plain text (`board-note-<id>`): no Markdown, no pill, no
+link. Each
 message has its **author line above its bubble**. From 760 pt each author's
 group starts with their **avatar** (`board-avatar-<id>`: the first character
 of the name's first two words, two at most, in `on-author` on the author's

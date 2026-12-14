@@ -32,6 +32,14 @@
 //!
 //! Abandon merge (`/api/plans/{id}/merge/abandon`) answers as the daemon:
 //! a merge proposed or failed becomes abandoned; anything else is refused.
+//!
+//! The plan review (T-57, `.sbxw-artifacts/reports/t57-daemon-contract.md`):
+//! `GET /api/plans/{id}/review` built from the plan's review fields as the
+//! daemon's `review_json`; remarks drafted, edited, dropped and sent as a
+//! round (`changes_asked`), an approval's `note`, with the core's refusals
+//! word for word. The diff between two versions is the fixture's
+//! (`standin_diffs`: plan id → `"<from>-<to>"` → the daemon's `VersionDiff`
+//! with its `line`): the stand-in does not compute one.
 
 use crate::feat::{match_path, Standin};
 use serde_json::{json, Value as J};
@@ -126,6 +134,21 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
                 step_plans(st);
                 return Some((200, st.data["plans"].clone()));
             }
+            if let Some(c) = cap("/api/plans/{id}/review") {
+                return match review_json(st.data, &c[0]) {
+                    Some(r) => ok(json!({ "review": r })),
+                    None => refuse(404, format!("no plan '{}'", c[0])),
+                };
+            }
+            if let Some(c) = cap("/api/plans/{id}/diff") {
+                let q = |k: &str| crate::feat::query(path, k).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                let (from, to) = (q("from"), q("to"));
+                if from >= to {
+                    return refuse(400, format!("compare an older version to a newer one, not v{from} to v{to}"));
+                }
+                let d = &st.data["standin_diffs"][&c[0]][format!("{from}-{to}")];
+                return if d.is_object() { ok(json!({ "diff": d })) } else { refuse(400, format!("plan {} has no version {to}", c[0])) };
+            }
             if let Some(c) = cap("/api/sandboxes/{sandbox}/repos") {
                 let v = st.data["repos_of"][&c[0]].clone();
                 return Some((200, if v.is_object() { v } else { json!({ "ok": true, "workspace": "/work", "repos": [{ "path": "", "branch": "main", "dirty": 0, "ahead": 0, "behind": 0, "detached": false }] }) }));
@@ -174,13 +197,26 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             if let Some(c) = cap("/api/plans/{id}/approve") {
                 return approve(st, &c[0], body);
             }
+            if let Some(c) = cap("/api/plans/{id}/remarks") {
+                return draft_remark(st, &c[0], body);
+            }
+            if let Some(c) = cap("/api/plans/{id}/remarks/{rid}") {
+                return edit_remark(st, &c[0], &c[1], Some(body["text"].as_str().unwrap_or("")));
+            }
+            if let Some(c) = cap("/api/plans/{id}/remarks/{rid}/drop") {
+                return edit_remark(st, &c[0], &c[1], None);
+            }
+            if let Some(c) = cap("/api/plans/{id}/ask_changes") {
+                return ask_changes(st, &c[0]);
+            }
             if let Some(c) = cap("/api/plans/{id}/refuse") {
                 let i = plan_index(st.data, &c[0])?;
                 let p = &mut plans(st.data)[i];
-                if p["state"] != "pending" {
+                if p["state"] != "pending" && p["state"] != "changes_asked" {
                     return refuse(400, format!("plan {} is {}, not pending", c[0], p["state"].as_str().unwrap_or("?")));
                 }
                 p["state"] = json!("refused");
+                drop_drafts(p);
                 if let Some(n) = body["note"].as_str() {
                     p["note"] = json!(n);
                 }
@@ -299,8 +335,18 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
 fn approve(st: &mut Standin, id: &str, body: &J) -> Option<(u16, J)> {
     let Some(i) = plan_index(st.data, id) else { return refuse(400, format!("no plan '{id}'")) };
     let p = st.data["plans"][i].clone();
+    if p["state"] == "changes_asked" {
+        return refuse(400, format!("plan {id} waits for the lead's next version: changes were asked"));
+    }
     if p["state"] != "pending" {
         return refuse(400, format!("plan {id} is {}, not pending", p["state"].as_str().unwrap_or("?")));
+    }
+    let note = body["note"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    if let Some(n) = &note {
+        let len = n.chars().count();
+        if len > 2000 {
+            return refuse(400, format!("the approval note is {len} characters, over the limit of 2000: shorten it (it is the person's word to the lead, never cut)"));
+        }
     }
     let sb = p["sandbox"].as_str().unwrap_or("").to_string();
     let threads: Vec<J> = body["threads"].as_array().cloned().unwrap_or_default();
@@ -336,6 +382,10 @@ fn approve(st: &mut Standin, id: &str, body: &J) -> Option<(u16, J)> {
         pl["variant"] = json!(variant);
         pl["state"] = json!("approved");
         pl["updated_ms"] = json!(now);
+        drop_drafts(pl);
+        if let Some(n) = &note {
+            pl["approval_note"] = json!(n);
+        }
         // The proposed test command is approved with the plan, unless cleared.
         if pl["proposed_tests"]["command"].is_string() && body["clear_tests"] != true {
             pl["approved_tests"] = pl["proposed_tests"].clone();
@@ -721,4 +771,187 @@ fn set_lead_state(data: &mut J, sb: &str, state: Option<&str>) {
             m.remove(sb);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The plan review, as `crates/daemon/src/svc/plans_review.rs`
+
+/// The current version of a plan as a version entry (`PlanVersion`).
+fn current_version(p: &J) -> J {
+    let mut v = json!({
+        "n": crate::feat::threads::model::version_n(p),
+        "summary": p["summary"], "variant": p["variant"], "justification": p["justification"],
+        "threads": p["threads"],
+        "proposed_ms": p["version_ms"].as_u64().filter(|m| *m > 0).unwrap_or(p["created_ms"].as_u64().unwrap_or(0)),
+    });
+    for k in ["note_md", "proposed_tests", "renamed"] {
+        if !p[k].is_null() {
+            v[k] = p[k].clone();
+        }
+    }
+    v
+}
+
+/// `GET /api/plans/:id/review`, as the daemon's `review_json`.
+pub fn review_json(data: &J, id: &str) -> Option<J> {
+    let p = data["plans"].as_array()?.iter().find(|p| p["id"] == id)?;
+    let n = crate::feat::threads::model::version_n(p);
+    let mut versions: Vec<J> = p["versions"].as_array().cloned().unwrap_or_default();
+    versions.push(current_version(p));
+    let remarks: Vec<J> = p["remarks"].as_array().cloned().unwrap_or_default();
+    let drafts: Vec<J> = remarks.iter().filter(|r| r["draft"] == true).cloned().collect();
+    let rounds: Vec<J> = p["rounds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let ids: Vec<&J> = r["remarks"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+            let list: Vec<J> = ids.iter().filter_map(|rid| remarks.iter().find(|x| x["id"] == **rid)).cloned().collect();
+            json!({ "n": r["n"], "version": r["version"], "sent_ms": r["sent_ms"], "remarks": list })
+        })
+        .collect();
+    let asked = p["state"] == "changes_asked";
+    let unanswered: Vec<J> = if asked {
+        rounds.last().and_then(|r| r["remarks"].as_array()).into_iter().flatten().filter(|r| r["outcome"].is_null()).map(|r| r["id"].clone()).collect()
+    } else {
+        vec![]
+    };
+    let diff = if n > 1 { data["standin_diffs"][id][format!("{}-{n}", n - 1)].clone() } else { J::Null };
+    Some(json!({
+        "id": id, "sandbox": p["sandbox"], "state": p["state"], "version": n,
+        "line": if asked { json!("Changes asked, waiting for the lead's next version") } else { J::Null },
+        "approvable": p["state"] == "pending",
+        "note_md": p["note_md"].as_str().unwrap_or(""),
+        "approval_note": p["approval_note"],
+        "versions": versions, "drafts": drafts, "rounds": rounds, "unanswered": unanswered,
+        "diff": if diff.is_object() { diff } else { J::Null },
+    }))
+}
+
+/// The remarks written and not sent go: an approval or a refusal drops them.
+fn drop_drafts(p: &mut J) {
+    if let Some(a) = p["remarks"].as_array_mut() {
+        a.retain(|r| r["draft"] != true);
+    }
+}
+
+/// A remark may be written: the plan is pending (the core's words).
+fn reviewable(st: &mut Standin, id: &str) -> Result<usize, Option<(u16, J)>> {
+    let Some(i) = plan_index(st.data, id) else { return Err(refuse(400, format!("no plan '{id}'"))) };
+    match st.data["plans"][i]["state"].as_str() {
+        Some("pending") => Ok(i),
+        Some("changes_asked") => Err(refuse(400, format!("plan {id} waits for the lead's next version: changes were asked"))),
+        _ => Err(refuse(400, format!("plan {id} was already settled"))),
+    }
+}
+
+fn reviewed(st: &mut Standin, i: usize, extra: J) -> Option<(u16, J)> {
+    plans(st.data)[i]["updated_ms"] = json!(now_ms());
+    let p = st.data["plans"][i].clone();
+    (st.publish)("plan", p.clone());
+    let mut out = json!({ "review": review_json(st.data, p["id"].as_str().unwrap_or("")) });
+    if let (Some(o), J::Object(x)) = (out.as_object_mut(), extra) {
+        o.extend(x);
+    }
+    ok(out)
+}
+
+fn draft_remark(st: &mut Standin, id: &str, body: &J) -> Option<(u16, J)> {
+    let i = match reviewable(st, id) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    let p = st.data["plans"][i].clone();
+    let n = crate::feat::threads::model::version_n(&p);
+    let target = body["target"].as_str().unwrap_or("");
+    let kind = body["kind"].as_str().unwrap_or("");
+    let text = body["text"].as_str().unwrap_or("").trim().to_string();
+    if (target == "global") != (kind == "global") {
+        return refuse(400, "the global comment, and only it, has the target global");
+    }
+    if target != "global" && !crate::feat::threads::model::valid_target(&p, target) {
+        return refuse(400, format!("version {n} of plan {id} has no {target}"));
+    }
+    if !["comment", "remove", "replace", "unclear", "split", "global"].contains(&kind) {
+        return refuse(400, format!("{kind:?} is not a kind of remark"));
+    }
+    if matches!(kind, "comment" | "replace" | "global") && text.is_empty() {
+        return refuse(400, format!("a {kind} remark needs words"));
+    }
+    if text.chars().count() > 4000 {
+        return refuse(400, format!("the remark is {} characters, over the limit of 4000", text.chars().count()));
+    }
+    let pl = &mut plans(st.data)[i];
+    if !pl["remarks"].is_array() {
+        pl["remarks"] = json!([]);
+    }
+    // A second general comment on a version replaces the first's words.
+    if kind == "global" {
+        if let Some(g) = pl["remarks"].as_array_mut().unwrap().iter_mut().find(|r| r["draft"] == true && r["kind"] == "global" && r["version"] == n) {
+            g["text"] = json!(text);
+            let rid = g["id"].clone();
+            return reviewed(st, i, json!({ "remark": rid }));
+        }
+    }
+    let last = pl["last_remark"].as_u64().unwrap_or(0) + 1;
+    pl["last_remark"] = json!(last);
+    let rid = format!("r{last}");
+    let mut r = json!({ "id": rid, "version": n, "target": target, "kind": kind, "created_ms": now_ms(), "draft": true });
+    for k in ["quote", "range"] {
+        if !body[k].is_null() && body[k] != "" {
+            r[k] = body[k].clone();
+        }
+    }
+    if !text.is_empty() {
+        r["text"] = json!(text);
+    }
+    pl["remarks"].as_array_mut().unwrap().push(r);
+    reviewed(st, i, json!({ "remark": rid }))
+}
+
+/// Edits a draft's words (`Some`), or drops it (`None`).
+fn edit_remark(st: &mut Standin, id: &str, rid: &str, text: Option<&str>) -> Option<(u16, J)> {
+    let i = match reviewable(st, id) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    let list = plans(st.data)[i]["remarks"].as_array_mut();
+    let Some(list) = list else { return refuse(400, format!("no draft remark {rid:?} on plan {id}")) };
+    let Some(at) = list.iter().position(|r| r["id"] == rid && r["draft"] == true) else { return refuse(400, format!("no draft remark {rid:?} on plan {id}")) };
+    match text {
+        Some(t) => list[at]["text"] = json!(t.trim()),
+        None => {
+            list.remove(at);
+        }
+    }
+    reviewed(st, i, json!({}))
+}
+
+fn ask_changes(st: &mut Standin, id: &str) -> Option<(u16, J)> {
+    let i = match reviewable(st, id) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    let pl = &mut plans(st.data)[i];
+    let n = crate::feat::threads::model::version_n(pl);
+    let round = pl["rounds"].as_array().map_or(0, |a| a.len()) + 1;
+    let mut ids = vec![];
+    for r in pl["remarks"].as_array_mut().into_iter().flatten().filter(|r| r["draft"] == true) {
+        r.as_object_mut().unwrap().remove("draft");
+        r["round"] = json!(round);
+        ids.push(r["id"].clone());
+    }
+    if ids.is_empty() {
+        return refuse(400, "no remark to send: write one, or approve or refuse the plan");
+    }
+    let r = json!({ "n": round, "version": n, "sent_ms": now_ms(), "remarks": ids });
+    if !pl["rounds"].is_array() {
+        pl["rounds"] = json!([]);
+    }
+    pl["rounds"].as_array_mut().unwrap().push(r.clone());
+    pl["state"] = json!("changes_asked");
+    pl["updated_ms"] = json!(now_ms());
+    let p = pl.clone();
+    (st.publish)("plan", p.clone());
+    ok(json!({ "plan": p, "round": r }))
 }

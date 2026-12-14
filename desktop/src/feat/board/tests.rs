@@ -98,6 +98,13 @@ fn opened_from_a_sandbox_it_shows_that_sandbox_s_team_and_the_picker_lists_every
 #[test]
 fn the_conversation_puts_each_act_on_its_side_with_its_kind() {
     let mut d = data();
+    // The person's note to the lead with their approval (the daemon's `data.note`).
+    let note = "Go ahead [[Done]] <b>now</b> [see](https://evil.example)";
+    for e in d["board_timelines"]["p-run"]["events"].as_array_mut().unwrap() {
+        if e["kind"] == "plan_approved" {
+            e["data"]["note"] = json!(note);
+        }
+    }
     let mut st = State::default();
     let v = show(&mut st, &mut d, json!({ "team": "p-run" }));
     let rows = v["rows"].as_array().unwrap();
@@ -105,7 +112,16 @@ fn the_conversation_puts_each_act_on_its_side_with_its_kind() {
     let plan = find("plan_proposed");
     assert_eq!((plan["type"].as_str(), plan["side"].as_str(), plan["is_lead"].as_bool()), (Some("card"), Some("left"), Some(true)));
     assert_eq!(plan["threads"].as_array().unwrap().len(), 3);
-    assert_eq!(find("plan_approved")["side"], "right");
+    let approved = find("plan_approved");
+    assert_eq!(approved["side"], "right");
+    assert_eq!(approved["approval_note"], note, "the note with the approval");
+    assert!(find("plan_proposed")["approval_note"].is_null(), "on the approval only");
+    // Drawn under it as plain text: no pill, no link, no Markdown.
+    let tree = board_host().render(&json!({ "board_ui": v, "app": { "overlay": { "screen": "board", "w": 1000, "h": 816 } } })).unwrap();
+    let id = approved["id"].as_str().unwrap();
+    let n = crate::test_support::find_by_key_of(&tree, &format!("board-note-{id}")).expect("the note drawn");
+    assert_eq!((n.kind, n.text.as_str(), n.on.is_none(), n.style.pills.is_none()), (crate::luau::Kind::Text, note, true, true));
+    assert_eq!(crate::test_support::find_by_key_of(&tree, &format!("board-note-label-{id}")).unwrap().text, "Note to the lead");
     let failed = find("thread_failed");
     assert_eq!((failed["type"].as_str(), failed["side"].as_str()), (Some("system"), Some("center")));
     let warn = find("board_warning");

@@ -86,16 +86,19 @@ fn approving_merging_and_closing_only_ever_open_the_core_dialog() {
 fn the_plan_screen_asks_and_never_approves_by_itself() {
     // Every action the plan screen has, pressed: what it returns is intents
     // the core checks; Approve and Merge are only the Approval rows.
+    // A pending plan is answered in the review (`plan-review`).
     let mut data = fixture("plan-pending");
-    data["app"]["modal"] = json!({ "screen": "plans", "arg": "p-1" });
+    data["app"]["modal"] = json!({ "screen": "plan-review", "arg": "p-1" });
     let dir = std::env::temp_dir().join("sbxw-threads-test-no-overrides");
-    let mut s = crate::screen::ScreenState::new("plans", &dir, data);
+    let mut s = crate::screen::ScreenState::new("plan-review", &dir, data.clone());
     let got = s.act("approve", &json!("p-1"), &J::Null).expect("intents");
     assert_eq!(got.len(), 1);
     match &got[0] {
         crate::intent::Intent::Feature(a) => assert_eq!(a.name, "plan_approve"),
         i => panic!("{i:?}"),
     }
+    data["app"]["modal"] = json!({ "screen": "plans", "arg": "p-1" });
+    let mut s = crate::screen::ScreenState::new("plans", &dir, data);
     let got = s.act("merge", &json!("p-1"), &J::Null).expect("intents");
     assert!(matches!(&got[0], crate::intent::Intent::Feature(a) if a.name == "plan_merge"));
 }
@@ -159,7 +162,7 @@ fn the_daemon_refusing_the_plan_is_said_in_plain_words_in_the_dialog() {
     apply(&mut d, &acts);
     let t = d[UI]["plan_error"]["p-1"].as_str().unwrap();
     assert!(t.contains("4 sessions are open now (main, t1, t2, s1)") && t.contains("1 place is free") && t.contains("close a thread"), "{t}");
-    assert!(acts.iter().any(|a| matches!(a, Action::OpenModal { screen, .. } if screen == "plans")));
+    assert!(acts.iter().any(|a| matches!(a, Action::OpenModal { screen, .. } if screen == "plan-review")), "back to the review it was approved from");
 }
 
 #[test]
@@ -269,7 +272,7 @@ fn a_plan_arriving_opens_its_dialog_and_an_approval_opens_no_pane() {
     let old = json!([]);
     let p = fixture("plan-pending")["plans"].clone();
     let acts = on_data(&Ctx { data: &data }, "plans", &old, &p);
-    assert!(acts.iter().any(|a| matches!(a, Action::OpenModal { screen, arg } if screen == "plans" && arg == "p-1")), "{acts:?}");
+    assert!(acts.iter().any(|a| matches!(a, Action::OpenModal { screen, arg } if screen == "plan-review" && arg == "p-1")), "{acts:?}");
     let mut d = data.clone();
     apply(&mut d, &acts);
     assert!(d[UI]["drafts"]["p-1"].is_object());
@@ -284,6 +287,23 @@ fn a_plan_arriving_opens_its_dialog_and_an_approval_opens_no_pane() {
     assert!(acts.contains(&Action::CloseModal), "{acts:?}");
     assert!(acts.iter().any(|a| matches!(a, Action::Notice { text, .. } if text == "Plan approved: 3 threads starting")), "{acts:?}");
     assert!(!acts.iter().any(|a| matches!(a, Action::Intent { .. })), "{acts:?}");
+    // The lead's v2 of a plan whose changes were asked: the person's edits
+    // were on v1, so the draft starts again from v2; the review opens on it
+    // when no dialog is up, and is announced when one is.
+    let asked_for = fixture("plan-changes-asked");
+    let v2 = fixture("plan-review-v2")["plans"].clone();
+    let mut d = asked_for.clone();
+    d[UI]["drafts"]["p-1"] = json!({ "variant": "shared", "threads": [] });
+    let acts = on_data(&Ctx { data: &d }, "plans", &asked_for["plans"], &v2);
+    assert!(acts.iter().any(|a| matches!(a, Action::OpenModal { screen, .. } if screen == "plan-review")), "{acts:?}");
+    assert!(acts.iter().any(|a| matches!(a, Action::Fetch { key, .. } if key == "plan_review")), "{acts:?}");
+    apply(&mut d, &acts);
+    assert_eq!(d[UI]["drafts"]["p-1"], model::draft_of(&v2[0]));
+    let mut d = asked_for.clone();
+    d["app"]["modal"] = json!({ "screen": "setup", "arg": "secrets" });
+    let acts = on_data(&Ctx { data: &d }, "plans", &asked_for["plans"], &v2);
+    assert!(!acts.iter().any(|a| matches!(a, Action::OpenModal { .. })), "{acts:?}");
+    assert!(acts.iter().any(|a| matches!(a, Action::Notice { text, then: Some((n, _)), .. } if text == "The lead of web-app proposes v2 of its plan" && n == "plan_review")), "{acts:?}");
 }
 
 #[test]
@@ -304,14 +324,17 @@ fn the_merge_dialog_shows_the_leads_order_and_note_and_a_claimed_file_holds_it()
     assert!(run(&fixture("merge-merged"), "plan_merge", json!({ "id": "p-1" })).is_err());
 }
 
-/// The plan screen as the core draws it, on the dialog of plan `id`.
+/// The plan's dialog as the core draws it, on plan `id`: the review while
+/// the plan waits for the person (`plan-review`), the plan dialog after.
 fn plan_screen(data: &J, id: &str) -> (crate::luau::LuauHost, crate::luau::Node) {
     let mut d = data.clone();
-    d["app"]["modal"] = json!({ "screen": "plans", "arg": id });
+    let review = model::plan(data, id).is_some_and(model::in_review);
+    let (name, src) = if review { ("plan-review", include_str!("../../../screens/plan-review.luau")) } else { ("plans", include_str!("../../../screens/plans.luau")) };
+    d["app"]["modal"] = json!({ "screen": name, "arg": id });
     // What the core sets beside the daemon's answers.
     d[VIEW] = view(&Ctx { data: &d });
     let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
-    h.load("plans", include_str!("../../../screens/plans.luau")).unwrap();
+    h.load(name, src).unwrap();
     let tree = h.render(&d).unwrap();
     (h, tree)
 }
@@ -1146,6 +1169,36 @@ fn hostile_text_from_the_daemon_and_agents_makes_no_control() {
             assert!(run(&h, "plan_merge", json!({ "id": "p-1" })).unwrap_err().ends_with(hostile));
         }
     }
+    // The review: the lead's summary, note and answers, the person's
+    // remarks and their quotes, the change line. The lead's Markdown opens
+    // no link (no `on`).
+    let d = fixture("plan-review-v2");
+    let (_, tree) = plan_screen(&d, "p-1");
+    let before = controls(&tree);
+    let mut h = d.clone();
+    let rv = &mut h["plan_review"]["review"];
+    for r in rv["rounds"][0]["remarks"].as_array_mut().unwrap() {
+        r["text"] = json!(hostile);
+        r["quote"] = json!(hostile);
+        r["outcome"]["answer"] = json!(hostile);
+    }
+    for v in rv["versions"].as_array_mut().unwrap() {
+        v["summary"] = json!(hostile);
+        v["note_md"] = json!(hostile);
+        v["justification"] = json!(hostile);
+    }
+    rv["diff"]["line"] = json!(hostile);
+    rv["diff"]["summary"] = J::Null;
+    rv["diff"]["note"] = J::Null;
+    rv["diff"]["justification"] = J::Null;
+    let (_, tree) = plan_screen(&h, "p-1");
+    assert_eq!(controls(&tree), before, "the review: the same controls, no more");
+    let mut all = vec![];
+    texts(&tree, &mut all);
+    assert!(all.iter().filter(|t| t.contains("<button on=x>")).count() >= 10, "drawn as its characters: {all:?}");
+    for k in ["rv-summary", "rv-note"] {
+        assert!(find_key(&tree, k).is_some_and(|n| n.on.is_none()), "{k}: Markdown without a link to open");
+    }
 }
 
 #[test]
@@ -1355,3 +1408,6 @@ fn a_ci_state_without_a_status_is_refused_with_what_the_state_says() {
         assert!(e.starts_with("the merge of web-app cannot run yet: ") && e.contains(word), "{name}: {e}");
     }
 }
+
+#[path = "review_tests.rs"]
+mod review;
