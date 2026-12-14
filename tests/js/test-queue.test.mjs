@@ -216,11 +216,16 @@ test('propose_plan passes the test command, and plan_status prints it as the use
     message: 'The person asked for changes to plan p-1 v1: 2 remarks. Nothing starts.',
   };
   let n = 0;
-  const d = await fakeDaemon(() => [200, n === plans.length ? (n++, { ok: true, ...changes }) : { ok: true, plan: plans[Math.min(n++, plans.length - 1)] }]);
+  // A proposal without a note gets the daemon's warning, passed on.
+  const WARN = 'add a plan note: why this split, what is out of scope, the risks, the merge order';
+  const warn = (body) => (body.note === '' ? { warning: WARN } : {});
+  const d = await fakeDaemon((_, body) => [200, n === plans.length ? (n++, { ok: true, ...changes }) : { ok: true, plan: plans[Math.min(n++, plans.length - 1)], ...warn(body) }]);
   const home = sandbox(d.port);
-  const t = text(await call(home, 'propose_plan', { summary: 's', justification: 'j', threads: [{ name: 'api', goal: 'g' }], test_command: ' npm test ', test_timeout_minutes: 20 }));
+  const note = '## Why this split\nOne seam.\n## Out of scope\nThe UI.\n## Risks\nNone.\n## Merge order\napi.';
+  const t = text(await call(home, 'propose_plan', { summary: 's', note, justification: 'j', threads: [{ name: 'api', goal: 'g' }], test_command: ' npm test ', test_timeout_minutes: 20 }));
   assert.equal(d.seen[0].path, '/api/plans/propose');
-  assert.deepEqual([d.seen[0].body.test_command, d.seen[0].body.test_timeout_minutes], ['npm test', 20]);
+  assert.deepEqual([d.seen[0].body.test_command, d.seen[0].body.test_timeout_minutes, d.seen[0].body.note], ['npm test', 20, note]);
+  assert.doesNotMatch(t, /Warning/);
   assert.match(t, /Tests, proposed, waiting for the user: `npm test` \(limit 60 min\)/);
   const t2 = text(await call(home, 'plan_status', { plan_id: 'p-1' }));
   assert.match(t2, /Tests, approved by the user with the plan: `npm test` \(limit 60 min\)\. Test queue for this plan: 3 run, 5 answered from a stored result/);
@@ -229,9 +234,13 @@ test('propose_plan passes the test command, and plan_status prints it as the use
   const t4 = text(await call(home, 'propose_plan', { summary: 's', justification: 'j', threads: [{ name: 'api', goal: 'g' }] }));
   assert.equal(d.seen[3].body.test_command, undefined, 'none given, none sent');
   assert.match(t4, /Tests: none proposed with this plan/);
+  assert.equal(d.seen[3].body.note, '');
+  assert.match(t4, new RegExp(`\\nWarning from sbxw: ${WARN}\\.\\n`));
   const t5 = text(await call(home, 'check_plan', { plan_id: 'p-1', timeout_seconds: 1 }));
   assert.equal(d.seen[4].path, '/api/plans/wait');
   assert.match(t5, /^The user asked for changes to plan p-1 \(v1, changes asked, round 1\)\. It is not approved and not refused: nothing from it starts\.\nThe person asked for changes to plan p-1 v1: 2 remarks\. Nothing starts\.\n/);
+  assert.match(t5, /\nRead the remarks with `plan_remarks`, then propose the next version with `revise_plan`, with an outcome for each remark/);
+  assert.doesNotMatch(t5, /no plan_remarks or revise_plan tool yet/);
   assert.match(t5, /- api \[proposed\]/, 'its threads are still proposed');
   assert.doesNotMatch(t5, /is approved|refused plan|Test queue for this plan|Numbers \(also|session running/);
   assert.ok(!t5.includes('—'), 'no em dash');

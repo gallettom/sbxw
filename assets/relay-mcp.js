@@ -307,9 +307,9 @@ const PLAN_FIELDS = {
     type: "string",
     enum: ["split", "shared"],
     description:
-      "split: one worktree and branch per thread, merged at the end — for independent, long " +
+      "split: one worktree and branch per thread, merged at the end, for independent, long " +
       "or risky streams. shared: all threads in one worktree on one branch, with a live board " +
-      "of file claims — when threads touch overlapping files, must integrate live, or share a " +
+      "of file claims, when threads touch overlapping files, must integrate live, or share a " +
       "dev server.",
   },
   justification: {
