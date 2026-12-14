@@ -1572,7 +1572,7 @@ fn marked((group, marks): &(Rc<str>, Rc<[Mark]>), content: &str, which: impl Fn(
         .iter()
         .enumerate()
         .filter(|(_, m)| which(m) && content.get(m.from..m.to) == Some(m.quote.as_str()))
-        .map(|(i, m)| rune::TextHighlight::new(m.from..m.to, hex(tone(&m.tone).1)).radius(2.0).key(format!("{group}-mark-{i}")))
+        .map(|(i, m)| rune::TextHighlight::new(m.from..m.to, hex(tone(&m.tone).1)).radius(theme::corner::MARK).key(format!("{group}-mark-{i}")))
         .collect()
 }
 
