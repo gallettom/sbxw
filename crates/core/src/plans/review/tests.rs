@@ -207,7 +207,12 @@ fn versions_diff_by_thread_name_through_renames() {
     assert_eq!((by("front").change, by("front").was.as_deref()), (ThreadChange::Changed, Some("web")));
     assert_eq!(
         by("front").goal.clone().unwrap(),
-        vec![Words { op: WordOp::Same, text: "do ".into() }, Words { op: WordOp::Removed, text: "web".into() }, Words { op: WordOp::Added, text: "the web page".into() }]
+        vec![
+            Words { op: WordOp::Same, text: "do ".into() },
+            Words { op: WordOp::Added, text: "the ".into() },
+            Words { op: WordOp::Same, text: "web".into() },
+            Words { op: WordOp::Added, text: " page".into() }
+        ]
     );
     assert_eq!((by("cli").change, by("docs").change), (ThreadChange::Added, ThreadChange::Removed));
     assert_eq!(d.threads.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["api", "front", "cli", "docs"]);

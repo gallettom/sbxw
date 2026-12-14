@@ -68,6 +68,14 @@ pub struct PlanReview {
     /// The person's note to the lead with the approval.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval_note: Option<String>,
+    /// The last remark number given, so a dropped draft's id is never
+    /// given again.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub last_remark: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -402,9 +410,10 @@ impl Plan {
         }
     }
 
-    fn next_remark_id(&self) -> String {
+    fn next_remark_id(&mut self) -> String {
         let n = self.review.remarks.iter().filter_map(|r| r.id.strip_prefix('r')?.parse::<u32>().ok()).max().unwrap_or(0);
-        format!("r{}", n + 1)
+        self.review.last_remark = self.review.last_remark.max(n) + 1;
+        format!("r{}", self.review.last_remark)
     }
 
     /// Whether the current version has what `target` names.

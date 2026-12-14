@@ -1722,7 +1722,7 @@ mod tests {
         // written back as it was read.
         assert_eq!((p.version_n(), &p.review, p.version(1).map(|v| v.proposed_ms)), (1, &PlanReview::default(), Some(1)));
         let written = serde_json::to_value(p).unwrap();
-        for absent in ["note_md", "version_ms", "renamed", "versions", "remarks", "rounds", "approval_note", "review"] {
+        for absent in ["note_md", "version_ms", "renamed", "versions", "remarks", "rounds", "approval_note", "last_remark", "review"] {
             assert!(written.get(absent).is_none(), "{absent}");
         }
         let raw = r#"{"order":["a"],"note":"","state":"merged"}"#;
