@@ -497,9 +497,24 @@ local function thread_card(state, data, m, fields, i, t, repos)
       table.insert(head, badge{ plural(#rs, "remark"), tone = unsent and "amber" or "blue", key = key .. "-remarks",
         help = unsent and "Remarks on this thread, some not sent yet" or "Remarks on this thread, sent" })
     end
-    if not removed then table.insert(head, remark_menu(m, tgt, key .. "-remark")) end
-    table.insert(head, edit or false)
-    return column{ gap = 8, w = "full", pad = 12, radius = "md", fill = "surface-alt", border = border, key = key, row(head) }, needs
+    local remark = (not removed) and remark_menu(m, tgt, key .. "-remark") or false
+    local line
+    if m.narrow then
+      -- Too narrow for one line: the name and summary, then the rest
+      -- wrapping under them, Remark and Edit last; one press target still.
+      local first = { gap = 8, w = "full", head[1], head[2], head[3] }
+      local rest = { gap = 8, w = "full", wrap = true }
+      for k = 4, #head do table.insert(rest, head[k]) end
+      table.insert(rest, spacer{})
+      table.insert(rest, remark)
+      table.insert(rest, edit or false)
+      line = column{ gap = 4, w = "full", radius = "sm", key = head.key, on = head.on, on_space = head.on_space, arg = head.arg, help = head.help, row(first), row(rest) }
+    else
+      table.insert(head, remark)
+      table.insert(head, edit or false)
+      line = row(head)
+    end
+    return column{ gap = 8, w = "full", pad = 12, radius = "md", fill = "surface-alt", border = border, key = key, line }, needs
   end
   table.insert(head, numbers(m, tgt))
   table.insert(head, spacer{})
@@ -951,6 +966,9 @@ return {
     local m = model(state, data, p)
     local settled = not (m.pending or m.asked)
     local wide = (((data.app or {}).window or {}).w or 1440) - 96 >= 900
+    -- The plan's column: under 640 pt a collapsed card takes two lines.
+    local w = ((data.app or {}).window or {}).w or 1440
+    m.narrow = (wide and (w - 96) * 0.64 or (w - 96)) < 640
     local doc, n, missing = document(state, data, m)
     local out = { gap = 12, w = "full", h = "full", pad = 16, header(m, data, wide) }
     table.insert(out, banner(m))

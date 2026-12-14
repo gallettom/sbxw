@@ -2398,7 +2398,9 @@ the model and the effort as the card names them (`pt-<i>-facts`, `Default`
 for none, the repository first when the workspace has several), the scope's
 count (`pt-<i>-owns`, "Owns 3"), the count of its remarks drafted or sent
 (`pt-<i>-remarks`, amber while one is not sent, blue once all are), the
-change badges, Remark and Edit. A press on the header (Enter or Space with
+change badges, Remark and Edit. Where the plan's column is under 640 pt (a
+narrow window) the line is two: the name and summary, then the rest
+wrapping under them, Remark and Edit last. A press on the header (Enter or Space with
 the keyboard on it) unfolds it to the whole card: the goal in full, scope,
 repository, model and effort, Remark, Edit, remove; again folds it. Expand
 all and Collapse all (`plan-expand-all`, `plan-collapse-all`) stand beside
