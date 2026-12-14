@@ -2379,7 +2379,12 @@ many will be dropped and asks to tick it. Once changes are asked the dialog
 says "Changes asked, waiting for v<n+1>" and offers Refuse and Close only.
 From v2, the version switch (`rv-version-<n>`, the last five, then
 `rv-earlier`), the change line (`rv-changes-line`), each changed field drawn
-with its runs (added tinted green, removed tinted red), threads added
+with its runs (added tinted green, removed tinted red), grouped to read:
+within a run of changed words separated only by whitespace, the removed
+words first, then the added ones, with one space (a `gap` run, not part of
+the new text) wherever a removed run would touch the added one or changed
+text unchanged text (`threads::model::group_changes`, and its twin `grouped`
+in the screen; `new_range` maps a selection on it to the new text), threads added
 (`new in v<n>`) and removed (`pt-removed-<name>`), Hide changes
 (`rv-changes-toggle`). An older version is read only.
 

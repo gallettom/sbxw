@@ -135,28 +135,86 @@ local function sorted(list, threads)
   return list
 end
 
--- A field drawn with its changes: every run, removed ones kept, and the
--- marks that tint them (added green, removed red).
+-- A field's changes as drawn: within a run of changed words separated only
+-- by whitespace, every removed word first, then every added one (the
+-- whitespace kept on the added side: the new text is unchanged), and a
+-- one-space `gap` run (drawn, not in the new text) wherever a removed run
+-- would touch the added one or changed text would touch unchanged text.
+-- The twin of model::group_changes (Rust), which maps remark ranges; a
+-- test holds the two together.
+local function grouped(words)
+  local out = {}
+  local function push(op, t)
+    if t == "" then return end
+    local last = out[#out]
+    if last and string.match(last.text, "%S$") and string.match(t, "^%S") and (last.op ~= "same" or op ~= "same") then
+      table.insert(out, { op = "gap", text = " " })
+    end
+    table.insert(out, { op = op, text = t })
+  end
+  local n, i = #(words or {}), 1
+  while i <= n do
+    local w = words[i]
+    if (w.op or "same") == "same" then
+      push("same", w.text or "")
+      i = i + 1
+    else
+      local j, stop = i, i
+      while j <= n do
+        local x = words[j]
+        if (x.op or "same") ~= "same" then
+          j = j + 1
+          stop = j
+        elseif not string.match(x.text or "", "%S") then
+          j = j + 1
+        else
+          break
+        end
+      end
+      local old, new = {}, {}
+      for k = i, stop - 1 do
+        local x = words[k]
+        local t = x.text or ""
+        if x.op ~= "added" then table.insert(old, t) end
+        if x.op ~= "removed" then table.insert(new, t) end
+      end
+      push("removed", string.match(table.concat(old), "^%s*(.-)%s*$"))
+      push("added", table.concat(new))
+      i = stop
+    end
+  end
+  return out
+end
+
+-- A field drawn with its changes (grouped), the marks that tint its changed
+-- words (added green, removed red), and the runs it was drawn from.
 local function changed_text(words, key)
+  local runs = grouped(words)
   local s, marks, pos = "", {}, 0
-  for _, w in ipairs(words or {}) do
-    local t = w.text or ""
-    if w.op ~= "same" and string.match(t, "%S") then
-      table.insert(marks, { key = key, from = pos, to = pos + #t, quote = t, tone = w.op == "added" and "green" or "red" })
+  for _, w in ipairs(runs) do
+    local t = w.text
+    if w.op == "added" or w.op == "removed" then
+      -- The tint covers its words, not the whitespace around them.
+      local a = string.find(t, "%S")
+      if a then
+        local b = #t - string.find(string.reverse(t), "%S") + 1
+        table.insert(marks, { key = key, from = pos + a - 1, to = pos + b, quote = string.sub(t, a, b), tone = w.op == "added" and "green" or "red" })
+      end
     end
     s = s .. t
     pos = pos + #t
   end
-  return s, marks
+  return s, marks, runs
 end
 
--- A range of the version's text as a range of the text drawn with its changes.
-local function to_drawn(words, a, b)
+-- A range of the version's text as a range of the text drawn with its
+-- changes (`runs` as changed_text drew them).
+local function to_drawn(runs, a, b)
   local c, n = 0, 0
   local ca, cb
-  for _, w in ipairs(words or {}) do
+  for _, w in ipairs(runs or {}) do
     local len = #(w.text or "")
-    if w.op ~= "removed" then
+    if w.op == "same" or w.op == "added" then
       if ca == nil and a >= n and a < n + len then ca = c + (a - n) end
       if cb == nil and b > n and b <= n + len then cb = c + (b - n) end
       n = n + len
@@ -298,9 +356,9 @@ end
 local function field(m, fields, target, key, value, words, props)
   local t = props or {}
   if m.changes and words then
-    local s, marks = changed_text(words, key .. "-d")
+    local s, marks, runs = changed_text(words, key .. "-d")
     for _, mk in ipairs(marks) do table.insert(fields.marks, mk) end
-    fields[target] = { key = key .. "-d", words = words, drawn = s }
+    fields[target] = { key = key .. "-d", words = runs, drawn = s }
     t[1] = s
     t.key = key .. "-d"
   else

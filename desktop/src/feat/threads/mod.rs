@@ -661,7 +661,7 @@ fn review_act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
                         let rv = model::review(ctx.data, id).ok_or("The review is still being read: try again in a moment.")?;
                         let w = model::field_words(&rv["diff"], p, f).ok_or_else(|| format!("{k}: no change to map"))?;
                         let (a, b) = range.ok_or("Select words within one text to remark on a change.")?;
-                        let (nf, nt, quote) = model::new_range(w, a, b).ok_or("These words were removed in this version: select words it holds.")?;
+                        let (nf, nt, quote) = model::new_range(&w, a, b).ok_or("These words were removed in this version: select words it holds.")?;
                         body["quote"] = json!(quote);
                         // A Markdown field drawn with its changes shows its
                         // source: the quote is kept, the range would not paint.

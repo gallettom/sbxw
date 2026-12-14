@@ -92,6 +92,12 @@ fn run_all(d: &mut J, acts: Vec<Action>) -> Vec<Action> {
     seen
 }
 
+fn all_keys(n: &Node) -> Vec<String> {
+    let mut out: Vec<String> = n.key.iter().cloned().collect();
+    n.children.iter().for_each(|c| out.extend(all_keys(c)));
+    out
+}
+
 fn all_text(n: &Node) -> String {
     let mut out = vec![];
     texts(n, &mut out);
@@ -395,6 +401,49 @@ fn a_second_version_shows_its_changes_and_the_answers_and_v1_as_it_was() {
         let t = find_key(&tree, &m.key).unwrap_or_else(|| panic!("{}", m.key));
         assert_eq!(t.text.get(m.from..m.to), Some(m.quote.as_str()), "{m:?}");
     }
+    // A changed passage reads: its removed words together, then its added
+    // ones, a space between, nothing touching; a word changed only in
+    // punctuation is one removed and one added.
+    let summary = find_key(&tree, "rv-summary-d").expect("the summary with its changes");
+    assert_eq!(
+        summary.text,
+        "Orders v2: the API returns totals in cents, cents and the page shows them, them; the guide documents the new routes. is updated after the merge."
+    );
+    let tone = |k: &str, q: &str| doc.marks.iter().find(|m| m.key == k && m.quote == q).map(|m| m.tone.as_str());
+    assert_eq!(tone("rv-summary-d", "documents the new routes."), Some("red"));
+    assert_eq!(tone("rv-summary-d", "is updated after the merge."), Some("green"));
+    assert_eq!((tone("rv-summary-d", "them,"), tone("rv-summary-d", "them;")), (Some("red"), Some("green")));
+    let runs = |w: J| model::group_changes(w.as_array().unwrap());
+    assert_eq!(
+        runs(json!([{ "op": "same", "text": "Ship the" }, { "op": "removed", "text": "API." }, { "op": "added", "text": "api;" }, { "op": "same", "text": "then" }])),
+        [json!({ "op": "same", "text": "Ship the" }), json!({ "op": "gap", "text": " " }), json!({ "op": "removed", "text": "API." }), json!({ "op": "gap", "text": " " }), json!({ "op": "added", "text": "api;" }), json!({ "op": "gap", "text": " " }), json!({ "op": "same", "text": "then" })],
+        "case and punctuation: one removed, one added, nothing touching"
+    );
+    // The screen draws what the model maps: every text drawn with its
+    // changes is the model's runs, end to end.
+    let rv = model::review(&d, "p-1").expect("the review");
+    let p = model::plan(&d, "p-1").expect("the plan");
+    let mut seen = 0;
+    for key in all_keys(&tree).into_iter().filter(|k| k.ends_with("-d")) {
+        let Some((f, true)) = model::text_field(&key) else { continue };
+        let w = model::field_words(&rv["diff"], p, f).unwrap_or_else(|| panic!("{key}"));
+        let drawn: String = w.iter().filter_map(|r| r["text"].as_str()).collect();
+        assert_eq!(find_key(&tree, &key).unwrap().text, drawn, "{key}");
+        seen += 1;
+    }
+    assert!(seen >= 3, "summary, a goal, a scope: {seen}");
+    // A remark on words drawn with their changes takes the new version's
+    // words and range: a selection over removed words keeps only the kept.
+    let goal = find_key(&tree, "pt-1-goal-d").unwrap().text.clone();
+    let new_goal = p["threads"][0]["goal"].as_str().unwrap();
+    let (a, b) = (goal.find("remove the float").unwrap(), goal.len());
+    let acts = intent(&d, ("plan_remark", json!({ "kind": "unclear", "key": "pt-1-goal-d", "from": a, "to": b, "quote": &goal[a..b] }))).unwrap();
+    let start = new_goal.find("remove the float").unwrap();
+    assert_eq!(&new_goal[start..], "remove the float field.");
+    assert_eq!(
+        one_call(&acts).body,
+        json!({ "kind": "unclear", "target": "thread:api-routes:goal", "quote": "remove the float field.", "range": { "start": start, "end": new_goal.len() } })
+    );
     let all = all_text(&tree);
     assert!(all.contains("+ thread api-tests") && all.contains("− thread docs-update") && all.contains("new in v2"), "{all}");
     assert!(find_key(&tree, "pt-removed-docs-update").is_some());

@@ -962,11 +962,16 @@ pub fn field_text(plan: &J, f: Field) -> Option<String> {
     }
 }
 
-/// The changes of a field from the version before (`[{op, text}]`), from a
-/// diff of the daemon's ([`VersionDiff`]); `None` when it did not change.
+/// The changes of a field from the version before, from a diff of the
+/// daemon's ([`VersionDiff`]), grouped as the screen draws them
+/// ([`group_changes`]); `None` when it did not change.
 ///
 /// [`VersionDiff`]: sbxw_core's `plans::VersionDiff`, as `GET .../review` sends it.
-pub fn field_words<'a>(diff: &'a J, plan: &J, f: Field) -> Option<&'a Vec<J>> {
+pub fn field_words(diff: &J, plan: &J, f: Field) -> Option<Vec<J>> {
+    field_runs(diff, plan, f).map(Vec::as_slice).map(group_changes)
+}
+
+fn field_runs<'a>(diff: &'a J, plan: &J, f: Field) -> Option<&'a Vec<J>> {
     let thread = |i: usize, k: &str| {
         let name = plan["threads"].as_array().and_then(|a| a.get(i - 1)).and_then(|t| t["name"].as_str())?;
         diff["threads"].as_array()?.iter().find(|t| t["name"] == name && t["change"] != "removed").and_then(|t| t[k].as_array())
@@ -981,6 +986,86 @@ pub fn field_words<'a>(diff: &'a J, plan: &J, f: Field) -> Option<&'a Vec<J>> {
     }
 }
 
+/// Whitespace as the screen's Luau reads it (`%s`).
+fn blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r')
+}
+
+/// Whether a run of a field drawn with its changes is part of the new text
+/// (`same`, `added`); `removed` and `gap` runs are drawn only.
+fn is_new(w: &J) -> bool {
+    w["op"] == "same" || w["op"] == "added"
+}
+
+/// A field's changes (`[{op, text}]`, word by word as the daemon diffs) as
+/// the screen draws them, so a changed passage reads: within a run of
+/// changed words separated only by whitespace, every removed word first
+/// (one `removed` run), then every added one (one `added` run, the
+/// whitespace between them kept: the new text is unchanged). A `gap` run
+/// (one space, drawn, not in the new text) keeps a removed run from
+/// touching the added run after it, and changed text from unchanged text.
+/// A word changed only in punctuation or case stays one removed and one
+/// added. The screen's `grouped` (plan-review.luau) does the same; a test
+/// holds them together.
+pub fn group_changes(words: &[J]) -> Vec<J> {
+    fn op(w: &J) -> &str {
+        w["op"].as_str().unwrap_or("same")
+    }
+    fn text(w: &J) -> &str {
+        w["text"].as_str().unwrap_or("")
+    }
+    let mut out: Vec<J> = vec![];
+    // Adds a run, with a gap before it when the two would touch.
+    let push = |out: &mut Vec<J>, op: &str, t: &str| {
+        if t.is_empty() {
+            return;
+        }
+        if let Some(last) = out.last() {
+            let ends = last["text"].as_str().and_then(|s| s.chars().last()).is_some_and(|c| !blank(c));
+            let starts = t.chars().next().is_some_and(|c| !blank(c));
+            if ends && starts && (last["op"] != "same" || op != "same") {
+                out.push(json!({ "op": "gap", "text": " " }));
+            }
+        }
+        out.push(json!({ "op": op, "text": t }));
+    };
+    let mut i = 0;
+    while i < words.len() {
+        if op(&words[i]) == "same" {
+            push(&mut out, "same", text(&words[i]));
+            i += 1;
+            continue;
+        }
+        // The changed run: up to its last changed word, across whitespace.
+        let (mut j, mut end) = (i, i);
+        while j < words.len() {
+            if op(&words[j]) != "same" {
+                j += 1;
+                end = j;
+            } else if text(&words[j]).chars().all(blank) {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        let (mut old, mut new) = (String::new(), String::new());
+        for w in &words[i..end] {
+            match op(w) {
+                "removed" => old += text(w),
+                "added" => new += text(w),
+                _ => {
+                    old += text(w);
+                    new += text(w);
+                }
+            }
+        }
+        push(&mut out, "removed", old.trim_matches(blank));
+        push(&mut out, "added", &new);
+        i = end;
+    }
+    out
+}
+
 /// A byte range of the text drawn with its changes (every run, removed ones
 /// included, one after the other) as a range of the new text (the `same`
 /// and `added` runs). A bound inside a removed run moves to where that run
@@ -992,14 +1077,14 @@ pub fn new_range(words: &[J], from: usize, to: usize) -> Option<(usize, usize, S
         let mut n = 0;
         for w in words {
             let len = w["text"].as_str().map_or(0, str::len);
-            if w["op"] != "removed" {
+            if is_new(w) {
                 n += x.saturating_sub(c).min(len);
             }
             c += len;
         }
         n
     };
-    let new_text: String = words.iter().filter(|w| w["op"] != "removed").filter_map(|w| w["text"].as_str()).collect();
+    let new_text: String = words.iter().filter(|w| is_new(w)).filter_map(|w| w["text"].as_str()).collect();
     let (nf, nt) = (kept_before(from), kept_before(to));
     (nt > nf).then(|| new_text.get(nf..nt).map(|q| (nf, nt, q.to_string()))).flatten()
 }
