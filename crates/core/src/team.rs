@@ -960,7 +960,7 @@ mod tests {
         use crate::testq::{Job, JobState, Outcome, TestResult};
         let job = |o: Outcome, attempts: u8| Job {
             id: "t-1".into(), sandbox: "sb".into(), command: "make test".into(), timeout_minutes: 5, key: "k".into(),
-            commit: "0123456789abcdef0123456789abcdef01234567".into(), plan: Some("p-1".into()), by: "a".into(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(), plan: Some("p-1".into()), batch: None, by: "a".into(),
             state: JobState::Done, reused: false, joined: 0, joiners: vec![],
             result: Some(TestResult { outcome: o, commit: "c".into(), duration_ms: 12_345, tail: "SECRET OUTPUT".into(), attempts,
                 first_outcome: None, first: None, log: "/log".into(), finished_ms: 1 }),

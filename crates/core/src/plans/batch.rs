@@ -281,6 +281,10 @@ pub fn attribute(files: &[String], steps: &[StepFiles]) -> Result<String, String
     }
 }
 
+/// The daemon's check that CI applies to a plan's threads (they work in
+/// the workspace's repository, the one the test queue tests).
+pub type CiApplies = dyn Fn(&Plan, &[String]) -> Result<(), String>;
+
 /// A plan's own CI run a batch proposal replaced: the daemon takes its job
 /// back and removes its branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,7 +464,7 @@ impl PlanBook {
         order: Vec<BatchThread>,
         note: &str,
         risky: &[String],
-        applies: &dyn Fn(&Plan, &[String]) -> Result<(), String>,
+        applies: &CiApplies,
         now: u64,
     ) -> Result<BatchProposed, String> {
         if order.is_empty() {

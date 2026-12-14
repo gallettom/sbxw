@@ -27,7 +27,7 @@ pub use review::{
     PLAN_NOTE_REQUIRED, PLAN_NOTE_WARNING,
 };
 pub use batch::{
-    attribute, batch_id, batch_status, parse_batches, Batch, BatchChange, BatchProposed, BatchState, BatchThread, DroppedCi, FailedTest, FailedTestIn, Rebuild,
+    attribute, batch_id, batch_status, parse_batches, Batch, CiApplies, BatchChange, BatchProposed, BatchState, BatchThread, DroppedCi, FailedTest, FailedTestIn, Rebuild,
     StepFiles, MAX_BATCH_BRANCHES, MAX_FAILED_TESTS, MAX_STEP_FILES, MAX_TEST_FILES,
 };
 pub use ci::{ci_branch, ci_worktree, merge_status, skipped_line, Built, Ci, CiFailKind, CiFailure, CiSkip, CiStep, CiTests, MergeStatus, MERGED_TO_CI, MERGED_TO_MAIN};
@@ -1770,6 +1770,20 @@ mod tests {
         }
         let raw = r#"{"order":["a"],"note":"","state":"merged"}"#;
         assert!(serde_json::from_str::<Merge>(raw).unwrap().distillate.is_empty());
+        // A plan's own CI merge written before batches: no batch, the same
+        // status, and written back exactly as it was read.
+        let raw = r#"{"order":["a"],"note":"n","state":"merged_ci","base":"main","results":[],
+                      "ci":{"branch":"sbxw/ci-p-1","worktree":".sbxw-worktrees/.ci-p-1","run":1,"builds":1,"base":"b1","tip":"t1","passed_ms":5}}"#;
+        let m: Merge = serde_json::from_str(raw).unwrap();
+        assert_eq!((m.batch.as_deref(), m.state), (None, MergeState::MergedCi));
+        let st = merge_status(&m);
+        assert_eq!((st.word, st.can_merge, st.batch.as_deref()), (MERGED_TO_CI, true, None));
+        assert!(serde_json::to_value(&st).unwrap().get("batch").is_none());
+        let back: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(serde_json::to_value(&m).unwrap(), back, "loads and saves unchanged");
+        let mut b = PlanBook::load(vec![Plan { merge: Some(m), ..p.clone() }]);
+        assert!(b.load_batches(vec![], 2).is_empty(), "no batch file: nothing set back");
+        assert!(b.batches_of("n").is_empty() && b.open_batch_of("p-1").is_none());
     }
 
     #[test]

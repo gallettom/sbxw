@@ -818,6 +818,7 @@ mod tests {
         let mut nb = Book::default();
         nb.request("j1".into(), &ask("k", Some("p")), 1);
         assert_eq!(Book::parse_lenient(&serde_json::to_string(&nb).unwrap()).unwrap(), nb, "the current format round-trips");
+        assert!(serde_json::to_value(&nb).unwrap().get("batches").is_none(), "a book without batches keeps its shape");
     }
 
     #[test]
@@ -942,8 +943,28 @@ mod tests {
         b.request("j1".into(), &ask("k", Some("p")), 1);
         b.request("j2".into(), &Ask { by: "lead", ..ask("k", Some("q")) }, 2);
         let j = b.jobs["j1"].clone();
-        assert_eq!(j.joiners, vec![Joiner { plan: Some("q".into()), by: "lead".into() }]);
+        assert_eq!(j.joiners, vec![Joiner { plan: Some("q".into()), batch: None, by: "lead".into() }]);
         assert_eq!(j.joined, 1);
+        // A batch's CI run: its job, counts and logs are the batch's, its
+        // stored result the same key's; a plan's job is as before.
+        let (jb, took) = b.request_batch("jb".into(), &ask("kb", Some("p")), "b-1", 3);
+        assert_eq!((took, jb.plan.as_deref(), jb.batch.as_deref(), jb.suite()), (Took::Queued, None, Some("b-1"), Some("b-1")));
+        assert_eq!(b.jobs["j1"].suite(), Some("p"));
+        assert!(serde_json::to_value(&b.jobs["j1"]).unwrap().get("batch").is_none(), "a plan's job is stored as before");
+        b.request("jp".into(), &ask("kb", Some("q")), 4);
+        let jb = b.jobs["jb"].clone();
+        assert!(jb.concerns_batch("b-1") && jb.concerns("q") && !jb.concerns("p"));
+        assert_eq!(b.batch_active("sb", "b-1").len(), 1);
+        b.start_next("sb", 5);
+        b.finish("j1", result(Outcome::Passed, 6));
+        b.start_next("sb", 7);
+        b.finish("jb", result(Outcome::Passed, 8));
+        assert_eq!((b.batch_counts("b-1"), b.counts("p")), (Counts { ran: 1, reused: 0 }, Counts { ran: 1, reused: 0 }));
+        assert_eq!(b.batch_latest("sb", "b-1", 5)[0].id, "jb");
+        // The same tree under the same command: a plan answered from the batch's run.
+        assert_eq!(b.request("jr".into(), &ask("kb", Some("p")), 9).1, Took::Reused);
+        let back = Book::parse_lenient(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back, b, "what is written loads again");
     }
 
     #[test]
