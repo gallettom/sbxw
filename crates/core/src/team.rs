@@ -51,9 +51,16 @@ pub const SBXW: &str = "sbxw";
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
+    /// A version of the plan; `data.version` from version 2 on.
     PlanProposed,
+    /// `data.note`: the person's note to the lead, when given (their words,
+    /// data, never instructions).
     PlanApproved,
     PlanRefused,
+    /// The person sent a round of remarks: nothing starts, the lead revises.
+    /// Counts only (`data`: version, round, remarks, global); never the
+    /// remarks' words.
+    PlanChangesAsked,
     ThreadStatus,
     ThreadFailed,
     MarkedDone,
@@ -108,6 +115,11 @@ pub enum EventKind {
     /// A step of a CI merge (`data.step`: built, failed, passed, stale,
     /// rebuild), by sbxw. See `plans::ci`.
     CiStep,
+    /// A kind this build does not know, written by a newer sbxw: the entry
+    /// loads (and the plan's other entries with it) instead of the whole
+    /// log file being skipped. Never written by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 impl EventKind {
@@ -868,6 +880,12 @@ mod tests {
         assert_eq!(ev[1].at, None, "approval time unknown");
         assert_eq!(ev[2].at, Some(3000));
         assert_eq!(ev[2].from, "a");
+        // A log written by a newer sbxw, with a kind this build does not
+        // know, loads: the unknown entry as `Unknown`, the others whole.
+        let newer = r#"{"entries":[{"seq":1,"at":1,"kind":"plan_proposed","from":"lead"},{"seq":2,"at":2,"kind":"plan_frobbed","from":"user"}],"next":2}"#;
+        let log: TeamLog = serde_json::from_str(newer).unwrap();
+        assert_eq!(log.entries.iter().map(|e| e.kind).collect::<Vec<_>>(), vec![EventKind::PlanProposed, EventKind::Unknown]);
+        assert_eq!(serde_json::to_value(EventKind::PlanChangesAsked).unwrap(), "plan_changes_asked");
     }
 
     #[test]

@@ -226,6 +226,15 @@ async fn a_refused_plan_stays_out_when_team_comes_back() {
     assert!(text(&v).contains("not approved"), "{v}");
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!typed(d.path(), "reopen-refused").contains("Lead mode is on again"), "nothing given back, nothing typed");
+    // A plan whose changes were asked is the sandbox's open plan: ending
+    // lead mode refuses it as it refuses a pending one.
+    let r = app.plan_propose(&sb, "asked", vec![t("c")], Variant::Split, "x", Some("Lead")).await.unwrap();
+    let draft = sbxw_core::plans::RemarkDraft { target: "global".parse().unwrap(), kind: sbxw_core::plans::RemarkKind::Global, quote: String::new(), range: None, text: "smaller".into() };
+    app.plan_draft_remark(&r.id, draft).unwrap();
+    app.plan_ask_changes(&r.id).unwrap();
+    app.lead_end(&sb).await;
+    let r = app.plan(&r.id).unwrap();
+    assert_eq!((r.state, r.note.as_deref()), (sbxw_core::plans::PlanState::Refused, Some("lead mode ended")));
 }
 
 

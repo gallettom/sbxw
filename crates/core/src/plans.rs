@@ -838,7 +838,12 @@ impl PlanBook {
         .inspect(|p| {
             let names: Vec<&str> = p.threads.iter().map(|t| t.name.as_str()).collect();
             let tests = p.approved_tests.as_ref().map(|t| t.command.as_str());
-            self.note(id, now, EventKind::PlanApproved, team::USER, Some(team::LEAD), None, json!({ "variant": p.variant, "threads": names, "test_command": tests }));
+            let mut data = json!({ "variant": p.variant, "threads": names, "test_command": tests });
+            // The person's note to the lead, for the Board: their words, data.
+            if let Some(n) = p.review.approval_note.as_deref() {
+                data["note"] = crate::messages::clip_text(n, crate::messages::APPROVAL_NOTE_TOLD).into();
+            }
+            self.note(id, now, EventKind::PlanApproved, team::USER, Some(team::LEAD), None, data);
         })
     }
 

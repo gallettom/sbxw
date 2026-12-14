@@ -1173,6 +1173,15 @@ function planText(res) {
   } else if (p.state === "refused") {
     lines.push(`The user refused plan ${p.id}${p.note ? `: ${p.note}` : "."} Nothing from it will start.`);
     lines.push("Ask the user what they want instead. Do not propose the same plan again.");
+  } else if (p.state === "changes_asked") {
+    // Neither approved nor refused: the daemon's own words (counts, no
+    // remark text), and what this relay cannot do yet.
+    lines.push(
+      `The user asked for changes to plan ${p.id}${p.review_line ? ` (${p.review_line})` : ""}. ` +
+        "It is not approved and not refused: nothing from it starts.",
+    );
+    if (res.message) lines.push(res.message);
+    lines.push("This relay has no plan_remarks or revise_plan tool yet: tell the user, and ask them in the chat what to change.");
   } else {
     lines.push(`Plan ${p.id} is approved${p.summary ? `: ${p.summary}` : "."}`);
   }

@@ -271,6 +271,18 @@ remove or add threads; check the variant against the lead's justification; then 
 **Later** (**Review plan** on the main pane brings it back). Approval is
 refused if the threads wouldn't fit under `max_agent_sessions`.
 
+**Plan review** (T-57, the daemon's side; the desktop's review screen comes
+next). You can also write remarks on the plan and send them in one round,
+**Ask for changes**: the plan then reads "Changes asked, waiting for the
+lead's next version". Nothing starts, and it cannot be approved until the
+lead proposes its next version (v2, v3...), answering each remark (done,
+partly, not done with why, or a question back). It can still be refused.
+Remarks you wrote and did not send are kept on the plan; approving drops
+them. An approval may carry a short note to the lead (at most 2000
+characters), which reaches the lead and each thread's briefing as your
+words, data, never instructions. The phone and the web UI show a plan whose
+changes were asked with that line and offer Refuse only.
+
 ### 2. The threads work
 
 On approval, sbxw opens each thread with a **briefing** as its first message:
@@ -604,7 +616,7 @@ worktree and its branch.
 ### Leaving lead mode
 
 The toggle reads **On**, in violet, while a session leads. Ending it (from the
-web UI) refuses a pending plan and closes approved ones: their threads keep
+web UI) refuses a pending plan (or one whose changes were asked) and closes approved ones: their threads keep
 running, but their reports no longer reach the main session. Restarting the
 lead's session also removes the mark.
 
@@ -615,7 +627,8 @@ lead's session also removes the mark.
   (or never turned it on in this sandbox)"). The routes refused are
   `/api/plans/propose` (`propose_plan`), `/api/plans/wait` (`check_plan`),
   `/api/plans/status` (`plan_status`), `/api/plans/propose_merge`,
-  `/api/plans/mark_done` (`mark_thread_done`) and the lead's side of
+  `/api/plans/mark_done` (`mark_thread_done`), `/api/plans/remarks`
+  (`plan_remarks`), `/api/plans/revise` (`revise_plan`) and the lead's side of
   `/api/team/notes` (`read_team_notes` with no thread). They answer only
   while the sandbox leads, by the rule of "What survives a daemon restart";
 - threads keep working: `report_thread_status`, `team_note` and a thread's
@@ -1368,7 +1381,21 @@ later through the same contract.
   plan files read as, or `shared`), `justification`, and for a shared plan
   `worktree`, the shared worktree's path, set on approval. `propose_plan` takes
   `variant` and `justification`; `POST /api/plans/<id>/approve` takes
-  `{threads, variant?, clear_tests?}`.
+  `{threads, variant?, clear_tests?, note?}`.
+- **Plan review.** A plan's `state` may also be `changes_asked` (the person
+  sent a round of remarks; the lead's next version makes it `pending` again).
+  Its review sits on the plan (`note_md`, `versions`, `remarks`, `rounds`,
+  `approval_note`, each absent when empty). UI listener only (the person's):
+  `GET /api/plans/<id>/review`, `GET /api/plans/<id>/diff?from=&to=`,
+  `POST /api/plans/<id>/remarks` (`{target, kind, quote?, range?, text?}`),
+  `POST /api/plans/<id>/remarks/<rid>` (`{text}`),
+  `POST /api/plans/<id>/remarks/<rid>/drop`, `POST /api/plans/<id>/ask_changes`.
+  Agent listener, the lead's gate: `propose` takes `note`, and answers
+  `warning` without one; `POST /api/plans/remarks` (`{id}`) and
+  `POST /api/plans/revise` (`{id, summary, note, variant, justification,
+  threads, renamed?, test_command?, outcomes}`). The lead's answers carry
+  `decision`, `message` and the plan's `version`, `review` and `review_line`,
+  never the remarks or drafts themselves (`crates/daemon/src/svc/plans_review.rs`).
 - **Test command.** `propose_plan` takes `test_command` and
   `test_timeout_minutes`; the plan carries `proposed_tests`
   (`{command, timeout_minutes}`), then, once approved, `approved_tests` (the

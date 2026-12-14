@@ -359,18 +359,30 @@ impl AppBuilder {
 
 /// Plans written by this daemon or an older one (same file format). A file
 /// that cannot be read costs its chips, never a thread.
+/// Every sandbox's plans (`plans/<sandbox>.json`, a list). A file that is
+/// not a list is skipped whole; within one, a plan this build cannot read
+/// (written by a newer sbxw, a state it does not know) is skipped alone,
+/// named by its id and the kind of error only: never its content, which a
+/// parse error can quote. Its sandbox's other plans load.
 fn load_plans(dir: &Path) -> Vec<Plan> {
     let mut out = Vec::new();
     for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
         if p.extension().is_none_or(|x| x != "json") {
             continue;
         }
-        match std::fs::read_to_string(&p)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<Vec<Plan>>(&t).map_err(|e| e.to_string()))
-        {
-            Ok(list) => out.extend(list),
-            Err(e) => tracing::warn!("plans: skipping {}: {e}", p.display()),
+        let list = match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Vec<serde_json::Value>>(&t).map_err(|e| e.to_string())) {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!("plans: skipping {}: {e}", p.display());
+                continue;
+            }
+        };
+        for v in list {
+            let id = v.get("id").and_then(serde_json::Value::as_str).filter(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).unwrap_or("(no valid id)").to_string();
+            match serde_json::from_value::<Plan>(v) {
+                Ok(plan) => out.push(plan),
+                Err(e) => tracing::warn!("plans: skipping plan {id} of {}: this sbxw cannot read it ({:?} error)", p.display(), e.classify()),
+            }
         }
     }
     out

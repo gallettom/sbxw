@@ -238,7 +238,9 @@ impl Mark {
 /// this is decided.
 pub fn column_of(plan: &Plan, t: &PlanThread) -> (Column, Vec<Mark>) {
     let mut marks = vec![];
-    if plan.state == PlanState::Pending {
+    // A plan whose changes were asked is still proposed: its lead's next
+    // version comes back pending.
+    if plan.state.is_open() {
         return (Column::Planned, vec![Mark::Proposed]);
     }
     if plan.state == PlanState::Refused {
@@ -906,10 +908,11 @@ impl Move {
     }
 }
 
-/// Whether a plan that waits for the person's approval names ticket `n` of
+/// Whether a plan that waits for the person's approval, or for its lead's
+/// next version after the person asked for changes, names ticket `n` of
 /// sandbox `sb` (linked or not).
 pub fn proposed_in(sb: &str, n: u32, plans: &HashMap<&str, &Plan>) -> bool {
-    plans.values().any(|p| p.state == PlanState::Pending && p.sandbox == sb && p.threads.iter().any(|th| th.ticket == Some(n)))
+    plans.values().any(|p| p.state.is_open() && p.sandbox == sb && p.threads.iter().any(|th| th.ticket == Some(n)))
 }
 
 /// Why the person may not move ticket `t` of `sb` back to Backlog, in plain

@@ -2791,7 +2791,7 @@
     b.type = 'button';
     let id, main, meta;
     const n = (v, one, many) => { const k = Number(v) || 0; return `${k} ${k === 1 ? one : many}`; };
-    if (what === 'plans') { id = str(it.id); main = str(it.summary) || id; meta = [str(it.sandbox), n(it.threads, 'thread', 'threads')]; }
+    if (what === 'plans') { id = str(it.id); main = str(it.summary) || id; meta = [str(it.sandbox), n(it.threads, 'thread', 'threads'), ...(str(it.line) ? [str(it.line)] : [])]; }
     else if (what === 'merges') { id = str(it.id); main = `Merge of ${str(it.sandbox)}`; meta = [str(it.variant), n(it.branches, 'branch', 'branches')]; }
     else { id = str(it.id); main = str(it.host); meta = [str(it.sandbox)]; }
     const txt = el('span', 'rc-ap-txt');
@@ -2893,6 +2893,8 @@
   }
   function planView(p) {
     const out = [head(str(p.summary) || 'A plan', [{ data: str(p.sandbox) }, str(p.variant) === 'shared' ? 'one shared branch' : 'a branch per thread'], true)];
+    // Changes asked: sbxw's own line (the daemon's words); Refuse only.
+    if (str(p.line)) out.push(el('p', 'rc-item-warn', str(p.line)));
     if (str(p.justification)) out.push(field_('Why this way', str(p.justification), { fold: true }));
     // The test command the lead proposed: approving the plan approves it as
     // shown (the digest covers it), and sbxw runs it on the threads' commits.
@@ -3046,7 +3048,9 @@
       return b;
     };
     const list = [];
-    if (what === 'plans') list.push(btn('Refuse', 'plan_refuse', 'rc-danger'), btn('Approve', 'plan_approve', 'rc-primary'));
+    // A plan whose changes were asked offers Refuse only; the daemon refuses
+    // an approval of it anyway, in words.
+    if (what === 'plans') list.push(btn('Refuse', 'plan_refuse', 'rc-danger'), ...(data?.approvable === false ? [] : [btn('Approve', 'plan_approve', 'rc-primary')]));
     else if (what === 'merges') list.push(btn('Merge', 'merge', 'rc-primary'));
     else if (what === 'stopped') list.push(btn('Remove', 'sandbox_remove', 'rc-danger'));
     else for (const o of Array.isArray(data.options) ? data.options : []) {

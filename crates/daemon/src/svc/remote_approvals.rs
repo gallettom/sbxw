@@ -449,7 +449,9 @@ impl App {
     /// counts are shared by every caller and refreshed at most every
     /// [`COUNTS_TTL_MS`] (review P3), whatever the number of streams.
     pub async fn remote_approval_counts(self: &Arc<Self>) -> Value {
-        let plans = self.l2_pending_plans().len();
+        // The badge counts what waits for the person: a plan whose changes
+        // were asked waits for its lead (remote_push counts the same way).
+        let plans = self.l2_pending_plans().iter().filter(|p| p.state == PlanState::Pending).count();
         let merges = self.l2_proposed_merges().len();
         let cache = self.remote_access.lock().unwrap().level2.counts.clone();
         let mut held = cache.lock().await;
@@ -485,8 +487,11 @@ impl App {
         (StreamSlot { app: Arc::downgrade(self), device: device.to_string(), id }, rx)
     }
 
+    /// The plans a phone lists: waiting for the person, or for the lead's
+    /// next version after the person asked for changes (shown with that
+    /// line, Refuse only: [`App::remote_act`] refuses an approval).
     fn l2_pending_plans(&self) -> Vec<Plan> {
-        self.plans_list().into_iter().filter(|p| p.state == PlanState::Pending && !p.closed).collect()
+        self.plans_list().into_iter().filter(|p| p.state.is_open() && !p.closed).collect()
     }
 
     fn l2_proposed_merges(&self) -> Vec<Plan> {
@@ -501,7 +506,11 @@ impl App {
     pub fn remote_plans(&self) -> Result<Value, L2Error> {
         self.l2_on()?;
         let m = self.mask();
-        let list: Vec<Value> = self.l2_pending_plans().iter().map(|p| json!({ "id": p.id, "sandbox": p.sandbox, "summary": m(&p.summary), "threads": p.threads.len(), "created_ms": p.created_ms })).collect();
+        let list: Vec<Value> = self
+            .l2_pending_plans()
+            .iter()
+            .map(|p| json!({ "id": p.id, "sandbox": p.sandbox, "summary": m(&p.summary), "threads": p.threads.len(), "created_ms": p.created_ms, "state": p.state, "line": changes_line(p) }))
+            .collect();
         Ok(json!({ "plans": list }))
     }
 
@@ -629,6 +638,16 @@ impl App {
         if let Some(t) = &p.proposed_tests {
             covered["tests"] = json!({ "command": t.command, "timeout_minutes": t.timeout_minutes });
         }
+        // A later version, or changes asked, is covered too: a page shown
+        // before the person asked for changes, or before the lead's next
+        // version, is refused as changed. A pending version 1 keeps the
+        // digest it always had.
+        if p.version_n() > 1 {
+            covered["version"] = json!(p.version_n());
+        }
+        if p.state != PlanState::Pending {
+            covered["state"] = json!(p.state);
+        }
         let digest = l2::digest(&covered);
         let shown: Vec<Value> = p
             .threads
@@ -640,7 +659,8 @@ impl App {
         // challenge instead.
         let view = json!({
             "plan": { "id": p.id, "sandbox": p.sandbox, "summary": m(&p.summary), "justification": m(&p.justification), "variant": p.variant, "main_uncommitted": p.main_uncommitted, "threads": shown,
-                "tests": p.proposed_tests.as_ref().map(|t| json!({ "command": m(&t.command), "timeout_minutes": t.timeout_minutes })) },
+                "tests": p.proposed_tests.as_ref().map(|t| json!({ "command": m(&t.command), "timeout_minutes": t.timeout_minutes })),
+                "state": p.state, "version": p.version_n(), "line": changes_line(p), "approvable": p.state == PlanState::Pending },
             "models": self.offered_models(), "default_model": self.cfg.claude_model,
         });
         Shown { view, digest, actionable: true, options: vec![], journal_target: p.id.clone(), pins: None, distillate: None }
@@ -744,6 +764,9 @@ impl App {
             return Err(L2Error::bad("models: only for a plan approval"));
         }
         let (rp, cred) = self.l2_credential(d)?;
+        if action == Action::PlanApprove {
+            self.l2_approvable(target)?;
+        }
         let shown = self.remote_item(action, target).await?;
         let Some(shown) = shown.filter(|s| s.digest == digest && s.actionable) else {
             return Err(L2Error::changed());
@@ -771,6 +794,16 @@ impl App {
             },
             "expires_ms": c.expires_ms,
         }))
+    }
+
+    /// A plan whose changes were asked is never approved from the phone,
+    /// whatever the page showed: it waits for the lead's next version. Said
+    /// in words (409 `refused`); Refuse stays open.
+    fn l2_approvable(&self, id: &str) -> Result<(), L2Error> {
+        match self.plan(id) {
+            Some(p) if p.state == PlanState::ChangesAsked => Err(L2Error::refused(sbxw_core::messages::changes_asked_refusal(id))),
+            _ => Ok(()),
+        }
     }
 
     /// A phone's model changes for plan `id` (see [`l2::check_models`]).
@@ -861,6 +894,14 @@ impl App {
     /// challenge was bound to, and still valid ("changed" otherwise).
     pub async fn remote_act(self: &Arc<Self>, d: &DeviceCtx, action: Action, target: &str, option: Option<&str>, models: &BTreeMap<String, String>, a: &Assertion) -> Result<Value, L2Error> {
         let (digest, bound) = self.l2_verify(d, action, target, option, a)?;
+        // Before the digest: an approval shown while the plan was pending
+        // and acted on after the person asked for changes is told why.
+        if action == Action::PlanApprove {
+            if let Err(e) = self.l2_approvable(target) {
+                self.l2_journal(d, Kind::Refused, target);
+                return Err(e);
+            }
+        }
         if *models != bound || (action == Action::PlanApprove && self.l2_check_models(target, models).is_err()) {
             self.l2_journal(d, Kind::Changed, target);
             return Err(L2Error::changed());
@@ -979,6 +1020,12 @@ struct BranchFacts {
 
 /// A network request as the phone is shown it, in the list and (with sbx's
 /// detail) in the detail: every option sbx offers, each with what it does.
+/// The line a phone shows of a plan whose changes were asked; `None`
+/// otherwise.
+fn changes_line(p: &Plan) -> Option<&'static str> {
+    (p.state == PlanState::ChangesAsked).then_some(sbxw_core::messages::CHANGES_ASKED_LINE)
+}
+
 fn network_view(a: &Approval, m: &impl Fn(&str) -> String, detail: bool) -> Value {
     let options: Vec<Value> = a
         .options

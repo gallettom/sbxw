@@ -125,7 +125,8 @@ test('Team is on only for a lead the daemon lists, never for a plan under way', 
   assert.equal(leadingIn(new Set(['app']), 'app'), true);
   assert.equal(leadingIn(new Set(), 'app'), false);
   // A pending plan, or an approved one with a thread at work: no lead, said so.
-  for (const p of [plan('pending', []), plan('approved', ['working', 'done'])]) {
+  // Changes asked: still the open plan, waiting for the lead's next version.
+  for (const p of [plan('pending', []), plan('changes_asked', []), plan('approved', ['working', 'done'])]) {
     assert.equal(planWithoutLeadIn([p], new Set(), none, 'app'), true, p.state);
     assert.equal(planWithoutLeadIn([p], new Set(['app']), none, 'app'), false, 'with a lead it is just led');
   }

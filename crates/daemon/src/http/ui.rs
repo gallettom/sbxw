@@ -155,6 +155,14 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/plans", get(plans))
         .route("/api/plans/:id/approve", post(plan_approve))
         .route("/api/plans/:id/refuse", post(plan_refuse))
+        // Plan review: the person's remarks, never an agent's (UI listener
+        // only, as approve and refuse).
+        .route("/api/plans/:id/review", get(plan_review))
+        .route("/api/plans/:id/diff", get(plan_diff))
+        .route("/api/plans/:id/remarks", post(plan_remark_draft))
+        .route("/api/plans/:id/remarks/:remark", post(plan_remark_edit))
+        .route("/api/plans/:id/remarks/:remark/drop", post(plan_remark_drop))
+        .route("/api/plans/:id/ask_changes", post(plan_ask_changes))
         .route("/api/plans/:id/dismiss", post(plan_dismiss))
         .route("/api/plans/:id/merge", post(plan_merge))
         .route("/api/plans/:id/merge/abandon", post(plan_merge_abandon))
@@ -1633,12 +1641,59 @@ struct ApproveBody {
     /// is approved without one. The command itself is never sent here.
     #[serde(default)]
     clear_tests: bool,
+    /// The person's optional note to the lead, at most 2000 characters
+    /// (refused when longer). Drafted remarks not sent are dropped.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 async fn plan_approve(State(app): S, Path(id): Path<String>, Json(b): Json<ApproveBody>) -> ApiResult {
     let tests = if b.clear_tests { sbxw_core::plans::TestsChoice::Clear } else { sbxw_core::plans::TestsChoice::Approve };
-    let plan = app.plan_approve(&id, b.threads, b.variant, tests).await?;
+    let plan = app.plan_approve_noted(&id, b.threads, b.variant, tests, b.note.as_deref()).await?;
     Ok(ok_with(json!({ "plan": plan })))
+}
+
+/// What the review screen draws of plan `id` (`svc::plans::review`).
+async fn plan_review(State(app): S, Path(id): Path<String>) -> ApiResult {
+    Ok(ok_with(json!({ "review": app.plan_review_view(&id).map_err(ApiError::not_found)? })))
+}
+
+#[derive(Deserialize)]
+struct DiffQuery {
+    from: u32,
+    to: u32,
+}
+
+/// What changed between two versions of plan `id`.
+async fn plan_diff(State(app): S, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<DiffQuery>) -> ApiResult {
+    Ok(ok_with(json!({ "diff": app.plan_diff_view(&id, q.from, q.to)? })))
+}
+
+/// The person drafts a remark on the current version of a pending plan.
+async fn plan_remark_draft(State(app): S, Path(id): Path<String>, Json(b): Json<sbxw_core::plans::RemarkDraft>) -> ApiResult {
+    let (remark, review) = app.plan_draft_remark(&id, b)?;
+    Ok(ok_with(json!({ "remark": remark, "review": review })))
+}
+
+#[derive(Deserialize)]
+struct RemarkEditBody {
+    text: String,
+}
+
+/// The person changes the words of a draft remark.
+async fn plan_remark_edit(State(app): S, Path((id, remark)): Path<(String, String)>, Json(b): Json<RemarkEditBody>) -> ApiResult {
+    Ok(ok_with(json!({ "review": app.plan_edit_draft(&id, &remark, &b.text)? })))
+}
+
+/// The person deletes a draft remark.
+async fn plan_remark_drop(State(app): S, Path((id, remark)): Path<(String, String)>) -> ApiResult {
+    Ok(ok_with(json!({ "review": app.plan_drop_draft(&id, &remark)? })))
+}
+
+/// The person's Ask for changes: every draft sent to the lead as one round.
+async fn plan_ask_changes(State(app): S, Path(id): Path<String>) -> ApiResult {
+    let (plan, round) = app.plan_ask_changes(&id)?;
+    Ok(ok_with(json!({ "plan": plan, "round": round })))
 }
 
 #[derive(Deserialize, Default)]

@@ -60,6 +60,8 @@ fn a_thread_s_column_and_marks_follow_its_plan_merge_and_git() {
                 column_of(&p, &p.threads[0])
             };
             assert_eq!(one(PlanState::Pending, Starting, None, false), (Planned, vec![Mark::Proposed]));
+            // Changes asked: still proposed, the lead's next version comes back pending.
+            assert_eq!(one(PlanState::ChangesAsked, Starting, None, false), (Planned, vec![Mark::Proposed]));
             assert_eq!(one(PlanState::Refused, Starting, None, false), (Planned, vec![Mark::Refused]));
             assert_eq!(one(PlanState::Approved, Starting, None, false), (Progress, vec![]));
             assert_eq!(one(PlanState::Approved, Working, None, false), (Progress, vec![]));
@@ -846,6 +848,9 @@ fn back_to_backlog_only_while_no_plan_holds_it_and_the_sent_mark_until_taken() {
     let mut other = plan("o1", PlanState::Pending, vec![th("x", ThreadState::Starting, Some(n))]);
     other.sandbox = "docs".into();
     assert!(!proposed_in("web", n, &[("o1", &other)].into_iter().collect()));
+    // Changes asked: the plan still proposes it, so it still holds it.
+    let asked = Plan { state: PlanState::ChangesAsked, ..q.clone() };
+    assert!(proposed_in("web", n, &[("q1", &asked)].into_iter().collect()));
 
     // Refused: free again, the sent mark gone (the lead took what was sent),
     // and back to Backlog leaves no "plan refused" behind.

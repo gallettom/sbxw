@@ -328,6 +328,39 @@ async fn a_plan_is_approved_or_refused_with_a_passkey() {
     assert_eq!(plan_state(&w, &id2), PlanState::Approved);
     assert_eq!(w.app.plan(&id2).unwrap().threads[0].goal, "Second goal", "started as shown");
     assert!(journal(&w).iter().any(|e| e.kind == Kind::PlanApprove && e.target.as_deref() == Some(id2.as_str())));
+
+    // Changes asked (on the Mac): listed with its line, not counted as
+    // waiting for the person, never approved from the phone, refused there.
+    let id3 = pending_plan(&w, "third", "Third goal");
+    let detail = format!("/r/plans/{id3}");
+    let ch_pending = challenge(&w, &p, "plan_approve", &id3, &detail, None).await.unwrap();
+    let draft = sbxw_core::plans::RemarkDraft { target: "global".parse().unwrap(), kind: sbxw_core::plans::RemarkKind::Global, quote: String::new(), range: None, text: "smaller".into() };
+    w.app.plan_draft_remark(&id3, draft).unwrap();
+    w.app.plan_ask_changes(&id3).unwrap();
+    let list = call(&w.router, "GET", "/r/plans", Some(&p.token), json!({})).await.json();
+    let row = list["plans"].as_array().unwrap().iter().find(|r| r["id"] == id3.as_str()).unwrap().clone();
+    assert_eq!((row["state"].as_str(), row["line"].as_str()), (Some("changes_asked"), Some("Changes asked, waiting for the lead's next version")));
+    assert_eq!(w.app.remote_approval_counts().await["plans"], 0, "it waits for the lead, not for the person");
+    let d = call(&w.router, "GET", &detail, Some(&p.token), json!({})).await.json();
+    assert_eq!((d["plan"]["approvable"].as_bool(), d["plan"]["line"].as_str()), (Some(false), Some("Changes asked, waiting for the lead's next version")));
+    // A challenge to approve it: refused in words, whatever the page shows.
+    let r = challenge(&w, &p, "plan_approve", &id3, &detail, None).await.unwrap_err();
+    assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::CONFLICT, Some("refused")));
+    assert!(r.json()["error"].as_str().unwrap().contains("waits for the lead's next version"), "{}", r.text());
+    // Approved with a challenge taken while it was pending: refused in words
+    // too, journaled, nothing started.
+    let a = assertion(&mut p, &ch_pending, &Twist::default());
+    let r = act(&w, &p, &format!("/r/plans/{id3}/approve"), a, None).await;
+    assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::CONFLICT, Some("refused")), "{}", r.text());
+    assert!(r.json()["error"].as_str().unwrap().contains("It cannot be approved until the lead proposes it; it can be refused."), "{}", r.text());
+    assert_eq!(plan_state(&w, &id3), PlanState::ChangesAsked);
+    assert!(journal(&w).iter().any(|e| e.kind == Kind::Refused && e.target.as_deref() == Some(id3.as_str())));
+    // Refuse works.
+    let ch = challenge(&w, &p, "plan_refuse", &id3, &detail, None).await.unwrap();
+    let a = assertion(&mut p, &ch, &Twist::default());
+    let r = act(&w, &p, &format!("/r/plans/{id3}/refuse"), a, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(plan_state(&w, &id3), PlanState::Refused);
 }
 
 /// Each forged assertion, a missing or invalid one, and an expired
