@@ -1608,7 +1608,7 @@ impl App {
         }
         // A selection's menu from the keyboard (screen.rs, "Selection menu"):
         // only with a selection in a box that has one, else the key goes on.
-        if crate::screen::selection_menu_chord(ev) && self.selection_menu_key(tx.focused()) {
+        if crate::screen::selection_menu_chord(ev) && self.selection_menu_key(tx) {
             return true;
         }
         // The app's chords (palette.rs): never a terminal's.
