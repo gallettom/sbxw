@@ -1606,6 +1606,12 @@ impl App {
             .appear_dialog()
             // A press inside stays inside (it does not reach the scrim).
             .on_press(|_s: &mut App| {})
+            // A press on its plain content (selectable text) leaves the
+            // focused field focused: Rune would blur it, the modal hand the
+            // focus back to a field, and that focus change clear the text
+            // selection the same press started (no drag could select in a
+            // dialog with a field). Controls still take focus on a press.
+            .preserve_focus_on_press(true)
             .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx| {
                 s.rects.panel_drop = None;
                 if let Some(f) = s.feats.modal.as_ref().and_then(|(m, _)| feat::screen(m)).filter(|(f, _)| f.on_files.is_some()).map(|(f, _)| f.name) {
@@ -2522,6 +2528,37 @@ mod tests {
         frames(&mut rt, 2);
         assert_eq!(typed(&input), before, "the chord reached the terminal as before");
         assert!(rt.state.screens.iter().find(|x| x.name == "help").and_then(|x| x.ui.selection.as_ref()).is_some_and(|x| !x.open), "no menu opened");
+        // A modal whose field has the keyboard (the modal gives it its
+        // first field as it opens): a drag of the pointer on the box's text
+        // selects it and opens the menu, the first drag. A press in the
+        // field still takes the keyboard, as before.
+        rt.update(|s, _| {
+            let help = s.screens.iter_mut().find(|x| x.name == "help").unwrap();
+            help.load_file(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/selection/menu-field.luau").into());
+            assert!(help.error.is_none(), "{:?}", help.error);
+            s.open_modal("help", J::Null);
+        });
+        frames(&mut rt, 4);
+        let focused = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        assert_eq!(focused(&rt).as_deref(), Some("field"), "the field has the keyboard");
+        let (r, _) = rt.presented("t1").expect("the box's first text");
+        let (x0, y0) = (r[0] + 1.0, r[1] + r[3] / 2.0);
+        rt.pointer_down(x0, y0);
+        for i in 1..=8 {
+            rt.pointer_move(x0 + 8.0 * i as f32, y0);
+            rt.frame(0.016);
+        }
+        rt.pointer_up(x0 + 64.0, y0);
+        frames(&mut rt, 3);
+        assert!(rt.selected_text().is_some_and(|t| t.starts_with("alpha")), "the drag selected: {:?}", rt.selected_text());
+        assert!(rt.find("doc-selmenu").is_some(), "and its menu opened");
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        frames(&mut rt, 3);
+        let (fx, fy) = rt.find("field").expect("the field");
+        rt.pointer_down(fx, fy);
+        rt.pointer_up(fx, fy);
+        frames(&mut rt, 2);
+        assert_eq!(focused(&rt).as_deref(), Some("field"), "a press in the field still focuses it");
     }
 
     /// `Slot::Modal { width: MODAL_FILL }`: the card fills the window less

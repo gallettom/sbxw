@@ -446,17 +446,19 @@ fn a_second_version_shows_its_changes_and_the_answers_and_v1_as_it_was() {
     assert!(find_key(&tree, "rv-version-2").is_none());
 }
 
-/// Rule: the review answers the keyboard. Tab walks the plan, the remarks
-/// and then the four answers, in order (Refuse, Later, Approve and start,
-/// Ask for changes); a selection in the plan opens its menu, Escape closes
-/// that menu first and the dialog next; the chord (Cmd+Shift+R,
-/// Ctrl+Shift+R off the Mac) opens the menu again, its first item focused.
+/// Rule: the review answers the pointer and the keyboard. The general
+/// comment has the keyboard as the dialog opens; a drag of the pointer on a
+/// thread's goal selects it and opens the remark menu, the first drag;
+/// Escape closes that menu first and the dialog last; the chord
+/// (Cmd+Shift+R, Ctrl+Shift+R off the Mac) opens the menu again, its first
+/// item focused. Tab walks the plan, the remarks and then the four answers,
+/// in order (Refuse, Later, Approve and start, Ask for changes).
 #[test]
 fn the_review_answers_tab_escape_and_the_selection_chord() {
     use crate::shell::{view as shell_view, App, Args};
     let path = format!("{}/fixtures/threads/plan-review-drafts.json", env!("CARGO_MANIFEST_DIR"));
     let a = App::new(Args { fixture: Some(path.into()), ..Default::default() });
-    let mut rt = rune::Runtime::new(a, shell_view, (1440.0, 900.0), rune::Env::new(true, 1.0));
+    let mut rt = rune::Runtime::new(a, shell_view, (1440.0, 1200.0), rune::Env::new(true, 1.0));
     rt.on_key = Some(|s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx| s.on_key(ev, tx));
     rt.set_system_reduced_motion(true);
     crate::test_support::settle(&mut rt);
@@ -464,6 +466,53 @@ fn the_review_answers_tab_escape_and_the_selection_chord() {
     let frames = |rt: &mut rune::Runtime<App>| (0..3).for_each(|_| { rt.frame(0.016); });
     let plain = |k: rune::Key| rune::KeyEvent { key: k, mods: rune::Mods::default() };
     let focused = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+    assert_eq!(focused(&rt).as_deref(), Some("rv-comment"), "the general comment has the keyboard");
+    // A drag on api-routes' goal: selected, its menu over it.
+    let (r, _) = rt.presented("pt-1-goal").expect("api-routes' goal in view");
+    let (x0, y0) = (r[0] + 1.0, r[1] + 8.0);
+    rt.pointer_down(x0, y0);
+    for i in 1..=8 {
+        rt.pointer_move(x0 + 6.0 * i as f32, y0);
+        rt.frame(0.016);
+    }
+    rt.pointer_up(x0 + 48.0, y0);
+    frames(&mut rt);
+    let sel = rt.selected_text().unwrap_or_default();
+    assert!(!sel.is_empty() && "Return order".starts_with(sel.as_str()), "the drag selected the goal's first words: {sel:?}");
+    assert!(rt.find("rv-doc-selmenu").is_some(), "the menu over the selection");
+    // Escape closes the menu, not the dialog. (The keyboard goes back to the
+    // comment, and Rune clears a selection when a field takes the keyboard.)
+    rt.key(plain(rune::Key::Escape));
+    frames(&mut rt);
+    assert!(rt.find("rv-doc-selmenu").is_none() && rt.state.feats.modal.is_some(), "Escape closes the menu, not the dialog");
+    // With a button holding the keyboard, the selection outlives its menu:
+    // Escape leaves it, the chord opens the menu again.
+    rt.key(plain(rune::Key::Tab));
+    frames(&mut rt);
+    assert_ne!(focused(&rt).as_deref(), Some("rv-comment"));
+    rt.pointer_down(x0, y0);
+    for i in 1..=8 {
+        rt.pointer_move(x0 + 6.0 * i as f32, y0);
+        rt.frame(0.016);
+    }
+    rt.pointer_up(x0 + 48.0, y0);
+    frames(&mut rt);
+    assert!(rt.find("rv-doc-selmenu").is_some());
+    let sel = rt.selected_text().unwrap_or_default();
+    assert!(sel.starts_with("Return"), "{sel:?}");
+    rt.key(plain(rune::Key::Escape));
+    frames(&mut rt);
+    assert!(rt.find("rv-doc-selmenu").is_none());
+    assert_eq!(rt.selected_text().as_deref(), Some(sel.as_str()), "the selection stays");
+    let mac = cfg!(target_os = "macos");
+    rt.key(rune::KeyEvent { key: rune::Key::Command('R'), mods: rune::Mods { cmd: true, logo: mac, ctrl: !mac, shift: true, alt: false } });
+    frames(&mut rt);
+    assert!(rt.find("rv-doc-selmenu").is_some(), "the chord opens the menu");
+    assert_eq!(focused(&rt).as_deref(), Some("rv-doc-selmenu-comment"), "its first item has the keyboard");
+    rt.key(plain(rune::Key::Escape)); // the keyboard back on rv-r-r1-edit, where Tab left it
+    frames(&mut rt);
+    assert!(rt.find("rv-doc-selmenu").is_none() && rt.state.feats.modal.is_some());
+    // Tab: round the dialog, the four answers in order.
     let mut seen: Vec<String> = vec![];
     for _ in 0..200 {
         rt.key(plain(rune::Key::Tab));
@@ -473,31 +522,15 @@ fn the_review_answers_tab_escape_and_the_selection_chord() {
                 seen.push(k);
             }
         }
-        if seen.iter().any(|k| k == "rv-ask") && seen.iter().any(|k| k == "pt-1-remark") {
+        if seen.iter().any(|k| k == "rv-ask") && seen.iter().any(|k| k == "pt-1-remark") && seen.last().is_some_and(|k| k == "pt-1-remark") {
             break;
         }
     }
-    let at = |k: &str| seen.iter().position(|x| x == k).unwrap_or_else(|| panic!("Tab never reached {k}: {seen:?}"));
-    // The answers in order; Tab goes on round the dialog to the plan's own controls.
-    let order = ["rv-r-r1-edit", "plan-note", "plan-refuse", "plan-later", "rv-approval-note", "plan-approve", "rv-ask"];
+    let at = |k: &str| seen.iter().rposition(|x| x == k).unwrap_or_else(|| panic!("Tab never reached {k}: {seen:?}"));
+    let order = ["rv-r-r1-drop", "plan-note", "plan-refuse", "plan-later", "rv-approval-note", "plan-approve", "rv-ask"];
     assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{seen:?}");
-    assert!(at("pt-1-remark") > at("rv-ask") && seen.iter().any(|k| k == "plan-variant"), "round to the plan: {seen:?}");
-    // A selection: its menu; Escape closes the menu only, the selection stays.
-    rt.update(|_, tx| tx.select_text("pt-1-goal", 0..6));
-    frames(&mut rt);
-    assert!(rt.find("rv-doc-selmenu").is_some(), "the menu over the selection");
-    rt.key(plain(rune::Key::Escape));
-    frames(&mut rt);
-    assert!(rt.find("rv-doc-selmenu").is_none() && rt.state.feats.modal.is_some(), "Escape closes the menu, not the dialog");
-    assert_eq!(rt.selected_text().as_deref(), Some("Return"));
-    let mac = cfg!(target_os = "macos");
-    rt.key(rune::KeyEvent { key: rune::Key::Command('R'), mods: rune::Mods { cmd: true, logo: mac, ctrl: !mac, shift: true, alt: false } });
-    frames(&mut rt);
-    assert!(rt.find("rv-doc-selmenu").is_some(), "the chord opens the menu");
-    assert_eq!(focused(&rt).as_deref(), Some("rv-doc-selmenu-comment"), "its first item has the keyboard");
-    rt.key(plain(rune::Key::Escape));
-    frames(&mut rt);
-    assert!(rt.find("rv-doc-selmenu").is_none() && rt.state.feats.modal.is_some());
+    assert!(seen.iter().any(|k| k == "plan-variant"), "round to the plan: {seen:?}");
+    // Then Escape closes the dialog.
     rt.key(plain(rune::Key::Escape));
     frames(&mut rt);
     assert!(rt.state.feats.modal.is_none(), "then the dialog");
