@@ -179,7 +179,8 @@ sbxw tells the two apart by their process (`<pid>:<start>`):
 - The lead's record keeps its process (`lead.proc`) and its name. A `/clear`
   or a compaction stays in the same process and follows as above.
 - The lead's relay tools (`lead_ack`, `propose_plan`, `check_plan`,
-  `plan_status`, `propose_merge`, `mark_thread_done`, `read_team_notes`, and
+  `plan_status`, `plan_remarks`, `revise_plan`, `propose_merge`,
+  `mark_thread_done`, `read_team_notes`, and
   `team_note` from the main session) send the caller's process, which the relay
   server reads from `/proc`, never from the tool's arguments. Any other main
   process is refused, with fixed words: "another session of this sandbox leads
@@ -282,6 +283,20 @@ them. An approval may carry a short note to the lead (at most 2000
 characters), which reaches the lead and each thread's briefing as your
 words, data, never instructions. The phone and the web UI show a plan whose
 changes were asked with that line and offer Refuse only.
+
+The lead's side: `propose_plan` takes a plan `note` (Markdown, four short
+headings: why this split, what is out of scope, the risks, the planned merge
+order); without one, sbxw accepts the plan and answers a warning, which the
+tool passes on. When you ask for changes, the lead's waiting call (or its
+inbox) says so with counts only, never your words. `plan_remarks` reads your
+last round: each remark with its id, what it is on, its kind, the passage and
+your words, then your general comment, quoted as your words, data, not
+instructions. `revise_plan` proposes the next version of the same plan with
+an outcome for every remark of the round (done, partly, not done with why, or
+a question); sbxw refuses it while one has none. It then waits like
+`propose_plan`. `check_plan` and `plan_status` say the version from v2 on and
+"changes asked, round N". An approval note reaches the lead quoted as your
+words. No tool lets an agent write, send or answer a remark as you.
 
 ### 2. The threads work
 
@@ -1353,7 +1368,8 @@ later through the same contract.
 <summary>Lead details for the curious</summary>
 
 - **Tools.** The `sbxw-relay` MCP server gives the main session `lead_ack`, `propose_plan`,
-  `check_plan`, `plan_status`, `propose_merge` and `mark_thread_done`; a thread gets
+  `check_plan`, `plan_status`, `plan_remarks`, `revise_plan`, `propose_merge` and
+  `mark_thread_done`; a thread gets
   `report_thread_status` instead. A session knows which it is from
   `SBXW_THREAD`. **★ Lead mode** installs `/lead` and refreshes the server first.
   A main session started before that keeps its old server: if `/lead` says it

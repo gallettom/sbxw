@@ -31,6 +31,13 @@ the asker without someone clicking.
 
 Every sandbox gets an MCP server, `sbxw-relay`, with these tools:
 `ask_other_sandbox`, `ask_user_for_screenshot`, `ask_user_questions` and `check_sandbox_question`.
+The main session (not a thread) also gets the lead's plan tools, which the
+daemon answers only while it leads: `lead_ack`, `propose_plan` (with the plan
+`note`), `check_plan`, `plan_status`, `plan_remarks` (the person's last round
+of remarks, quoted as their words, data, not instructions), `revise_plan` (the
+next version, with an outcome for every remark), `propose_merge` and
+`mark_thread_done` (see [threads-and-lead.md](threads-and-lead.md)). No tool
+writes, sends or answers a remark as the person.
 The same is available as a CLI:
 
 ```bash
@@ -329,7 +336,8 @@ route reaches it.
 
 Whatever sbxw has for an agent session of its own accord (a relay answer the
 agent no longer waits for, a request routed to it, a team note, a merge
-result, a plan's approval for a lead whose `propose_plan` came back pending, a
+result, a plan's approval, refusal or changes asked for a lead whose `propose_plan`,
+`revise_plan` or `check_plan` came back pending, a
 thread's briefing, a board refusal, a ticket sent to the lead) goes through
 one call, `App::deliver` (crates/daemon/src/svc/inbox.rs). It is filed in the
 inbox of that session's role (the sandbox's main session, or one thread;
