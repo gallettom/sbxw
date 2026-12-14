@@ -238,6 +238,12 @@ pub struct App {
     /// Sandboxes whose test worker runs: one at a time each. Locked after
     /// `tests`.
     pub(crate) tests_workers: Mutex<HashSet<String>>,
+    /// Under `test_queue = "per_machine"`: which sandbox's job holds the
+    /// machine, and whose workers wait for it (see `svc::testq`). Locked
+    /// after `tests`, nothing locked under it.
+    pub(crate) tests_machine: Mutex<crate::svc::testq::MachineUse>,
+    /// Told when the machine is let go, or a waiter left.
+    pub(crate) tests_machine_free: tokio::sync::Notify,
     /// Bumped at every change of `tests`: what a waiting request watches.
     pub(crate) tests_tick: tokio::sync::watch::Sender<u64>,
     /// Every agent session's inbox, as in `state/inbox.json` (see `svc::inbox`).
@@ -346,6 +352,8 @@ impl AppBuilder {
             remote_access,
             tests: Mutex::new(tests),
             tests_workers: Mutex::new(HashSet::new()),
+            tests_machine: Mutex::new(Default::default()),
+            tests_machine_free: tokio::sync::Notify::new(),
             tests_tick: tokio::sync::watch::channel(0).0,
             inbox: Mutex::new(inbox),
             inbox_seen: Mutex::new(HashMap::new()),

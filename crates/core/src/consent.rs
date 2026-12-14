@@ -309,6 +309,7 @@ mod tests {
         let harmless = "web_shell = \"bash\"\nworkdir = \"web\"\nvolumes = [\"/home/agent/.npm\"]\nclaude_model = \"opus\"\n\
             models = [{ id = \"claude-opus-5-5\", label = \"O\" }]\npull = \"never\"\nkeep_running = true\nnetwork_deny = [\"x.com\"]\n\
             cpus = 8\nmemory = \"16g\"\nfuse = false\nroot_size = \"40g\"\ndocker_size = \"60g\"\nmax_agent_sessions = 9\n\
+            test_queue = \"per_machine\"\n\
             keep_awake = \"always\"\nkeep_awake_min_battery = 1\nbattery_warn_below = 50\nterminal_color = \"#000000\"\n\
             terminal_bar_color = \"#111111\"\nterminal_text_color = \"auto\"\ncache = false\nskills = \"off\"\n\
             [env]\nHTTP_PROXY = \"http://x\"\n[mac]\nidle_release_minutes = 1\npause_after_minutes = 2\nstop_after_minutes = 3\nforce_stop_after_minutes = 4\n\
@@ -319,7 +320,7 @@ mod tests {
         let known = [
             "web_addr", "agent_addr", "remote_addr", "web_shell", "network_allow", "network_deny", "ip_per_app", "ports", "kits", "kit_mounts",
             "workdir", "workspaces", "carve", "cpus", "memory", "fuse", "root_size", "docker_size", "volumes", "cache", "cache_ttl_days",
-            "claude_model", "models", "skills", "pull", "template", "keep_running", "chrome", "max_agent_sessions", "keep_awake",
+            "claude_model", "models", "skills", "pull", "template", "keep_running", "chrome", "max_agent_sessions", "test_queue", "keep_awake",
             "keep_awake_min_battery", "battery_warn_below", "monitor_cmd", "terminal_color", "terminal_bar_color",
             "terminal_text_color", "env", "env_files", "mac", "voice", "phone_skills",
             // Display and guidance text only: no host access.

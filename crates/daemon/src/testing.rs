@@ -74,6 +74,12 @@ pub fn app_in_with(dir: &Path, answer: impl Fn(&[String]) -> Output + Send + Syn
     (build(dir, fake.clone()), fake)
 }
 
+/// [`app_in_with`] with its own daemon config.
+pub fn app_in_with_config(dir: &Path, cfg: Config, answer: impl Fn(&[String]) -> Output + Send + Sync + 'static) -> (Arc<App>, Arc<Fake>) {
+    let fake = Fake::new(answer);
+    (build_with(dir, fake.clone(), cfg), fake)
+}
+
 pub fn app() -> (tempfile::TempDir, Arc<App>) {
     let d = tempfile::tempdir().unwrap();
     let a = app_in(d.path());

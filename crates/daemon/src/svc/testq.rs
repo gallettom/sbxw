@@ -16,9 +16,17 @@
 //! * Jobs and results live in `state/tests.json`: a job id outlives a daemon
 //!   restart, a job that was running runs again, and a result stays reusable.
 //!   See `sbxw_core::testq` for the rules.
+//! * `test_queue = "per_machine"` in the daemon's config: one job at a time
+//!   on the whole machine, the oldest queued job first, whatever its
+//!   sandbox ([`MachineUse`]). A job waiting for the machine is still
+//!   `queued`, and says why (`waiting`, in `list_tests`; the CI's detail on
+//!   the Board). The default, `per_sandbox`, is one at a time per sandbox.
+//!   Inside a sandbox, the run script's lock also keeps a thread's
+//!   `scripts/run-suite.sh` apart from a battery (`sbxw_sbx::scripts`).
 
 use crate::app::{now_ms, App};
 use sbxw_core::plans::{Plan, PlanState, Variant};
+use sbxw_core::config::TestQueue;
 use sbxw_core::team;
 use sbxw_core::testq::{self, Ask, Attempt, Book, Job, JobState, Outcome, TestResult, Took};
 use sbxw_core::{SandboxRef, ThreadName};
@@ -216,7 +224,7 @@ impl App {
         plans
             .iter()
             .map(|p| {
-                let active: Vec<_> = b.plan_active(&s, &p.id).into_iter().map(job_view).collect();
+                let active: Vec<_> = b.plan_active(&s, &p.id).into_iter().map(|j| self.tests_job_view(j)).collect();
                 let latest: Vec<_> = b.plan_latest(&s, &p.id, testq::LIST_DONE_JOBS).into_iter().map(job_view).collect();
                 serde_json::json!({ "plan": plan_tests_view(Some(p)), "active": active, "latest": latest })
             })
@@ -308,9 +316,27 @@ impl App {
 
     /// Runs the sandbox's jobs one after the other, oldest first. Gives up its
     /// slot under the book's lock, so a job queued meanwhile is never left
-    /// without a worker (`tests_request` queues, then kicks).
+    /// without a worker (`tests_request` queues, then kicks). Under
+    /// `per_machine`, each job first waits for the machine ([`Self::tests_machine_turn`]),
+    /// still queued meanwhile, and holds it until it is done.
     async fn tests_worker(self: Arc<Self>, sandbox: String) {
         loop {
+            let turn = if self.cfg.test_queue == TestQueue::PerMachine {
+                match self.tests_machine_turn(&sandbox).await {
+                    Some(t) => Some(t),
+                    None => {
+                        let book = self.tests.lock().unwrap();
+                        if oldest_queued(&book, &sandbox).is_none() {
+                            self.tests_workers.lock().unwrap().remove(&sandbox);
+                            return;
+                        }
+                        // Queued meanwhile: wait for the machine again.
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let job = {
                 let mut book = self.tests.lock().unwrap();
                 match book.start_next(&sandbox, now_ms()) {
@@ -339,8 +365,82 @@ impl App {
                     self.test_job_noted(j.plan.as_deref(), &done, &j.by, Some(team::REUSE_JOINED));
                 }
             }
+            drop(turn);
             self.tests_changed();
         }
+    }
+
+    /// Under `per_machine`: wait until the machine is free and this
+    /// sandbox's oldest queued job is the oldest of all those waiting for it,
+    /// then hold it. `None`: the sandbox has no job queued any more.
+    async fn tests_machine_turn(&self, sandbox: &str) -> Option<MachineTurn<'_>> {
+        let mut said = false;
+        loop {
+            let free = self.tests_machine_free.notified();
+            tokio::pin!(free);
+            free.as_mut().enable();
+            let plan = {
+                let book = self.tests.lock().unwrap();
+                let mut m = self.tests_machine.lock().unwrap();
+                let Some(mine) = oldest_queued(&book, sandbox) else {
+                    if m.waiting.remove(sandbox) {
+                        // Another waiter may have let this one go first.
+                        self.tests_machine_free.notify_waiters();
+                    }
+                    return None;
+                };
+                if m.running.is_none() {
+                    let first = m.waiting.iter().chain(std::iter::once(&sandbox.to_string())).filter_map(|s| oldest_queued(&book, s).map(|j| (j.queued_ms, j.id.clone(), s.clone()))).min();
+                    if first.is_some_and(|(_, _, s)| s == sandbox) {
+                        m.waiting.remove(sandbox);
+                        m.running = Some(sandbox.to_string());
+                        let plan = mine.plan.clone();
+                        drop((m, book));
+                        if said {
+                            tracing::info!("tests: '{sandbox}' has the machine");
+                            self.tests_machine_told(plan.as_deref());
+                        }
+                        return Some(MachineTurn { app: self, sandbox: sandbox.to_string() });
+                    }
+                }
+                m.waiting.insert(sandbox.to_string());
+                (!said).then(|| (mine.plan.clone(), m.running.clone()))
+            };
+            if let Some((plan, running)) = plan {
+                said = true;
+                tracing::info!("tests: '{sandbox}' waits for the machine ({})", running.as_deref().unwrap_or("-"));
+                self.tests_machine_told(plan.as_deref());
+            }
+            free.await;
+        }
+    }
+
+    /// A sandbox's jobs started or stopped waiting for the machine: what
+    /// `list_tests` and the Board show changed.
+    fn tests_machine_told(&self, plan: Option<&str>) {
+        self.tests_tick.send_modify(|n| *n = n.wrapping_add(1));
+        if let Some(p) = plan {
+            self.team_changed(p);
+        }
+    }
+
+    /// Why a sandbox's queued jobs have not started, when it is the machine:
+    /// `None` when they are not waiting for it.
+    pub fn tests_machine_wait(&self, sandbox: &str) -> Option<String> {
+        let m = self.tests_machine.lock().unwrap();
+        m.waiting.contains(sandbox).then(|| machine_wait_words(m.running.as_deref()))
+    }
+
+    /// A job as an agent reads it, with why it waits when it waits for the
+    /// machine.
+    pub fn tests_job_view(&self, job: &Job) -> serde_json::Value {
+        let mut v = job_view(job);
+        if job.state == JobState::Queued {
+            if let Some(why) = self.tests_machine_wait(&job.sandbox) {
+                v["waiting"] = why.into();
+            }
+        }
+        v
     }
 
     async fn tests_run_job(&self, job: &Job) -> TestResult {
@@ -469,6 +569,45 @@ pub(crate) fn space_bounds() -> SpaceBounds {
     }
     let gb = |n: u64| n << 20;
     SpaceBounds { cap_kb: gb(testq::TARGET_CAP_GB), low_kb: gb(testq::TARGET_LOW_FREE_GB), need_kb: gb(testq::RUN_NEEDS_GB) }
+}
+
+/// Under `test_queue = "per_machine"`: the sandbox whose job holds the
+/// machine, and the sandboxes whose workers wait for it.
+#[derive(Debug, Default)]
+pub struct MachineUse {
+    pub running: Option<String>,
+    pub waiting: std::collections::BTreeSet<String>,
+}
+
+/// A sandbox's hold on the machine: let go when dropped.
+struct MachineTurn<'a> {
+    app: &'a App,
+    sandbox: String,
+}
+
+impl Drop for MachineTurn<'_> {
+    fn drop(&mut self) {
+        let mut m = self.app.tests_machine.lock().unwrap();
+        if m.running.as_deref() == Some(self.sandbox.as_str()) {
+            m.running = None;
+        }
+        drop(m);
+        self.app.tests_machine_free.notify_waiters();
+    }
+}
+
+/// The oldest job of `sandbox` still queued.
+fn oldest_queued<'b>(book: &'b Book, sandbox: &str) -> Option<&'b Job> {
+    book.active(sandbox).into_iter().filter(|j| j.state == JobState::Queued).min_by_key(|j| (j.queued_ms, j.id.clone()))
+}
+
+/// What a job waiting for the machine says, in the queue's own word.
+pub fn machine_wait_words(running: Option<&str>) -> String {
+    let at_work = match running {
+        Some(sb) => format!(", where the tests of '{sb}' run"),
+        None => String::new(),
+    };
+    format!("queued: waiting for the machine{at_work} (test_queue = \"per_machine\": one test job at a time on this machine, the oldest first)")
 }
 
 fn short(commit: &str) -> &str {

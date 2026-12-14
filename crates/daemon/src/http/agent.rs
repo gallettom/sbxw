@@ -466,12 +466,12 @@ async fn tests_run(State(app): S, Agent(me): Agent, Json(b): Json<TestsRunBody>)
         sbxw_core::testq::Took::Reused => "reused",
     };
     let job = app.tests_wait(&job.id, &me, wait_bound(b.timeout)).await?;
-    Ok(ok_with(json!({ "job": crate::svc::testq::job_view(&job), "took": took })))
+    Ok(ok_with(json!({ "job": app.tests_job_view(&job), "took": took })))
 }
 
 async fn tests_check(State(app): S, Agent(me): Agent, Json(b): Json<WaitBody>) -> ApiResult {
     let job = app.tests_wait(b.id.trim(), &me, wait_bound(b.timeout)).await?;
-    Ok(ok_with(json!({ "job": crate::svc::testq::job_view(&job) })))
+    Ok(ok_with(json!({ "job": app.tests_job_view(&job) })))
 }
 
 #[derive(Deserialize, Default)]
@@ -487,7 +487,7 @@ async fn tests_list(State(app): S, Agent(me): Agent, Json(b): Json<TestsListBody
     let thread = thread_of(b.thread)?;
     let plan = app.tests_plan(&me, thread.as_ref(), b.plan.as_deref());
     let (active, latest) = app.tests_jobs(&me);
-    let view = |v: Vec<sbxw_core::testq::Job>| v.iter().map(crate::svc::testq::job_view).collect::<Vec<_>>();
+    let view = |v: Vec<sbxw_core::testq::Job>| v.iter().map(|j| app.tests_job_view(j)).collect::<Vec<_>>();
     let plans = app.tests_plans_of(&me, thread.as_ref(), b.plan.as_deref(), b.lead.as_deref());
     Ok(ok_with(json!({
         "plan": crate::svc::testq::plan_tests_view(plan.as_ref()),
