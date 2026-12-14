@@ -15,6 +15,14 @@ use std::time::{Duration, Instant};
 /// never reach it.
 pub const DEADLINE: Duration = Duration::from_secs(240);
 
+/// How many answers may start a wait's quiet frames again before the test
+/// says the window never settles: a count, not a time, so a loaded machine
+/// cannot stretch it. With the deadline, a wait draws at most
+/// `(RESTARTS + 1) * pace.quiet` frames. Measured: at most 2 in a wait of
+/// `text_and_very_long_files_scroll_and_stay_inside_the_budgets` beside 24
+/// busy cores (2026-12-11).
+pub const RESTARTS: usize = 50;
+
 /// How the frames of a wait run.
 #[derive(Clone, Copy)]
 pub struct Pace {
@@ -57,26 +65,50 @@ pub fn settle(rt: &mut Runtime<App>) {
 /// Frames the window, each followed (or preceded) by the app's per-frame
 /// work as main.rs runs it (`App::poll`), until the fixture's link has been
 /// quiet for `pace.quiet` frames in a row; while a call is under way it
-/// polls without drawing. Panics with what was still pending once
-/// [`DEADLINE`] passes.
+/// polls without drawing. Panics with what was still pending when one wait
+/// for the link lasts [`DEADLINE`].
+///
+/// Only answers that changed the window start the quiet frames again. The
+/// features read some data again on timers of real time (`feats_poll`,
+/// every few seconds: approvals, threads, usage); on a loaded machine where
+/// a frame took over a second, one of those reads came within every 12
+/// frames, and a wait that counted any call as noise never ended
+/// (`text_and_very_long_files_scroll_and_stay_inside_the_budgets` reached
+/// the deadline with hundreds of answers of under a millisecond each). An
+/// answer that changes nothing needs no frame drawn after it.
 pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
-    let end = Instant::now() + DEADLINE;
     let start = Instant::now();
     let (mut waited, mut frames) = (Duration::ZERO, 0);
     let mut quiet = 0;
+    let mut restarts = 0;
+    // What the last answers that changed the window changed, for the panic.
+    let mut changed: Vec<String> = vec![];
     loop {
         // The link's answers come on threads of its own: wait for them
         // without drawing (a frame drawn meanwhile only costs time), taking
-        // what arrives as the window's loop does.
+        // what arrives as the window's loop does. The deadline counts one
+        // wait: a call that is never answered, not the frames drawn between
+        // answers.
+        let end = Instant::now() + DEADLINE;
+        let mut brought = false;
+        let before = pending(&rt.state).map(|_| rt.state.feats.data.clone());
         while let Some(what) = pending(&rt.state) {
-            quiet = 0;
-            assert!(Instant::now() < end, "the window never settled in {DEADLINE:?}: {what}");
+            assert!(Instant::now() < end, "the window waited {DEADLINE:?} for its link: {what}");
             std::thread::sleep(Duration::from_millis(5));
             waited += Duration::from_millis(5);
             let c = *clock;
-            rt.update(|s, tx| {
-                s.poll(c, tx);
-            });
+            rt.update(|s, tx| brought |= s.poll(c, tx));
+        }
+        if brought {
+            quiet = 0;
+            restarts += 1;
+            let data = &rt.state.feats.data;
+            let keys: Vec<&str> = data.iter().filter(|(k, v)| before.as_ref().and_then(|b| b.get(*k)) != Some(*v)).map(|(k, _)| k.as_str()).collect();
+            changed.push(if keys.is_empty() { "no feature's data (the list, a pane, the app's own state)".into() } else { keys.join(", ") });
+            if changed.len() > 5 {
+                changed.remove(0);
+            }
+            assert!(restarts <= RESTARTS, "the window kept changing: {RESTARTS} answers in a row started its quiet frames again; the last ones changed: {}", changed.join(" | "));
         }
         if quiet >= pace.quiet {
             break;
@@ -99,7 +131,38 @@ pub fn settle_with(rt: &mut Runtime<App>, clock: &mut f64, pace: Pace) {
     }
     if std::env::var_os("SBXW_TEST_WAITLOG").is_some() {
         let test = std::thread::current().name().unwrap_or("?").to_string();
-        eprintln!("WAITLOG {test} {} {frames} {} {}", pace.quiet, waited.as_millis(), start.elapsed().as_millis());
+        eprintln!("WAITLOG {test} {} {frames} {restarts} {} {} {}", pace.quiet, waited.as_millis(), start.elapsed().as_millis(), changed.join(" | "));
+    }
+}
+
+/// Loads `path` as the screen `name`, recorded in the app's store as an
+/// override it already knows. The app marks an override file older than its
+/// own binary as made for an older version (shell.rs, `check_overrides`):
+/// stale, with a notice over the window. The binary's time is the host's (the
+/// worktree is mounted) and a temp file's the guest's; after a pause of the
+/// VM the guest's clock lags the host's (72 s seen on 2026-12-12), and a
+/// test's fresh screen, written just after a build, read as stale. That check
+/// is not these tests' subject.
+pub fn load_screen(rt: &mut Runtime<App>, name: &str, path: &std::path::Path) {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    rt.update(|s, _| {
+        let builtin = crate::shell::store::hash(crate::screen::builtin(name).unwrap_or(""));
+        s.store.set_in("overrides", name, serde_json::json!({ "builtin": builtin, "override": crate::shell::store::hash(&text) }));
+        s.screens.iter_mut().find(|x| x.name == name).unwrap_or_else(|| panic!("no screen {name}")).load_file(path.to_path_buf());
+    });
+}
+
+/// Changes the sandbox list the app holds (`f`), and makes the fixture
+/// daemon answer the same list. The link reads the list again every 15 s of
+/// real time (client.rs, `REFRESH_EVERY`): a list changed in the app alone
+/// came back as the fixture's on a loaded machine, a sandbox it does not
+/// list had its panes emptied (shell.rs, "A sandbox gone from the list"),
+/// and the test checked a window it had not built. Use it in every test
+/// whose waits run `App::poll` (it takes the link's news).
+pub fn set_sandboxes(a: &mut App, f: impl FnOnce(&mut Vec<crate::client::Sandbox>)) {
+    f(&mut a.sandboxes);
+    if let Some(fx) = a.fixture_daemon() {
+        fx.set_sandboxes(a.sandboxes.clone());
     }
 }
 

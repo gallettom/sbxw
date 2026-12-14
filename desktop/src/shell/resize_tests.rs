@@ -24,7 +24,9 @@ fn rig() -> Rig {
     // The fixture daemon's first lists in, then ours over them.
     settle(&mut r);
     r.rt.update(|s, _| {
-        s.sandboxes = ["a", "b", "c", "d"].iter().map(|n| crate::client::Sandbox::new(n, "claude", "running")).collect();
+        // The fixture daemon lists them too: its list read again every 15 s
+        // of real time would empty their panes (test_support::set_sandboxes).
+        crate::test_support::set_sandboxes(s, |l| *l = ["a", "b", "c", "d"].iter().map(|n| crate::client::Sandbox::new(n, "claude", "running")).collect());
         s.feats.data.insert("leads".into(), serde_json::json!(["a"]));
         s.feats.data.entry("plans").or_insert(serde_json::json!([]));
         s.push_data();

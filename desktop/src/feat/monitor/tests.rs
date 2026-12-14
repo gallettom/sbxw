@@ -1647,29 +1647,46 @@ fn four_hundred_items_render_within_budget() {
     }
     let rows = conv_rows(&d["monitor"]);
     assert_eq!(STATE().lock().unwrap().conv.logs.values().map(|h| h.items.len()).max(), Some(400));
-    let h = host();
-    let t = std::time::Instant::now();
-    let n = h.render(&d).unwrap();
-    let first_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let conv_built = |n: &Node| find(n, "test-conv-built").unwrap().text.trim_start_matches("conv ").parse::<f64>().unwrap();
+    // Each time is the fastest of SAMPLES renders of the same work: a loaded
+    // machine only adds time to some of them (a lone render took 317.7 ms
+    // beside 24 busy cores, against its 200 ms bound), while a render that
+    // got slower costs more in every one.
+    const SAMPLES: usize = 5;
+    let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+    // The first render of a host builds every row.
+    let (mut first_ms, mut h, mut n) = (f64::MAX, host(), None);
+    for _ in 0..SAMPLES {
+        let fresh = host();
+        let t = std::time::Instant::now();
+        let r = fresh.render(&d).unwrap();
+        first_ms = first_ms.min(ms(t));
+        (h, n) = (fresh, Some(r));
+    }
+    let n = n.unwrap();
     let mut all = vec![];
     walk(&n, &mut all);
-    let conv_built = |n: &Node| find(n, "test-conv-built").unwrap().text.trim_start_matches("conv ").parse::<f64>().unwrap();
-    let b1 = conv_built(&n);
-    // One more item: the rows are memoised by id and content.
-    let mut more = items.clone();
-    more.push(it(s + 1, "assistant_text", json!({ "text": "One more." })));
-    put_log(&mut d, "billing-api", "s-bill-main", json!({ "items": more }));
-    let a = on_event(&Ctx { data: &d }, "history", &json!({ "sandbox": "billing-api", "session_id": "s-bill-main", "seq": s + 1 }));
-    serve(&mut d, a);
-    let t = std::time::Instant::now();
-    let n2 = h.render(&d).unwrap();
-    let next_ms = t.elapsed().as_secs_f64() * 1000.0;
-    let b2 = conv_built(&n2);
-    eprintln!("400 items: {} rows, {} elements; read+build {built_ms:.1} ms, first render {first_ms:.1} ms, next {next_ms:.1} ms, rows built {b1} then {}", rows.len(), all.len(), b2 - b1);
+    let mut b1 = conv_built(&n);
+    // One more item: the rows are memoised by id and content. Each sample
+    // adds one, so each next render builds the same few rows.
+    let (mut next_ms, mut more, mut seq) = (f64::MAX, items.clone(), s);
+    for i in 0..SAMPLES {
+        seq += 1;
+        more.push(it(seq, "assistant_text", json!({ "text": format!("One more ({i}).") })));
+        put_log(&mut d, "billing-api", "s-bill-main", json!({ "items": more.clone() }));
+        let a = on_event(&Ctx { data: &d }, "history", &json!({ "sandbox": "billing-api", "session_id": "s-bill-main", "seq": seq }));
+        serve(&mut d, a);
+        let t = std::time::Instant::now();
+        let n2 = h.render(&d).unwrap();
+        next_ms = next_ms.min(ms(t));
+        let b2 = conv_built(&n2);
+        assert!(b2 - b1 <= 4.0, "a new item builds a few rows again, not all: {}", b2 - b1);
+        b1 = b2;
+    }
+    eprintln!("400 items: {} rows, {} elements; read+build {built_ms:.1} ms, first render {first_ms:.1} ms, next {next_ms:.1} ms (fastest of {SAMPLES})", rows.len(), all.len());
     assert!(all.len() < 5000, "under the element cap: {}", all.len());
-    assert!(b2 - b1 <= 4.0, "a new item builds a few rows again, not all: {}", b2 - b1);
-    // Debug build, a loaded machine: generous bounds (PERF.md's are for release, in perf.sh).
-    assert!(first_ms < 400.0 && next_ms < 200.0, "render {first_ms:.1} ms, then {next_ms:.1} ms");
+    // Debug build: generous bounds (PERF.md's are for release, in perf.sh).
+    assert!(first_ms < 400.0 && next_ms < 200.0, "render {first_ms:.1} ms, then {next_ms:.1} ms (fastest of {SAMPLES})");
 }
 
 /// The subscription lasts 120 s from each read: a report of the session

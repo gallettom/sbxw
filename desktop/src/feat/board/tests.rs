@@ -520,15 +520,16 @@ fn one_event_appended_renders_once_and_keeps_the_rest() {
     open(&mut rt, json!({ "team": "p-run" }));
     let renders = |rt: &Runtime<App>| rt.state.screens.iter().find(|s| s.name == SCREEN).map(|s| s.renders).unwrap_or(0);
     let keys_now = |rt: &Runtime<App>| -> BTreeSet<String> { rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("board-msg-")).collect() };
-    let (r0, k0) = (renders(&rt), keys_now(&rt));
-    let t = std::time::Instant::now();
+    // The work counted, not the wall time it took: a 3 s bound failed at 4 to 5 s
+    // beside other test runs.
+    let others = |rt: &Runtime<App>| -> u64 { rt.state.screens.iter().filter(|s| s.name != SCREEN).map(|s| s.renders).sum() };
+    let (r0, k0, o0) = (renders(&rt), keys_now(&rt), others(&rt));
     append(&mut rt, note_event("l999", "The helper is in api/src/money.rs."));
-    let took = t.elapsed();
-    let (r1, k1) = (renders(&rt), keys_now(&rt));
+    let (r1, k1, o1) = (renders(&rt), keys_now(&rt), others(&rt));
     // The refresh's two answers (the list, the page): two renders at most.
     assert!(r1 - r0 <= 3, "{} renders for one event", r1 - r0);
     assert!(k0.is_subset(&k1) && k1.contains("board-msg-l999"), "the rows already there stay, the new one is added");
-    assert!(took < std::time::Duration::from_secs(3), "{took:?} in a debug build");
+    assert_eq!(o1, o0, "an event of the board renders no other screen");
 }
 
 // ── The polish after the first Mac test ──────────────────────────────────

@@ -336,16 +336,43 @@ async fn main_moving_under_two_plans_rebuilds_one_at_a_time_and_the_watch_sees_i
     r.until("p1", MergeState::MergedCi).await;
     r.propose("p2", &["b"]).await;
     r.until("p2", MergeState::MergedCi).await;
+    // p1 as a look at main read it before main moved: the look that p2's
+    // own end starts (`ci_schedule` after its tests) can still hold this
+    // while the watch below rebuilds p1, and act on it after. Read before
+    // the commit: after it, that look may have rebuilt p1 already.
+    let seen = r.app.plan("p1").unwrap();
+    assert_eq!(seen.ci().unwrap().run, 1);
     commit(r.ws.path(), "c.txt", "elsewhere");
+    let main = r.main();
     r.app.ci_watch(None).await;
-    // p1 passed first: it rebuilds, p2 waits its turn, then follows.
-    assert_ne!(r.state("p1"), MergeState::CiStale);
-    assert_eq!(r.state("p2"), MergeState::CiStale);
-    let why = r.app.plan_view(&r.app.plan("p2").unwrap())["merge_status"]["why_not"].as_str().unwrap_or("").to_string();
-    assert!(why.contains("waits its turn"), "{why}");
-    r.until("p1", MergeState::MergedCi).await;
+    // p1 passed first: it rebuilds, p2 waits its turn, then follows. The
+    // order is read from the logs below, not at this instant: p2's end
+    // look may have marked both stale and not yet started p1's rebuild
+    // (the watch then finds nothing to do).
+    // While p2 waits, it says why (a loaded machine may be past that
+    // moment already).
+    if r.state("p2") == MergeState::CiStale {
+        let why = r.app.plan_view(&r.app.plan("p2").unwrap())["merge_status"]["why_not"].as_str().unwrap_or("").to_string();
+        assert!(why.contains("waits its turn"), "{why}");
+    }
+    let p1 = r.until("p1", MergeState::MergedCi).await;
     r.until("p2", MergeState::MergedCi).await;
     assert_eq!(r.runs(), 4);
+    // One at a time: p2's rebuild started once p1's had passed.
+    let at = |id: &str, step: &str, run: u64| {
+        let log = r.app.plans.lock().unwrap().log_of(id);
+        log.entries.iter().find(|e| e.data["step"] == step && e.data["run"] == run).map(|e| e.at).unwrap_or_else(|| panic!("{id}: no {step} of run {run}"))
+    };
+    assert!(at("p1", "passed", 2) <= at("p2", "rebuild", 2), "p2 rebuilt while p1 was");
+    // The overlap: the look that read p1 before its rebuild comes to mark
+    // it stale on the main p1 was just rebuilt and tested on. Refused: p1
+    // stays Merged to CI there, and nothing is built or tested again.
+    assert_eq!(p1.ci().unwrap().base.as_deref(), Some(main.as_str()));
+    let e = r.app.ci_stale_seen(&seen, &main, None).unwrap_err();
+    assert!(e.contains("rebuilt since it was read"), "{e}");
+    r.app.ci_watch(None).await;
+    assert_eq!((r.state("p1"), r.state("p2")), (MergeState::MergedCi, MergeState::MergedCi));
+    assert_eq!(r.runs(), 4, "no run more");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -528,6 +555,8 @@ async fn a_commit_the_ci_did_not_test_is_refused_at_the_click_and_rebuilt() {
     r.until("p1", MergeState::MergedCi).await;
     let before = r.main();
     branch_commit(r.ws.path(), "a", "more.txt", "after the pass");
+    // p1 as a second click reads it now, before the first one's rebuild.
+    let seen = r.app.plan("p1").unwrap();
     // The click, from the desktop or the web UI: no pins.
     let e = r.app.plan_merge("p1", false, None).await.unwrap_err();
     assert!(e.starts_with("sbxw/a has 1 commit the CI branch did not test"), "{e}");
@@ -536,6 +565,15 @@ async fn a_commit_the_ci_did_not_test_is_refused_at_the_click_and_rebuilt() {
     let c = p.ci().unwrap();
     assert_eq!((c.builds, c.rebuilt_because.as_deref()), (2, Some("sbxw/a has 1 commit the CI branch did not test")));
     assert!(r.lead_line("[sbxw] Plan p1").await.contains("did not test"), "the lead hears of the rebuild");
+    // The overlap: that second click, holding p1 as it was before run 2,
+    // comes after run 2 was built and tested with the commit. Refused with
+    // the same words, nothing merged, and run 2 is not marked stale: no
+    // build more, Merge still offered on the tested tip.
+    let e = r.app.plan_merge_ci(seen, &r.sb, false, None, None).await.unwrap_err();
+    assert!(e.starts_with("sbxw/a has 1 commit the CI branch did not test: sbxw rebuilds the CI branch"), "{e}");
+    assert_eq!(r.main(), before, "nothing reached main");
+    let p = r.app.plan("p1").unwrap();
+    assert_eq!((p.merge.as_ref().unwrap().state, p.ci().unwrap().builds), (MergeState::MergedCi, 2));
     r.app.plan_merge("p1", false, None).await.unwrap();
     assert!(r.ws.path().join("more.txt").exists(), "the commit landed once tested");
 }

@@ -265,7 +265,7 @@ return {
 }
 "#).unwrap();
         let mut rt = window(1284.0, 816.0);
-        rt.update(|s, _| s.screens.iter_mut().find(|x| x.name == "topbar").unwrap().load_file(path.clone()));
+        crate::test_support::load_screen(&mut rt, "topbar", &path);
         settle(&mut rt);
         std::fs::remove_dir_all(&dir).ok();
         let role = |k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.role);
