@@ -131,8 +131,13 @@ fn a_pending_plan_opens_in_the_review_filling_the_window_with_the_whole_plan() {
     assert!(acts.contains(&Action::Fetch { key: REVIEW.into(), path: "/api/plans/p-1/review".into() }), "{acts:?}");
     assert!(acts.contains(&Action::OpenModal { screen: "plan-review".into(), arg: json!("p-1") }), "{acts:?}");
     assert!(find_key(&tree, "plan-approve").is_none(), "the plan dialog no longer approves a pending plan");
-    // The document.
-    let (_, tree) = review_screen(&d);
+    // The document, its thread cards unfolded (Expand all).
+    let (h, tree) = review_screen(&d);
+    assert!(find_key(&tree, "pt-1-summary").is_some() && find_key(&tree, "pt-1-goal").is_none(), "cards start collapsed");
+    let mut d = d.clone();
+    let acts = intent(&d, press(&h, &tree, "plan-expand-all", J::Null)).unwrap();
+    run_all(&mut d, acts);
+    let tree = redraw(&h, &d);
     assert!(find_key(&tree, "rv-split").is_some(), "the plan beside the remarks");
     let s = find_key(&tree, "rv-summary").expect("the summary");
     assert_eq!((s.kind, s.text.as_str()), (crate::luau::Kind::Markdown, p["summary"].as_str().unwrap()));
@@ -195,8 +200,10 @@ fn a_selection_drafts_a_remark_through_its_intent_with_target_quote_and_range() 
     let rv = &d[REVIEW]["review"];
     assert_eq!(rv["drafts"].as_array().unwrap().len(), 1, "{rv}");
     assert_eq!(rv["drafts"][0]["target"], "thread:web-page:goal");
-    // Drawn: a numbered badge on the thread, its card, the passage painted.
+    // Drawn: a numbered badge on the thread, its card (unfolded by the
+    // remark), the passage painted.
     let tree = redraw(&h, &d);
+    assert!(find_key(&tree, "pt-2-goal").is_some(), "the remarked card unfolded");
     let doc = find_key(&tree, "rv-doc").unwrap();
     assert!(doc.marks.iter().any(|m| m.key == "pt-2-goal" && (m.from, m.to) == (a, b) && m.quote == "cents" && m.tone == "amber"), "{:?}", doc.marks);
     let card = find_key(&tree, "rv-r-r1").expect("the draft's card");
@@ -392,6 +399,12 @@ fn a_second_version_shows_its_changes_and_the_answers_and_v1_as_it_was() {
     assert!(find_key(&tree, "rv-version-1").is_some() && find_key(&tree, "rv-version-2").is_some());
     assert!(find_key(&tree, "rv-earlier").is_none());
     assert_eq!(find_key(&tree, "rv-changes-line").unwrap().text, "1 thread added, 1 removed, 4 fields changed");
+    // Changed, added and removed threads start unfolded; the unchanged one collapsed.
+    for (k, open) in [("pt-1", true), ("pt-2", true), ("pt-3", true), ("pt-4", false)] {
+        assert_eq!(find_key(&tree, &format!("{k}-summary")).is_none(), open, "{k} unfolded: {open}");
+    }
+    assert_eq!(find_key(&tree, "pt-4-name").unwrap().text, "web-copy");
+    assert!(all_text(find_key(&tree, "pt-removed-docs-update").unwrap()).contains("Document the v2 routes"), "the removed thread unfolded");
     let doc = find_key(&tree, "rv-doc").unwrap();
     let goal = find_key(&tree, "pt-1-goal-d").expect("api-routes' goal with its changes");
     assert!(goal.text.contains("keep") && goal.text.contains("remove"), "both runs drawn: {}", goal.text);
@@ -516,6 +529,12 @@ fn the_review_answers_tab_escape_and_the_selection_chord() {
     let plain = |k: rune::Key| rune::KeyEvent { key: k, mods: rune::Mods::default() };
     let focused = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
     assert_eq!(focused(&rt).as_deref(), Some("rv-comment"), "the general comment has the keyboard");
+    // A click on api-routes' collapsed header unfolds it.
+    assert!(rt.presented("pt-1-goal").is_none(), "collapsed");
+    let (r, _) = rt.presented("pt-1-summary").expect("its summary");
+    rt.pointer_down(r[0] + 4.0, r[1] + r[3] / 2.0);
+    rt.pointer_up(r[0] + 4.0, r[1] + r[3] / 2.0);
+    crate::test_support::settle(&mut rt);
     // A drag on api-routes' goal: selected, its menu over it.
     let (r, _) = rt.presented("pt-1-goal").expect("api-routes' goal in view");
     let (x0, y0) = (r[0] + 1.0, r[1] + 8.0);
@@ -583,4 +602,132 @@ fn the_review_answers_tab_escape_and_the_selection_chord() {
     rt.key(plain(rune::Key::Escape));
     frames(&mut rt);
     assert!(rt.state.feats.modal.is_none(), "then the dialog");
+}
+
+/// Rule (the person's, T-57: "the plan cannot be read at a glance"): each
+/// thread's card starts collapsed to one line: the goal's first sentence
+/// (cut at a word near 160 characters, never inside one), the model and
+/// the effort ("Default" for none), the repository when the workspace has
+/// several, how much it owns, and its remarks' count in their tone. A press
+/// on its header, or Space, unfolds it to the whole card and folds it
+/// again; Expand all and Collapse all do every card; Edit, a Remark item
+/// and its remark pressed in the remarks column unfold it (the last brings
+/// it into view). The state is the feature's, kept across closing and
+/// opening the dialog, and never sent to the daemon.
+#[test]
+fn thread_cards_start_collapsed_and_unfold_by_press_key_remark_or_edit() {
+    let mut d = fixture("plan-review-drafts");
+    // Three goals: one short sentence (the lead's), a long first sentence,
+    // none ending (with a list's number and an abbreviation, which do not end one).
+    let short = d["plans"][0]["threads"][0]["goal"].as_str().unwrap().to_string();
+    let long = "Return order totals as integer cents in every route of the orders API, including the list, the detail, the export and the webhook payloads sent to partners when an order changes. Then the rest.";
+    let flat = "1. rewrite the docs, e.g. the v2 routes\nfor each route   with a request and its answer";
+    for (i, g) in [(1, long), (2, flat)] {
+        d["plans"][0]["threads"][i]["goal"] = json!(g);
+        d[REVIEW]["review"]["versions"][0]["threads"][i]["goal"] = json!(g);
+    }
+    let (h, tree) = review_screen(&d);
+    let text = |t: &Node, k: &str| find_key(t, k).unwrap_or_else(|| panic!("no {k}")).text.clone();
+    assert_eq!(text(&tree, "pt-1-summary"), short, "one short sentence: whole");
+    assert_eq!(
+        text(&tree, "pt-2-summary"),
+        "Return order totals as integer cents in every route of the orders API, including the list, the detail, the export and the webhook payloads sent to partners…",
+        "a long first sentence: cut at a word"
+    );
+    assert_eq!(text(&tree, "pt-3-summary"), "1. rewrite the docs, e.g. the v2 routes for each route with a request and its answer", "no sentence end: the goal on one line");
+    assert_eq!(text(&tree, "pt-1-facts"), "api · Sonnet 5.5 · effort high", "the repository (three in the workspace), the model, the effort");
+    assert_eq!(text(&tree, "pt-3-facts"), "docs · Default · effort Default", "none chosen: Default");
+    assert_eq!(text(&tree, "pt-1-owns"), "Owns 2");
+    for i in 1..=3 {
+        for part in ["goal", "scope", "model", "effort", "remove"] {
+            assert!(find_key(&tree, &format!("pt-{i}-{part}")).is_none(), "pt-{i}: collapsed, no {part}");
+        }
+        for part in ["remark", "edit"] {
+            assert!(find_key(&tree, &format!("pt-{i}-{part}")).is_some(), "pt-{i}: its {part} while collapsed");
+        }
+        // Remarks drafted on each thread (r2, r3, r4): counted, amber (not sent).
+        let r = find_key(&tree, &format!("pt-{i}-remarks")).unwrap_or_else(|| panic!("pt-{i}: its remarks counted"));
+        assert_eq!((r.text.as_str(), r.variant.as_deref()), ("1 remark", Some("amber")), "pt-{i}");
+    }
+    // Sent remarks: blue.
+    let (_, sent) = review_screen(&fixture("plan-changes-asked"));
+    assert_eq!(find_key(&sent, "pt-1-remarks").and_then(|r| r.variant.clone()).as_deref(), Some("blue"), "sent remarks in their tone");
+    // A press on the header unfolds the card, nothing sent to the daemon.
+    let fold = |d: &mut J, got: (&'static str, J)| {
+        let acts = intent(d, got).unwrap();
+        assert!(calls(&acts).is_empty(), "never sent: {acts:?}");
+        run_all(d, acts)
+    };
+    let got = press(&h, &tree, "pt-2-head", J::Null);
+    assert_eq!(got, ("plan_review_fold", json!({ "id": "p-1", "version": 1, "thread": "web-page", "open": true })));
+    fold(&mut d, got);
+    assert_eq!(d[UI]["review_open"]["p-1"], json!({ "1:web-page": true }));
+    let tree = redraw(&h, &d);
+    assert_eq!(text(&tree, "pt-2-goal"), long, "unfolded: the goal in full");
+    for part in ["scope", "model", "effort", "remove", "remark", "edit"] {
+        assert!(find_key(&tree, &format!("pt-2-{part}")).is_some(), "pt-2 unfolded: its {part}");
+    }
+    assert!(find_key(&tree, "pt-2-summary").is_none() && find_key(&tree, "pt-1-goal").is_none(), "only that card");
+    // Space (with the keyboard on the header) folds it again.
+    let head = find_key(&tree, "pt-2-head").unwrap();
+    let got = asks(&h, head.on_space.as_deref().expect("Space folds it"), &head.arg, J::Null);
+    assert_eq!(got.1["open"], false);
+    fold(&mut d, got);
+    let tree = redraw(&h, &d);
+    assert!(find_key(&tree, "pt-2-summary").is_some(), "folded again");
+    // Expand all, then one folded, then Collapse all.
+    let got = press(&h, &tree, "plan-expand-all", J::Null);
+    assert_eq!(got, ("plan_review_fold", json!({ "id": "p-1", "version": 1, "open": true })));
+    fold(&mut d, got);
+    let tree = redraw(&h, &d);
+    assert!((1..=3).all(|i| find_key(&tree, &format!("pt-{i}-goal")).is_some()), "every card unfolded");
+    fold(&mut d, press(&h, &tree, "pt-1-head", J::Null));
+    let tree = redraw(&h, &d);
+    assert!(find_key(&tree, "pt-1-summary").is_some() && find_key(&tree, "pt-2-goal").is_some(), "one folded among the unfolded");
+    fold(&mut d, press(&h, &tree, "plan-collapse-all", J::Null));
+    assert_eq!(d[UI]["review_open"]["p-1"], json!({ "1:*": false }), "the single choices replaced");
+    let tree = redraw(&h, &d);
+    assert!((1..=3).all(|i| find_key(&tree, &format!("pt-{i}-summary")).is_some()), "every card collapsed");
+    // Edit unfolds the card, which stays unfolded once done.
+    let got = press(&h, &tree, "pt-3-edit", J::Null);
+    assert_eq!(got, ("plan_review_fold", json!({ "id": "p-1", "version": 1, "thread": "docs-update", "open": true })));
+    fold(&mut d, got);
+    let tree = redraw(&h, &d);
+    assert!(find_key(&tree, "pt-3-edit-goal").is_some(), "the goal in its field");
+    let done = find_key(&tree, "pt-3-edit").unwrap();
+    h.act(done.on.as_deref().unwrap(), &done.arg, &J::Null).unwrap();
+    let tree = redraw(&h, &d);
+    assert!(find_key(&tree, "pt-3-goal").is_some(), "unfolded after Done");
+    // A Remark item on a collapsed card unfolds it.
+    fold(&mut d, press(&h, &tree, "plan-collapse-all", J::Null));
+    let tree = redraw(&h, &d);
+    let acts = intent(&d, press(&h, &tree, "pt-1-remark", json!("unclear"))).unwrap();
+    assert_eq!(one_call(&acts).body, json!({ "kind": "unclear", "target": "thread:api-routes" }));
+    run_all(&mut d, acts);
+    let tree = redraw(&h, &d);
+    assert!(find_key(&tree, "pt-1-goal").is_some() && find_key(&tree, "pt-2-summary").is_some(), "its card unfolded, the others not");
+    assert_eq!(text(&tree, "rv-to-send"), "6 to send");
+    // A remark pressed in the column: its card unfolds and comes into view.
+    fold(&mut d, press(&h, &tree, "plan-collapse-all", J::Null));
+    let tree = redraw(&h, &d);
+    assert!(find_key(&tree, "rv-r-r1-at").is_none(), "a remark on the note names no card");
+    let got = press(&h, &tree, "rv-r-r3-at", J::Null);
+    assert_eq!(got, ("plan_review_fold", json!({ "id": "p-1", "version": 1, "thread": "web-page", "open": true, "reveal": "pt-2" })));
+    let seen = fold(&mut d, got);
+    assert!(seen.contains(&Action::ScrollIntoView("pt-2".into())), "{seen:?}");
+    let tree = redraw(&h, &d);
+    assert!(find_key(&tree, "pt-2-goal").is_some(), "unfolded");
+    assert!(intent(&d, ("plan_review_fold", json!({ "id": "p-1", "version": 1, "thread": "x", "open": true, "reveal": "rv-doc" }))).unwrap_err().contains("not a thread's card"));
+    assert!(intent(&d, ("plan_review_fold", json!({ "id": "p-1", "version": 2, "open": true }))).unwrap_err().contains("no version 2"));
+    // Closed and opened again (a new screen, the review read again): as left.
+    let mut again = d.clone();
+    again[REVIEW] = J::Null;
+    run_all(&mut again, intent(&d, ("plan_review", json!({ "id": "p-1" }))).unwrap());
+    let (_, tree) = review_screen(&again);
+    assert!(find_key(&tree, "pt-2-goal").is_some() && find_key(&tree, "pt-1-summary").is_some(), "the person's folds kept");
+    // Settled: forgotten.
+    let call = Call::post("/api/plans/p-1/refuse", json!({}), "refuse").tag("refuse:p-1");
+    let acts = on_answer(&Ctx { data: &d }, &call, Ok((200, json!({ "ok": true }))));
+    apply(&mut d, &acts);
+    assert!(d[UI]["review_open"]["p-1"].is_null(), "forgotten once refused");
 }

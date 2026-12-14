@@ -91,6 +91,14 @@
             "scope": "web/src/orders/list, web/src/orders/detail, web/src/receipt",
             "repo": "web",
             "effort": "high"
+          },
+          {
+            "name": "web-copy",
+            "goal": "Rewrite the order page's labels and empty states for cents. Keep the tone of the current page, and ask the docs team before renaming a column.",
+            "scope": "web/src/orders/copy.ts",
+            "repo": "web",
+            "model": null,
+            "effort": null
           }
         ],
         "state": "pending",
@@ -132,6 +140,14 @@
                 "goal": "Document the v2 routes in the guide, one section per route with a request and its answer, and add the changelog entry.",
                 "scope": "docs/guide, CHANGELOG.md",
                 "repo": "docs"
+              },
+              {
+                "name": "web-copy",
+                "goal": "Rewrite the order page's labels and empty states for cents. Keep the tone of the current page, and ask the docs team before renaming a column.",
+                "scope": "web/src/orders/copy.ts",
+                "repo": "web",
+                "model": null,
+                "effort": null
               }
             ],
             "proposed_tests": {
@@ -753,6 +769,14 @@
                 "goal": "Document the v2 routes in the guide, one section per route with a request and its answer, and add the changelog entry.",
                 "scope": "docs/guide, CHANGELOG.md",
                 "repo": "docs"
+              },
+              {
+                "name": "web-copy",
+                "goal": "Rewrite the order page's labels and empty states for cents. Keep the tone of the current page, and ask the docs team before renaming a column.",
+                "scope": "web/src/orders/copy.ts",
+                "repo": "web",
+                "model": null,
+                "effort": null
               }
             ],
             "proposed_tests": {
@@ -787,6 +811,14 @@
                 "scope": "web/src/orders/list, web/src/orders/detail, web/src/receipt",
                 "repo": "web",
                 "effort": "high"
+              },
+              {
+                "name": "web-copy",
+                "goal": "Rewrite the order page's labels and empty states for cents. Keep the tone of the current page, and ask the docs team before renaming a column.",
+                "scope": "web/src/orders/copy.ts",
+                "repo": "web",
+                "model": null,
+                "effort": null
               }
             ],
             "proposed_ms": 1765700900000,

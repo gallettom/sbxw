@@ -2,7 +2,8 @@
 -- plan's id): a plan the lead proposes, while it waits for the person or
 -- for the lead's next version after they asked for changes. Left, the plan
 -- as one document (summary, the lead's plan note, the variant and its why,
--- the test command, each thread in full); right, the remarks: the general
+-- the test command, each thread as a card, collapsed to one line until
+-- pressed); right, the remarks: the general
 -- comment, the drafts not sent, the rounds sent with the lead's outcome
 -- for each. Approved, CI and merge states stay in `plans.luau`.
 --
@@ -62,6 +63,55 @@ local function clip(s, n)
   local len = utf8.len(s)
   if len == nil or len <= n then return s end
   return string.sub(s, 1, utf8.offset(s, n + 1) - 1) .. "…"
+end
+
+-- A collapsed card's summary: the goal's first sentence, plain text on one
+-- line. The sentence ends at `.`, `!` or `?` followed by a space (a line
+-- break is one here) or the end; a `.` after a number alone (a list's
+-- `1.`) or an abbreviation (`e.g.`) does not end it. Longer than
+-- SUMMARY_MAX characters, it is cut at the last space before, with an
+-- ellipsis: never inside a word.
+local SUMMARY_MAX = 160
+
+local function summary_of(goal)
+  local s = string.match(string.gsub(goal or "", "%s+", " "), "^ ?(.-) ?$")
+  local cut, pos = nil, 1
+  while true do
+    local a, b = string.find(s, "[%.!%?]+", pos)
+    if not a then break end
+    local after = string.sub(s, b + 1, b + 1)
+    if after == "" or after == " " then
+      local word = string.match(string.sub(s, 1, a - 1), "(%S*)$")
+      local abbrev = string.sub(s, a, b) == "." and (string.match(word, "^%d+$") or string.match(word, "^%a%.[%a%.]*$"))
+      if not abbrev then cut = b; break end
+    end
+    pos = b + 1
+  end
+  local sent = cut and string.sub(s, 1, cut) or s
+  local n = utf8.len(sent) or #sent
+  if n <= SUMMARY_MAX then return sent end
+  local head = string.sub(sent, 1, (utf8.offset(sent, SUMMARY_MAX + 1) or (SUMMARY_MAX + 1)) - 1)
+  local sp = string.match(head, "^.*() ")
+  if sp and sp > 1 then
+    head = string.sub(head, 1, sp - 1)
+  else
+    -- One word longer than the limit: kept whole.
+    local e = string.find(sent, " ", #head + 1, true)
+    if not e then return sent end
+    head = string.sub(sent, 1, e - 1)
+  end
+  return (string.gsub(head, "[%s,;:]+$", "")) .. "…"
+end
+
+-- Whether a thread's card is unfolded: the person's choice for it on the
+-- version shown, else their Expand all or Collapse all, else unfolded only
+-- when that version changed it (`threads_ui.review_open`, the Rust's).
+local function is_open(m, name, changed)
+  local o = (m.ui.review_open or {})[m.p.id] or {}
+  local v = o[m.shown .. ":" .. name]
+  if v == nil then v = o[m.shown .. ":*"] end
+  if v == nil then v = changed end
+  return v == true
 end
 
 local function find_plan(data, id)
@@ -297,6 +347,15 @@ local function model(state, data, p)
   end
   for _, s in ipairs(m.sections) do for _, x in ipairs(s.list) do on_el(x) end end
   for _, x in ipairs(m.drafts) do on_el(x) end
+  -- Each thread's card on the version shown, by name (a remark's target
+  -- pressed in the remarks column unfolds it and brings it into view).
+  m.cards = {}
+  for i, t in ipairs(m.v.threads or {}) do m.cards[t.name] = "pt-" .. i end
+  if m.changes then
+    for _, d in ipairs(m.diff.threads or {}) do
+      if d.change == "removed" and not m.cards[d.name] then m.cards[d.name] = "pt-removed-" .. d.name end
+    end
+  end
   local unsent = #m.drafts + (m.global and 1 or 0)
   local typed = state.comment_for == p.id and state.comment or nil
   m.comment = typed ~= nil and typed or (m.global and m.global.text or "")
@@ -384,8 +443,21 @@ local function thread_card(state, data, m, fields, i, t, repos)
   end
   local removed = m.editable and di == nil
   local editing = di and (state.editing or {})[p.id .. ":" .. di]
-  local head = { gap = 8, w = "full", wrap = true,
-    text{ t.name, weight = "semibold", color = removed and "text-muted" or "text-bright", key = key .. "-name" } }
+  local open = editing or is_open(m, t.name, td ~= nil)
+  local ws = repos and repos.workspace
+  local list = (repos and repos.ok ~= false and repos.repos) or {}
+  -- The header folds and unfolds the card (Enter or Space with the
+  -- keyboard on it); its buttons keep their own actions. The name stays
+  -- selectable (a drag selects it) for a remark on it.
+  local head = { gap = 8, w = "full", wrap = open, radius = "sm", key = key .. "-head",
+    on = "fold", on_space = "fold", arg = { id = p.id, v = m.shown, name = t.name, open = not open },
+    help = open and ("Fold " .. t.name) or ("Unfold " .. t.name .. ": its goal in full, scope, model and effort"),
+    icon{ open and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
+    text{ t.name, weight = "semibold", color = removed and "text-muted" or "text-bright", key = key .. "-name", selectable = true } }
+  if not open then
+    -- Collapsed: one line, plain text drawn as data.
+    table.insert(head, text{ summary_of(t.goal), color = removed and "text-muted" or "text", truncate = true, grow = 1, selectable = false, key = key .. "-summary" })
+  end
   if m.changes and td then
     if td.change == "added" then table.insert(head, badge{ "new in v" .. m.shown, tone = "green" })
     elseif td.was then table.insert(head, badge{ "was " .. td.was, tone = "blue" }) end
@@ -396,16 +468,61 @@ local function thread_card(state, data, m, fields, i, t, repos)
     if td.change == "changed" and #what > 0 then table.insert(head, badge{ table.concat(what, ", ") .. " changed", tone = "neutral" }) end
   end
   if removed then table.insert(head, badge{ "removed by you", tone = "neutral" }) end
+  local border = hue
+  if m.changes and td and td.change == "added" then border = "green" end
+  if removed then border = "border" end
+  local edit = di and button{ editing and "Done" or "Edit", variant = "ghost", dense = true, on = "edit_toggle", arg = { id = p.id, i = di, v = m.shown, name = t.name }, key = key .. "-edit" }
+  if not open then
+    -- What the person decides on, at a glance: model and effort (the
+    -- draft's when it can be edited), the repository when there are
+    -- several, how much it owns, and that it was remarked on.
+    local src = dt or t
+    local needs = dt ~= nil and dt.repo == nil and #list > 1 and default_repo(list) == nil
+    if needs then table.insert(head, text{ "No repository yet", size = "sm", color = "amber", selectable = false, key = key .. "-norepo" }) end
+    local facts = {}
+    if #list > 1 then
+      local r = src.repo
+      if r == nil then r = default_repo(list) end
+      if r ~= nil then table.insert(facts, repo_label(r, ws)) end
+    end
+    table.insert(facts, src.model and model_label(data, src.model) or "Default")
+    table.insert(facts, "effort " .. (src.effort or "Default"))
+    table.insert(head, text{ table.concat(facts, " · "), size = "sm", color = "text-muted", selectable = false, key = key .. "-facts" })
+    local owns = 0
+    for part in string.gmatch(src.scope or "", "[^,]+") do if string.match(part, "%S") then owns = owns + 1 end end
+    if owns > 0 then table.insert(head, text{ "Owns " .. owns, size = "sm", color = "text-muted", selectable = false, key = key .. "-owns" }) end
+    local rs, unsent = m.on[tgt] or {}, false
+    for _, x in ipairs(rs) do if x.draft then unsent = true end end
+    if #rs > 0 then
+      table.insert(head, badge{ plural(#rs, "remark"), tone = unsent and "amber" or "blue", key = key .. "-remarks",
+        help = unsent and "Remarks on this thread, some not sent yet" or "Remarks on this thread, sent" })
+    end
+    local remark = (not removed) and remark_menu(m, tgt, key .. "-remark") or false
+    local line
+    if m.narrow then
+      -- Too narrow for one line: the name and summary, then the rest
+      -- wrapping under them, Remark and Edit last; one press target still.
+      local first = { gap = 8, w = "full", head[1], head[2], head[3] }
+      local rest = { gap = 8, w = "full", wrap = true }
+      for k = 4, #head do table.insert(rest, head[k]) end
+      table.insert(rest, spacer{})
+      table.insert(rest, remark)
+      table.insert(rest, edit or false)
+      line = column{ gap = 4, w = "full", radius = "sm", key = head.key, on = head.on, on_space = head.on_space, arg = head.arg, help = head.help, row(first), row(rest) }
+    else
+      table.insert(head, remark)
+      table.insert(head, edit or false)
+      line = row(head)
+    end
+    return column{ gap = 8, w = "full", pad = 12, radius = "md", fill = "surface-alt", border = border, key = key, line }, needs
+  end
   table.insert(head, numbers(m, tgt))
   table.insert(head, spacer{})
   if not removed then table.insert(head, remark_menu(m, tgt, key .. "-remark")) end
   if di then
-    table.insert(head, button{ editing and "Done" or "Edit", variant = "ghost", dense = true, on = "edit_toggle", arg = { id = p.id, i = di }, key = key .. "-edit" })
+    table.insert(head, edit)
     table.insert(head, button{ icon = "close", variant = "ghost", dense = true, on = "remove", arg = { id = p.id, i = di }, help = "Remove this thread from the plan", key = key .. "-remove" })
   end
-  local border = hue
-  if m.changes and td and td.change == "added" then border = "green" end
-  if removed then border = "border" end
   local items = { gap = 8, w = "full", pad = 12, radius = "md", fill = "surface-alt", border = border, key = key, row(head) }
   if removed then
     table.insert(items, note("Removed from the plan you approve. Undo my changes puts it back.", "text-muted"))
@@ -428,8 +545,6 @@ local function thread_card(state, data, m, fields, i, t, repos)
       table.insert(items, note(f.field .. ": " .. (f.old or "default") .. " → " .. (f.new or "default"), "blue"))
     end
   end
-  local ws = repos and repos.workspace
-  local list = (repos and repos.ok ~= false and repos.repos) or {}
   if dt then
     local needs_repo = dt.repo == nil and #list > 1 and default_repo(list) == nil
     local function repo_select()
@@ -565,7 +680,10 @@ local function document(state, data, m)
   local n = m.editable and #(m.draft.threads or {}) or #threads
   local line = plural(n, "thread")
   if m.editable and tv.max then line = line .. " · " .. tostring(tv.open or 0) .. " of " .. tostring(tv.max) .. " Claude sessions open now" end
-  table.insert(out, text{ line, size = "sm", color = "text-muted", key = "plan-count" })
+  table.insert(out, row{ gap = 8, w = "full", wrap = true,
+    text{ line, size = "sm", color = "text-muted", key = "plan-count" }, spacer{},
+    #threads > 0 and button{ "Expand all", icon = "chevron-down", variant = "ghost", dense = true, on = "fold_all", arg = { id = p.id, v = m.shown, open = true }, key = "plan-expand-all" } or false,
+    #threads > 0 and button{ "Collapse all", icon = "chevron-right", variant = "ghost", dense = true, on = "fold_all", arg = { id = p.id, v = m.shown, open = false }, key = "plan-collapse-all" } or false })
   if m.editable and tv.max then
     local running = {}
     for _, s in ipairs(tv.sessions or {}) do if s.running then running[s.thread or "main"] = true end end
@@ -594,9 +712,15 @@ local function document(state, data, m)
         local old = m.versions[m.diff.from] or {}
         local goal = ""
         for _, t in ipairs(old.threads or {}) do if t.name == d.name then goal = t.goal or "" end end
-        table.insert(out, column{ gap = 8, w = "full", pad = 12, radius = "md", border = "red", key = "pt-removed-" .. d.name,
-          row{ gap = 8, text{ d.name, weight = "semibold", color = "text-muted" }, badge{ "removed in v" .. m.shown, tone = "red" } },
-          note(goal, "text-muted") })
+        local open = is_open(m, d.name, true)
+        local box = { gap = 8, w = "full", pad = 12, radius = "md", border = "red", key = "pt-removed-" .. d.name,
+          row{ gap = 8, w = "full", radius = "sm", on = "fold", on_space = "fold", arg = { id = p.id, v = m.shown, name = d.name, open = not open },
+            help = open and ("Fold " .. d.name) or ("Unfold " .. d.name), key = "pt-removed-" .. d.name .. "-head",
+            icon{ open and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
+            text{ d.name, weight = "semibold", color = "text-muted" }, badge{ "removed in v" .. m.shown, tone = "red" },
+            (not open) and text{ summary_of(goal), color = "text-muted", truncate = true, grow = 1, selectable = false } or false } }
+        if open then table.insert(box, note(goal, "text-muted")) end
+        table.insert(out, column(box))
       end
     end
   end
@@ -636,8 +760,17 @@ local function remark_card(state, m, x, open)
   local editing = (state.redit or {})[x.id]
   local head = { gap = 8, w = "full",
     badge{ tostring(m.num[x.id] or "?"), tone = x.draft and "amber" or "blue" },
-    badge{ k[1], tone = k[2] },
-    text{ target_label(x.target), size = "sm", color = "text-muted", truncate = true, grow = 1 } }
+    badge{ k[1], tone = k[2] } }
+  -- A thread's remark names its card: a press unfolds it and brings it into view.
+  local tname = string.match(x.target or "", "^thread:([^:]+)")
+  local card = tname and m.cards[tname]
+  if card then
+    table.insert(head, row{ grow = 1, radius = "sm", on = "reveal", arg = { id = m.p.id, v = m.shown, name = tname, key = card }, key = key .. "-at",
+      help = "Show " .. tname .. " in the plan",
+      text{ target_label(x.target), size = "sm", color = "text-muted", truncate = true, grow = 1 } })
+  else
+    table.insert(head, text{ target_label(x.target), size = "sm", color = "text-muted", truncate = true, grow = 1 })
+  end
   if x.outcome then
     local o = OUTCOMES[x.outcome.outcome] or { x.outcome.outcome or "", "neutral" }
     table.insert(head, badge{ o[1], tone = o[2], key = key .. "-outcome" })
@@ -833,6 +966,9 @@ return {
     local m = model(state, data, p)
     local settled = not (m.pending or m.asked)
     local wide = (((data.app or {}).window or {}).w or 1440) - 96 >= 900
+    -- The plan's column: under 640 pt a collapsed card takes two lines.
+    local w = ((data.app or {}).window or {}).w or 1440
+    m.narrow = (wide and (w - 96) * 0.64 or (w - 96)) < 640
     local doc, n, missing = document(state, data, m)
     local out = { gap = 12, w = "full", h = "full", pad = 16, header(m, data, wide) }
     table.insert(out, banner(m))
@@ -911,7 +1047,12 @@ return {
       state.editing = state.editing or {}
       local k = a.id .. ":" .. a.i
       state.editing[k] = not state.editing[k]
+      -- Edit unfolds the card, and leaves it unfolded once done.
+      if state.editing[k] and a.name then return intent("plan_review_fold", { id = a.id, version = a.v, thread = a.name, open = true }) end
     end,
+    fold = function(_, a) return intent("plan_review_fold", { id = a.id, version = a.v, thread = a.name, open = a.open }) end,
+    fold_all = function(_, a) return intent("plan_review_fold", { id = a.id, version = a.v, open = a.open }) end,
+    reveal = function(_, a) return intent("plan_review_fold", { id = a.id, version = a.v, thread = a.name, open = true, reveal = a.key }) end,
     remove = function(state, a)
       state.editing = {}
       return intent("plan_remove", { id = a.id, index = a.i })

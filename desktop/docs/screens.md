@@ -2356,8 +2356,7 @@ sandbox): New thread, or a session on the main checkout.
 **The plan review** (T-57, `screens/plan-review.luau`). Left, the plan as
 one document: the summary and the lead's plan note (the lead's Markdown,
 no link opens from it), the variant and its why, the test command, each
-thread with its goal in full, scope, repository, model and effort, with
-Edit (the goal in a multi-line field) and remove as before; right, the
+thread as a card; right, the
 remarks in plan order: the general comment at the top, the drafts not
 sent, and the rounds sent with the lead's outcome and answer for each.
 Under 900 pt of room the two are one column. The whole document is one
@@ -2388,6 +2387,34 @@ in the screen; `new_range` maps a selection on it to the new text), threads adde
 (`new in v<n>`) and removed (`pt-removed-<name>`), Hide changes
 (`rv-changes-toggle`). An older version is read only.
 
+**Thread cards fold** (T-57, the person's: "the plan cannot be read at a
+glance"). A card starts collapsed to one line (`pt-<i>-head`): a chevron,
+the name, its summary (`pt-<i>-summary`: the goal's first sentence, up to a
+`.`, `!` or `?` followed by a space, a line break or the end, where a `.`
+after a number alone or an abbreviation such as `e.g.` does not end it;
+longer than 160 characters it is cut at the last space before that, with an
+ellipsis, never inside a word; plain text, white space made single spaces),
+the model and the effort as the card names them (`pt-<i>-facts`, `Default`
+for none, the repository first when the workspace has several), the scope's
+count (`pt-<i>-owns`, "Owns 3"), the count of its remarks drafted or sent
+(`pt-<i>-remarks`, amber while one is not sent, blue once all are), the
+change badges, Remark and Edit. Where the plan's column is under 640 pt (a
+narrow window) the line is two: the name and summary, then the rest
+wrapping under them, Remark and Edit last. A press on the header (Enter or Space with
+the keyboard on it) unfolds it to the whole card: the goal in full, scope,
+repository, model and effort, Remark, Edit, remove; again folds it. Expand
+all and Collapse all (`plan-expand-all`, `plan-collapse-all`) stand beside
+the threads' count. A card unfolds by itself on Edit, on one of its Remark
+items (`plan_remark` on a thread unfolds it), and when its remark's target
+is pressed in the remarks column (`rv-r-<id>-at`: unfolded and scrolled into
+view); on a version with changes, a thread changed, added or removed starts
+unfolded (`pt-removed-<name>` folds the same way), the unchanged ones
+collapsed. The state is the person's, by plan, version and thread
+(`threads_ui.review_open`, intent `plan_review_fold`): it lasts while the
+app runs, across closing and opening the dialog, and is forgotten when the
+plan is settled or its next version arrives; nothing of it reaches the
+daemon.
+
 `threads-new` normalizes the name instead of refusing it (ticket T-37). The
 rule is `threads::model::clean_name` in Rust (the same as the web UI's
 `normalizeName`, on the shared table `tests/js/name-cases.json`); the screen
@@ -2414,7 +2441,7 @@ nothing only disables Open.
 | `lead_states` | `GET /api/lead-states`: `{ "<sandbox>": {state: waiting, activating or leading, since_ms, reason} }`, absent: off. Read again on `lead`, `lead-end`, `session` and at every connection. Before it is read (or from a daemon without the route), `leads` stands in |
 | `board` | By sandbox, `GET /api/sandboxes/:name/board`: `{plan, claims, entries}` |
 | `threads_view` | Set by the core: by sandbox, `{sessions: [{thread, kind, running, state, word, tone, label, summary, repo, model}], open, max, leading, lead, pending, merge, merge_line, merges}`. `merge`: the plan whose merge the bar offers (proposed, merging, failed, or Merged to CI); `merge_line`: the pane banner's line (below); `merges`: by plan id, the dialog's merge view (below). `leading`: the lead state is `leading`; `lead`: `leading`, `waiting`, `activating`, `unled` (off with a plan pending or a thread at work) or `off` |
-| `threads_ui` | Set by the core: `sandbox`, `tab`, `new` (`{sandbox, kind, suggest}`), `drafts` (by plan id: `{threads, variant}`), `plan_error`, `merge_close`, `merge_note` (by plan id), `repos_for`, `worktrees_for`, `remote`; for the review, by plan id: `remark_new` (the remark whose words are being written), `mark_keys` (by remark id, the Markdown block it was made on), `review_version` (an older version shown), `review_error` |
+| `threads_ui` | Set by the core: `sandbox`, `tab`, `new` (`{sandbox, kind, suggest}`), `drafts` (by plan id: `{threads, variant}`), `plan_error`, `merge_close`, `merge_note` (by plan id), `repos_for`, `worktrees_for`, `remote`; for the review, by plan id: `remark_new` (the remark whose words are being written), `mark_keys` (by remark id, the Markdown block it was made on), `review_version` (an older version shown), `review_error`, `review_open` (the cards folded or unfolded: `"<version>:<thread>"`, and `"<version>:*"` for Expand all or Collapse all, to true or false) |
 | `plan_review` | Read on demand: `GET /api/plans/:id/review` (`{ok, review}`: versions, drafts, rounds with outcomes, the diff from the version before), for the plan the review shows; read again whenever that plan changes |
 | `plan_diff` | Read on demand: `GET /api/plans/:id/diff?from=&to=`, for an older version shown |
 | `thread_repos`, `worktrees` | Read on demand: `GET .../repos` (for `threads_ui.repos_for`), `GET .../worktrees` (for `worktrees_for`) |
@@ -2542,6 +2569,7 @@ draws the same states (`lead-end`, `lead-cancel`, `lead-resume`,
 | `lead_cancel` | `sandbox` | direct | `POST /api/sandboxes/{sandbox}/lead/cancel`: a lead mode waiting or starting does not start |
 | `plan_review` | `id` | direct | Opens the plan's dialog (and its draft): the review (`plan-review`, its review read first) while the plan waits for the person or for the lead's next version, `plans` otherwise |
 | `plan_review_version` | `id`, `version` | direct | The version the review shows (an older one: its diff read) |
+| `plan_review_fold` | `id`, `version`, `thread`, `open`, `reveal` | direct | Folds or unfolds a thread's card in that version's review (no `thread`: every card, Expand all and Collapse all); `reveal` scrolls the card into view. Kept in `threads_ui.review_open`, never sent |
 | `plan_remark` | `id` (none: the review shown), `kind` (`comment`, `remove`, `replace`, `unclear`, `split`), `key`, `from`, `to`, `quote` (a passage) or `target` (an element), `text` | direct | Drafts a remark (`POST /api/plans/:id/remarks`); Comment and Replace with without words open the review's field first. Refused once changes are asked or the plan is settled |
 | `plan_remark_save`, `plan_remark_cancel` | `id`, `text` | direct | Saves the remark being written with its words, or drops it |
 | `plan_remark_edit`, `plan_remark_drop` | `id`, `remark`, `text` | direct | A draft's words changed, or the draft deleted (`POST .../remarks/:rid`, `.../remarks/:rid/drop`) |
