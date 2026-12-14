@@ -728,6 +728,7 @@ mod tests {
             proposed_tests: None,
             approved_tests: None,
             tests_not_approved: None,
+            review: Default::default(),
             created_ms: 0,
             updated_ms: 0,
         };

@@ -254,7 +254,7 @@ pub fn plan_numbers(p: &Plan, log: &TeamLog, counts: crate::testq::Counts) -> Va
 /// A plan's state as the UIs name it.
 pub fn team_state(p: &Plan) -> &'static str {
     match p.state {
-        PlanState::Pending => "proposed",
+        PlanState::Pending | PlanState::ChangesAsked => "proposed",
         PlanState::Refused => "refused",
         PlanState::Approved => {
             if p.merge.as_ref().is_some_and(|m| m.state == MergeState::Merged) {

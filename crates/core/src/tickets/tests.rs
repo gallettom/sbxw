@@ -26,6 +26,7 @@ fn plan(id: &str, state: PlanState, threads: Vec<PlanThread>) -> Plan {
         proposed_tests: None,
         approved_tests: None,
         tests_not_approved: None,
+        review: Default::default(),
         created_ms: 1,
         updated_ms: 2,
     }
