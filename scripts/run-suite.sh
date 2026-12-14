@@ -67,9 +67,15 @@
 # of the queue, or a run of this script), so tests that depend on timing do
 # not fail falsely beside another build. A run takes $HOME/.sbxw/tests/
 # queue.lock, the test queue's own lock, for its whole length, and writes
-# who it is beside it (queue.lock.holder). It does not take it when
-# SBXW_HEAVY_LOCK_HELD names that lock: the queue's script sets it for the
-# command it runs, which holds the lock already. A run that finds the lock
+# who it is beside it (queue.lock.holder). It never waits for its own
+# parent: not when SBXW_HEAVY_LOCK_HELD names that lock (the queue's script
+# sets it for the command it runs), nor when the lock's file is open in
+# this process, inherited from the queue's script (of any version, which
+# keeps it open on fd 9): it locks that same open file, at once when the
+# parent holds it. Under the queue (SBXW_TEST_SUITE set) it never gives up
+# with 75, which the queue would read as a failed test and retry: it runs
+# without the lock, as the queue's script does after its own 15 minutes,
+# and says so. A run that finds the lock
 # taken says so on stderr, with who holds it, then again every minute
 # (RUN_SUITE_LOCK_EVERY seconds), and gives up after RUN_SUITE_LOCK_WAIT
 # seconds (default 1800) with exit code 75, which is neither a test failure
@@ -120,7 +126,7 @@ lock_holder() {
   fi
 }
 take_lock() {
-  local wait="${RUN_SUITE_LOCK_WAIT:-1800}" every="${RUN_SUITE_LOCK_EVERY:-60}" start=$SECONDS step left next
+  local wait="${RUN_SUITE_LOCK_WAIT:-1800}" every="${RUN_SUITE_LOCK_EVERY:-60}" start=$SECONDS step left next fd="" f real queue=""
   if [ -n "${RUN_SUITE_NO_LOCK:-}" ]; then
     echo "run-suite: RUN_SUITE_NO_LOCK is set: running without the heavy-job lock" >&2
     return 0
@@ -131,23 +137,54 @@ take_lock() {
     echo "run-suite: no flock on this machine: running without the heavy-job lock" >&2
     return 0
   fi
-  if ! mkdir -p "$(dirname "$lock")" 2>/dev/null || ! exec 8>>"$lock"; then
-    echo "run-suite: cannot open $lock: running without the heavy-job lock" >&2
-    return 0
+  # Under the test queue (its script of every version exports it).
+  [ -n "${SBXW_TEST_SUITE:-}" ] && queue=1
+  # The lock's file open in this process: inherited from the queue's script,
+  # which keeps it open on fd 9 for its command (a script of any version,
+  # with or without SBXW_HEAVY_LOCK_HELD). A flock on that same open file
+  # succeeds at once when the parent holds it.
+  real="$(readlink -f "$lock" 2>/dev/null || echo "$lock")"
+  if [ -d "/proc/$$/fd" ]; then
+    for f in /proc/$$/fd/*; do
+      if [ "$(readlink "$f" 2>/dev/null)" = "$real" ]; then fd="${f##*/}"; break; fi
+    done
   fi
-  if ! flock -n 8; then
+  if [ -n "$fd" ]; then
+    if flock -n "$fd"; then
+      export SBXW_HEAVY_LOCK_HELD="$lock"
+      return 0
+    fi
+    # The queue's script waited for it (15 minutes) and ran without it.
+    if [ -n "$queue" ]; then
+      echo "run-suite: the heavy-job lock is held by $(lock_holder) and the test queue already waited for it: running without it" >&2
+      return 0
+    fi
+  else
+    if ! mkdir -p "$(dirname "$lock")" 2>/dev/null || ! exec 8>>"$lock"; then
+      echo "run-suite: cannot open $lock: running without the heavy-job lock" >&2
+      return 0
+    fi
+    fd=8
+  fi
+  if ! flock -n "$fd"; then
     echo "run-suite: waiting for the heavy-job lock, held by $(lock_holder); giving up after ${wait} s" >&2
     next=$every
     while :; do
       left=$((wait - (SECONDS - start)))
       if [ "$left" -le 0 ]; then
+        # A queue job that ended here would be read as a failed test and
+        # retried: under the queue, run as its script does after its wait.
+        if [ -n "$queue" ]; then
+          echo "run-suite: waited ${wait} s for the heavy-job lock, held by $(lock_holder): running without it, as the test queue does" >&2
+          return 0
+        fi
         echo "run-suite: gave up after ${wait} s waiting for the heavy-job lock ($lock), held by $(lock_holder): nothing ran. Run again later; RUN_SUITE_NO_LOCK=1 runs without it" >&2
         exit 75
       fi
       step=$((next - (SECONDS - start)))
       [ "$step" -gt "$left" ] && step=$left
       [ "$step" -lt 1 ] && step=1
-      flock -w "$step" 8 && break
+      flock -w "$step" "$fd" && break
       if [ $((SECONDS - start)) -ge "$next" ] && [ $((SECONDS - start)) -lt "$wait" ]; then
         echo "run-suite: still waiting for the heavy-job lock after $((SECONDS - start)) s, held by $(lock_holder)" >&2
         next=$((next + every))

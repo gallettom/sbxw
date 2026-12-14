@@ -56,7 +56,14 @@ if [ -n "$CARGO_NONE" ]; then echo "test result: ok. 0 passed; 0 failed; 0 ignor
     const cargo = fs.existsSync(path.join(dir, 'cargo.log')) ? fs.readFileSync(path.join(dir, 'cargo.log'), 'utf8').trim().split('\n') : [];
     return { ...r, cargo, summary: r.stdout.split('\n').filter((l) => l.startsWith('suite ') && l.includes(':')) };
   };
-  const run = (suite, env = {}) => finish(spawnSync(path.join(dir, 'scripts/run-suite.sh'), argv(suite), opts(env)));
+  // `parent`: shell lines run first by a bash that then becomes the script
+  // (the queue's script, as it starts the command it runs).
+  const run = (suite, env = {}, parent) =>
+    finish(
+      parent === undefined
+        ? spawnSync(path.join(dir, 'scripts/run-suite.sh'), argv(suite), opts(env))
+        : spawnSync('bash', ['-c', `${parent}\nexec "$0" "$@"`, path.join(dir, 'scripts/run-suite.sh'), ...argv(suite)], opts(env)),
+    );
   // The same, not waited for: a promise of what `run` returns.
   const start = (suite, env = {}) =>
     new Promise((resolve) => {
@@ -280,6 +287,18 @@ test('two runs started together do not overlap: the second waits, says for whom,
 }));
 
 test('a run under the queue\'s lock does not wait for its own parent; another one gives up at its limit', { skip: !hasFlock && 'no flock here' }, withCheckout({}, async (c) => {
+  // A queue script from before SBXW_HEAVY_LOCK_HELD (a daemon older than
+  // this script; nobody rebuilds it for a CI run): it holds the lock on fd 9,
+  // which its command inherits, and sets no variable. Its run-suite.sh does
+  // not wait for it (it once waited 1800 s for its own parent, and gave up).
+  const lockFile = path.join(c.dir, '.sbxw/tests/queue.lock');
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  const oldQueue = `exec 9>"$HOME/.sbxw/tests/queue.lock"; flock -w 5 9 || exit 9`;
+  const old = c.run('crates', { SBXW_TEST_SUITE: 'p-1', RUN_SUITE_LOCK_WAIT: '2' }, oldQueue);
+  assert.equal(old.status, 0, old.stderr);
+  assert.doesNotMatch(old.stderr, /heavy-job lock/);
+  assert.equal(old.cargo.length, 1, 'it ran');
+  fs.rmSync(path.join(c.dir, 'cargo.log'));
   const q = await holdLock(c.dir);
   try {
     // The queue's script exports SBXW_HEAVY_LOCK_HELD for its command.
@@ -298,6 +317,17 @@ test('a run under the queue\'s lock does not wait for its own parent; another on
     assert.match(out.stderr, /gave up after 3 s waiting for the heavy-job lock \(.*queue\.lock\), held by a stand-in queue \(pid \d+\): nothing ran\. Run again later; RUN_SUITE_NO_LOCK=1 runs without it/);
     assert.equal(out.cargo.length, 1, 'nothing more ran');
     assert.deepEqual(out.summary, []);
+    // Under the queue, never 75 (read as a failed test, and retried): the
+    // queue's script that waited its 15 minutes and ran without the lock
+    // (its fd 9 open, not locked) has its run-suite.sh run at once, and
+    // one with no lock file open runs at its limit, each saying so.
+    const ranOn = c.run('crates', { SBXW_TEST_SUITE: 'p-1', RUN_SUITE_LOCK_WAIT: '60' }, `exec 9>"$HOME/.sbxw/tests/queue.lock"; flock -n 9 && exit 9`);
+    assert.equal(ranOn.status, 0, ranOn.stderr);
+    assert.match(ranOn.stderr, /the heavy-job lock is held by a stand-in queue \(pid \d+\) and the test queue already waited for it: running without it/);
+    const atLimit = c.run('crates', { SBXW_TEST_SUITE: 'p-1', RUN_SUITE_LOCK_WAIT: '1' });
+    assert.equal(atLimit.status, 0, atLimit.stderr);
+    assert.match(atLimit.stderr, /waited 1 s for the heavy-job lock, held by a stand-in queue \(pid \d+\): running without it, as the test queue does/);
+    assert.equal(atLimit.cargo.length, 3, 'both ran');
     // A holder that is gone is not named.
     fs.writeFileSync(`${q.lock}.holder`, '999999999 an old run\n');
     assert.match(c.run('crates', { RUN_SUITE_LOCK_WAIT: '1' }).stderr, /held by a job that did not say who it is/);
@@ -305,7 +335,7 @@ test('a run under the queue\'s lock does not wait for its own parent; another on
     const skip = c.run('crates', { RUN_SUITE_NO_LOCK: '1', RUN_SUITE_LOCK_WAIT: '1' });
     assert.equal(skip.status, 0, skip.stderr);
     assert.match(skip.stderr, /RUN_SUITE_NO_LOCK is set: running without the heavy-job lock/);
-    assert.equal(skip.cargo.length, 2);
+    assert.equal(skip.cargo.length, 4);
   } finally {
     q.stop();
   }

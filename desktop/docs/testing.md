@@ -197,7 +197,7 @@ for what goes through the script and the queue:
 | Covered | How |
 |---|---|
 | a test queue battery (CI, `run_tests`) | the queue's run script holds `~/.sbxw/tests/queue.lock` for the run |
-| `scripts/run-suite.sh`, any suite, filtered or not | takes the same lock for its whole run; under the queue's run it sees `SBXW_HEAVY_LOCK_HELD` and does not wait for its own parent |
+| `scripts/run-suite.sh`, any suite, filtered or not | takes the same lock for its whole run. Under the queue's run it does not wait for its own parent: it sees `SBXW_HEAVY_LOCK_HELD`, or, from a queue script of an older daemon, the lock's file it inherited open (fd 9), and locks that |
 | two sandboxes' batteries | only with `test_queue = "per_machine"` in the daemon's `sbxw.toml`: then one job at a time on the machine, the oldest queued first. The default, `per_sandbox`, runs one per sandbox |
 | a bare `cargo build`, `cargo test` or `cargo clippy` | not covered: it takes no lock and nobody sees it. Run tests through the script |
 
@@ -205,7 +205,10 @@ A run that finds the lock taken prints `run-suite: waiting for the heavy-job
 lock, held by <who>` on stderr, again every minute, and gives up after 30
 minutes (`RUN_SUITE_LOCK_WAIT`, seconds) with exit code 75: nothing ran, run
 it again later (1 is a test failure, 2 a usage error). `RUN_SUITE_NO_LOCK=1`
-runs without the lock, for a person who knows nothing else runs. A queue job
+runs without the lock, for a person who knows nothing else runs. Under the
+queue (`SBXW_TEST_SUITE` set) it never exits 75, which the queue would store
+as a failed test and retry: it runs without the lock and says so, as the
+queue's script does after its own 15 minutes. A queue job
 waiting for the machine stays `queued`, and `list_tests` says why in its
 `waiting` field.
 
