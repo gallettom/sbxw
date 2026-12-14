@@ -650,13 +650,11 @@ impl PlanBook {
         let (note_md, warning) = plan_note(note_md)?;
         // A plan whose changes were asked is still the one pending: the
         // lead revises it.
-        if let Some(p) = self.plans.values().find(|p| p.sandbox == sandbox && p.state.is_open()) {
-            if p.state == PlanState::ChangesAsked {
-                return Err(format!(
-                    "plan {} waits for your next version (the person asked for changes): read them with plan_remarks and propose it with revise_plan",
-                    p.id
-                ));
-            }
+        if let Some(p) = self.plans.values().find(|p| p.sandbox == sandbox && p.state == PlanState::ChangesAsked) {
+            return Err(format!(
+                "plan {} waits for your next version (the person asked for changes): read them with plan_remarks and propose it with revise_plan",
+                p.id
+            ));
         }
         if let Some(p) = self
             .plans
