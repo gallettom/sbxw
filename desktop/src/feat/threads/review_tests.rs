@@ -647,11 +647,11 @@ fn thread_cards_start_collapsed_and_unfold_by_press_key_remark_or_edit() {
         }
         // Remarks drafted on each thread (r2, r3, r4): counted, amber (not sent).
         let r = find_key(&tree, &format!("pt-{i}-remarks")).unwrap_or_else(|| panic!("pt-{i}: its remarks counted"));
-        assert_eq!((r.text.as_str(), r.tone.as_deref()), ("1 remark", Some("amber")), "pt-{i}");
+        assert_eq!((r.text.as_str(), r.variant.as_deref()), ("1 remark", Some("amber")), "pt-{i}");
     }
     // Sent remarks: blue.
     let (_, sent) = review_screen(&fixture("plan-changes-asked"));
-    assert_eq!(find_key(&sent, "pt-1-remarks").and_then(|r| r.tone.clone()).as_deref(), Some("blue"), "sent remarks in their tone");
+    assert_eq!(find_key(&sent, "pt-1-remarks").and_then(|r| r.variant.clone()).as_deref(), Some("blue"), "sent remarks in their tone");
     // A press on the header unfolds the card, nothing sent to the daemon.
     let fold = |d: &mut J, got: (&'static str, J)| {
         let acts = intent(d, got).unwrap();
