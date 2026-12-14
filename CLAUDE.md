@@ -9,13 +9,14 @@ not bound by them, except the writing rules at the end. A thread the person open
 (`SBXW_THREAD` is set, but no briefing and no lead) is one of the person's own sessions.
 
 - Set `CARGO_TARGET_DIR` on every cargo command, to a git-ignored dir under your worktree
-  (`$PWD/target`). Run tests with `scripts/run-suite.sh crates|js|desktop|all`, and only the
-  tests of what you touched while working; `desktop/docs/testing.md` is the one description.
+  (`$PWD/target`). Run only the tests of what you touched, with a filter
+  (`scripts/run-suite.sh desktop <filter>`), never a whole suite: the whole battery runs once,
+  on the plan's CI branch. `desktop/docs/testing.md` is the one description.
 - Before writing a test, look for one that already checks the case; if none does, add the case
   to the nearest existing test. A new test needs a `New test <name>: <why>` line in its commit
   and in your report (procedure: `desktop/docs/testing.md`, "Writing one").
-- One heavy job (build, test run, clippy) at a time. Delete your target dirs and scratch
-  worktrees when you are done.
+- One heavy job (build, test run, clippy) at a time, and none while the lead says the CI is
+  running. Delete your target dirs and scratch worktrees when you are done.
 - Never write to `/etc/sandbox-persistent.sh`.
 - Tests never write the real state file `~/.sbxw/desktop/state.json`.
 - Never rebuild, restart or stop the running sbxw daemon.

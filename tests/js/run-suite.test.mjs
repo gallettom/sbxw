@@ -31,19 +31,21 @@ function checkout({ quarantine = '', failing = false, js = '' } = {}) {
   );
   if (js) fs.writeFileSync(path.join(dir, 'tests/js/b.test.mjs'), js);
   // the fake cargo: log "<cwd>|<target dir>|<debug>|<incremental>|<args>", print a libtest
-  // summary, fail on CARGO_FAIL, leave a temp folder on CARGO_LEAK
+  // summary (none run on CARGO_NONE, as a filter that matched nothing), fail on
+  // CARGO_FAIL, leave a temp folder on CARGO_LEAK
   fs.writeFileSync(
     path.join(dir, 'bin/cargo'),
     `#!/bin/sh
 echo "$PWD|$CARGO_TARGET_DIR|$CARGO_PROFILE_DEV_DEBUG|$CARGO_INCREMENTAL|$*" >> "$CARGO_LOG"
-echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+if [ -n "$CARGO_NONE" ]; then echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out"; else echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"; fi
 [ -z "$CARGO_LEAK" ] || mkdir "$TMPDIR/sbxw-left-behind-1"
 [ -z "$CARGO_FAIL" ] || { echo "test result: FAILED. 3 passed; 2 failed; 0 ignored"; exit 101; }
 `,
   );
   fs.chmodSync(path.join(dir, 'bin/cargo'), 0o755);
+  // `suite`: one argument, or an array of them (a suite and its filters).
   const run = (suite, env = {}) => {
-    const r = spawnSync(path.join(dir, 'scripts/run-suite.sh'), suite === undefined ? [] : [suite], {
+    const r = spawnSync(path.join(dir, 'scripts/run-suite.sh'), suite === undefined ? [] : [suite].flat(), {
       cwd: dir,
       encoding: 'utf8',
       env: { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, HOME: dir, TMPDIR: path.join(dir, 'tmp'), CARGO_LOG: path.join(dir, 'cargo.log'), ...env },
@@ -66,6 +68,11 @@ const withCheckout = (opts, fn) => () => {
 test('an unknown suite or no argument is a usage error', withCheckout({}, (c) => {
   assert.equal(c.run(undefined).status, 2);
   assert.equal(c.run('web').status, 2);
+  // all is the whole battery: it takes no filter. A filter is not a flag.
+  assert.equal(c.run(['all', 'theme']).status, 2);
+  const flag = c.run(['desktop', '--lib']);
+  assert.equal(flag.status, 2);
+  assert.deepEqual(flag.cargo, [], 'nothing ran');
 }));
 
 test('crates runs the four packages without debug info, in the target directory SBXW_TEST_TARGET names', withCheckout({}, (c) => {
@@ -101,12 +108,34 @@ test('desktop runs in desktop/ with no-fail-fast, -j4 and no debug info', withCh
   assert.match(target, /\/target\/run-suite\/desktop$/);
   assert.equal(debug, '0');
   assert.equal(args, 'test -j4 --no-fail-fast --');
+  // Filtered: cargo's name filters after `--`, the same command otherwise;
+  // the header and the summary say it, so it reads as no full run.
+  const f = c.run(['desktop', 'shell::resize_tests', 'feat::board']);
+  assert.equal(f.status, 0, f.stdout + f.stderr);
+  assert.equal(f.cargo[1].split('|')[4], 'test -j4 --no-fail-fast -- shell::resize_tests feat::board');
+  assert.match(f.stdout, /^== suite desktop, filtered by shell::resize_tests feat::board ==$/m);
+  assert.match(f.summary[0], /^suite desktop: PASS \(7 passed, 0 failed, 0 quarantined, filtered by shell::resize_tests feat::board\) \d+s$/);
+  // A filter that matched no test fails, though cargo passed.
+  const none = c.run(['crates', 'no_such_test'], { CARGO_NONE: '1' });
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /no crates test matched no_such_test/);
+  assert.match(none.summary[0], /^suite crates: FAIL \(0 passed, 0 failed, 0 quarantined, filtered by no_such_test\)/);
 }));
 
 test('js runs the node tests and fails on a failing one', withCheckout({}, (c) => {
   const r = c.run('js');
   assert.equal(r.status, 1);
   assert.match(r.summary[0], /^suite js: FAIL \(1 passed, 1 failed, 0 quarantined\)/);
+  // Filtered by file name: only b.test.mjs runs (a's failure is not seen);
+  // a pattern no file has fails the suite.
+  fs.writeFileSync(path.join(c.dir, 'tests/js/b.test.mjs'), "import { test } from 'node:test';\ntest('b one', () => {});\ntest('b two', () => {});");
+  const b = c.run(['js', 'b.test']);
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  assert.match(b.summary[0], /^suite js: PASS \(2 passed, 0 failed, 0 quarantined, filtered by b\.test\)/);
+  const nofile = c.run(['js', 'nothing-here']);
+  assert.equal(nofile.status, 1);
+  assert.match(nofile.stderr, /no test file of tests\/js matches nothing-here/);
+  fs.rmSync(path.join(c.dir, 'tests/js/b.test.mjs'));
   // A node whose output has no count the script reads (an old one prints
   // TAP's "# pass") fails the suite and says so, not "0 passed, 0 failed".
   const old = path.join(c.dir, 'oldnode');

@@ -19,7 +19,7 @@ root; the first build takes about a minute, later ones a few seconds.
 | Show a daemon restart (new token) reconnecting the list and a terminal | `desktop/scripts/demo-reconnect.sh` |
 | Show another window (the web UI) taking the PTY's size, and typing taking it back | `desktop/scripts/demo-shared-size.sh` (`OTHER=200x60` for a larger one) |
 | Two live terminals: scrollback, selection, focus, a dead key | `desktop/scripts/shot.sh shots/x.png --script desktop/scripts/headless/two-panes-live.json` |
-| Run the unit and link tests | `scripts/run-suite.sh desktop` |
+| Run the tests of what I touched | `scripts/run-suite.sh desktop shell::resize_tests` (see "Running them") |
 | Check every tab-like control (tabs, locations, rows, Show more) changes what is drawn | `cd desktop && cargo test --test tab_presses` (add a case for a new screen's tabs) |
 | Measure the app's memory, and check its ceiling and leaks | `desktop/scripts/memory.sh` (see "Memory" below) |
 | Measure the app's CPU (idle, terminal output) and memory in one run, on the Mac or headless | `desktop/scripts/measure.sh` (see "Measuring a run" below) |
@@ -180,9 +180,35 @@ SBXW_DAEMON=127.0.0.1:7681 SBXW_TOKEN=$(cat ~/.sbxw/run/ui-token) SBXW_SANDBOX=<
 
 ### Running them
 
-`scripts/run-suite.sh <suite>` is the one place that knows the test commands
-(run it from anywhere in the checkout). Do not copy the commands below into
-other docs, scripts or CI: call the script.
+`scripts/run-suite.sh <suite> [filter...]` is the one place that knows the
+test commands (run it from anywhere in the checkout). Do not copy the
+commands below into other docs, scripts or CI: call the script.
+
+**A thread runs only the tests of what it touched, with a filter; never a
+whole suite.** The whole battery (`scripts/run-suite.sh all`) runs once, on
+the plan's CI branch, through the test queue. One heavy job (a build, a test
+run, clippy) at a time, and none while the lead says the CI is running: a
+battery run beside threads' builds is what made tests fail with no code at
+fault (2026-12-10: four of five merges had such a failure).
+
+Picking a filter. For `crates` and `desktop`, a filter is part of a test's
+full name, as cargo prints it (`module::path::test_name`): a test runs when
+its name contains any of the filters. Take the module of the file you
+changed (`desktop/src/shell/resize_tests.rs` is `shell::resize_tests`,
+`crates/daemon/src/svc/plans_ci_tests.rs` is `svc::plans::ci_tests`), and
+the module of each test that calls what you changed (`git grep -l` the
+function). For `js`, a filter is part of a test file's name
+(`markdown` runs `tests/js/*markdown*.test.mjs`). Two examples:
+
+```sh
+scripts/run-suite.sh desktop shell::resize_tests feat::board   # a change to the terminals' resize and to the Board
+scripts/run-suite.sh crates svc::plans::ci_tests provision      # a change to the CI merge and to provisioning
+```
+
+A filtered run says so in its header and its summary line
+(`suite desktop: PASS (12 passed, 0 failed, 0 quarantined, filtered by
+shell::resize_tests) 41s`), so it is never read as a full run, and it fails
+when no test matched (a typo). `all` takes no filter.
 
 | Suite | What it runs | Notes |
 |---|---|---|
@@ -243,10 +269,6 @@ are always current: this page keeps none. Not run by it: Jarvis's MCP server
 (`node scripts/test-config-mcp.mjs`, by hand) and the web UI smoke
 (`scripts/ui-smoke.sh`, by hand, needs Playwright).
 
-To run less while working, call the runner directly with a filter, for
-example `cd desktop && CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --lib -- theme::tests`
-or `node --test tests/js/markdown.test.mjs`. A thread runs only the tests of
-what it touched; the full battery runs once before a merge.
 
 **Quarantine.** `tests/quarantine.txt` lists tests the blocking run skips
 (`suite | full test name | ticket | date`; the file explains the format). The

@@ -873,6 +873,14 @@ impl FixtureDaemon {
     pub fn pushed(&self) -> Vec<(String, String)> {
         self.data.lock().unwrap().pushed.clone()
     }
+
+    /// Tests: the list this fixture answers from now on, as a change made
+    /// behind the app (`test_support::set_sandboxes` keeps the app's copy
+    /// the same).
+    #[cfg(test)]
+    pub fn set_sandboxes(&self, l: Vec<Sandbox>) {
+        self.data.lock().unwrap().sandboxes = l;
+    }
 }
 
 impl Daemon for FixtureDaemon {
