@@ -44,6 +44,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/plans/propose", post(propose))
         .route("/api/plans/wait", post(plan_wait))
         .route("/api/plans/status", post(plan_status))
+        .route("/api/plans/remarks", post(plan_remarks))
+        .route("/api/plans/revise", post(plan_revise))
         .route("/api/plans/propose_merge", post(propose_merge))
         .route("/api/plans/report", post(report))
         .route("/api/plans/mark_done", post(mark_done))
@@ -328,6 +330,10 @@ struct ProposeBody {
     session_name: Option<String>,
     #[serde(default)]
     summary: String,
+    /// The plan note (Markdown): why this split, what is out of scope, the
+    /// risks, the merge order. Optional for this release, with a warning.
+    #[serde(default)]
+    note: String,
     threads: Vec<PlanThread>,
     #[serde(default)]
     variant: Variant,
@@ -348,9 +354,80 @@ struct ProposeBody {
 async fn propose(State(app): S, Agent(me): Agent, Json(b): Json<ProposeBody>) -> ApiResult {
     app.require_leading_from(&me, None, Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
     let tests = sbxw_core::testq::PlanTests::proposed(b.test_command.as_deref(), b.test_timeout_minutes)?;
-    let plan = app.plan_propose_with_tests(&me, &b.summary, b.threads, b.variant, &b.justification, b.lead.as_deref(), tests).await?;
+    let (plan, warning) = app.plan_propose_noted(&me, &b.summary, &b.note, b.threads, b.variant, &b.justification, b.lead.as_deref(), tests).await?;
     let plan = app.plan_wait(&plan.id, &me, wait_bound(b.timeout)).await?;
-    Ok(ok_with(json!({ "plan": app.plan_view(&plan), "ticket_notes": app.ticket_link_notes(&plan) })))
+    Ok(ok_with(with_warning(app.plan_agent_answer(&plan), warning)))
+}
+
+/// An answer with the plan note's warning, when there is one.
+fn with_warning(mut v: Value, warning: Option<&str>) -> Value {
+    if let Some(w) = warning {
+        v["warning"] = w.into();
+    }
+    v
+}
+
+#[derive(Deserialize)]
+struct ReviseBody {
+    /// The calling session's agent process and name, from its relay server
+    /// (svc::lead: only the lead's process may act as lead).
+    #[serde(default)]
+    agent_proc: Option<String>,
+    #[serde(default)]
+    session_name: Option<String>,
+    id: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    note: String,
+    threads: Vec<PlanThread>,
+    #[serde(default)]
+    variant: Variant,
+    #[serde(default)]
+    justification: String,
+    /// Renamed threads: new name to the name it had in the version before.
+    #[serde(default)]
+    renamed: std::collections::BTreeMap<String, String>,
+    /// As at a proposal: the next version's test command, none when absent.
+    #[serde(default)]
+    test_command: Option<String>,
+    #[serde(default)]
+    test_timeout_minutes: Option<u32>,
+    /// One for every remark of the last round.
+    #[serde(default)]
+    outcomes: Vec<sbxw_core::plans::OutcomeIn>,
+    #[serde(default)]
+    timeout: Option<u64>,
+}
+
+/// `revise_plan`: the lead's next version of its plan whose changes were
+/// asked. Only the plan's lead (the gate, then the plan id in its sandbox);
+/// the core refuses it without an outcome for every remark of the round.
+/// Waits like `propose_plan`, and answers the same way.
+async fn plan_revise(State(app): S, Agent(me): Agent, Json(b): Json<ReviseBody>) -> ApiResult {
+    app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
+    app.plan_led(&b.id, &me)?;
+    let tests = sbxw_core::testq::PlanTests::proposed(b.test_command.as_deref(), b.test_timeout_minutes)?;
+    let rev = sbxw_core::plans::Revision {
+        summary: b.summary,
+        note_md: b.note,
+        threads: b.threads,
+        variant: b.variant,
+        justification: b.justification,
+        proposed_tests: tests,
+        renamed: b.renamed,
+        outcomes: b.outcomes,
+    };
+    let (plan, warning) = app.plan_revise(&b.id, &me, rev).await?;
+    let plan = app.plan_wait(&plan.id, &me, wait_bound(b.timeout)).await?;
+    Ok(ok_with(with_warning(app.plan_agent_answer(&plan), warning)))
+}
+
+/// `plan_remarks`: the last round of the person's remarks on the lead's
+/// plan, framed as the person's words. Read-only; drafts never.
+async fn plan_remarks(State(app): S, Agent(me): Agent, Json(b): Json<PlanIdBody>) -> ApiResult {
+    app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
+    Ok(ok_with(app.plan_remarks_for_lead(&b.id, &me)?))
 }
 
 /// `run_tests`: the caller's plan's approved command on a ref (empty: a
@@ -437,7 +514,7 @@ async fn plan_wait(State(app): S, Agent(me): Agent, Json(b): Json<PlanIdBody>) -
     app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
     app.plan_led(&b.id, &me)?;
     let plan = app.plan_wait(&b.id, &me, wait_bound(b.timeout)).await?;
-    Ok(ok_with(json!({ "plan": app.plan_view(&plan), "ticket_notes": app.ticket_link_notes(&plan) })))
+    Ok(ok_with(app.plan_agent_answer(&plan)))
 }
 
 async fn plan_status(State(app): S, Agent(me): Agent, Json(b): Json<PlanIdBody>) -> ApiResult {
@@ -445,7 +522,13 @@ async fn plan_status(State(app): S, Agent(me): Agent, Json(b): Json<PlanIdBody>)
     // Main may have moved under a CI run: looked at before answering.
     app.ci_watch(Some(&[me.to_string()])).await;
     let plan = app.plan_led(&b.id, &me)?;
-    Ok(ok_with(json!({ "plan": app.plan_view_checked(&plan).await })))
+    let mut v = app.plan_agent_answer(&plan);
+    v["plan"] = app.plan_view_checked(&plan).await;
+    if let Some(o) = v.as_object_mut() {
+        // As before: plan_status answers no ticket notes.
+        o.remove("ticket_notes");
+    }
+    Ok(ok_with(v))
 }
 
 #[derive(Deserialize)]

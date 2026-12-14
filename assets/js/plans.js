@@ -37,8 +37,10 @@ function planThreadState(sandbox, thread) {
 }
 
 // A plan whose lead mode was ended is over, whatever state it was left in.
+// A plan whose changes were asked is still the sandbox's open plan: shown
+// with that line, Refuse only (planIsOpen).
 function pendingPlanFor(sandbox) {
-  for (const p of plans.values()) if (p.sandbox === sandbox && p.state === 'pending' && !p.closed) return p;
+  for (const p of plans.values()) if (p.sandbox === sandbox && planIsOpen(p) && !p.closed) return p;
   return null;
 }
 
@@ -66,6 +68,12 @@ function refreshLeads() {
 }
 
 // BEGIN plans lead pure
+// Waiting for the person (pending), or for the lead's next version after the
+// person asked for changes (changes_asked): not settled.
+function planIsOpen(p) {
+  return p.state === 'pending' || p.state === 'changes_asked';
+}
+
 // Is the main session of `sandbox` the lead? Only the daemon's word counts:
 // a plan under way says nothing of whether a session leads it (see
 // `planWithoutLead`).
@@ -86,7 +94,7 @@ function planWithoutLeadIn(plans, leads, states, sandbox) {
   if (leadingIn(leads, sandbox) || leadPendingIn(states, sandbox)) return false;
   for (const p of plans) {
     if (p.sandbox !== sandbox || p.closed) continue;
-    if (p.state === 'pending') return true;
+    if (planIsOpen(p)) return true;
     if (p.state === 'approved' && p.threads.some(t => !['done', 'failed'].includes(t.state))) return true;
   }
   return false;
@@ -147,7 +155,7 @@ function askEndLead(idx) {
   if (running) {
     lines.push(`${running} thread${running === 1 ? ' is' : 's are'} still at work. ${running === 1 ? 'It keeps' : 'They keep'} running (close ${running === 1 ? 'it' : 'them'} with Close thread), but ${running === 1 ? 'its reports' : 'their reports'} will no longer reach the main session.`);
   }
-  if (pending) lines.push('The plan waiting for your approval will be refused.');
+  if (pending) lines.push(pending.state === 'changes_asked' ? 'The plan waiting for the lead\'s next version will be refused.' : 'The plan waiting for your approval will be refused.');
   document.getElementById('lead-end-body').innerHTML =
     lines.map((l, i) => `<p class="${i ? 'lead-end-warn' : 'thread-close-lead'}">${escHtml(l)}</p>`).join('');
   showNote(leadEndError, '');
@@ -804,6 +812,23 @@ function setPlanError(msg) {
 // The main checkout's uncommitted work, counted on the host when the plan was
 // proposed (main_uncommitted): the threads' worktrees are cut from HEAD and
 // will not have it.
+// A plan whose changes were asked: sbxw's line (the daemon's words, as the
+// phone shows them), and Approve hidden; Refuse and Later stay.
+function paintPlanChanges(plan) {
+  const summary = document.getElementById('plan-summary');
+  let note = document.getElementById('plan-changes');
+  if (!note) {
+    note = document.createElement('p');
+    note.id = 'plan-changes';
+    note.className = 'plan-summary';
+    note.setAttribute('role', 'note');
+    summary.after(note);
+  }
+  const asked = plan.state === 'changes_asked';
+  note.textContent = asked ? 'Changes asked, waiting for the lead\'s next version.' : '';
+  note.hidden = !asked;
+}
+
 function paintPlanUncommitted(plan) {
   const summary = document.getElementById('plan-summary');
   let note = document.getElementById('plan-uncommitted');
@@ -828,11 +853,14 @@ async function showPlan(plan) {
   document.getElementById('plan-title').textContent = `Plan from the lead of ${plan.sandbox}`;
   document.getElementById('plan-summary').textContent = plan.summary || '';
   paintPlanUncommitted(plan);
+  paintPlanChanges(plan);
   paintPlanVariant(plan);
   planRows.innerHTML = plan.threads.map((t, i) => planRowHtml(t, i)).join('');
   setPlanError('');
   planApprove.disabled = false;
   planApprove.textContent = 'Approve and start';
+  // Changes asked: nothing to approve until the lead's next version.
+  planApprove.hidden = plan.state === 'changes_asked';
   modalOpen(planOverlay);
   planRows.querySelectorAll('.plan-thread').forEach(paintPlanRow);
   updatePlanReady();
@@ -897,13 +925,16 @@ function ingestPlan(plan, seed = false) {
   // A new proposal asks for attention at once; one found on reload too, unless
   // a dialog is already up; its pane's Review plan button leads back to it.
   if (plan.state === 'pending' && !prev && !planOverlay.open) showPlan(plan);
+  // The lead's next version, or changes asked elsewhere: drawn again.
+  const moved = prev && prev.state !== plan.state && planIsOpen(plan);
   if (plan.state === 'approved' && !seed && prev?.state === 'pending' && !panesOpenedFor.has(plan.id)) {
     panesOpenedFor.add(plan.id);
     openPlanPanes(plan);
   }
   if (planShown === plan.id) {
     if (planView === 'merge') { if (plan.merge) paintMerge(plan); else closePlan(); }
-    else if (plan.state !== 'pending' || plan.closed) closePlan();
+    else if (!planIsOpen(plan) || plan.closed) closePlan();
+    else if (moved) showPlan(plan);
   }
   schedulePaintGroups();
 }

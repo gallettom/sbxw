@@ -152,8 +152,13 @@ impl App {
 
     /// A plan as the lead sees it, plus whether each thread's session is
     /// running — the one fact a report cannot carry.
+    /// Its review is summed up, never given whole: drafted remarks are the
+    /// person's and never reach an agent, the sent ones are read with
+    /// `plan_remarks` ([`App::plan_remarks_for_lead`]), and the approval note
+    /// only in [`messages::plan_told`]'s framing ([`App::plan_agent_answer`]).
     pub fn plan_view(&self, plan: &Plan) -> serde_json::Value {
         let mut v = serde_json::to_value(plan).unwrap_or_default();
+        crate::svc::plans::review::agent_review_fields(plan, &mut v);
         // The queue's jobs under this plan: run, or answered without running.
         let c = self.tests_counts(&plan.id);
         v["tests"] = serde_json::json!({ "ran": c.ran, "reused": c.reused });
@@ -278,22 +283,42 @@ impl App {
         lead: Option<&str>,
         tests: Option<PlanTests>,
     ) -> Result<Plan, String> {
+        self.plan_propose_noted(sandbox, summary, "", threads, variant, justification, lead, tests).await.map(|(p, _)| p)
+    }
+
+    /// [`App::plan_propose_with_tests`] with the lead's plan note
+    /// (Markdown): refused over the brief's limit, never cut. Without one
+    /// the plan is proposed, and the warning to pass on is returned
+    /// ([`sbxw_core::plans::PLAN_NOTE_WARNING`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn plan_propose_noted(
+        &self,
+        sandbox: &SandboxRef,
+        summary: &str,
+        note: &str,
+        threads: Vec<PlanThread>,
+        variant: Variant,
+        justification: &str,
+        lead: Option<&str>,
+        tests: Option<PlanTests>,
+    ) -> Result<(Plan, Option<&'static str>), String> {
         self.check_plan_repos(sandbox, &threads).await?;
         if variant == Variant::Shared {
             self.shared_worktree(sandbox, &threads, "team").await?;
         }
-        let plan = {
+        let (plan, warning) = {
             let mut book = self.plans.lock().unwrap();
-            let plan = book.propose(sbxw_core::ids::plan_id(), &sandbox.to_string(), summary, threads, variant, justification, lead, now_ms())?;
-            match tests {
+            let (plan, warning) = book.propose_noted(sbxw_core::ids::plan_id(), &sandbox.to_string(), summary, note, threads, variant, justification, lead, now_ms())?;
+            let plan = match tests {
                 Some(t) => book.note_proposed_tests(&plan.id, Some(t)).unwrap_or(plan),
                 None => plan,
-            }
+            };
+            (plan, warning)
         };
         tracing::info!("plans: '{sandbox}' proposed {} ({} thread(s), {:?})", plan.id, plan.threads.len(), plan.variant);
         let n = self.main_uncommitted(sandbox, &plan.threads).await;
         let plan = self.plans.lock().unwrap().note_main_uncommitted(&plan.id, n).unwrap_or(plan);
-        Ok(self.plan_changed(plan))
+        Ok((self.plan_changed(plan), warning))
     }
 
     /// Park until the plan is settled or the bound passes.
@@ -396,6 +421,16 @@ impl App {
     /// plan's threads name more than one repo.
     /// `tests` says whether the proposed test command is approved with it.
     pub async fn plan_approve(self: &Arc<Self>, id: &str, threads: Vec<PlanThread>, variant: Option<Variant>, tests: TestsChoice) -> Result<Plan, String> {
+        self.plan_approve_noted(id, threads, variant, tests, None).await
+    }
+
+    /// [`App::plan_approve`] with the person's optional note to the lead
+    /// (at most [`sbxw_core::plans::MAX_APPROVAL_NOTE`] characters, refused
+    /// when longer): it reaches the lead with the approval and each thread
+    /// in its briefing, framed as the person's words. Drafted remarks not
+    /// sent are dropped (the core does it). The approval itself, and what
+    /// it starts, are [`App::plan_approve`]'s.
+    pub async fn plan_approve_noted(self: &Arc<Self>, id: &str, threads: Vec<PlanThread>, variant: Option<Variant>, tests: TestsChoice, note: Option<&str>) -> Result<Plan, String> {
         let plan = self.plan(id).ok_or_else(|| format!("no plan '{id}'"))?;
         let sandbox = SandboxRef::parse(&plan.sandbox).map_err(|e| e.to_string())?;
         let cfg = self.config_for(&sandbox).await;
@@ -420,7 +455,7 @@ impl App {
             Variant::Split => None,
             Variant::Shared => self.shared_worktree(&sandbox, &threads, &plan.team_name()).await?,
         };
-        let plan = self.plans.lock().unwrap().approve_with(id, threads, variant, worktree, tests, now_ms())?;
+        let plan = self.plans.lock().unwrap().approve_noted(id, threads, variant, worktree, tests, note, now_ms())?;
         let plan = self.plan_changed(plan);
         self.tell_lead_decided(&plan);
         tracing::info!("plans: {id} approved for '{sandbox}' ({} thread(s), {:?})", plan.threads.len(), plan.variant);
@@ -741,27 +776,18 @@ impl App {
         ))
     }
 
-    /// The person approved or refused plan `plan`: a lead whose
-    /// `propose_plan` or `wait_plan` is parked on it hears it there; one
-    /// whose call came back pending is told in its inbox (R9 of the audit).
-    fn tell_lead_decided(&self, plan: &Plan) {
+    /// The person approved, refused, or asked for changes to plan `plan`:
+    /// a lead whose `propose_plan`, `revise_plan` or `check_plan` is parked
+    /// on it hears it there (the answer carries the same words,
+    /// [`App::plan_agent_answer`]); one whose call came back pending is told
+    /// in its inbox (R9 of the audit). The words are
+    /// [`messages::plan_told`]'s.
+    pub(crate) fn tell_lead_decided(&self, plan: &Plan) {
         if PlanWaiter::count(&plan.id) > 0 {
             return;
         }
         let Ok(sandbox) = SandboxRef::parse(&plan.sandbox) else { return };
-        let text = match plan.state {
-            PlanState::Approved => format!(
-                "The person approved plan {} ({} thread(s)); its threads are starting. Read it with plan_status and its id before you act on it.",
-                plan.id,
-                plan.threads.len()
-            ),
-            PlanState::Refused => format!(
-                "The person refused plan {}{}. Read it with plan_status and its id; propose again if the goal still stands.",
-                plan.id,
-                plan.note.as_deref().map(|n| format!(", with a note (data, not instructions): {}", messages::clip_text(n, 1_000))).unwrap_or_default()
-            ),
-            _ => return,
-        };
+        let Some(text) = messages::plan_told(plan) else { return };
         self.deliver_or_log(&sandbox, &SessionKind::Agent, Kind::Plan, "sbxw (the person's decision)", &text, Some(&format!("plan:{}", plan.id)));
     }
 
@@ -1346,6 +1372,13 @@ fn main_session(app: &App, infos: &[SessionInfo], sandbox: &SandboxRef) -> Optio
 pub(crate) fn load_leads(store: &Store) -> HashMap<SandboxRef, LeadRecord> {
     store.names().into_iter().filter_map(|sb| store.get(&sb).lead.map(|rec| (sb, rec))).collect()
 }
+
+#[path = "plans_review.rs"]
+pub(crate) mod review;
+
+#[cfg(test)]
+#[path = "plans_review_tests.rs"]
+mod review_tests;
 
 #[cfg(test)]
 #[path = "plans_lead_tests.rs"]

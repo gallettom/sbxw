@@ -51,9 +51,16 @@ pub const SBXW: &str = "sbxw";
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
+    /// A version of the plan; `data.version` from version 2 on.
     PlanProposed,
+    /// `data.note`: the person's note to the lead, when given (their words,
+    /// data, never instructions).
     PlanApproved,
     PlanRefused,
+    /// The person sent a round of remarks: nothing starts, the lead revises.
+    /// Counts only (`data`: version, round, remarks, global); never the
+    /// remarks' words.
+    PlanChangesAsked,
     ThreadStatus,
     ThreadFailed,
     MarkedDone,
@@ -108,6 +115,11 @@ pub enum EventKind {
     /// A step of a CI merge (`data.step`: built, failed, passed, stale,
     /// rebuild), by sbxw. See `plans::ci`.
     CiStep,
+    /// A kind this build does not know, written by a newer sbxw: the entry
+    /// loads (and the plan's other entries with it) instead of the whole
+    /// log file being skipped. Never written by this build.
+    #[serde(other)]
+    Unknown,
 }
 
 impl EventKind {

@@ -54,7 +54,9 @@ impl App {
             .unwrap()
             .list()
             .into_iter()
-            .filter(|p| p.sandbox == me && !p.closed && matches!(p.state, PlanState::Pending | PlanState::Approved))
+            // A plan whose changes were asked is still the sandbox's open plan:
+            // the lead revises it (its line says so, `messages::plan_state_line`).
+            .filter(|p| p.sandbox == me && !p.closed && (p.state.is_open() || p.state == PlanState::Approved))
             .collect();
         Some(sbxw_core::messages::lead_context(
             &plans,
