@@ -19,6 +19,12 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod ci;
+mod review;
+pub use review::{
+    plan_note, word_diff, ByteRange, FieldChange, Outcome, OutcomeIn, PlanReview, PlanVersion, Remark, RemarkDraft, RemarkKind,
+    RemarkOutcome, Revision, Round, Target, ThreadChange, ThreadDiff, VersionDiff, WordOp, Words, MAX_APPROVAL_NOTE, MAX_REMARKS,
+    PLAN_NOTE_REQUIRED, PLAN_NOTE_WARNING,
+};
 pub use ci::{ci_branch, ci_worktree, merge_status, skipped_line, Built, Ci, CiFailKind, CiFailure, CiSkip, CiStep, CiTests, MergeStatus, MERGED_TO_CI, MERGED_TO_MAIN};
 
 pub const MAX_THREADS: usize = 8;
@@ -48,8 +54,22 @@ pub const PRUNE_AFTER_MS: u64 = 24 * 3600 * 1000;
 #[serde(rename_all = "lowercase")]
 pub enum PlanState {
     Pending,
+    /// The person sent remarks ([`Round`]) and waits for the lead's next
+    /// version. Still the sandbox's one pending plan: the lead revises it
+    /// ([`PlanBook::revise`]), it proposes no other. Starts nothing and
+    /// cannot be approved until the next version makes it `Pending` again;
+    /// it can be refused.
+    #[serde(rename = "changes_asked")]
+    ChangesAsked,
     Approved,
     Refused,
+}
+
+impl PlanState {
+    /// Waiting on the person or on the lead's next version: not settled.
+    pub fn is_open(self) -> bool {
+        matches!(self, PlanState::Pending | PlanState::ChangesAsked)
+    }
 }
 
 /// How threads share code (Team mode). Set at proposal, editable in the
@@ -312,6 +332,12 @@ pub struct Plan {
     /// person cleared it in the plan dialog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_not_approved: Option<String>,
+    /// Its review: the plan note, earlier versions, the person's remarks,
+    /// rounds and the approval note ([`review`]). Flattened, so its fields
+    /// sit on the plan in JSON; each defaults, so a plan stored before
+    /// reviews loads as version 1 with none.
+    #[serde(flatten)]
+    pub review: PlanReview,
     pub created_ms: u64,
     pub updated_ms: u64,
 }
@@ -395,6 +421,21 @@ fn brief(s: &str, max: usize, what: &str) -> Result<String, String> {
         return Err(format!("{what} is {n} characters, over the limit of {max}: shorten it (or put the detail in a file in the repo and point to it)"));
     }
     Ok(s.to_string())
+}
+
+/// The lead's one line on why `variant`, clipped; refused when blank.
+fn justified(variant: Variant, justification: &str) -> Result<String, String> {
+    let justification = clip(justification);
+    if justification.is_empty() {
+        return Err(format!(
+            "say in one line why this plan is {:?} (justification): shared when threads touch \
+             overlapping files, must integrate live or share a dev server; split when the work \
+             streams are independent, long or risky",
+            variant
+        )
+        .to_lowercase());
+    }
+    Ok(justification)
 }
 
 /// The threads of a proposal or of an edited plan: names a worktree can be
@@ -528,7 +569,7 @@ impl PlanBook {
             .values()
             .filter(|p| p.sandbox == sandbox && !p.closed)
             .filter(|p| match p.state {
-                PlanState::Pending => true,
+                PlanState::Pending | PlanState::ChangesAsked => true,
                 PlanState::Approved => !p.merge.as_ref().is_some_and(|m| m.state == MergeState::Merged),
                 PlanState::Refused => false,
             })
@@ -584,16 +625,36 @@ impl PlanBook {
         lead: Option<&str>,
         now: u64,
     ) -> Result<Plan, String> {
+        self.propose_noted(id, sandbox, summary, "", threads, variant, justification, lead, now).map(|(p, _)| p)
+    }
+
+    /// [`PlanBook::propose`] with the lead's plan note (Markdown, see
+    /// [`plan_note`]): refused over [`MAX_BRIEF`], never cut. Without one
+    /// the plan is proposed with [`PLAN_NOTE_WARNING`] to pass on, or
+    /// refused once [`PLAN_NOTE_REQUIRED`] is on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_noted(
+        &mut self,
+        id: String,
+        sandbox: &str,
+        summary: &str,
+        note_md: &str,
+        threads: Vec<PlanThread>,
+        variant: Variant,
+        justification: &str,
+        lead: Option<&str>,
+        now: u64,
+    ) -> Result<(Plan, Option<&'static str>), String> {
         let threads = validate(threads)?;
-        let justification = clip(justification);
-        if justification.is_empty() {
+        let justification = justified(variant, justification)?;
+        let (note_md, warning) = plan_note(note_md)?;
+        // A plan whose changes were asked is still the one pending: the
+        // lead revises it.
+        if let Some(p) = self.plans.values().find(|p| p.sandbox == sandbox && p.state == PlanState::ChangesAsked) {
             return Err(format!(
-                "say in one line why this plan is {:?} (justification): shared when threads touch \
-                 overlapping files, must integrate live or share a dev server; split when the work \
-                 streams are independent, long or risky",
-                variant
-            )
-            .to_lowercase());
+                "plan {} waits for your next version (the person asked for changes): read them with plan_remarks and propose it with revise_plan",
+                p.id
+            ));
         }
         if let Some(p) = self
             .plans
@@ -625,12 +686,13 @@ impl PlanBook {
             proposed_tests: None,
             approved_tests: None,
             tests_not_approved: None,
+            review: PlanReview { note_md, ..PlanReview::default() },
             created_ms: now,
             updated_ms: now,
         };
         self.plans.insert(id.clone(), plan.clone());
         self.note(&id, now, EventKind::PlanProposed, team::LEAD, Some(team::USER), Some(&plan.summary), team::proposal_data(&plan));
-        Ok(plan)
+        Ok((plan, warning))
     }
 
     /// The test command the lead proposed, set right after the proposal,
@@ -662,9 +724,22 @@ impl PlanBook {
     where
         F: FnOnce(&mut Plan) -> Result<(), String>,
     {
+        self.mutate_in(id, now, &[PlanState::Pending], f)
+    }
+
+    /// [`PlanBook::mutate`] for a plan in one of `states`; the refusal says
+    /// why the plan is not.
+    fn mutate_in<F>(&mut self, id: &str, now: u64, states: &[PlanState], f: F) -> Result<Plan, String>
+    where
+        F: FnOnce(&mut Plan) -> Result<(), String>,
+    {
         self.mutate(id, now, |p| {
-            if p.state != PlanState::Pending {
-                return Err(format!("plan {id} was already settled"));
+            if !states.contains(&p.state) {
+                return Err(match p.state {
+                    PlanState::ChangesAsked => format!("plan {id} waits for the lead's next version: changes were asked"),
+                    PlanState::Pending => format!("plan {id} is waiting for the person"),
+                    _ => format!("plan {id} was already settled"),
+                });
             }
             f(p)
         })
@@ -696,6 +771,26 @@ impl PlanBook {
         tests: TestsChoice,
         now: u64,
     ) -> Result<Plan, String> {
+        self.approve_noted(id, threads, variant, worktree, tests, None, now)
+    }
+
+    /// [`PlanBook::approve_with`], with the person's optional note to the
+    /// lead: at most [`MAX_APPROVAL_NOTE`] characters, refused when longer,
+    /// never cut; blank is none. Remarks drafted and not sent are dropped
+    /// (the dialog asked first). A plan whose changes were asked cannot be
+    /// approved until the lead's next version.
+    #[allow(clippy::too_many_arguments)]
+    pub fn approve_noted(
+        &mut self,
+        id: &str,
+        threads: Vec<PlanThread>,
+        variant: Option<Variant>,
+        worktree: Option<String>,
+        tests: TestsChoice,
+        note: Option<&str>,
+        now: u64,
+    ) -> Result<Plan, String> {
+        let note = brief(note.unwrap_or(""), MAX_APPROVAL_NOTE, "the approval note")?;
         let mut threads = validate(threads)?;
         let sandbox = self.plans.get(id).map(|p| p.sandbox.clone()).unwrap_or_default();
         // A dialog that does not know tickets sends threads without them:
@@ -727,6 +822,8 @@ impl PlanBook {
             }
             p.worktree = if p.variant.is_split() { None } else { worktree };
             p.state = PlanState::Approved;
+            p.review.approval_note = Some(note).filter(|n| !n.is_empty());
+            p.review.remarks.retain(|r| !r.draft);
             let why = match tests {
                 TestsChoice::Approve => None,
                 TestsChoice::Clear => Some("the person cleared it in the plan dialog"),
@@ -745,9 +842,12 @@ impl PlanBook {
         })
     }
 
+    /// Refuses a pending plan, or one whose changes were asked. Remarks
+    /// drafted and not sent are dropped.
     pub fn refuse(&mut self, id: &str, note: Option<String>, now: u64) -> Result<Plan, String> {
-        self.mutate_pending(id, now, |p| {
+        self.mutate_in(id, now, &[PlanState::Pending, PlanState::ChangesAsked], |p| {
             p.state = PlanState::Refused;
+            p.review.remarks.retain(|r| !r.draft);
             p.note = note.map(|n| clip(&n)).filter(|n| !n.is_empty());
             Ok(())
         })
@@ -762,7 +862,7 @@ impl PlanBook {
             .filter(|p| p.sandbox == sandbox)
             .filter_map(|p| {
                 match p.state {
-                    PlanState::Pending => {
+                    PlanState::Pending | PlanState::ChangesAsked => {
                         p.state = PlanState::Refused;
                         p.note = Some("lead mode ended".into());
                     }
@@ -810,7 +910,7 @@ impl PlanBook {
         let Some(name) = lead_address(Some(name)) else { return Vec::new() };
         self.plans
             .values_mut()
-            .filter(|p| p.sandbox == sandbox && !p.closed && matches!(p.state, PlanState::Pending | PlanState::Approved))
+            .filter(|p| p.sandbox == sandbox && !p.closed && matches!(p.state, PlanState::Pending | PlanState::ChangesAsked | PlanState::Approved))
             .filter(|p| p.lead.as_deref() != Some(name.as_str()))
             .map(|p| {
                 p.lead = Some(name.clone());
@@ -1616,6 +1716,13 @@ mod tests {
         let p = b.get("p-1").unwrap();
         assert_eq!((p.threads[0].state, p.threads[0].effort.as_deref()), (ThreadState::Starting, None));
         assert_eq!((p.variant, p.justification.as_str(), p.worktree.as_deref()), (Variant::Split, "", None));
+        // Before reviews: version 1, no note, remark or round, and it is
+        // written back as it was read.
+        assert_eq!((p.version_n(), &p.review, p.version(1).map(|v| v.proposed_ms)), (1, &PlanReview::default(), Some(1)));
+        let written = serde_json::to_value(p).unwrap();
+        for absent in ["note_md", "version_ms", "renamed", "versions", "remarks", "rounds", "approval_note", "last_remark", "review"] {
+            assert!(written.get(absent).is_none(), "{absent}");
+        }
         let raw = r#"{"order":["a"],"note":"","state":"merged"}"#;
         assert!(serde_json::from_str::<Merge>(raw).unwrap().distillate.is_empty());
     }
