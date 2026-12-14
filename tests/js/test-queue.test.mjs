@@ -209,8 +209,14 @@ test('propose_plan passes the test command, and plan_status prints it as the use
   const approved = { ...pending, state: 'approved', approved_tests: pending.proposed_tests, tests: { ran: 3, reused: 5 } };
   const cleared = { ...pending, state: 'approved', tests_not_approved: 'the person cleared it in the plan dialog' };
   const plans = [pending, approved, cleared, { id: 'p-2', state: 'approved', summary: 's', threads: [] }];
+  // then check_plan on a plan the user asked changes to: the daemon's words, never approved or refused
+  const changes = {
+    plan: { ...pending, state: 'changes_asked', approved_tests: pending.proposed_tests, review_line: 'v1, changes asked, round 1', threads: [{ name: 'api', goal: 'g', state: 'running', running: true }] },
+    decision: 'changes_asked',
+    message: 'The person asked for changes to plan p-1 v1: 2 remarks. Nothing starts.',
+  };
   let n = 0;
-  const d = await fakeDaemon(() => [200, { ok: true, plan: plans[Math.min(n++, plans.length - 1)] }]);
+  const d = await fakeDaemon(() => [200, n === plans.length ? (n++, { ok: true, ...changes }) : { ok: true, plan: plans[Math.min(n++, plans.length - 1)] }]);
   const home = sandbox(d.port);
   const t = text(await call(home, 'propose_plan', { summary: 's', justification: 'j', threads: [{ name: 'api', goal: 'g' }], test_command: ' npm test ', test_timeout_minutes: 20 }));
   assert.equal(d.seen[0].path, '/api/plans/propose');
@@ -223,6 +229,12 @@ test('propose_plan passes the test command, and plan_status prints it as the use
   const t4 = text(await call(home, 'propose_plan', { summary: 's', justification: 'j', threads: [{ name: 'api', goal: 'g' }] }));
   assert.equal(d.seen[3].body.test_command, undefined, 'none given, none sent');
   assert.match(t4, /Tests: none proposed with this plan/);
+  const t5 = text(await call(home, 'check_plan', { plan_id: 'p-1', timeout_seconds: 1 }));
+  assert.equal(d.seen[4].path, '/api/plans/wait');
+  assert.match(t5, /^The user asked for changes to plan p-1 \(v1, changes asked, round 1\)\. It is not approved and not refused: nothing from it starts\.\nThe person asked for changes to plan p-1 v1: 2 remarks\. Nothing starts\.\n/);
+  assert.match(t5, /- api \[proposed\]/, 'its threads are still proposed');
+  assert.doesNotMatch(t5, /is approved|refused plan|Test queue for this plan|Numbers \(also|session running/);
+  assert.ok(!t5.includes('—'), 'no em dash');
   d.server.close();
 });
 
