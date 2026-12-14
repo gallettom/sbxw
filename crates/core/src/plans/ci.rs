@@ -181,6 +181,10 @@ pub struct MergeStatus {
     pub why_not: Option<String>,
     /// The merge runs through a CI branch.
     pub ci: bool,
+    /// The batch whose one Merge takes this plan with others ([`super::batch`]):
+    /// a view offers no Merge of the plan's own then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
 }
 
 fn short(c: &str) -> &str {
@@ -189,8 +193,11 @@ fn short(c: &str) -> &str {
 
 /// The status of `m`, in words a screen and the lead read as they are.
 pub fn merge_status(m: &Merge) -> MergeStatus {
+    if let Some(b) = m.batch.as_deref() {
+        return super::batch::member_status(m, b);
+    }
     let ci = m.ci.as_ref();
-    let s = |word, detail: String, can_merge, why_not: Option<&str>| MergeStatus { word, detail, can_merge, why_not: why_not.map(str::to_string), ci: ci.is_some() };
+    let s = |word, detail: String, can_merge, why_not: Option<&str>| MergeStatus { word, detail, can_merge, why_not: why_not.map(str::to_string), ci: ci.is_some(), batch: None };
     let branch = ci.map_or(String::new(), |c| c.branch.clone());
     let base = ci.and_then(|c| c.base_branch.clone()).unwrap_or_else(|| "main".into());
     match m.state {
@@ -498,18 +505,13 @@ impl PlanBook {
 
     /// The next plan of `sandbox` to rebuild after main moved: none while
     /// one rebuild is at work; else the stale plan that passed first.
+    /// Batches count ([`PlanBook::next_rebuild`]): while one rebuilds, or
+    /// when a batch's turn comes first, this is `None`.
     pub fn ci_next_rebuild(&self, sandbox: &str) -> Option<String> {
-        let mine: Vec<&Plan> = self.plans.values().filter(|p| p.sandbox == sandbox && p.state == PlanState::Approved && !p.closed && !p.dismissed).collect();
-        let rebuilding = mine.iter().any(|p| {
-            p.merge.as_ref().is_some_and(|m| matches!(m.state, MergeState::CiBuilding | MergeState::CiTesting) && m.ci.as_ref().is_some_and(|c| c.rebuilt_because.is_some()))
-        });
-        if rebuilding {
-            return None;
+        match self.next_rebuild(sandbox)? {
+            super::Rebuild::Plan(id) => Some(id),
+            super::Rebuild::Batch(_) => None,
         }
-        mine.into_iter()
-            .filter(|p| p.merge.as_ref().is_some_and(|m| m.state == MergeState::CiStale))
-            .min_by_key(|p| (p.ci().and_then(|c| c.passed_ms).unwrap_or(u64::MAX), p.id.clone()))
-            .map(|p| p.id.clone())
     }
 
     /// Plans of `sandbox` whose CI run is at work or waits on its tests:
