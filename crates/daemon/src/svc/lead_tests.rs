@@ -277,6 +277,12 @@ async fn a_clear_in_the_bound_terminal_gives_the_lead_back_until_the_ack() {
     let sb = ready(&app, d.path(), "lg").await;
     app.lead_request(&sb).await.unwrap();
     app.lead_ack(&sb, None).unwrap();
+    // A plan whose changes were asked: still the open plan, its line says so.
+    let th = sbxw_core::plans::PlanThread { name: "api".into(), goal: "g".into(), scope: String::new(), repo: None, model: None, effort: None, state: sbxw_core::plans::ThreadState::Starting, summary: String::new(), updated_ms: 0, set_by: None, ticket: None };
+    let p = app.plan_propose(&sb, "s", vec![th], sbxw_core::plans::Variant::Split, "one", None).await.unwrap();
+    let draft = sbxw_core::plans::RemarkDraft { target: "global".parse().unwrap(), kind: sbxw_core::plans::RemarkKind::Global, quote: String::new(), range: None, text: "smaller".into() };
+    app.plan_draft_remark(&p.id, draft).unwrap();
+    app.plan_ask_changes(&p.id).unwrap();
     let mut rx = app.bus.subscribe();
     // `/clear`: a new conversation in the same terminal, the same process.
     hook(&app, &sb, ev("s1", "SessionEnd"));
@@ -285,6 +291,8 @@ async fn a_clear_in_the_bound_terminal_gives_the_lead_back_until_the_ack() {
     let ctx = app.session_start_context(&sb, &start).expect("the new conversation is told");
     assert!(ctx.contains("lead_ack"), "{ctx}");
     assert!(ctx.contains("lead instructions"), "{ctx}");
+    assert!(ctx.contains(&format!("- plan {} (v1, changes asked, round 1, split): api starting", p.id)), "{ctx}");
+    assert!(!ctx.contains("smaller"), "never the remark's words");
     assert_eq!(state(&app, "lg"), Some(LeadPhase::Activating));
     assert!(app.leading().is_empty(), "not leading until it confirms");
     assert_eq!(events(&mut rx), vec![("lead", "lg".to_string())]);

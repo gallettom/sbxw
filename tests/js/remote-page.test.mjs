@@ -1355,6 +1355,18 @@ test('level 2: hostile text in a plan and in file paths stays text; the sheet cl
   assert.match(await page.textContent('.rc-plan-tests .rc-item-sub'), /^Time limit 45 min\. Approving the plan approves this command/);
   assert.ok(await noHScroll(page));
   await shot(page, '53-plan-hostile-320');
+  // Changes asked (T-57): sbxw's line drawn, Refuse only (the Mac refuses
+  // an approval anyway, tested in remote_approvals_tests.rs).
+  await page.unroute('**/r/plans/p-*');
+  await page.route('**/r/plans/p-*', async route => {
+    const plan = structuredClone(L.plan);
+    Object.assign(plan.plan, { state: 'changes_asked', approvable: false, line: "Changes asked, waiting for the lead's next version" });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...plan, digest: 'a'.repeat(64) }) });
+  });
+  await page.tap('#back');
+  await openItemOf(page, 'plans');
+  assert.deepEqual(await page.$$eval('#item-acts button', b => b.map(e => e.dataset.kind)), ['plan_refuse']);
+  assert.equal(await page.textContent('.rc-item-warn'), "Changes asked, waiting for the lead's next version");
   await page.tap('#back');
   await openItemOf(page, 'merges');
   await page.tap('.rc-files-box summary >> nth=0');

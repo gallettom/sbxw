@@ -115,7 +115,8 @@ async fn the_whole_review_journey_runs_through_both_listeners_and_a_restart() {
 
     // The person drafts: a comment on a passage, a split, a global comment;
     // one more, edited then dropped.
-    let remark = |b: Value| ui(&app, "POST", &format!("/api/plans/{id}/remarks"), b);
+    let remarks_path = format!("/api/plans/{id}/remarks");
+    let remark = |b: Value| ui(&app, "POST", &remarks_path, b);
     let (st, v) = remark(json!({ "target": "thread:api:goal", "kind": "comment", "quote": "the API", "range": { "start": 6, "end": 13 }, "text": "Which crate? SECRET-WORDS" })).await;
     assert_eq!((st, v["remark"].as_str()), (StatusCode::OK, Some("r1")), "{v}");
     remark(json!({ "target": "thread:web", "kind": "split" })).await;
@@ -164,7 +165,7 @@ async fn the_whole_review_journey_runs_through_both_listeners_and_a_restart() {
     assert_eq!(app.plan(&id).unwrap().state, PlanState::ChangesAsked, "nothing started");
     // check_plan answers at once; the lead proposes no other plan.
     let (_, v) = agent(&app, "review1", "/api/plans/status", json!({ "id": id })).await;
-    assert_eq!(v["plan"]["review_line"], "v1, changes asked, round 1: read them with plan_remarks, then revise_plan");
+    assert_eq!(v["plan"]["review_line"], "v1, changes asked, round 1");
     let (st, v) = agent(&app, "review1", "/api/plans/propose", json!({ "threads": [thread("x", "y")], "justification": "z", "timeout": 0 })).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(v["error"].as_str().unwrap().contains("revise_plan"), "{v}");

@@ -1466,6 +1466,17 @@ mod tests {
         assert!(file.exists());
         let again = crate::testing::app_in(dir.path());
         assert_eq!(again.plan(&p.id).unwrap().state, PlanState::Pending);
+        // A plan this build cannot read (a newer sbxw's state) is skipped
+        // alone: the sandbox's other plans still load.
+        let mut list: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let mut newer = list[0].clone();
+        newer["id"] = "p-newer".into();
+        newer["state"] = "frobbed".into();
+        list.insert(0, newer);
+        std::fs::write(&file, serde_json::to_vec(&list).unwrap()).unwrap();
+        let again = crate::testing::app_in(dir.path());
+        assert_eq!(again.plan(&p.id).unwrap().state, PlanState::Pending, "the readable plan loads");
+        assert!(again.plan("p-newer").is_none());
         // Another sandbox cannot wait on it.
         assert!(app.plan_wait(&p.id, &SandboxRef::parse("other").unwrap(), Duration::from_millis(10)).await.is_err());
     }
