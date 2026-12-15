@@ -13,6 +13,10 @@
 //!   `~/.sbxw/tests/logs/<plan>/<job>-<attempt>.log`, for the plan's last
 //!   [`testq::KEEP_LOG_JOBS`] jobs; a retried result carries its first
 //!   attempt (outcome, duration, log, tail) beside the second.
+//! * The failing tests the command named (`SBXW_TEST_FAILURES`, beside the
+//!   log) come back marked before the log's path, and each attempt keeps
+//!   them, bounded and cleaned (`testq::parse_failing`); the job view words
+//!   them for `check_tests` and `list_tests` (`failing_words`).
 //! * Jobs and results live in `state/tests.json`: a job id outlives a daemon
 //!   restart, a job that was running runs again, and a result stays reusable.
 //!   See `sbxw_core::testq` for the rules.
@@ -31,7 +35,9 @@ use sbxw_core::team;
 use sbxw_core::testq::{self, Ask, Attempt, Book, Job, JobState, Outcome, TestResult, Took};
 use sbxw_core::{SandboxRef, ThreadName};
 use sbxw_sbx::runner::Invocation;
-use sbxw_sbx::scripts::{tests_probe_args, tests_run_args, SpaceBounds, TESTS_ERROR_MARK, TESTS_LOG_MARK, TESTS_NOSPACE_MARK};
+use sbxw_sbx::scripts::{
+    tests_probe_args, tests_run_args, SpaceBounds, TESTS_ERROR_MARK, TESTS_FAILED_MARK, TESTS_FAILED_SKIPPED_MARK, TESTS_LOG_MARK, TESTS_NOSPACE_MARK,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -351,7 +357,7 @@ impl App {
             let result = self.tests_run_job(&job).await;
             tracing::info!(
                 "tests: '{sandbox}' {} at {} {} in {} s{}",
-                job.plan.as_deref().unwrap_or("-"),
+                job.suite().unwrap_or("-"),
                 short(&job.commit),
                 result.outcome.word(),
                 result.duration_ms / 1000,
@@ -454,6 +460,7 @@ impl App {
             first: None,
             log: String::new(),
             finished_ms: now_ms(),
+            failing: Vec::new(),
         };
         let Ok(sb) = SandboxRef::parse(&job.sandbox) else { return error(format!("'{}' is not a sandbox name", job.sandbox)) };
         let Some(ws) = self.store.workspace(&sb) else { return error(format!("sbxw has no workspace recorded for '{sb}'")) };
@@ -464,7 +471,7 @@ impl App {
         }
         tracing::info!("tests: '{sb}' {} failed at {}; running it once more", job.id, short(&job.commit));
         let second = self.tests_attempt(&sb, &ws.to_string_lossy(), job, 2).await;
-        let kept = Attempt { outcome: first.outcome, duration_ms: first.duration_ms, log: first.log, tail: first.tail };
+        let kept = Attempt { outcome: first.outcome, duration_ms: first.duration_ms, log: first.log, tail: first.tail, failing: first.failing };
         TestResult {
             attempts: 2,
             first_outcome: Some(kept.outcome),
@@ -478,13 +485,14 @@ impl App {
     async fn tests_attempt(&self, sb: &SandboxRef, ws: &str, job: &Job, n: u8) -> TestResult {
         let (commit, minutes) = (job.commit.as_str(), job.timeout_minutes);
         let limit = Duration::from_secs(u64::from(minutes) * 60);
-        let label = job.plan.as_deref().unwrap_or("tests");
+        let label = job.suite().unwrap_or("tests");
         let run = format!("{}-{n}", job.id);
         let args = tests_run_args(&sb.name, ws, label, commit, &job.command, &run, testq::KEEP_LOG_JOBS, space_bounds(), limit.as_secs());
         let started = Instant::now();
         let run = async { self.sbx_for(sb).await?.raw(Invocation::new(args)).await };
         let out = tokio::time::timeout(limit + BACKSTOP, run).await;
         let mut log = String::new();
+        let mut failing = Vec::new();
         let (outcome, tail) = match out {
             Err(_) => (Outcome::TimedOut, format!("still running after {} minutes: stopped by sbxw", minutes)),
             Ok(Err(e)) => (Outcome::Error, format!("could not run: {e:#}")),
@@ -493,8 +501,15 @@ impl App {
                 let mut rest = String::new();
                 let mut error = None;
                 let mut nospace = None;
+                // The failures file's lines come before the log's path; the
+                // command's own output after it never counts as one.
+                let mut failed = Vec::new();
                 for line in text.lines() {
-                    if let Some(p) = line.strip_prefix(TESTS_LOG_MARK) {
+                    if let (Some(f), true) = (line.strip_prefix(TESTS_FAILED_MARK), log.is_empty()) {
+                        failed.push(f);
+                    } else if let (Some(why), true) = (line.strip_prefix(TESTS_FAILED_SKIPPED_MARK), log.is_empty()) {
+                        tracing::warn!("tests: {} attempt {n}: its failures file was ignored: {}", job.id, failure_category(why));
+                    } else if let Some(p) = line.strip_prefix(TESTS_LOG_MARK) {
                         log = p.trim().to_string();
                     } else if let Some(e) = line.strip_prefix(TESTS_ERROR_MARK) {
                         error = Some(e.trim().to_string());
@@ -505,6 +520,11 @@ impl App {
                         rest.push('\n');
                     }
                 }
+                let (tests, bad) = testq::parse_failing(failed);
+                if let Some(why) = bad {
+                    tracing::warn!("tests: {} attempt {n}: lines of its failures file were ignored: {why}", job.id);
+                }
+                failing = tests;
                 match (error, o.code) {
                     (Some(e), _) => (Outcome::Error, e),
                     (None, Some(0)) => (Outcome::Passed, testq::tail(rest.as_bytes())),
@@ -533,7 +553,19 @@ impl App {
             first: None,
             log,
             finished_ms: now_ms(),
+            // A run that did not end on its own says nothing of its tests.
+            failing: if outcome == Outcome::Failed { failing } else { Vec::new() },
         }
+    }
+}
+
+/// Why a failures file was ignored, as the run script said it: one of its
+/// words, never the text.
+fn failure_category(said: &str) -> &'static str {
+    match said.trim() {
+        "oversized" => "oversized",
+        "unreadable" => "unreadable",
+        _ => "unknown",
     }
 }
 
@@ -621,6 +653,15 @@ pub fn job_view(job: &Job) -> serde_json::Value {
         o.remove("key");
         o.remove("sandbox");
         o.remove("joiners");
+        // The failing tests each attempt named, in the lead's CI words, so
+        // check_tests and list_tests print the same.
+        if let Some(r) = &job.result {
+            let last = Attempt { outcome: r.outcome, duration_ms: 0, log: String::new(), tail: String::new(), failing: r.failing.clone() };
+            let attempts: Vec<Attempt> = r.first.iter().cloned().chain(std::iter::once(last)).collect();
+            if let Some(words) = sbxw_core::messages::failing_words(&attempts) {
+                o.insert("failing_words".into(), words.into());
+            }
+        }
     }
     v
 }

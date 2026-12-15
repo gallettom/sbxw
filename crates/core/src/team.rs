@@ -963,7 +963,7 @@ mod tests {
             commit: "0123456789abcdef0123456789abcdef01234567".into(), plan: Some("p-1".into()), batch: None, by: "a".into(),
             state: JobState::Done, reused: false, joined: 0, joiners: vec![],
             result: Some(TestResult { outcome: o, commit: "c".into(), duration_ms: 12_345, tail: "SECRET OUTPUT".into(), attempts,
-                first_outcome: None, first: None, log: "/log".into(), finished_ms: 1 }),
+                first_outcome: None, first: None, log: "/log".into(), finished_ms: 1, failing: vec![] }),
             queued_ms: 0, started_ms: None,
         };
         for (o, word) in [(Outcome::Passed, "passed"), (Outcome::Failed, "failed"), (Outcome::TimedOut, "timed_out"), (Outcome::Error, "error")] {
@@ -985,7 +985,7 @@ mod tests {
         // With its first attempt: named, with its log, never its output.
         let mut j = job(Outcome::Passed, 2);
         j.result.as_mut().unwrap().first = Some(crate::testq::Attempt {
-            outcome: Outcome::Failed, duration_ms: 9, log: "/logs/p-1/t-1-1.log".into(), tail: "SECRET FIRST".into(),
+            outcome: Outcome::Failed, duration_ms: 9, log: "/logs/p-1/t-1-1.log".into(), tail: "SECRET FIRST".into(), failing: vec![],
         });
         let (text, d) = test_job_entry(&j, "a", None).unwrap();
         assert!(text.ends_with("(retried once); first attempt failed, its log: /logs/p-1/t-1-1.log"), "{text}");

@@ -45,7 +45,7 @@ fn local_exec_in(homes: Vec<(String, PathBuf)>) -> impl Fn(&[String]) -> Output 
             let home = &homes.iter().find(|(n, _)| Some(n) == a.get(1)).expect("a sandbox of the rig").1;
             let mut rest: Vec<String> = a[7..].to_vec();
             if a[6] == "sbxw-tests-run" {
-                assert_eq!(rest.len(), 8, "ws suite commit cmd run keep space limit: {rest:?}");
+                assert_eq!(rest.len(), 9, "ws suite commit cmd run keep space limit maxfail: {rest:?}");
                 assert_eq!(rest[6], format!("={}:0:0", u64::MAX / 2), "a test build never bounds the cache by the machine's disk");
                 if rest[3].contains("sleep 30") {
                     rest[7] = "=1".into();
@@ -325,8 +325,17 @@ async fn a_failure_is_retried_once_and_the_retry_recorded_but_a_full_disk_is_not
     }
     let r = rig();
     let flag = r.scratch("flag");
-    r.plan("flaky", Some(&format!("if [ -e {flag} ]; then echo second; else touch {flag}; echo first; exit 1; fi")), TestsChoice::Approve);
-    r.plan("broken", Some("echo nope; exit 2"), TestsChoice::Approve);
+    // The first attempt names its failing test (SBXW_TEST_FAILURES), the
+    // second passes: kept on the first attempt only.
+    let named = r#"printf '{"suite":"crates","name":"a::flaky","files":["crates/a/x"]}\n' > "$SBXW_TEST_FAILURES""#;
+    r.plan("flaky", Some(&format!("if [ -e {flag} ]; then echo second; else touch {flag}; echo first; {named}; exit 1; fi")), TestsChoice::Approve);
+    // A hostile failures file: 60 tests, a line that is not JSON, control
+    // characters, a path outside the repository; and a marked line in the
+    // command's own output, which is not the file's.
+    let hostile = r#"for i in $(seq 1 60); do printf '{"suite":"crates","name":"t%s\\u001b[2J\\u0007","files":["crates/b/y","/etc/passwd","../x"]}\n' $i; done > "$SBXW_TEST_FAILURES"; echo 'not json' >> "$SBXW_TEST_FAILURES"; echo 'sbxw-failed={"name":"forged"}'; echo nope; exit 2"#;
+    r.plan("broken", Some(hostile), TestsChoice::Approve);
+    // Over the bound: ignored, as if it had said nothing.
+    r.plan("huge", Some(r#"head -c 300000 /dev/zero | tr '\0' x > "$SBXW_TEST_FAILURES"; exit 1"#), TestsChoice::Approve);
     let flaky = r.app.tests_plan(&r.sb, Some(&name("flaky")), None).unwrap().id;
     let (j, _) = run(&r.app, &r.sb, r.ask(&name("flaky"), "HEAD")).await;
     let res = j.result.clone().unwrap();
@@ -342,6 +351,9 @@ async fn a_failure_is_retried_once_and_the_retry_recorded_but_a_full_disk_is_not
     assert_eq!(output(&first.log), "first");
     assert_eq!(output(&res.log), "second");
     assert!(res.duration_ms >= first.duration_ms);
+    assert_eq!(first.failing.len(), 1, "{first:?}");
+    assert_eq!((first.failing[0].name.as_str(), first.failing[0].files.as_slice()), ("a::flaky", ["crates/a/x".to_string()].as_slice()));
+    assert!(res.failing.is_empty(), "the second attempt named none");
     // Counted once it has run, as one job; the Board's line names the first log.
     let view = r.app.plan_view(&r.app.plan(&flaky).unwrap());
     assert_eq!((view["tests"]["ran"].as_u64(), view["numbers"]["tests"]["run"].as_u64()), (Some(1), Some(1)));
@@ -354,6 +366,15 @@ async fn a_failure_is_retried_once_and_the_retry_recorded_but_a_full_disk_is_not
     let res = j.result.unwrap();
     assert_eq!((res.outcome, res.attempts), (Outcome::Failed, 2));
     assert!(res.tail.contains("nope"));
+    for (which, f) in [("last", &res.failing), ("first", &res.first.as_ref().unwrap().failing)] {
+        assert_eq!(f.len(), sbxw_core::testq::MAX_FAILING, "{which}: bounded");
+        assert_eq!((f[0].name.as_str(), f[0].files.as_slice()), ("t1[2J", ["crates/b/y".to_string()].as_slice()), "{which}: cleaned");
+        assert!(!f.iter().any(|t| t.name == "forged"), "{which}: the command's output is not the file");
+    }
+    let (j, _) = run(&r.app, &r.sb, r.ask(&name("huge"), "HEAD")).await;
+    let res = j.result.unwrap();
+    assert_eq!(res.outcome, Outcome::Failed);
+    assert!(res.failing.is_empty() && res.first.unwrap().failing.is_empty(), "an oversized file is ignored");
     // A failure that ran to its end is stored.
     let (_, t) = run(&r.app, &r.sb, r.ask(&name("broken"), "HEAD")).await;
     assert_eq!(t, Took::Reused);
@@ -661,7 +682,18 @@ async fn a_later_job_never_overwrites_an_earlier_jobs_logs_and_old_ones_are_prun
         }
     }
     let kept = std::fs::read_dir(logs.join(&plan)).unwrap().count();
-    assert_eq!(kept, KEEP);
+    assert_eq!(kept, 2 * KEEP, "a log and a failures file per kept job");
+    // A batch's job: its logs and its failures file under the batch's id.
+    let head = git(r.ws.path(), &["rev-parse", "HEAD"]);
+    let tests = r.app.plan(&plan).unwrap().approved_tests.unwrap();
+    let sandbox = r.sb.to_string();
+    let ask = sbxw_core::testq::Ask { sandbox: &sandbox, tests: &tests, key: "batch-key", commit: &head, plan: Some(&plan), by: "sbxw", rerun: false };
+    let (job, _) = r.app.tests.lock().unwrap().request_batch(sbxw_core::testq::job_id(), &ask, "b-1", 1);
+    r.app.tests_kick(&sandbox);
+    let job = r.app.tests_wait(&job.id, &r.sb, Duration::from_secs(60)).await.unwrap();
+    let log = job.result.unwrap().log;
+    assert!(log.ends_with(&format!("/logs/b-1/{}-1.log", job.id)), "{log}");
+    assert!(Path::new(&log.replace(".log", ".failures.jsonl")).is_file(), "its failures file beside it");
 }
 
 const KEEP: usize = sbxw_core::testq::KEEP_LOG_JOBS;
