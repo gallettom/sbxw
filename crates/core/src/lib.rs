@@ -19,6 +19,7 @@ pub mod carve;
 pub mod codemap;
 pub mod diagram;
 pub mod diff;
+pub mod diff_review;
 pub mod commands;
 pub mod commits;
 pub mod chrome;
