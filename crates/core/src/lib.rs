@@ -18,6 +18,7 @@ pub mod artifacts;
 pub mod carve;
 pub mod codemap;
 pub mod diagram;
+pub mod diff;
 pub mod commands;
 pub mod commits;
 pub mod chrome;
