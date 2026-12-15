@@ -52,6 +52,10 @@ async fn filter_overrides(host: &Host, dir: &Path) -> Vec<String> {
 }
 
 async fn run_git(host: &Host, dir: &Path, overrides: &[String], args: &[&str]) -> Option<String> {
+    run_git_for(host, dir, GIT_TIMEOUT, overrides, args).await
+}
+
+async fn run_git_for(host: &Host, dir: &Path, timeout: Duration, overrides: &[String], args: &[&str]) -> Option<String> {
     let mut argv = vec!["--no-optional-locks".to_string()];
     for kv in NO_PROGRAMS {
         argv.extend(["-c".to_string(), kv.to_string()]);
@@ -61,7 +65,7 @@ async fn run_git(host: &Host, dir: &Path, overrides: &[String], args: &[&str]) -
     argv.extend(args.iter().map(|a| a.to_string()));
     // No stdin (git must never wait for input); the host enforces the timeout
     // by killing the command. An unreachable host reads as a failed git.
-    let cmd = HostCmd { timeout: Some(GIT_TIMEOUT), ..HostCmd::new("git", argv) };
+    let cmd = HostCmd { timeout: Some(timeout), ..HostCmd::new("git", argv) };
     let out = host.exec.exec(cmd).await.ok()?;
     // Lossy: a commit subject is whatever bytes its author typed.
     out.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -754,6 +758,324 @@ pub async fn commit_detail(host: &Host, workspace: &Path, hash: &str) -> Result<
         return Ok(Some(d));
     }
     Ok(None)
+}
+
+// ── A range's diff, for the diff review before Merge ──────────────────────
+//
+// What `git diff base...head` shows (what head added since it left base),
+// read as `<merge base> <head>` so the old side is the merge base the answer
+// names, whatever git would pick among several. The file list first, then one
+// file's patch when it is opened. Both commits are full hashes checked to name
+// commits of the repo before git sees them; a path is only ever one git itself
+// listed for the range, passed after `--` as a literal pathspec. Paths and
+// patch text are the repo's data: shown, never interpreted.
+
+pub use sbxw_core::diff::{DiffLine, FileStatus, Hunk, LineKind, RangeFile};
+
+/// A range diff walks two trees and looks for renames: longer than a status.
+const RANGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// One file's patch in a review: past either, "too large to review here".
+pub const REVIEW_PATCH_MAX: usize = 256 * 1024;
+pub const REVIEW_LINES_MAX: u64 = 6000;
+/// A file's two blobs together: past this its patch is not asked of git at
+/// all. A patch holds at most both blobs and a prefix per line, so this bounds
+/// what a read can bring into memory (the host command has no output cap).
+pub const REVIEW_BLOBS_MAX: u64 = 8 * 1024 * 1024;
+
+/// Every range read: no program the repo names (external diff driver,
+/// textconv), no color, and the renames, prefixes and paths the parsers
+/// expect whatever the repo's `diff.*` config says.
+const RANGE_FLAGS: &[&str] = &["--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/// The files of a range, at most [`hist::FILES_MAX`].
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct RangeFiles {
+    pub base: String,
+    pub head: String,
+    /// The old side of every patch of the range.
+    pub merge_base: String,
+    pub files: Vec<RangeFile>,
+    /// Files past the cap, not listed.
+    pub files_more: usize,
+}
+
+/// Where head stands against base: "main moved since" is `!head_contains_base`.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct RangeBase {
+    pub merge_base: String,
+    pub head_contains_base: bool,
+}
+
+/// Why a patch is not shown: the patch's bytes and lines when git was asked
+/// for it; otherwise the two blobs' bytes and the changed lines that ruled it
+/// out before.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct TooLarge {
+    pub bytes: u64,
+    pub lines: u64,
+}
+
+/// One file's patch in a range. No hunks for a binary file, a mode change
+/// only, a pure rename or an empty new file; `too_large` set and no hunks
+/// past [`REVIEW_PATCH_MAX`] or [`REVIEW_LINES_MAX`] (never a cut patch).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct FilePatch {
+    pub merge_base: String,
+    pub head: String,
+    pub file: RangeFile,
+    pub hunks: Vec<Hunk>,
+    pub too_large: Option<TooLarge>,
+}
+
+/// Why a range read was refused, so a route can answer 400, 404 or 502.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RangeError {
+    /// Not a full lowercase hexadecimal object name.
+    BadCommit(String),
+    /// A full name, but no commit of the repository.
+    UnknownCommit(String),
+    /// A path the range did not change.
+    NotInRange(String),
+    /// git failed, timed out, or the commits share no history.
+    Git(String),
+}
+
+impl std::fmt::Display for RangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadCommit(c) => write!(f, "'{c}' is not a full commit hash (40 or 64 lowercase hex digits)"),
+            Self::UnknownCommit(c) => write!(f, "commit {c} is not in this repository"),
+            Self::NotInRange(p) => write!(f, "{p:?} is not a file this range changed"),
+            Self::Git(e) => f.write_str(e),
+        }
+    }
+}
+
+async fn range_git(host: &Host, repo: &Path, args: &[&str]) -> Option<String> {
+    run_git_for(host, repo, RANGE_TIMEOUT, &[], args).await
+}
+
+/// `sha` is a full hash and names a commit of `repo`.
+async fn checked_commit(host: &Host, repo: &Path, sha: &str) -> Result<(), RangeError> {
+    if !hist::is_full_hash(sha) {
+        return Err(RangeError::BadCommit(sha.chars().take(80).collect()));
+    }
+    let obj = format!("{sha}^{{commit}}");
+    match one_line(git(host, repo, &["rev-parse", "--verify", "--quiet", "--end-of-options", &obj]).await) {
+        Some(full) if full == sha => Ok(()),
+        _ => Err(RangeError::UnknownCommit(sha.to_string())),
+    }
+}
+
+/// The merge base of `base` and `head` (both checked), and whether head
+/// already contains base (a new commit on main says no).
+pub async fn range_base(host: &Host, repo: &Path, base: &str, head: &str) -> Result<RangeBase, RangeError> {
+    let (b, h) = tokio::join!(checked_commit(host, repo, base), checked_commit(host, repo, head));
+    b?;
+    h?;
+    let mb = one_line(git(host, repo, &["merge-base", "--end-of-options", base, head]).await)
+        .filter(|m| hist::is_full_hash(m))
+        .ok_or_else(|| RangeError::Git(format!("{base} and {head} share no history")))?;
+    Ok(RangeBase { head_contains_base: mb == base, merge_base: mb })
+}
+
+/// Every file changed between two checked commits, git's order, uncapped.
+async fn read_range_files(host: &Host, repo: &Path, from: &str, head: &str) -> Result<Vec<RangeFile>, RangeError> {
+    let mut args = vec!["diff", "--raw", "--numstat", "-z", "--no-abbrev"];
+    args.extend(RANGE_FLAGS);
+    args.extend(["--end-of-options", from, head]);
+    let raw = range_git(host, repo, &args).await.ok_or_else(|| RangeError::Git(format!("git on the host could not diff {from} and {head}")))?;
+    Ok(parse_range_files(&raw))
+}
+
+/// The files `base...head` changed, at most [`hist::FILES_MAX`].
+pub async fn range_files(host: &Host, repo: &Path, base: &str, head: &str) -> Result<RangeFiles, RangeError> {
+    let rb = range_base(host, repo, base, head).await?;
+    let mut files = read_range_files(host, repo, &rb.merge_base, head).await?;
+    let files_more = files.len().saturating_sub(hist::FILES_MAX);
+    files.truncate(hist::FILES_MAX);
+    Ok(RangeFiles { base: base.to_string(), head: head.to_string(), merge_base: rb.merge_base, files, files_more })
+}
+
+/// A blob's size; 0 for none, or a submodule's commit (not in this repo).
+async fn blob_size(host: &Host, repo: &Path, blob: Option<&str>, mode: Option<&str>) -> u64 {
+    match blob {
+        Some(b) if hist::is_full_hash(b) && mode != Some("160000") => {
+            one_line(git(host, repo, &["cat-file", "-s", b]).await).and_then(|s| s.parse().ok()).unwrap_or(u64::MAX)
+        }
+        _ => 0,
+    }
+}
+
+/// One file's patch in `base...head`: `path` must be a path the range
+/// changed (its path at head, or a deleted file's).
+pub async fn file_patch(host: &Host, repo: &Path, base: &str, head: &str, path: &str) -> Result<FilePatch, RangeError> {
+    let rb = range_base(host, repo, base, head).await?;
+    let files = read_range_files(host, repo, &rb.merge_base, head).await?;
+    let file = files.into_iter().find(|f| f.path == path).ok_or_else(|| RangeError::NotInRange(path.chars().take(200).collect()))?;
+    let mut out = FilePatch { merge_base: rb.merge_base, head: head.to_string(), file, hunks: vec![], too_large: None };
+    let f = &out.file;
+    if f.binary {
+        return Ok(out);
+    }
+    let changed = f.added.unwrap_or(0) + f.removed.unwrap_or(0);
+    let (old, new) = tokio::join!(
+        blob_size(host, repo, f.old_blob.as_deref(), f.old_mode.as_deref()),
+        blob_size(host, repo, f.blob.as_deref(), f.new_mode.as_deref())
+    );
+    let blobs = old.saturating_add(new);
+    if changed > REVIEW_LINES_MAX || blobs > REVIEW_BLOBS_MAX {
+        out.too_large = Some(TooLarge { bytes: blobs, lines: changed });
+        return Ok(out);
+    }
+    let mut paths = vec![format!(":(literal){}", f.path)];
+    paths.extend(f.old_path.iter().map(|o| format!(":(literal){o}")));
+    let mut args = vec!["diff", "--patch", "--unified=3", "--inter-hunk-context=0"];
+    args.extend(RANGE_FLAGS);
+    args.extend(["--end-of-options", out.merge_base.as_str(), head, "--"]);
+    args.extend(paths.iter().map(String::as_str));
+    let raw = range_git(host, repo, &args).await.ok_or_else(|| RangeError::Git(format!("git on the host could not read the patch of {path:?}")))?;
+    let hunks = parse_hunks(&raw);
+    let lines: u64 = hunks.iter().map(|h| h.lines.len() as u64).sum();
+    if raw.len() > REVIEW_PATCH_MAX || lines > REVIEW_LINES_MAX {
+        out.too_large = Some(TooLarge { bytes: raw.len() as u64, lines });
+    } else {
+        out.hunks = hunks;
+    }
+    Ok(out)
+}
+
+/// `git diff --raw --numstat -z` read: the raw records (`:modes blobs
+/// letter`, then one path, or two for a rename or copy) joined with the
+/// numstat records (`added\tremoved\tpath`, or `added\tremoved\t` then the
+/// two paths), which git prints after them in the same order. NUL-separated,
+/// so a path is never quoted and may hold any byte but NUL.
+pub fn parse_range_files(raw: &str) -> Vec<RangeFile> {
+    let opt = |s: &str, zero: &str| (s != zero && !s.is_empty()).then(|| s.to_string());
+    let zero_hash = |s: &str| s.bytes().all(|b| b == b'0');
+    let mut files: Vec<RangeFile> = vec![];
+    let mut nums: Vec<(Option<u64>, Option<u64>, String)> = vec![];
+    let mut it = raw.split('\0');
+    while let Some(tok) = it.next() {
+        let tok = tok.trim_start_matches('\n');
+        if tok.is_empty() {
+            continue;
+        }
+        if let Some(meta) = tok.strip_prefix(':') {
+            let m: Vec<&str> = meta.split(' ').collect();
+            let [old_mode, new_mode, old_blob, new_blob, letter] = m.as_slice() else { break };
+            let status = match letter.chars().next() {
+                Some('A') => FileStatus::Added,
+                Some('D') => FileStatus::Deleted,
+                Some('R') => FileStatus::Renamed,
+                Some('C') => FileStatus::Copied,
+                Some('T') => FileStatus::TypeChanged,
+                _ => FileStatus::Modified,
+            };
+            let Some(first) = it.next() else { break };
+            let (path, old_path) = if matches!(status, FileStatus::Renamed | FileStatus::Copied) {
+                let Some(second) = it.next() else { break };
+                (second.to_string(), Some(first.to_string()))
+            } else {
+                (first.to_string(), None)
+            };
+            files.push(RangeFile {
+                path,
+                old_path,
+                status,
+                added: None,
+                removed: None,
+                binary: false,
+                old_mode: opt(old_mode, "000000"),
+                new_mode: opt(new_mode, "000000"),
+                old_blob: (!zero_hash(old_blob)).then(|| old_blob.to_string()),
+                blob: (!zero_hash(new_blob)).then(|| new_blob.to_string()),
+            });
+        } else {
+            let mut f = tok.splitn(3, '\t');
+            let (Some(a), Some(r), Some(p)) = (f.next(), f.next(), f.next()) else { break };
+            let path = if p.is_empty() {
+                let (Some(_old), Some(new)) = (it.next(), it.next()) else { break };
+                new.to_string()
+            } else {
+                p.to_string()
+            };
+            nums.push((a.parse().ok(), r.parse().ok(), path));
+        }
+    }
+    for (i, f) in files.iter_mut().enumerate() {
+        let n = nums.get(i).filter(|n| n.2 == f.path).or_else(|| nums.iter().find(|n| n.2 == f.path));
+        if let Some((a, r, _)) = n {
+            (f.added, f.removed) = (*a, *r);
+            f.binary = a.is_none() && r.is_none();
+        }
+    }
+    files
+}
+
+/// `@@ -a[,b] +c[,d] @@ ...` → `(a, b, c, d)`; a count left out is 1.
+fn parse_hunk_header(l: &str) -> Option<(u32, u32, u32, u32)> {
+    let (ranges, _) = l.strip_prefix("@@ -")?.split_once(" @@")?;
+    let (old, new) = ranges.split_once(" +")?;
+    let side = |s: &str| -> Option<(u32, u32)> {
+        match s.split_once(',') {
+            Some((a, b)) => Some((a.parse().ok()?, b.parse().ok()?)),
+            None => Some((s.parse().ok()?, 1)),
+        }
+    };
+    let ((a, b), (c, d)) = (side(old)?, side(new)?);
+    Some((a, b, c, d))
+}
+
+/// The hunks of one file's patch. Each hunk takes exactly the lines its
+/// header counts, so a removed line `--x` or an added `++y` is never read as
+/// a header; the `diff --git`, mode, rename and `---`/`+++` lines before the
+/// first hunk are skipped. An empty line in a hunk is a context line (git's
+/// `diff.suppressBlankEmpty`).
+pub fn parse_hunks(patch: &str) -> Vec<Hunk> {
+    let mut hunks: Vec<Hunk> = vec![];
+    let (mut old_left, mut new_left, mut old_no, mut new_no) = (0u32, 0u32, 0u32, 0u32);
+    for l in patch.split('\n') {
+        if l.starts_with('\\') {
+            if let Some(last) = hunks.last_mut().and_then(|h| h.lines.last_mut()) {
+                last.no_newline = true;
+            }
+            continue;
+        }
+        if old_left == 0 && new_left == 0 {
+            if let Some((a, b, c, d)) = parse_hunk_header(l) {
+                hunks.push(Hunk { header: l.to_string(), old_start: a, old_lines: b, new_start: c, new_lines: d, lines: vec![] });
+                (old_left, new_left, old_no, new_no) = (b, d, a, c);
+            }
+            continue;
+        }
+        let Some(h) = hunks.last_mut() else { continue };
+        let text = l.get(1..).unwrap_or("").to_string();
+        let line = match l.as_bytes().first() {
+            None | Some(b' ') if old_left > 0 && new_left > 0 => {
+                (old_left, new_left) = (old_left - 1, new_left - 1);
+                (old_no, new_no) = (old_no + 1, new_no + 1);
+                DiffLine { kind: LineKind::Context, old: Some(old_no - 1), new: Some(new_no - 1), text, no_newline: false }
+            }
+            Some(b'-') if old_left > 0 => {
+                old_left -= 1;
+                old_no += 1;
+                DiffLine { kind: LineKind::Removed, old: Some(old_no - 1), new: None, text, no_newline: false }
+            }
+            Some(b'+') if new_left > 0 => {
+                new_left -= 1;
+                new_no += 1;
+                DiffLine { kind: LineKind::Added, old: None, new: Some(new_no - 1), text, no_newline: false }
+            }
+            // Not what the header counted: the hunk ends here.
+            _ => {
+                (old_left, new_left) = (0, 0);
+                continue;
+            }
+        };
+        h.lines.push(line);
+    }
+    hunks
 }
 
 #[cfg(test)]
