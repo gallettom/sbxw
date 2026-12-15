@@ -109,14 +109,34 @@ local function plan_block(data, v, sb)
       ml.can_merge and button{ ml.button, on = "review", arg = ml.plan, key = "plan-merge" }
         or button{ "Details", variant = "ghost", on = "review", arg = ml.plan, key = "plan-merge-details" } })
   end
+  -- A batch (several plans, one CI branch, one Merge): its line in the
+  -- daemon's words (`batch_line`); its Merge lives in its first plan's dialog.
+  local bl = v.batch_line
+  if bl then
+    local tints = { green = "green-tint", red = "red-tint", amber = "amber-tint", blue = "blue-tint" }
+    local tone = bl.tone ~= "neutral" and bl.tone or "text-muted"
+    table.insert(out, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = tints[bl.tone] or "surface-alt", border = bl.tone ~= "neutral" and bl.tone or nil, key = "batch-merge-line",
+      icon{ bl.tone == "red" and "warning" or "check", color = tone },
+      column{ gap = 2, grow = 1,
+        text{ bl.word .. " · batch of " .. plural(bl.plans, "plan"), weight = "semibold", color = "text-bright", wrap = true, key = "batch-merge-word" },
+        (bl.detail ~= "") and text{ bl.detail, size = "sm", color = "text-soft", wrap = true, key = "batch-merge-detail" } or false },
+      bl.can_merge and button{ bl.button, on = "review", arg = bl.plan, key = "batch-merge-open" }
+        or button{ "Details", variant = "ghost", on = "review", arg = bl.plan, key = "batch-merge-details" } })
+  end
   -- Approved plans still at work: their status.
   for _, p in ipairs(data.plans or {}) do
     if p.sandbox == sb and p.state == "approved" and not p.closed and p.id ~= v.merge and not (ml and p.id == ml.plan) and not (p.merge and p.merge.state == "merged") then
       local n, done = 0, 0
       for _, t in ipairs(p.threads or {}) do n = n + 1; if t.state == "done" then done = done + 1 end end
-      table.insert(out, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "surface-alt", lift = "card", key = "plan-" .. p.id,
-        text{ "Plan: " .. done .. " of " .. plural(n, "thread") .. " done" .. ((p.merge and p.merge.state == "abandoned") and ", merge abandoned" or ""), grow = 1, truncate = true },
-        button{ "Status", on = "review", arg = p.id, key = "plan-status-" .. p.id } })
+      -- A batch's member says so, with the daemon's reason it has no Merge
+      -- of its own; its only button opens the dialog, which draws the batch.
+      local mv = (v.merges or {})[p.id]
+      local member = mv and mv.batch
+      table.insert(out, column{ gap = 2, w = "full", pad = 8, radius = "sm", fill = "surface-alt", lift = "card", key = "plan-" .. p.id,
+        row{ gap = 8, w = "full",
+          text{ "Plan: " .. done .. " of " .. plural(n, "thread") .. " done" .. ((p.merge and p.merge.state == "abandoned") and ", merge abandoned" or ""), grow = 1, truncate = true },
+          button{ "Status", on = "review", arg = p.id, key = "plan-status-" .. p.id } },
+        member and text{ "In a batch: " .. (mv.why_not or ("batch " .. mv.batch)), size = "sm", color = "text-muted", wrap = true, key = "plan-batch-" .. p.id } or false })
     end
   end
   return column(out)

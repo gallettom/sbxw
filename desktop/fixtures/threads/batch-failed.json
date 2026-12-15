@@ -1,0 +1,507 @@
+{
+  "daemon": {
+    "sandboxes": [
+      {
+        "name": "web-app",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/web-app"
+      },
+      {
+        "name": "api",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/api"
+      },
+      {
+        "name": "docs",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/docs"
+      }
+    ],
+    "sessions": [
+      {
+        "sandbox": "web-app",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000005
+      },
+      {
+        "sandbox": "web-app",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000006,
+        "thread": "t1"
+      },
+      {
+        "sandbox": "web-app",
+        "mode": "claude",
+        "state": "attention",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": true,
+        "ts": 1763290000007,
+        "thread": "t2"
+      },
+      {
+        "sandbox": "web-app",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000003,
+        "thread": "s1"
+      },
+      {
+        "sandbox": "api",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000002
+      }
+    ],
+    "threads": {
+      "web-app": {
+        "ok": true,
+        "threads": [
+          {
+            "name": "api-routes",
+            "open": true,
+            "repo": "api",
+            "model": "claude-sonnet-5-5",
+            "worktree": "own"
+          },
+          {
+            "name": "web-orders",
+            "open": true,
+            "repo": "web",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "docs",
+            "open": false,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "billing-csv",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "billing-ui",
+            "open": true,
+            "repo": "web",
+            "model": null,
+            "worktree": "own"
+          }
+        ],
+        "open": 5,
+        "max": 8
+      },
+      "api": {
+        "ok": true,
+        "threads": [],
+        "open": 1,
+        "max": 5
+      }
+    },
+    "plans": [
+      {
+        "id": "p-1",
+        "sandbox": "web-app",
+        "summary": "Orders v2: the API routes, the web page that uses them, and their docs, in three threads that do not touch the same files.",
+        "threads": [
+          {
+            "name": "api-routes",
+            "goal": "Add the /v2/orders routes to the API. Keep the v1 routes untouched; write handler tests for each new route and the error shapes.",
+            "scope": "api/src/routes/v2/, api/tests/v2_orders.rs",
+            "repo": "api",
+            "model": "claude-sonnet-5-5",
+            "state": "done",
+            "summary": "api-routes done: committed on sbxw/api-routes, tests pass"
+          },
+          {
+            "name": "web-orders",
+            "goal": "Build the orders page in the web app against the new routes. Use the existing table component.",
+            "scope": "web/src/pages/orders/, web/src/api/orders.ts",
+            "repo": "web",
+            "state": "done",
+            "summary": "web-orders done: committed on sbxw/web-orders, tests pass"
+          },
+          {
+            "name": "docs",
+            "goal": "Document the v2 orders API in docs/api/orders.md with examples.",
+            "scope": "docs/api/orders.md",
+            "state": "done",
+            "summary": "docs done: committed on sbxw/docs, tests pass"
+          }
+        ],
+        "state": "approved",
+        "variant": "split",
+        "justification": "The three areas live in different folders, so a branch each merges cleanly.",
+        "lead": "web-app lead",
+        "created_ms": 1763290000000,
+        "updated_ms": 1763290000000,
+        "merge": {
+          "order": [
+            "api-routes",
+            "web-orders",
+            "docs"
+          ],
+          "note": "api first: the web page depends on its routes.",
+          "state": "ci_failed",
+          "base": "main",
+          "results": [],
+          "batch": "b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c"
+        },
+        "approved_tests": {
+          "command": "pnpm test && cargo test --workspace",
+          "timeout_minutes": 60
+        },
+        "merge_status": {
+          "word": "CI failed",
+          "detail": "Batch b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c failed: nothing reached main",
+          "can_merge": false,
+          "ci": true,
+          "batch": "b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c",
+          "why_not": "the Merge of batch b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c merges this plan with the others in it, all or nothing",
+          "batch_state": "failed",
+          "batch_plans": [
+            "p-1",
+            "p-2"
+          ]
+        }
+      },
+      {
+        "id": "p-2",
+        "sandbox": "web-app",
+        "summary": "Billing export: a CSV export of invoices, and the settings page that turns it on.",
+        "threads": [
+          {
+            "name": "billing-csv",
+            "goal": "Add the CSV export of invoices to the billing crate, with tests for totals and rounding.",
+            "scope": "billing/src/export/",
+            "state": "done",
+            "summary": "billing-csv done: committed on sbxw/billing-csv, tests pass"
+          },
+          {
+            "name": "billing-ui",
+            "goal": "Add the settings page that turns the export on.",
+            "scope": "web/src/pages/settings/billing/",
+            "repo": "web",
+            "state": "done",
+            "summary": "billing-ui done: committed on sbxw/billing-ui, tests pass"
+          }
+        ],
+        "state": "approved",
+        "variant": "split",
+        "justification": "Export and page are separate crates.",
+        "lead": "web-app lead",
+        "created_ms": 1763290100000,
+        "updated_ms": 1763290100000,
+        "merge": {
+          "order": [
+            "billing-csv",
+            "billing-ui"
+          ],
+          "note": "",
+          "state": "ci_failed",
+          "base": "main",
+          "results": [],
+          "batch": "b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c"
+        },
+        "approved_tests": {
+          "command": "pnpm test && cargo test --workspace",
+          "timeout_minutes": 60
+        },
+        "merge_status": {
+          "word": "CI failed",
+          "detail": "Batch b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c failed: nothing reached main",
+          "can_merge": false,
+          "ci": true,
+          "batch": "b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c",
+          "why_not": "the Merge of batch b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c merges this plan with the others in it, all or nothing",
+          "batch_state": "failed",
+          "batch_plans": [
+            "p-1",
+            "p-2"
+          ]
+        }
+      }
+    ],
+    "leads": [],
+    "models": {
+      "ok": true,
+      "default": "claude-opus-5-5",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "label": "Opus 5.5"
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "label": "Sonnet 5.5"
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "label": "Haiku 5.5"
+        }
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "board": {},
+    "batches": {
+      "web-app": {
+        "ok": true,
+        "batches": [
+          {
+            "id": "b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c",
+            "sandbox": "web-app",
+            "order": [
+              {
+                "plan": "p-1",
+                "thread": "api-routes"
+              },
+              {
+                "plan": "p-1",
+                "thread": "web-orders"
+              },
+              {
+                "plan": "p-1",
+                "thread": "docs"
+              },
+              {
+                "plan": "p-2",
+                "thread": "billing-csv"
+              },
+              {
+                "plan": "p-2",
+                "thread": "billing-ui"
+              }
+            ],
+            "note": "Both plans touch the order totals: tested together, merged together.",
+            "state": "failed",
+            "ci": {
+              "branch": "sbxw/ci-b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c",
+              "worktree": ".sbxw-worktrees/.ci-b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c",
+              "run": 1,
+              "builds": 1,
+              "base_branch": "main",
+              "base": "ba5e0010c0ffee00000000000000000000000001",
+              "tip": "b7c0001f00d00000000000000000000000000001",
+              "merged": [
+                {
+                  "thread": "api-routes",
+                  "tip": "a11ce000000000000000000000000000000000",
+                  "commit": "b1c00000000000000000000000000000000000"
+                },
+                {
+                  "thread": "web-orders",
+                  "tip": "a11ce010000000000000000000000000000000",
+                  "commit": "b1c00100000000000000000000000000000001"
+                },
+                {
+                  "thread": "billing-csv",
+                  "tip": "a11ce030000000000000000000000000000000",
+                  "commit": "b1c00300000000000000000000000000000003"
+                },
+                {
+                  "thread": "billing-ui",
+                  "tip": "a11ce040000000000000000000000000000000",
+                  "commit": "b1c00400000000000000000000000000000004"
+                }
+              ],
+              "skipped": [
+                {
+                  "thread": "docs",
+                  "why": "sbxw/docs is already in main"
+                }
+              ],
+              "job": "j-52",
+              "tests": {
+                "job": "j-52",
+                "outcome": "failed",
+                "reused": false,
+                "commit": "b7c0001f00d00000000000000000000000000001",
+                "attempts": [
+                  {
+                    "outcome": "failed",
+                    "duration_ms": 211000,
+                    "log": "/work/.sbxw-worktrees/.tests/j-52-1.log",
+                    "tail": "running 530 tests\ntest billing::csv::totals ... FAILED\ntest orders::v2::lists_paginates ... FAILED\n\nfailures:\n---- billing::csv::totals stdout ----\nassertion `left == right` failed\n  left: 1999\n right: 2000\n\ntest result: FAILED. 527 passed; 3 failed",
+                    "failing": [
+                      {
+                        "suite": "crates",
+                        "name": "billing::csv::totals",
+                        "files": [
+                          "billing/src/export/csv.rs"
+                        ]
+                      },
+                      {
+                        "suite": "crates",
+                        "name": "orders::v2::lists_paginates",
+                        "files": [
+                          "api/src/routes/v2/orders.rs",
+                          "web/src/api/orders.ts"
+                        ]
+                      },
+                      {
+                        "suite": "crates",
+                        "name": "e2e::checkout_with_export",
+                        "files": []
+                      }
+                    ]
+                  },
+                  {
+                    "outcome": "failed",
+                    "duration_ms": 208500,
+                    "log": "/work/.sbxw-worktrees/.tests/j-52-2.log",
+                    "tail": "running 530 tests\ntest billing::csv::totals ... FAILED\ntest e2e::checkout_with_export ... FAILED\n\ntest result: FAILED. 528 passed; 2 failed",
+                    "failing": [
+                      {
+                        "suite": "crates",
+                        "name": "billing::csv::totals",
+                        "files": [
+                          "billing/src/export/csv.rs"
+                        ]
+                      },
+                      {
+                        "suite": "crates",
+                        "name": "e2e::checkout_with_export",
+                        "files": []
+                      }
+                    ]
+                  }
+                ]
+              },
+              "failure": {
+                "kind": "tests",
+                "files": [],
+                "text": "failed"
+              }
+            },
+            "created_ms": 1763290300000,
+            "updated_ms": 1763290400000,
+            "failed_tests": [
+              {
+                "name": "billing::csv::totals",
+                "files": [
+                  "billing/src/export/csv.rs"
+                ],
+                "alone": "failed",
+                "attributed": {
+                  "plan": "p-2",
+                  "thread": "billing-csv"
+                }
+              },
+              {
+                "name": "e2e::checkout_with_export",
+                "alone": "passed",
+                "why_not": "the test command named no file for it"
+              },
+              {
+                "name": "orders::v2::lists_paginates",
+                "files": [
+                  "api/src/routes/v2/orders.rs",
+                  "web/src/api/orders.ts"
+                ],
+                "why_not": "its files were changed by more than one thread's merge step: api-routes, web-orders"
+              }
+            ],
+            "status": {
+              "word": "CI failed",
+              "detail": "The tests failed on sbxw/ci-b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c: nothing reached main",
+              "can_merge": false,
+              "ci": true,
+              "batch": "b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c",
+              "why_not": "the lead proposes the batch again, with the failing plan or thread left out or fixed"
+            },
+            "plans": [
+              {
+                "id": "p-1",
+                "summary": "Orders v2: the API routes, the web page that uses them, and their docs, in three threads that do not touch the same files.",
+                "threads": [
+                  "api-routes",
+                  "web-orders",
+                  "docs"
+                ]
+              },
+              {
+                "id": "p-2",
+                "summary": "Billing export: a CSV export of invoices, and the settings page that turns it on.",
+                "threads": [
+                  "billing-csv",
+                  "billing-ui"
+                ]
+              }
+            ],
+            "tests": {
+              "ran": 1,
+              "reused": 0
+            },
+            "jobs": []
+          }
+        ]
+      },
+      "api": {
+        "ok": true,
+        "batches": []
+      }
+    }
+  },
+  "app": {
+    "selected": "web-app",
+    "panes": 2,
+    "open": [
+      "web-app"
+    ],
+    "modal": [
+      "plans",
+      "p-1"
+    ]
+  }
+}

@@ -327,12 +327,13 @@ pub fn pending_plan<'a>(data: &'a J, sandbox: &str) -> Option<&'a J> {
 }
 
 /// The plan of `sandbox` whose merge waits, runs, or failed (and can be retried);
-/// a CI merge waits for the click once Merged to CI (`merged_ci`).
+/// a CI merge waits for the click once Merged to CI (`merged_ci`). A batch's
+/// member never: its merge is the batch's one Merge ([`batch_of`]).
 pub fn merge_plan<'a>(data: &'a J, sandbox: &str) -> Option<&'a J> {
     data["plans"]
         .as_array()?
         .iter()
-        .filter(|p| p["sandbox"] == sandbox && p["closed"] != true && ["proposed", "merging", "failed", "merged_ci"].contains(&p["merge"]["state"].as_str().unwrap_or("")))
+        .filter(|p| p["sandbox"] == sandbox && p["closed"] != true && batch_of(p).is_none() && ["proposed", "merging", "failed", "merged_ci"].contains(&p["merge"]["state"].as_str().unwrap_or("")))
         .max_by_key(|p| p["created_ms"].as_u64().unwrap_or(0))
 }
 
@@ -698,13 +699,29 @@ pub fn abandonable(state: &str) -> bool {
 /// state's tone, the Merge button's label, and the CI run's facts in rows
 /// (`merge.ci`). `None`: no merge, or a daemon that sends no `merge_status`
 /// (the dialog then draws the per-thread view alone).
+///
+/// A batch's member also carries `batch` (its id), `batch_state` and
+/// `batch_plans` as the daemon sends them, and is never abandonable on its
+/// own: the batch's one Merge and Abandon are its (`batch_view`).
 pub fn merge_view(plan: &J) -> Option<J> {
     let m = &plan["merge"];
     let st = &plan["merge_status"];
-    let state = m["state"].as_str()?;
+    let mut v = status_view(m["state"].as_str()?, st, &m["ci"], m["base"].as_str())?;
+    if let Some(b) = batch_of(plan) {
+        v["batch"] = json!(b);
+        v["batch_state"] = st["batch_state"].clone();
+        v["batch_plans"] = st["batch_plans"].clone();
+        v["abandonable"] = json!(false);
+        v.as_object_mut().unwrap().remove("ff");
+    }
+    Some(v)
+}
+
+/// [`merge_view`] of a merge in `state`, worded by `st` (a `merge_status`),
+/// its CI run `ci` (or null) and its base (`merge.base`).
+fn status_view(state: &str, st: &J, ci: &J, merge_base: Option<&str>) -> Option<J> {
     let word = st["word"].as_str()?;
     let can = st["can_merge"] == true;
-    let ci = &m["ci"];
     let is_ci = st["ci"] == true && ci.is_object();
     let label = match state {
         "merging" => "Merging…",
@@ -722,7 +739,7 @@ pub fn merge_view(plan: &J) -> Option<J> {
         return Some(v);
     }
     let branch = ci["branch"].as_str().unwrap_or("");
-    let base_branch = ci["base_branch"].as_str().or(m["base"].as_str()).unwrap_or("main");
+    let base_branch = ci["base_branch"].as_str().or(merge_base).unwrap_or("main");
     let mut facts = vec![json!({ "k": "branch", "label": "CI branch", "text": branch, "mono": true })];
     if let Some(b) = ci["base"].as_str() {
         facts.push(json!({ "k": "base", "label": "Built on", "text": format!("{base_branch} at {}", short(b)), "mono": true }));
@@ -827,8 +844,199 @@ pub fn live_merge_plan<'a>(data: &'a J, sandbox: &str) -> Option<&'a J> {
     data["plans"]
         .as_array()?
         .iter()
-        .filter(|p| p["sandbox"] == sandbox && p["closed"] != true && MERGE_LIVE.contains(&p["merge"]["state"].as_str().unwrap_or("")))
+        .filter(|p| p["sandbox"] == sandbox && p["closed"] != true && batch_of(p).is_none() && MERGE_LIVE.contains(&p["merge"]["state"].as_str().unwrap_or("")))
         .max_by_key(|p| p["created_ms"].as_u64().unwrap_or(0))
+}
+
+// ---------------------------------------------------------------------------
+// Batches: the done threads of several plans in one CI branch, tested once,
+// merged to main by one click, all or nothing (`GET /api/sandboxes/:name/batches`)
+
+/// The batch a plan's merge is in: `merge.batch`, or the `batch` of the
+/// status the daemon worded for it. None: a plan merged on its own.
+pub fn batch_of(plan: &J) -> Option<&str> {
+    plan["merge"]["batch"].as_str().or(plan["merge_status"]["batch"].as_str()).filter(|b| !b.is_empty())
+}
+
+/// The open batches of `sandbox`, as the daemon lists them.
+pub fn batches<'a>(data: &'a J, sandbox: &str) -> Vec<&'a J> {
+    data["batches"][sandbox]["batches"].as_array().map(|a| a.iter().filter(|b| b["id"].is_string()).collect()).unwrap_or_default()
+}
+
+/// An open batch by id, with its sandbox.
+pub fn batch<'a>(data: &'a J, id: &str) -> Option<(&'a str, &'a J)> {
+    data["batches"].as_object()?.iter().find_map(|(sb, v)| v["batches"].as_array()?.iter().find(|b| b["id"] == id).map(|b| (sb.as_str(), b)))
+}
+
+/// The merge state a batch's state reads as (`BatchState::merge_state`):
+/// what picks the CI view's rows and tone.
+fn batch_merge_state(state: &str) -> &'static str {
+    match state {
+        "building" => "ci_building",
+        "testing" => "ci_testing",
+        "passed" => "merged_ci",
+        "stale" => "ci_stale",
+        "failed" | "replaced" => "ci_failed",
+        "merging" => "merging",
+        "merged" => "merged",
+        _ => "abandoned",
+    }
+}
+
+/// The batch states the daemon lets the person abandon (`abandon_batch`):
+/// not while it builds or merges, not once over.
+pub fn batch_abandonable(state: &str) -> bool {
+    matches!(state, "testing" | "passed" | "stale" | "failed")
+}
+
+/// The most of a suite's or the lead's text drawn in one place (the daemon
+/// clips the note and the summaries; a test's name is clipped here as the
+/// lead's line clips it).
+pub const BATCH_NOTE_MAX: usize = 2000;
+pub const TEST_NAME_MAX: usize = 300;
+/// The failing tests drawn per attempt, and the files per test.
+pub const FAILING_SHOWN: usize = 20;
+pub const FILES_SHOWN: usize = 8;
+
+/// `s` cut to `n` characters, an ellipsis when cut: plain text, never parsed.
+pub fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut o: String = s.chars().take(n.saturating_sub(1)).collect();
+    o.push('…');
+    o
+}
+
+/// A failing test's rerun alone (`FailedTest::alone_words`, the core's
+/// words) and its tone: passed alone is possibly flaky, said, never hidden.
+fn alone_words(alone: &J) -> (&'static str, &'static str) {
+    match alone.as_str() {
+        Some("passed") => ("passed alone: possibly flaky", "amber"),
+        Some("failed") => ("failed alone: a real failure", "red"),
+        Some("timed_out") => ("timed out alone", "red"),
+        Some("error") => ("could not be run alone", "text-muted"),
+        _ => ("not run alone", "text-muted"),
+    }
+}
+
+/// What a screen draws of an open batch (`threads_view[sb].batches[id]`):
+/// the daemon's `status` as it is, its CI run as a plan's CI merge reads it
+/// ([`merge_view`]'s facts, tests, attempts, failure, refusal, fast-forward),
+/// and the batch's own: `plans` (`[{n, id, summary, threads}]`), `threads`
+/// in merge order (`[{n, plan, name, text, tone, mark}]`), `counts` (the
+/// test runs), each attempt's `failing` tests (the last attempt's with
+/// their rerun alone and their attribution, `[{name, files, alone,
+/// alone_tone, who}]`), `note`, and `abandonable`. Every string is data:
+/// the daemon's, the lead's, a suite's; clipped here, drawn as text.
+/// `None` without an id or a status.
+pub fn batch_view(b: &J) -> Option<J> {
+    let id = b["id"].as_str()?;
+    let state = b["state"].as_str()?;
+    let ci = &b["ci"];
+    let mut v = status_view(batch_merge_state(state), &b["status"], ci, None)?;
+    v["id"] = json!(id);
+    v["batch_state"] = json!(state);
+    v["abandonable"] = json!(batch_abandonable(state));
+    v["button"] = json!(if state == "merging" { "Merging…" } else { "Merge batch" });
+    v["sandbox"] = b["sandbox"].clone();
+    if let Some(n) = b["note"].as_str().filter(|n| !n.trim().is_empty()) {
+        v["note"] = json!(clip(n, BATCH_NOTE_MAX));
+    }
+    v["plans"] = J::Array(
+        b["plans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, p)| {
+                let threads: Vec<J> = p["threads"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).map(|t| json!(clip(t, 80))).collect();
+                json!({ "n": i + 1, "id": clip(p["id"].as_str().unwrap_or("?"), 80), "summary": clip(p["summary"].as_str().unwrap_or(""), 300), "threads": threads })
+            })
+            .collect(),
+    );
+    // The merge order, each thread with its plan and where it stands.
+    let failure = &ci["failure"];
+    let conflict = (failure["kind"] == "conflict").then(|| failure["thread"].as_str()).flatten();
+    let plan_n = |pid: &str| v["plans"].as_array().and_then(|a| a.iter().find(|p| p["id"] == pid)).and_then(|p| p["n"].as_u64()).unwrap_or(0);
+    let rows: Vec<J> = b["order"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, o)| {
+            let (t, pid) = (o["thread"].as_str().unwrap_or("?"), o["plan"].as_str().unwrap_or("?"));
+            let merged = ci["merged"].as_array().and_then(|a| a.iter().find(|s| s["thread"] == t));
+            let skipped = ci["skipped"].as_array().and_then(|a| a.iter().find(|s| s["thread"] == t));
+            let (text, tone, mark) = match (merged, skipped) {
+                (Some(s), _) => (format!("merged at {}", short(s["commit"].as_str().unwrap_or(""))), "green", "✓"),
+                (None, Some(k)) => (format!("nothing to merge: {}", k["why"].as_str().unwrap_or("")), "text-muted", "–"),
+                _ if conflict == Some(t) => ("conflicts: not merged".to_string(), "red", "✕"),
+                _ if state == "building" => ("not merged yet".to_string(), "text-muted", "…"),
+                _ => ("not merged".to_string(), "text-muted", "–"),
+            };
+            json!({ "n": i + 1, "name": clip(t, 80), "plan": clip(pid, 80), "plan_n": plan_n(pid), "text": clip(&text, 300), "tone": tone, "mark": mark })
+        })
+        .collect();
+    v["threads"] = J::Array(rows);
+    if let Some(f) = v["failure"].as_object_mut() {
+        if let Some(t) = conflict {
+            let pid = b["order"].as_array().and_then(|a| a.iter().find(|o| o["thread"] == t)).and_then(|o| o["plan"].as_str()).unwrap_or("?");
+            f.insert("plan".into(), json!(pid));
+        }
+    }
+    let t = &b["tests"];
+    if t.is_object() {
+        let (ran, reused) = (t["ran"].as_u64().unwrap_or(0), t["reused"].as_u64().unwrap_or(0));
+        v["counts"] = json!(format!("Test runs for this batch: {ran} ran, {reused} answered from a stored result for the same tree"));
+    }
+    // Each attempt's failing tests: the last one's as the daemon attributed
+    // them (`failed_tests`), an earlier one's as its command named them.
+    let attempts: Vec<&J> = ci["tests"]["attempts"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+    let last = attempts.len().saturating_sub(1);
+    let detailed: Vec<J> = b["failed_tests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(FAILING_SHOWN)
+        .map(|ft| {
+            let (alone, tone) = alone_words(&ft["alone"]);
+            let who = match (&ft["attributed"], ft["why_not"].as_str()) {
+                (a, _) if a.is_object() => format!("attributed to {} (plan {})", a["thread"].as_str().unwrap_or("?"), a["plan"].as_str().unwrap_or("?")),
+                (_, Some(w)) if !w.is_empty() => format!("not attributed: {w}"),
+                _ => "not attributed".to_string(),
+            };
+            let files: Vec<J> = ft["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).take(FILES_SHOWN).map(|f| json!(clip(f, 200))).collect();
+            json!({ "name": clip(ft["name"].as_str().unwrap_or("?"), TEST_NAME_MAX), "files": files, "alone": alone, "alone_tone": tone, "who": clip(&who, 600) })
+        })
+        .collect();
+    if let Some(rows) = v["attempts"].as_array_mut() {
+        for (i, a) in rows.iter_mut().enumerate() {
+            let failing: Vec<J> = if i == last && !detailed.is_empty() {
+                detailed.clone()
+            } else {
+                attempts.get(i).and_then(|x| x["failing"].as_array()).into_iter().flatten().take(FAILING_SHOWN).map(|f| json!({ "name": clip(f["name"].as_str().unwrap_or("?"), TEST_NAME_MAX), "files": [], "alone": "", "alone_tone": "text-muted", "who": "" })).collect()
+            };
+            a["failing"] = J::Array(failing);
+        }
+    }
+    if state == "passed" {
+        if let Some(ff) = v["ff"].as_str() {
+            let plans: Vec<&str> = b["plans"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
+            v["ff"] = json!(format!("{ff} For {} at once: all of them or none.", plans.join(", ")));
+        }
+    }
+    Some(v)
+}
+
+/// The Threads panel's line on a sandbox's latest open batch: `{batch,
+/// plan, word, detail, can_merge, tone, button}`, `plan` the first member
+/// (its dialog draws the batch).
+pub fn batch_line(data: &J, sandbox: &str) -> Option<J> {
+    let b = batches(data, sandbox).into_iter().max_by_key(|b| b["created_ms"].as_u64().unwrap_or(0))?;
+    let v = batch_view(b)?;
+    let plan = b["plans"][0]["id"].as_str().or(b["order"][0]["plan"].as_str())?;
+    Some(json!({ "batch": v["id"], "plan": plan, "word": v["word"], "detail": v["detail"], "can_merge": v["can_merge"], "tone": v["tone"], "button": "Merge batch…", "plans": v["plans"].as_array().map_or(0, Vec::len) }))
 }
 
 // ---------------------------------------------------------------------------

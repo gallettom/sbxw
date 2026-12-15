@@ -75,6 +75,10 @@ const DATA: &[Data] = &[
     Data::new("models", "/api/models"),
     // A shared plan's board, per running sandbox: `{sandbox, plan, claims, entries}`.
     Data { key: "board", path: "/api/sandboxes/{sandbox}/board", on: &["board", "plan"], every: 0, lazy: false },
+    // A sandbox's open batches, per running sandbox: `{batches: [Batch + status,
+    // plans, tests counts, jobs]}`. Every batch change also changes its member
+    // plans, so a `plan` event reads them again.
+    Data { key: "batches", path: "/api/sandboxes/{sandbox}/batches", on: &["plan"], every: 0, lazy: false },
 ];
 
 const KINDS: &[&str] = &["thread", "session"];
@@ -156,7 +160,7 @@ pub const INTENTS: &[Spec] = &[
     d("plan_no_tests", &[("id", Arg::Str, true), ("on", Arg::Bool, true)], "Whether the plan is approved without the test command the lead proposed (on: no tests, no test queue)."),
     d("plan_reset", &[("id", Arg::Str, true)], "Puts the draft back as the lead proposed it."),
     d("plan_refuse", &[("id", Arg::Str, true), ("note", Arg::Str, false)], "Refuses a waiting plan; the lead is told, with the note."),
-    d("merge_close_set", &[("id", Arg::Str, true), ("on", Arg::Bool, true)], "Whether the merge closes each thread (session, worktree, branch) once all merged."),
+    d("merge_close_set", &[("id", Arg::Str, true), ("on", Arg::Bool, true)], "Whether the merge closes each thread (session, worktree, branch) once all merged (`id`: a plan's, or a batch's for its one Merge)."),
     a(
         "plan_approve",
         "Approve a plan and start its threads",
@@ -164,7 +168,14 @@ pub const INTENTS: &[Spec] = &[
         "Opens the core's dialog with the draft as it stands and the sessions it starts; Approve there starts the threads. `note`: the person's note to the lead, sent with the approval (2000 characters at most). Remarks not sent are dropped: the dialog says how many (counting the general comment's field) and asks to tick that first; `comment` is the general comment's field as typed, counted when it is not the one saved.",
     ),
     a("plan_merge", "Merge a plan's threads", &[("id", Arg::Str, true)], "Opens the core's dialog with the lead's merge order and note; Merge there merges each thread in order, stopping at the first failure."),
-    a("plan_merge_abandon", "Abandon a plan's proposed merge", &[("id", Arg::Str, true)], "Opens the core's dialog; Abandon merge there withdraws the merge proposed (or failed): nothing is merged, closed or deleted, and the lead is told. Refused while merging, or while a CI branch is being built."),
+    a("plan_merge_abandon", "Abandon a plan's proposed merge", &[("id", Arg::Str, true)], "Opens the core's dialog; Abandon merge there withdraws the merge proposed (or failed): nothing is merged, closed or deleted, and the lead is told. Refused while merging, or while a CI branch is being built, and for a plan in a batch (the batch's Abandon is its)."),
+    a(
+        "batch_merge",
+        "Merge a batch of plans to main",
+        &[("id", Arg::Str, true)],
+        "Opens the core's dialog for a batch (`data.batches`) the daemon says can merge: Merge batch there fast-forwards the base to the batch's tested tip, every plan of it at once, all or nothing (`POST /api/batches/:id/merge`, with `close_threads` as `merge_close_set` left it for the batch's id). Refused with the daemon's `why_not` while it cannot.",
+    ),
+    a("batch_abandon", "Abandon a batch", &[("id", Arg::Str, true)], "Opens the core's dialog; Abandon batch there gives the batch up (`POST /api/batches/:id/abandon`): nothing is merged, closed or deleted, and the lead is told for each plan. The daemon refuses it while the batch builds or merges."),
     a(
         "session_end_copy",
         "End an old copy of a sandbox's main session",
@@ -417,6 +428,8 @@ fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
         "plan_approve" => plan_approve(ctx, q),
         "plan_merge" => plan_merge(ctx, q),
         "plan_merge_abandon" => plan_merge_abandon(ctx, q),
+        "batch_merge" => batch_merge(ctx, q),
+        "batch_abandon" => batch_abandon(ctx, q),
         "thread_close" => {
             let (sb, t) = (q.req("sandbox"), q.req("thread"));
             if !model::valid_name(t) {
@@ -954,6 +967,12 @@ fn plan_merge(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
     let p = model::plan(ctx.data, id).ok_or_else(|| format!("no plan {id}"))?;
     let m = &p["merge"];
     let sb = p["sandbox"].as_str().unwrap_or("");
+    // A batch's member has no Merge of its own: the batch's one Merge takes
+    // it with the others. The daemon's words on it, as they come.
+    if let Some(b) = model::batch_of(p) {
+        let why = p["merge_status"]["why_not"].as_str().or(p["merge_status"]["detail"].as_str()).unwrap_or("its merge is the batch's");
+        return Err(format!("this plan of {sb} is in batch {b}: {why}"));
+    }
     match m["state"].as_str() {
         Some("proposed") | Some("failed") | Some("merged_ci") => {}
         Some("merging") => return Err(format!("the threads of {sb} are being merged")),
@@ -1053,6 +1072,9 @@ fn plan_merge_abandon(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
     let id = q.req("id");
     let p = model::plan(ctx.data, id).ok_or_else(|| format!("no plan {id}"))?;
     let sb = p["sandbox"].as_str().unwrap_or("");
+    if let Some(b) = model::batch_of(p) {
+        return Err(format!("this plan of {sb} is in batch {b}: abandon the batch, which gives up every plan in it"));
+    }
     match p["merge"]["state"].as_str() {
         // As the daemon (`PlanBook::abandon_merge`): a CI run tested, waiting
         // or failed may be given up; one being built not yet.
@@ -1073,6 +1095,75 @@ fn plan_merge_abandon(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
     .line(format!("The merge of {sb}: {}.", names.join(", ")))
     .line("Closing a thread stays its own Close. The lead may propose the merge again.");
     Ok(vec![c.labels("Abandon merge", "Cancel").into_action()])
+}
+
+/// A batch's one Merge: the core's dialog, with what a plan's CI Merge
+/// says (a fast-forward to the tested tip, the order, the lead's note,
+/// whether the threads close), for every plan of the batch at once. Whether
+/// it may merge is the daemon's word (`status.can_merge`, its `why_not`);
+/// the daemon checks it again on the click and its refusal is shown as it
+/// comes.
+fn batch_merge(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
+    let id = q.req("id");
+    let (sb, b) = model::batch(ctx.data, id).ok_or_else(|| format!("no open batch {id}: read the plans again"))?;
+    let v = model::batch_view(b).ok_or_else(|| format!("sbxw sent no status for batch {id}: read the plans again"))?;
+    if v["can_merge"] != true {
+        let why = v["why_not"].as_str().or(v["detail"].as_str()).unwrap_or("");
+        return Err(format!("the batch of {sb} cannot merge yet: {why}"));
+    }
+    let close = ui(ctx)["merge_close"][id].as_bool().unwrap_or(true);
+    let ci = &b["ci"];
+    let base = ci["base_branch"].as_str().unwrap_or("main");
+    let tip: String = ci["tip"].as_str().map(|t| t.chars().take(7).collect()).unwrap_or_else(|| "?".into());
+    let branch = model::clip(ci["branch"].as_str().unwrap_or("the CI branch"), 200);
+    let plans: Vec<&J> = v["plans"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+    let mut c = Confirm::new(
+        format!("Merge the batch of {sb}?"),
+        Call::post(format!("/api/batches/{}/merge", enc(id)), json!({ "close_threads": close }), format!("merge the batch of {sb}"))
+            .then(&["plans", "threads", "batches"])
+            .timeout(600)
+            .tag(&format!("batch-merge:{id}")),
+    );
+    c = c.line(format!(
+        "A fast-forward: {base} moves to {tip}, the tip of {branch} the tests passed on, for {} at once: all of them or none. Nothing is merged again.",
+        if plans.len() == 1 { "1 plan".to_string() } else { format!("{} plans", plans.len()) }
+    ));
+    let mut order: Vec<String> = v["threads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| format!("{}. {} (plan {}): {}", t["n"], t["name"].as_str().unwrap_or("?"), t["plan"].as_str().unwrap_or("?"), t["text"].as_str().unwrap_or("")))
+        .collect();
+    if order.is_empty() {
+        order.push("(no thread listed)".into());
+    }
+    c = c.preview(order.join("\n"), false);
+    for p in &plans {
+        let s = p["summary"].as_str().filter(|s| !s.is_empty()).map(|s| format!(": {}", model::clip(s, 200))).unwrap_or_default();
+        c = c.line(format!("Plan {}{s}", p["id"].as_str().unwrap_or("?")));
+    }
+    if let Some(n) = v["note"].as_str() {
+        c = c.line(format!("The lead's note: {}", model::clip(n, 600)));
+    }
+    c = c.line(if close { "Then each merged thread is closed: its session, its worktree and its branch." } else { "The threads stay open after the merge." });
+    Ok(vec![c.labels("Merge batch", "Cancel").into_action()])
+}
+
+/// Abandon batch: the core's dialog, then the daemon gives the batch up.
+/// Whether it may is the daemon's: it refuses while the batch builds or
+/// merges, and its refusal is shown as it comes.
+fn batch_abandon(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
+    let id = q.req("id");
+    let (sb, b) = model::batch(ctx.data, id).ok_or_else(|| format!("no open batch {id}: read the plans again"))?;
+    let plans: Vec<&str> = b["plans"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
+    let c = Confirm::new(
+        "Abandon the batch?",
+        Call::post(format!("/api/batches/{}/abandon", enc(id)), json!({}), format!("abandon the batch of {sb}")).then(&["plans", "threads", "batches"]).tag(&format!("batch-abandon:{id}")),
+    )
+    .line("Nothing is merged, and the threads, their branches and worktrees stay as they are. The lead is told, for each plan.")
+    .line(format!("The batch of {sb}: plans {}.", plans.join(", ")))
+    .line("Its CI branch is removed. The lead may propose the plans again, in a batch or each alone.");
+    Ok(vec![c.labels("Abandon batch", "Cancel").into_action()])
 }
 
 /// The closes this app put to the person (the dialog is up or was answered),
@@ -1273,6 +1364,63 @@ fn on_answer(ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action>
                 }
             }
         }
+        // A batch's one Merge: refused in the daemon's words (the batch may
+        // have changed: read again), or every plan of it merged to main.
+        "batch-merge" => {
+            let b = model::batch(ctx.data, rest).map(|(_, b)| b.clone()).unwrap_or_else(|| body["batch"].clone());
+            let sb = b["sandbox"].as_str().or(body["batch"]["sandbox"].as_str()).unwrap_or("").to_string();
+            match err {
+                Some(e) => {
+                    let text = format!("Merge refused: {e}");
+                    obj(&mut u, "batch_error").insert(rest.into(), json!(text));
+                    vec![set_ui(u), Action::error(text), Action::Refresh("batches"), Action::Refresh("plans")]
+                }
+                None => {
+                    obj(&mut u, "batch_error").remove(rest);
+                    let nb = &body["batch"];
+                    let ci = if nb["ci"].is_object() { &nb["ci"] } else { &b["ci"] };
+                    let plans: Vec<String> = nb["order"].as_array().or(b["order"].as_array()).into_iter().flatten().filter_map(|o| o["plan"].as_str().map(str::to_string)).fold(vec![], |mut v, p| {
+                        if !v.contains(&p) {
+                            v.push(p);
+                        }
+                        v
+                    });
+                    let threads: Vec<String> = nb["order"].as_array().or(b["order"].as_array()).into_iter().flatten().filter_map(|o| o["thread"].as_str().map(str::to_string)).collect();
+                    let msg = if nb["state"] == "merged" || body["merges"].is_object() {
+                        format!(
+                            "Merged to main: {} fast-forwarded to the tested tip of {}, for plans {}",
+                            ci["base_branch"].as_str().unwrap_or("main"),
+                            model::clip(ci["branch"].as_str().unwrap_or("the batch's CI branch"), 200),
+                            plans.join(", ")
+                        )
+                    } else {
+                        format!("The batch of {sb} is {}", model::clip(nb["state"].as_str().unwrap_or("?"), 40))
+                    };
+                    let mut out = vec![];
+                    if u["merge_close"][rest].as_bool().unwrap_or(true) && !threads.is_empty() {
+                        obj(&mut u, "merge_check").insert(rest.into(), json!({ "sandbox": sb, "threads": threads, "plans": plans }));
+                        out.push(Action::Call(Call::get(format!("{}/threads", sb_path(&sb)), "read the threads after the merge").tag(&format!("merge-check:{rest}"))));
+                    }
+                    out.insert(0, Action::notice(msg));
+                    out.insert(0, set_ui(u));
+                    out
+                }
+            }
+        }
+        "batch-abandon" => {
+            let sb = model::batch(ctx.data, rest).and_then(|(_, b)| b["sandbox"].as_str()).or(body["batch"]["sandbox"].as_str()).unwrap_or("").to_string();
+            match err {
+                Some(e) => {
+                    let text = format!("Abandon batch refused: {e}");
+                    obj(&mut u, "batch_error").insert(rest.into(), json!(text));
+                    vec![set_ui(u), Action::error(text), Action::Refresh("batches")]
+                }
+                None => {
+                    obj(&mut u, "batch_error").remove(rest);
+                    vec![set_ui(u), Action::notice(format!("Abandoned the batch of {sb}: nothing was merged; the lead is told"))]
+                }
+            }
+        }
         "merge-check" => {
             let check = u["merge_check"][rest].clone();
             obj(&mut u, "merge_check").remove(rest);
@@ -1289,8 +1437,16 @@ fn on_answer(ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action>
                 .map(|t| Action::Intent { name: "close_panes".into(), args: json!({ "sandbox": sb, "thread": t }) })
                 .chain([Action::Refresh("threads"), Action::Refresh("sessions")])
                 .collect();
+            // A batch's check notes it on each of its plans (`plans`), whose
+            // dialogs stay once the batch is over.
+            let notes: Vec<String> = match check["plans"].as_array() {
+                Some(a) => a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect(),
+                None => vec![rest.to_string()],
+            };
             if left.is_empty() {
-                obj(&mut u, "merge_note").insert(rest.into(), json!("Every merged thread was closed."));
+                for k in &notes {
+                    obj(&mut u, "merge_note").insert(k.clone(), json!("Every merged thread was closed."));
+                }
                 let mut out = vec![set_ui(u)];
                 out.extend(closed);
                 out
@@ -1301,7 +1457,9 @@ fn on_answer(ctx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Action>
                     if left.len() == 1 { "It is" } else { "They are" },
                     if left.len() == 1 { "it" } else { "them" }
                 );
-                obj(&mut u, "merge_note").insert(rest.into(), json!(text));
+                for k in &notes {
+                    obj(&mut u, "merge_note").insert(k.clone(), json!(text));
+                }
                 let mut out = vec![set_ui(u), Action::error(text)];
                 out.extend(closed);
                 out
@@ -1432,6 +1590,9 @@ fn on_data(ctx: &Ctx, key: &str, old: &J, new: &J) -> Vec<Action> {
     if key == "plans" {
         out.extend(plans_changed(ctx, old, new));
     }
+    if key == "batches" {
+        out.extend(batches_changed(old, new));
+    }
     if key == "lead_states" {
         out.extend(lead_fell_back(old, new));
         out.extend(copies_appeared(old, new));
@@ -1501,6 +1662,8 @@ pub fn view(ctx: &Ctx) -> J {
                 "merge": model::merge_plan(ctx.data, sb).map(|p| p["id"].clone()),
                 "merge_line": model::live_merge_plan(ctx.data, sb).and_then(model::merge_line),
                 "merges": ctx.get("plans").as_array().into_iter().flatten().filter(|p| p["sandbox"] == sb).filter_map(|p| Some((p["id"].as_str()?.to_string(), model::merge_view(p)?))).collect::<Map<String, J>>(),
+                "batches": model::batches(ctx.data, sb).into_iter().filter_map(|b| Some((b["id"].as_str()?.to_string(), model::batch_view(b)?))).collect::<Map<String, J>>(),
+                "batch_line": model::batch_line(ctx.data, sb),
             }),
         );
     }
@@ -1516,6 +1679,46 @@ pub const TEAM_OFF: &str = "Team";
 pub const TEAM_WAITING: &str = "waits for idle";
 pub const TEAM_STARTING: &str = "starting";
 pub const TEAM_UNLED: &str = "Plan without lead";
+
+/// A batch's news, once each, in the daemon's words: a new one building is
+/// news (nothing to do yet); Merged to CI (its one Merge offered) and CI
+/// failed open the dialog of its first plan, which draws the batch. A
+/// sandbox's first read says nothing. A member plan's own news is not said
+/// (`plans_changed`): the batch's is.
+fn batches_changed(old: &J, new: &J) -> Vec<Action> {
+    let mut out = vec![];
+    for (sb, v) in new.as_object().into_iter().flatten() {
+        let before = &old[sb.as_str()];
+        if !before["batches"].is_array() {
+            continue;
+        }
+        for b in v["batches"].as_array().into_iter().flatten() {
+            let (Some(id), Some(state)) = (b["id"].as_str(), b["state"].as_str()) else { continue };
+            let prev = before["batches"].as_array().and_then(|a| a.iter().find(|x| x["id"] == id));
+            let plans: Vec<&str> = b["plans"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
+            let first = plans.first().map(|p| json!({ "id": p }));
+            match prev {
+                None if state == "building" => out.push(Action::Notice {
+                    text: format!("Batch CI started for {sb}: plans {} in one CI branch, tested once; its one Merge is offered when the tests pass", plans.join(", ")),
+                    error: false,
+                    then: None,
+                }),
+                Some(x) if x["state"] == state => {}
+                _ => {
+                    let Some(v) = model::batch_view(b) else { continue };
+                    let line = format!("{} for {sb}: {}", v["word"].as_str().unwrap_or(""), v["detail"].as_str().unwrap_or(""));
+                    let then = first.clone().map(|a| ("plan_review".to_string(), a));
+                    match state {
+                        "passed" => out.push(Action::Notice { text: line, error: false, then }),
+                        "failed" => out.push(Action::Notice { text: line, error: true, then }),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    out
+}
 
 fn plans_changed(ctx: &Ctx, old: &J, new: &J) -> Vec<Action> {
     let seed = old.is_null();
@@ -1570,7 +1773,9 @@ fn plans_changed(ctx: &Ctx, old: &J, new: &J) -> Vec<Action> {
         let ci_at_work = |x: &J| matches!(x["merge"]["state"].as_str(), Some("ci_building" | "ci_testing" | "ci_stale" | "merged_ci"));
         let new_ci = ci_new(p) && prev.is_some_and(|x| !ci_at_work(x) || x["merge"]["order"] != p["merge"]["order"]);
         let new_proposal = new_ci || (proposed(p) && prev.is_some_and(|x| !proposed(x) || x["merge"]["order"] != p["merge"]["order"]));
-        if !seed && new_proposal {
+        // A batch's member: its news is the batch's (`batches_changed`).
+        let member = model::batch_of(p).is_some();
+        if !seed && new_proposal && !member {
             for k in ["merge_note", "plan_error"] {
                 if obj(&mut u, k).remove(id).is_some() {
                     changed = true;
@@ -1589,7 +1794,7 @@ fn plans_changed(ctx: &Ctx, old: &J, new: &J) -> Vec<Action> {
         }
         // The CI run's two ends the person waits for: Merge offered, or failed.
         let st = |x: &J| x["merge"]["state"].as_str().unwrap_or("").to_string();
-        if !seed && prev.is_some_and(|x| st(x) != st(p)) {
+        if !seed && !member && prev.is_some_and(|x| st(x) != st(p)) {
             if let Some(v) = model::merge_view(p).filter(|v| v["ci"] == true) {
                 let line = format!("{} for {sb}: {}", v["word"].as_str().unwrap_or(""), v["detail"].as_str().unwrap_or(""));
                 match st(p).as_str() {
@@ -1687,6 +1892,10 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
                 _ => "This lead's threads are reviewed and ready to merge".to_string(),
             };
             out.push(extra(on_session(sb, None), "merge", label, Some("check"), "green", &help, Some(("plan_review", json!({ "id": p["id"] })))));
+        } else if let Some(l) = model::batch_line(ctx.data, sb).filter(|l| l["can_merge"] == true) {
+            // A batch Merged to CI: its one Merge, in the dialog of its first plan.
+            let help = format!("{}: {}", l["word"].as_str().unwrap_or(""), l["detail"].as_str().unwrap_or(""));
+            out.push(extra(on_session(sb, None), "merge", "Merge batch", Some("check"), "green", &help, Some(("plan_review", json!({ "id": l["plan"] })))));
         }
         if !up {
             continue;

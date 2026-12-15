@@ -30,6 +30,24 @@
 //! `why_not`. Every plan the stand-in changes carries `merge_status` as the
 //! daemon adds it ([`merge_status`], ported word for word).
 //!
+//! Batches (`crates/core/src/plans/batch.rs`, the daemon's
+//! `svc/plans_batch.rs`): the fixture key `batches` (sandbox → `{ok,
+//! batches}`) is `GET /api/sandboxes/:name/batches` as the daemon answers it
+//! (open batches only, each with `status`, `plans`, `tests` counts, `jobs`).
+//! `standin_plan_steps` also steps an open batch: building, testing, then
+//! passed or failed; `standin_batch_fail` makes one run fail, once:
+//! `"tests"` (two attempts, two failing tests named, one of them passing
+//! alone and attributed, the other failing alone and not) or `"conflict"`
+//! (its last thread conflicts). `POST /api/batches/:id/merge` merges every
+//! member at once in `passed` (`standin_batch_refuse`: the click refused
+//! once with that reason, the batch stays passed with `click_refused`), else
+//! is refused with the status's `why_not`; `POST /api/batches/:id/abandon`
+//! as the core's `abandon_batch`. A batch over (merged, abandoned) leaves
+//! the list, as the daemon's view lists open ones only. Every change sets
+//! the batch's `status` ([`batch_status`]) and each member's
+//! `merge_status` ([`member_status`]), ported word for word, and publishes
+//! the members as `plan` events (the daemon writes a batch with its plans).
+//!
 //! Abandon merge (`/api/plans/{id}/merge/abandon`) answers as the daemon:
 //! a merge proposed or failed becomes abandoned; anything else is refused.
 //!
@@ -224,6 +242,12 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
                 let p = p.clone();
                 (st.publish)("plan", p.clone());
                 return ok(json!({ "plan": p }));
+            }
+            if let Some(c) = cap("/api/batches/{id}/merge") {
+                return batch_merge(st, &c[0], body["close_threads"].as_bool().unwrap_or(true));
+            }
+            if let Some(c) = cap("/api/batches/{id}/abandon") {
+                return batch_abandon(st, &c[0]);
             }
             if let Some(c) = cap("/api/plans/{id}/merge/abandon") {
                 return abandon(st, &c[0]);
@@ -468,6 +492,7 @@ fn step_plans(st: &mut Standin) {
     for p in changed {
         (st.publish)("plan", p);
     }
+    step_batches(st);
 }
 
 /// One step of a CI run, as the daemon's build and test queue: built (or a
@@ -610,8 +635,18 @@ pub fn merge_status(m: &J) -> J {
     }
 }
 
-/// The plan's `merge_status`, as the daemon's plan view adds it.
+/// The plan's `merge_status`, as the daemon's plan view adds it (a batch's
+/// member: [`member_status`], with the batch's state and plans).
 fn restatus(p: &mut J) {
+    if p["merge"]["batch"].is_string() {
+        let keep = (p["merge_status"]["batch_state"].clone(), p["merge_status"]["batch_plans"].clone());
+        p["merge_status"] = member_status(&p["merge"]);
+        if !keep.0.is_null() {
+            p["merge_status"]["batch_state"] = keep.0;
+            p["merge_status"]["batch_plans"] = keep.1;
+        }
+        return;
+    }
     if p["merge"].is_object() {
         let st = merge_status(&p["merge"]);
         if !st.is_null() {
@@ -954,4 +989,297 @@ fn ask_changes(st: &mut Standin, id: &str) -> Option<(u16, J)> {
     let p = pl.clone();
     (st.publish)("plan", p.clone());
     ok(json!({ "plan": p, "round": r }))
+}
+
+// ---------------------------------------------------------------------------
+// Batches
+
+fn short7(x: Option<&str>) -> String {
+    x.map(|t| t.chars().take(7).collect::<String>()).unwrap_or_else(|| "?".into())
+}
+
+/// The plans of a batch, in their order's first appearance.
+fn batch_plans(b: &J) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for o in b["order"].as_array().into_iter().flatten() {
+        if let Some(p) = o["plan"].as_str() {
+            if !out.iter().any(|x| x == p) {
+                out.push(p.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// A batch's `status`, word for word the core's (`batch_status`).
+pub fn batch_status(b: &J) -> J {
+    let c = &b["ci"];
+    let branch = c["branch"].as_str().unwrap_or("").to_string();
+    let base = c["base_branch"].as_str().unwrap_or("main").to_string();
+    let tip = short7(c["tip"].as_str());
+    let plans = batch_plans(b).join(", ");
+    let id = b["id"].as_str().unwrap_or("");
+    let s = |word: &str, detail: String, can: bool, why: Option<String>| {
+        let mut v = json!({ "word": word, "detail": detail, "can_merge": can, "ci": true, "batch": id });
+        if let Some(w) = why {
+            v["why_not"] = json!(w);
+        }
+        v
+    };
+    let one_at_a_time = "One rebuild runs at a time, the oldest first, so this one waits its turn";
+    match b["state"].as_str().unwrap_or("") {
+        "building" => s(
+            "Building the batch's CI branch",
+            format!("Merging the threads of {plans} into {branch}"),
+            false,
+            Some(match c["rebuilt_because"].as_str() {
+                Some(r) => format!("{r}: sbxw rebuilds {branch} on {base} and tests it again; Merge comes back when it passes"),
+                None => format!("sbxw is building {branch} from {base}; the tests run next, then Merge is offered"),
+            }),
+        ),
+        "testing" => s("Testing the batch's CI branch", format!("The plans' tests run on {branch} at {tip}"), false, Some("Merge is offered when they pass".into())),
+        "passed" => {
+            let mut detail = match c["click_refused"].as_str() {
+                Some(e) => format!("Tests passed on {branch} at {tip}. The last Merge was refused: {e}"),
+                None => format!("Tests passed on {branch} at {tip}: Merge fast-forwards {base} to exactly that commit, for {plans} at once"),
+            };
+            let skipped: Vec<String> = c["skipped"].as_array().into_iter().flatten().map(|k| format!("{} ({})", k["thread"].as_str().unwrap_or(""), k["why"].as_str().unwrap_or(""))).collect();
+            if !skipped.is_empty() {
+                detail += &format!(". Nothing to merge for: {}", skipped.join(", "));
+            }
+            s("Merged to CI", detail, true, None)
+        }
+        "stale" => {
+            let why = c["stale_because"].as_str().map(str::to_string).unwrap_or_else(|| format!("{base} moved since {branch} was built"));
+            s("Batch rebuild waits", "Merged to CI on what has changed since".into(), false, Some(format!("{why}: sbxw rebuilds {branch} and tests it again before Merge is offered. {one_at_a_time}")))
+        }
+        "failed" => {
+            let f = &c["failure"];
+            let files: Vec<&str> = f["files"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+            let detail = match f["kind"].as_str() {
+                Some("conflict") => format!("sbxw/{} conflicts in {}: nothing reached {base}, no tests ran", f["thread"].as_str().unwrap_or("?"), if files.is_empty() { "?".into() } else { files.join(", ") }),
+                Some("tests") => format!("The tests {} on {branch}: nothing reached {base}", f["text"].as_str().unwrap_or("")),
+                Some(_) => format!("{branch} could not be built: {}", f["text"].as_str().unwrap_or("")),
+                None => format!("{branch} failed: nothing reached {base}"),
+            };
+            s("CI failed", detail, false, Some("the lead proposes the batch again, with the failing plan or thread left out or fixed".into()))
+        }
+        "merging" => s("Merging", format!("Merging into {base}"), false, Some("the merge is running".into())),
+        "merged" => s("Merged to main", format!("{base} is now the tested tip of {branch}, for {plans}"), false, None),
+        "abandoned" => s("Merge abandoned", "The batch was abandoned: nothing was merged".into(), false, None),
+        _ => s("Replaced", format!("Proposed again as batch {}", b["replaced_by"].as_str().unwrap_or("?")), false, None),
+    }
+}
+
+/// A member plan's `merge_status`, word for word the core's (`member_status`).
+pub fn member_status(m: &J) -> J {
+    let batch = m["batch"].as_str().unwrap_or("");
+    let branch = format!("sbxw/ci-{batch}");
+    let (word, detail) = match m["state"].as_str().unwrap_or("") {
+        "ci_building" => ("Building the batch's CI branch", format!("In batch {batch}: merging its threads into {branch}")),
+        "ci_testing" => ("Testing the batch's CI branch", format!("In batch {batch}: the tests run on {branch}")),
+        "merged_ci" => ("Merged to CI", format!("In batch {batch}: tests passed on {branch}; the batch's Merge takes this plan with the others")),
+        "ci_stale" => ("Batch rebuild waits", format!("In batch {batch}: {branch} waits to be rebuilt")),
+        "ci_failed" => ("CI failed", format!("Batch {batch} failed: nothing reached main")),
+        "merging" => ("Merging", format!("Batch {batch} is merging")),
+        "merged" => ("Merged to main", format!("Merged to main with batch {batch}, at the tested tip of {branch}")),
+        "abandoned" => ("Merge abandoned", format!("Batch {batch} was abandoned: nothing was merged")),
+        _ => ("Merge proposed", format!("In batch {batch}")),
+    };
+    let mut v = json!({ "word": word, "detail": detail, "can_merge": false, "ci": true, "batch": batch });
+    if !matches!(m["state"].as_str(), Some("merged" | "abandoned")) {
+        v["why_not"] = json!(format!("the Merge of batch {batch} merges this plan with the others in it, all or nothing"));
+    }
+    v
+}
+
+/// The member plans' merge state for a batch state (`BatchState::merge_state`).
+fn member_state(state: &str) -> &'static str {
+    match state {
+        "building" => "ci_building",
+        "testing" => "ci_testing",
+        "passed" => "merged_ci",
+        "stale" => "ci_stale",
+        "failed" | "replaced" => "ci_failed",
+        "merging" => "merging",
+        "merged" => "merged",
+        _ => "abandoned",
+    }
+}
+
+/// Where batch `id` is: its sandbox and index in that sandbox's list.
+fn batch_at(data: &J, id: &str) -> Option<(String, usize)> {
+    data["batches"].as_object()?.iter().find_map(|(sb, v)| v["batches"].as_array()?.iter().position(|b| b["id"] == id).map(|i| (sb.clone(), i)))
+}
+
+/// The batch's status set again, its members moved to its state with their
+/// status, each published as the daemon publishes a plan; a batch over
+/// leaves the list. Returns the members as they now are.
+fn batch_settle(st: &mut Standin, sb: &str, i: usize) -> Vec<J> {
+    let b = &mut st.data["batches"][sb]["batches"][i];
+    b["status"] = batch_status(b);
+    b["updated_ms"] = json!(now_ms());
+    let b = b.clone();
+    let state = b["state"].as_str().unwrap_or("").to_string();
+    let plans_of = batch_plans(&b);
+    let mut members = vec![];
+    for pid in &plans_of {
+        let Some(k) = plan_index(st.data, pid) else { continue };
+        let p = &mut plans(st.data)[k];
+        p["merge"]["state"] = json!(member_state(&state));
+        p["merge"]["batch"] = b["id"].clone();
+        p["merge_status"] = member_status(&p["merge"]);
+        p["merge_status"]["batch_state"] = json!(state);
+        p["merge_status"]["batch_plans"] = json!(plans_of);
+        p["updated_ms"] = json!(now_ms());
+        members.push(p.clone());
+    }
+    if matches!(state.as_str(), "merged" | "abandoned" | "replaced") {
+        st.data["batches"][sb]["batches"].as_array_mut().unwrap().remove(i);
+    }
+    for p in &members {
+        (st.publish)("plan", p.clone());
+    }
+    members
+}
+
+/// One step of every open batch, as the daemon's build and test queue:
+/// built (or a conflict), then tested (passed, or failed with its failing
+/// tests named, rerun alone and attributed).
+fn step_batches(st: &mut Standin) {
+    let fail = st.data["standin_batch_fail"].as_str().map(str::to_string);
+    let mut moved = vec![];
+    for (sb, v) in st.data["batches"].as_object_mut().into_iter().flatten() {
+        for (i, b) in v["batches"].as_array_mut().into_iter().flatten().enumerate() {
+            let order: Vec<(String, String)> = b["order"].as_array().into_iter().flatten().map(|o| (o["plan"].as_str().unwrap_or("").to_string(), o["thread"].as_str().unwrap_or("").to_string())).collect();
+            let run = b["ci"]["run"].as_u64().unwrap_or(1);
+            match b["state"].as_str() {
+                Some("building") => {
+                    let ci = &mut b["ci"];
+                    ci["base_branch"] = json!("main");
+                    let merged: Vec<J> = order.iter().enumerate().map(|(k, (_, t))| json!({ "thread": t, "tip": format!("{:07x}{k}aa", 0x7ab000 + k), "commit": format!("{:07x}{k}cc", 0xb1c000 + k) })).collect();
+                    if fail.as_deref() == Some("conflict") && !order.is_empty() {
+                        let last = order.last().unwrap().1.clone();
+                        ci["merged"] = J::Array(merged[..merged.len() - 1].to_vec());
+                        ci["failure"] = json!({ "kind": "conflict", "thread": last, "files": ["billing/src/export.rs"], "text": format!("sbxw/{last} conflicts in billing/src/export.rs") });
+                        b["state"] = json!("failed");
+                    } else {
+                        ci["base"] = json!(format!("ba5e{run:03}0000000000000000000000000000000"));
+                        ci["tip"] = json!(format!("b7c{run:03}00000000000000000000000000000000"));
+                        ci["merged"] = J::Array(merged);
+                        ci["job"] = json!(format!("j-batch-{run}"));
+                        b["steps"] = J::Array(order.iter().map(|(_, t)| json!({ "thread": t, "files": [format!("{t}/src/lib.rs")] })).collect());
+                        b["state"] = json!("testing");
+                    }
+                }
+                Some("testing") => {
+                    let ci = &mut b["ci"];
+                    let (tip, job) = (ci["tip"].as_str().unwrap_or("").to_string(), ci["job"].as_str().unwrap_or("j").to_string());
+                    if fail.as_deref() == Some("tests") && order.len() >= 2 {
+                        let tail = "running 412 tests\ntest billing::csv::totals ... FAILED\ntest orders::v2::lists ... FAILED\n\ntest result: FAILED. 410 passed; 2 failed";
+                        let failing = json!([{ "suite": "crates", "name": "billing::csv::totals", "files": ["billing-csv/src/lib.rs"] }, { "suite": "crates", "name": "orders::v2::lists", "files": ["shared/src/clock.rs"] }]);
+                        let a = json!({ "outcome": "failed", "duration_ms": 183000, "log": "/work/.sbxw-worktrees/.tests/log-1", "tail": tail, "failing": failing });
+                        ci["tests"] = json!({ "job": job, "outcome": "failed", "reused": false, "commit": tip, "attempts": [a.clone(), a] });
+                        ci["failure"] = json!({ "kind": "tests", "files": [], "text": "failed" });
+                        let (p, t) = order.iter().find(|(_, t)| t == "billing-csv").cloned().unwrap_or_else(|| order[order.len() - 1].clone());
+                        b["failed_tests"] = json!([
+                            { "name": "billing::csv::totals", "files": ["billing-csv/src/lib.rs"], "alone": "failed", "attributed": { "plan": p, "thread": t } },
+                            { "name": "orders::v2::lists", "files": ["shared/src/clock.rs"], "alone": "passed", "why_not": "no thread's merge step changed shared/src/clock.rs" }
+                        ]);
+                        b["tests"] = json!({ "ran": 1, "reused": 0 });
+                        b["state"] = json!("failed");
+                    } else {
+                        ci["tests"] = json!({ "job": job, "outcome": "passed", "reused": false, "commit": tip, "attempts": [{ "outcome": "passed", "duration_ms": 171000, "log": "/work/.sbxw-worktrees/.tests/log-1", "tail": "test result: ok. 412 passed; 0 failed" }] });
+                        b["tests"] = json!({ "ran": 1, "reused": 0 });
+                        b["state"] = json!("passed");
+                    }
+                }
+                _ => continue,
+            }
+            moved.push((sb.clone(), i));
+        }
+    }
+    let failed = moved.iter().any(|(sb, i)| st.data["batches"][sb.as_str()]["batches"][*i]["state"] == "failed");
+    // Settled from the last, so an index removed does not move the others.
+    for (sb, i) in moved.into_iter().rev() {
+        batch_settle(st, &sb, i);
+    }
+    if failed {
+        st.data["standin_batch_fail"] = J::Null;
+    }
+}
+
+/// The batch's one Merge, as the daemon's `batch_merge`: refused with its
+/// status's `why_not` unless passed; then every member Merged to main at the
+/// tested tip, each thread's result as the core notes it, the threads closed
+/// if asked. `standin_batch_refuse`: the click refused once with that reason
+/// (the batch stays passed, `click_refused` said in its status).
+fn batch_merge(st: &mut Standin, id: &str, close: bool) -> Option<(u16, J)> {
+    let Some((sb, i)) = batch_at(st.data, id) else { return refuse(400, format!("no batch '{id}'")) };
+    let b = st.data["batches"][&sb]["batches"][i].clone();
+    if b["state"] != "passed" {
+        let s = batch_status(&b);
+        let why = s["why_not"].as_str().or(s["detail"].as_str()).unwrap_or("").to_string();
+        return refuse(400, format!("batch {id} cannot be merged yet: {why}"));
+    }
+    if let Some(why) = st.data["standin_batch_refuse"].as_str().map(str::to_string) {
+        st.data["standin_batch_refuse"] = J::Null;
+        st.data["batches"][&sb]["batches"][i]["ci"]["click_refused"] = json!(why);
+        batch_settle(st, &sb, i);
+        return refuse(400, why);
+    }
+    let c = &b["ci"];
+    let base = c["base_branch"].as_str().unwrap_or("main").to_string();
+    let tip = short7(c["tip"].as_str());
+    let mut merges = serde_json::Map::new();
+    for pid in batch_plans(&b) {
+        let Some(k) = plan_index(st.data, &pid) else { continue };
+        let threads: Vec<String> = b["order"].as_array().into_iter().flatten().filter(|o| o["plan"] == pid.as_str()).filter_map(|o| o["thread"].as_str().map(str::to_string)).collect();
+        let results: Vec<J> = threads
+            .iter()
+            .map(|t| match (c["merged"].as_array().and_then(|a| a.iter().find(|s| s["thread"] == t.as_str())), c["skipped"].as_array().and_then(|a| a.iter().find(|s| s["thread"] == t.as_str()))) {
+                (Some(s), _) => json!({ "thread": t, "ok": true, "commit": s["commit"], "note": format!("fast-forwarded {base} to the tested CI tip {tip}") }),
+                (None, Some(k)) => json!({ "thread": t, "ok": true, "note": format!("nothing to merge, {}", k["why"].as_str().unwrap_or("")) }),
+                _ => json!({ "thread": t, "ok": true, "note": format!("nothing to merge: not in {}", c["branch"].as_str().unwrap_or("")) }),
+            })
+            .collect();
+        let p = &mut plans(st.data)[k];
+        p["merge"]["results"] = J::Array(results);
+        p["merge"]["base"] = json!(base);
+        if close {
+            let refuse_close: Vec<String> = st.data["standin_close_refuse"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();
+            for t in threads.iter().filter(|t| !refuse_close.contains(t)) {
+                forget(st.data, &sb, t);
+            }
+        }
+    }
+    st.data["batches"][&sb]["batches"][i]["state"] = json!("merged");
+    st.data["batches"][&sb]["batches"][i]["merged_ms"] = json!(now_ms());
+    let after = st.data["batches"][&sb]["batches"][i].clone();
+    for p in batch_settle(st, &sb, i) {
+        if let Some(pid) = p["id"].as_str() {
+            merges.insert(pid.to_string(), p["merge"].clone());
+        }
+    }
+    let mut out = after;
+    out["status"] = batch_status(&out);
+    ok(json!({ "batch": out, "merges": merges }))
+}
+
+/// Abandon batch, as the core's `abandon_batch`: not while it builds or
+/// merges, not once over; nothing merged, its members abandoned.
+fn batch_abandon(st: &mut Standin, id: &str) -> Option<(u16, J)> {
+    let Some((sb, i)) = batch_at(st.data, id) else { return refuse(400, format!("no batch '{id}'")) };
+    match st.data["batches"][&sb]["batches"][i]["state"].as_str() {
+        Some("testing" | "passed" | "stale" | "failed") => {}
+        Some("building") => return refuse(400, format!("the CI branch of batch {id} is being built: wait a moment, then abandon")),
+        Some("merging") => return refuse(400, format!("batch {id} is merging: wait for the merge to end")),
+        s => return refuse(400, format!("batch {id} is already {}", s.unwrap_or("over"))),
+    }
+    st.data["batches"][&sb]["batches"][i]["state"] = json!("abandoned");
+    st.data["batches"][&sb]["batches"][i]["abandoned_ms"] = json!(now_ms());
+    let mut out = st.data["batches"][&sb]["batches"][i].clone();
+    batch_settle(st, &sb, i);
+    out["status"] = batch_status(&out);
+    ok(json!({ "batch": out }))
 }

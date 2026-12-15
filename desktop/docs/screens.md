@@ -2440,8 +2440,9 @@ nothing only disables Open.
 | `leads`, `models` | `GET /api/leads` (the sandboxes that really lead), `GET /api/models` (`{ok, default, models: [{id, label}]}`) |
 | `lead_states` | `GET /api/lead-states`: `{ "<sandbox>": {state: waiting, activating or leading, since_ms, reason} }`, absent: off. Read again on `lead`, `lead-end`, `session` and at every connection. Before it is read (or from a daemon without the route), `leads` stands in |
 | `board` | By sandbox, `GET /api/sandboxes/:name/board`: `{plan, claims, entries}` |
-| `threads_view` | Set by the core: by sandbox, `{sessions: [{thread, kind, running, state, word, tone, label, summary, repo, model}], open, max, leading, lead, pending, merge, merge_line, merges}`. `merge`: the plan whose merge the bar offers (proposed, merging, failed, or Merged to CI); `merge_line`: the pane banner's line (below); `merges`: by plan id, the dialog's merge view (below). `leading`: the lead state is `leading`; `lead`: `leading`, `waiting`, `activating`, `unled` (off with a plan pending or a thread at work) or `off` |
-| `threads_ui` | Set by the core: `sandbox`, `tab`, `new` (`{sandbox, kind, suggest}`), `drafts` (by plan id: `{threads, variant}`), `plan_error`, `merge_close`, `merge_note` (by plan id), `repos_for`, `worktrees_for`, `remote`; for the review, by plan id: `remark_new` (the remark whose words are being written), `mark_keys` (by remark id, the Markdown block it was made on), `review_version` (an older version shown), `review_error`, `review_open` (the cards folded or unfolded: `"<version>:<thread>"`, and `"<version>:*"` for Expand all or Collapse all, to true or false) |
+| `batches` | By sandbox, `GET /api/sandboxes/:name/batches`: `{batches: [...]}`, the open batches (building, testing, passed, stale, failed, merging), each the core's `Batch` with `status` (`{word, detail, can_merge, why_not, ci, batch}`), `plans` (`[{id, summary, threads}]`), `tests` (`{ran, reused}`) and `jobs`. Read again on every `plan` event (a batch's change is its members') |
+| `threads_view` | Set by the core: by sandbox, `{sessions: [{thread, kind, running, state, word, tone, label, summary, repo, model}], open, max, leading, lead, pending, merge, merge_line, merges}`. `merge`: the plan whose merge the bar offers (proposed, merging, failed, or Merged to CI; never a batch's member); `merge_line`: the pane banner's line (below); `merges`: by plan id, the dialog's merge view (below); `batches`: by batch id, the batch card's view; `batch_line`: the panel's line on the latest open batch (below). `leading`: the lead state is `leading`; `lead`: `leading`, `waiting`, `activating`, `unled` (off with a plan pending or a thread at work) or `off` |
+| `threads_ui` | Set by the core: `sandbox`, `tab`, `batch_error` (by batch id: the daemon's refusal of its Merge or Abandon), `new` (`{sandbox, kind, suggest}`), `drafts` (by plan id: `{threads, variant}`), `plan_error`, `merge_close`, `merge_note` (by plan id), `repos_for`, `worktrees_for`, `remote`; for the review, by plan id: `remark_new` (the remark whose words are being written), `mark_keys` (by remark id, the Markdown block it was made on), `review_version` (an older version shown), `review_error`, `review_open` (the cards folded or unfolded: `"<version>:<thread>"`, and `"<version>:*"` for Expand all or Collapse all, to true or false) |
 | `plan_review` | Read on demand: `GET /api/plans/:id/review` (`{ok, review}`: versions, drafts, rounds with outcomes, the diff from the version before), for the plan the review shows; read again whenever that plan changes |
 | `plan_diff` | Read on demand: `GET /api/plans/:id/diff?from=&to=`, for an older version shown |
 | `thread_repos`, `worktrees` | Read on demand: `GET .../repos` (for `threads_ui.repos_for`), `GET .../worktrees` (for `worktrees_for`) |
@@ -2513,6 +2514,81 @@ written and checked by sbxw-daemon's
 `the_routes_answer_for_a_ci_plan_being_built_draws_its_status_and_no_merge`
 draws the dialog from it.
 
+**Batches** (Batch CI): the done threads of several approved split plans of
+one sandbox merged into ONE CI branch (`sbxw/ci-b-<hex>`), tested once,
+merged to main by ONE click, all or nothing. The lead proposes it; the
+person only merges or abandons it. A member plan's merge carries
+`merge.batch`, and its `merge_status` is the core's member status
+(`can_merge` false, `why_not` naming the batch, `batch`, plus the daemon's
+`batch_state` and `batch_plans`).
+
+- A member is never a merge waiting for a click: `model::merge_plan` (the
+  bar's Merge, the notices' counts) and `model::live_merge_plan` (the
+  banner) skip it; its merge view has `batch` and is not `abandonable`; its
+  dialog draws no `merge-all`, `merge-abandon` or `merge-close`; its row in
+  the Threads panel (`plan-<id>`) says "In a batch: " and the daemon's
+  `why_not`, which names the batch (`plan-batch-<id>`), with Status as its
+  only button; `plan_merge` and `plan_merge_abandon` refuse it with the
+  daemon's words. Its own news (CI started, Merged to CI, CI failed) is not
+  said: the batch's is.
+- `model::batch_view` makes `threads_view[sb].batches[id]` of a listed
+  batch: what `merge_view` makes of a CI run (facts, tests, attempts with
+  tails, failure, `click_refused`, `ff`), and the batch's own: `plans`
+  (`[{n, id, summary, threads}]`), `threads` in merge order (`[{n, plan,
+  name, text, tone, mark}]`), `counts` (the test runs), each attempt's
+  `failing` tests (the last attempt's from `failed_tests`: `alone` in the
+  core's words, "passed alone: possibly flaky", "failed alone: a real
+  failure", "not run alone", and `who`, "attributed to <thread> (plan <p>)"
+  or "not attributed: <why>"; an earlier attempt's by name), `note`,
+  `abandonable` (testing, passed, stale, failed: as the daemon), `button`.
+  Every string is clipped there (a test's name to 300 characters) and drawn
+  as plain text.
+- The plan dialog of any member draws the batch card (`batch-card`) where a
+  CI merge is drawn (its header without the plan's summary: the card names
+  each plan with its own). First the status, `batch-status` (`batch-word`,
+  `batch-detail`, `batch-why-not`), then what the run came to:
+  `batch-failure` (`batch-conflict-thread`, `batch-conflict-plan`,
+  `batch-file-<n>`), `batch-tests`, `batch-counts`, `batch-attempt-<n>`,
+  `batch-test-<n>-<m>` (`-name`, `-alone`, `-who`), `batch-tail-<n>`,
+  `batch-click-refused`, `batch-ff`; then `batch-plan-<n>` (this plan
+  marked), `batch-thread-<n>` (merge order), `batch-facts`
+  (`batch-branch`, `batch-base`, `batch-tip`, `batch-builds`,
+  `batch-stale`), `batch-note`, `batch-error`. Its footer: Close each thread once merged
+  (`batch-close`, `merge_close_set` with the batch's id), Abandon batch
+  (`batch-abandon`), Not now, and ONE Merge batch (`batch-merge`), off while
+  `can_merge` is false with `why_not` as its help. A member whose batch is
+  no longer listed (merged, abandoned) draws its own status (`merge-word`,
+  `merge-batch`, `merge-why-not`) and Close.
+- The Threads panel draws `batch-merge-line` (`batch-merge-word`,
+  `batch-merge-detail`) with Merge batch… (`batch-merge-open`) when it can,
+  else Details (`batch-merge-details`), both opening the first plan's
+  dialog. The main session's `merge` extra says "Merge batch" for a batch
+  Merged to CI (opening that dialog), when no plan of its own waits.
+- Notices (`batches` read again): a new batch building is news ("Batch CI
+  started for <sandbox>: plans <ids> in one CI branch, tested once; its one
+  Merge is offered when the tests pass"); passed and failed are said once,
+  "<word> for <sandbox>: <detail>", opening the first plan's dialog. After
+  the Merge: "Merged to main: <base> fast-forwarded to the tested tip of
+  <branch>, for plans <ids>", then the threads are read again and each
+  member's dialog says what was closed (`merge_note`). A refusal is
+  "Merge refused: <the daemon's words>" (or "Abandon batch refused: ..."),
+  in a notice and in the card (`batch-error`), and the batches are read again.
+- Where a click reaches the batch merge: only `batch-merge` in the plan
+  dialog (the banner's Merge batch… and the bar's Merge batch open that
+  dialog); it asks for the `batch_merge` intent, whose core dialog
+  (Approval) is the only thing that posts `POST /api/batches/:id/merge`.
+  No screen and no other intent calls it.
+
+Fixtures: `fixtures/threads/batch-building`, `batch-testing`, `batch-passed`,
+`batch-stale`, `batch-failed` (two attempts, three failing tests: a real
+failure attributed, a possibly flaky one, one not run alone),
+`batch-failed-conflict`, `batch-merged` (no batch listed, the members
+Merged to main), each with the dialog of p-1 open, and `batch-member` (the
+Threads panel on a batch being tested). The stand-in runs a batch as the
+daemon (`standin.rs`: building, testing, passed or failed with
+`standin_batch_fail`, the click refused once with `standin_batch_refuse`,
+the Merge, Abandon), its status and its members' ported word for word.
+
 Fixtures: `fixtures/threads/ci-building`, `ci-testing`, `ci-merged`,
 `ci-refused` (a click refused), `ci-stale`, `ci-failed-conflict`,
 `ci-failed-tests`, `ci-merged-main`, and `merge-no-ci` (a merge with no CI
@@ -2581,10 +2657,12 @@ draws the same states (`lead-end`, `lead-cancel`, `lead-resume`,
 | `plan_variant` | `id`, `variant` (`split`, `shared`) | direct | The draft's variant |
 | `plan_no_tests` | `id`, `on` | direct | Approve the plan without the test command the lead proposed (`clear_tests` in the approval) |
 | `plan_refuse` | `id`, `note` | direct | Refuses; the lead reads the note |
-| `merge_close_set` | `id`, `on` | direct | Close the threads once merged (default on) |
+| `merge_close_set` | `id` (a plan's or a batch's), `on` | direct | Close the threads once merged (default on) |
 | `plan_approve` | `id`, `note`, `comment` | approval | The core reads the sessions, its dialog lists the draft, the changes and the sessions it starts; `note` (the person's note to the lead, 2000 characters at most, refused over it) goes with the approval and the dialog says it; remarks not sent (the drafts, and `comment` when typed and not saved) are said as dropped and must be ticked; refused while changes are asked; over the ceiling it says how many are open, which, how many are free, how to free one. Approved (here or elsewhere), its threads open no pane on their own and the focus stays: the daemon starts them, the sidebar (under the leader), the Board and the Threads view list them at once, and a click on a row opens its pane (unlike the web UI's `openPlanPanes`) |
 | `plan_merge` | `id` | approval | The core's dialog: order, note, base, distillate, whether threads close; refused while a shared plan's files are claimed, and while `merge_status.can_merge` is false, with its `why_not`. In `merged_ci` it says the click is a fast-forward to the tested tip of the CI branch; it posts the same route and body |
-| `plan_merge_abandon` | `id` | approval | The core's dialog, then the merge is withdrawn: nothing merged, closed or deleted. Refused while merging, while a CI branch is being built, once merged or abandoned |
+| `plan_merge_abandon` | `id` | approval | The core's dialog, then the merge is withdrawn: nothing merged, closed or deleted. Refused while merging, while a CI branch is being built, once merged or abandoned, and for a batch's member |
+| `batch_merge` | `id` (a batch's) | approval | Refused with the daemon's `why_not` while its `can_merge` is false. The core's dialog: a fast-forward of the base to the batch's tested tip for every plan at once, all or nothing; the threads in merge order with their plans; the plans; the lead's note; whether the threads close (`merge_close_set` with the batch's id). Merge batch posts `POST /api/batches/:id/merge {close_threads}`; a refusal is shown in the daemon's words |
+| `batch_abandon` | `id` (a batch's) | approval | The core's dialog, then `POST /api/batches/:id/abandon`: nothing merged, closed or deleted; the daemon refuses it while the batch builds or merges, said as it comes |
 | `thread_close` | `sandbox`, `thread` | approval | Reads what closing loses; the dialog needs uncommitted files discarded explicitly; its panes go once closed |
 | `session_end_copy` | `sandbox`, `proc` | approval | The core's dialog names the old copy (its name, since when, no terminal) and says its turn under way is lost; End session posts `POST /api/sandboxes/{sandbox}/sessions/end`: TERM, a 5 s wait, never a forced kill, and the answer says whether it ended |
 
