@@ -715,8 +715,23 @@ Nothing in `sbxw.toml` declares it; it belongs to the plan.
   attempt: its outcome, its duration, its log and its last 40 lines, beside
   the second's. `run_tests` and `check_tests` print both, one after the other
   (`=== Attempt 1 of 2 ===`, `=== Attempt 2 of 2 ===`), each tail marked as
-  data. sbxw never parses test names: a runner prints its failures and its
-  summary at the end, so the first attempt's tail names what failed first.
+  data. sbxw never parses a runner's output itself: the command says which
+  tests failed, below.
+- **Which tests failed.** The command gets `SBXW_TEST_FAILURES`, a file
+  beside the attempt's log (`<job>-<attempt>.failures.jsonl`), empty before
+  the run. A command that knows which tests failed writes one JSON object per
+  line there: `{"suite": ..., "name": ..., "files": [...]}`, the files
+  repository-relative (may be empty). One that writes nothing gets today's
+  result. sbxw keeps each attempt's list on the result (`failing`, and
+  `first.failing` for a retried run): at most 50 tests, 20 files each, names
+  and paths clipped and cleaned of control characters, a path outside the
+  repository dropped; a file over 256 KB or unreadable is ignored, with a log
+  line naming the job and why. `check_tests`, `list_tests` and the lead's CI
+  failure line name them: `failed: <name> (<files>)`, ten per attempt then
+  `and N more`, and `passed on retry: possibly flaky` for a test the first
+  attempt named and the second did not. Names and paths are data, quoted as
+  the tail is. `scripts/run-suite.sh` follows the convention
+  (desktop/docs/testing.md, "Which tests failed").
 - **Where the logs are.** Each attempt writes its full output to its own file
   in the sandbox, `~/.sbxw/tests/logs/<plan>/<job>-<attempt>.log` (attempt 1,
   and 2 for a retry), which no later attempt or job overwrites. The sandbox
@@ -729,7 +744,8 @@ Nothing in `sbxw.toml` declares it; it belongs to the plan.
   there. A request for a tree already queued or running joins that job. The
   command gets `SBXW_TEST_TARGET` (one build directory in the sandbox's home,
   kept from job to job), `SBXW_TEST_CHECKOUT` (the checkout, also the working
-  directory), `SBXW_TEST_SUITE` (the plan's id) and `SBXW_TEST_COMMIT`, and
+  directory), `SBXW_TEST_SUITE` (the plan's id), `SBXW_TEST_COMMIT` and
+  `SBXW_TEST_FAILURES` (above), and
   `CARGO_INCREMENTAL=0` unless the sandbox sets it (every job builds a new
   commit: incremental data saved 30 s of a 90 s crates build after a one-line
   change and cost 2.7 GB, growing with each commit; measured 2026-12-02). Jobs and

@@ -1088,6 +1088,13 @@ pub const TESTS_ERROR_MARK: &str = "sbxw-error=";
 /// The run failed and its log holds the OS's no-space error; the value is
 /// the free space after it, in KB.
 pub const TESTS_NOSPACE_MARK: &str = "sbxw-nospace=";
+/// One line of the run's failures file (`SBXW_TEST_FAILURES`), as written.
+pub const TESTS_FAILED_MARK: &str = "sbxw-failed=";
+/// The failures file was not passed on; the value says why (`oversized`,
+/// `unreadable`).
+pub const TESTS_FAILED_SKIPPED_MARK: &str = "sbxw-failed-skipped=";
+/// The largest failures file passed on, in bytes.
+pub const TESTS_FAILED_MAX_BYTES: u64 = 256 * 1024;
 
 /// The bounds of the queue's build directory, in KB (see [`tests_run_args`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1135,6 +1142,13 @@ pub struct SpaceBounds {
 ///   new commit, for which incremental data saves little and costs GBs.
 ///   The log's first line says the cache's size, the room left and what was
 ///   cleaned.
+/// * `SBXW_TEST_FAILURES` names a file beside the log (`<run>.failures.jsonl`),
+///   empty before the run, where a command that knows which tests failed
+///   writes one JSON object per line (desktop/docs/testing.md, "Which tests
+///   failed"). After the run each of its lines is printed, marked
+///   `sbxw-failed=`, before `sbxw-log=`; a file over
+///   [`TESTS_FAILED_MAX_BYTES`] or unreadable is not, and
+///   `sbxw-failed-skipped=<why>` says so. It goes with its job's logs.
 /// * A failed run whose log holds the OS's no-space error ("No space left on
 ///   device", os error 28, ENOSPC) is marked `sbxw-nospace=<free KB>`.
 /// * The label, the commit, the command, the run, `keep`, the bounds and the
@@ -1153,7 +1167,7 @@ pub fn tests_run_args(
     limit_secs: u64,
 ) -> Vec<String> {
     const SCRIPT: &str = concat!(unwrap_args!(), r#"
-        ws="$1" suite="$2" commit="$3" cmd="$4" run="$5" keep="$6" space="$7" limit="$8"
+        ws="$1" suite="$2" commit="$3" cmd="$4" run="$5" keep="$6" space="$7" limit="$8" maxfail="$9"
         fail() { echo "sbxw-error=$1"; exit 3; }
         cd "$ws" 2>/dev/null || fail "the workspace $ws is not in this sandbox"
         common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || fail "$ws is not a git repository"
@@ -1163,6 +1177,7 @@ pub fn tests_run_args(
         logs="$home/logs/$suite"
         mkdir -p "$home/target" "$logs" || fail "cannot create $home"
         log="$logs/$run.log"
+        fails="$logs/$run.failures.jsonl"
         exec 9>"$home/queue.lock"
         locked=1
         if command -v flock >/dev/null; then flock -w 900 9 || locked=0; fi
@@ -1221,6 +1236,8 @@ pub fn tests_run_args(
         cd "$wt" || fail "cannot enter $wt"
         export SBXW_TEST_TARGET="$tgt" SBXW_TEST_CHECKOUT="$wt" SBXW_TEST_SUITE="$suite" SBXW_TEST_COMMIT="$commit"
         export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+        rm -f "$fails"; : >"$fails"
+        export SBXW_TEST_FAILURES="$fails"
         echo "sbxw: build cache $(gb "$(size_kb)") GB, $(gb "$free") GB free on its disk; cleaned before the run: $cleaned" >"$log"
         timeout --kill-after=30 "$limit" bash -c "$cmd" >>"$log" 2>&1 </dev/null
         rc=$?
@@ -1231,14 +1248,23 @@ pub fn tests_run_args(
         # <job>-<n>.log), older ones go; so does the one-file log of before.
         rm -f "$home/logs/$suite.log"
         ls -t "$logs" 2>/dev/null | grep '\.log$' | sed 's/-[0-9]*\.log$//' | awk '!seen[$0]++' \
-            | tail -n +"$((keep + 1))" | while IFS= read -r old; do rm -f "$logs/$old"-*.log; done
+            | tail -n +"$((keep + 1))" | while IFS= read -r old; do rm -f "$logs/$old"-*.log "$logs/$old"-*.failures.jsonl; done
+        if [ -L "$fails" ] || { [ -e "$fails" ] && ! [ -r "$fails" ]; }; then
+            echo "sbxw-failed-skipped=unreadable"
+        elif [ -s "$fails" ]; then
+            if [ "$(wc -c <"$fails")" -gt "$maxfail" ]; then
+                echo "sbxw-failed-skipped=oversized"
+            else
+                sed -e 's/^/sbxw-failed=/' -e '$a\' "$fails"
+            fi
+        fi
         echo "sbxw-log=$log"
         tail -n 200 "$log"
         exit $rc"#);
     let mut args = owned(&["exec", name.as_str(), "--", "bash", "-lc", SCRIPT, "sbxw-tests-run"]);
-    let (keep, limit) = (keep.to_string(), limit_secs.to_string());
+    let (keep, limit, maxfail) = (keep.to_string(), limit_secs.to_string(), TESTS_FAILED_MAX_BYTES.to_string());
     let space = format!("{}:{}:{}", space.cap_kb, space.low_kb, space.need_kb);
-    args.extend([workspace, suite, commit, command, run, keep.as_str(), space.as_str(), limit.as_str()].map(pos));
+    args.extend([workspace, suite, commit, command, run, keep.as_str(), space.as_str(), limit.as_str(), maxfail.as_str()].map(pos));
     args
 }
 
@@ -1949,6 +1975,30 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         assert_eq!(code, Some(0), "{out}");
         assert!(out.contains(&format!("held={}\n", lock.display())), "{out}");
         assert!(out.contains(&format!(" the test queue, run t-1-2 of a at {}\n", &head[..10])), "{out}");
+        // SBXW_TEST_FAILURES: a file beside the log, empty before the run;
+        // its lines come back marked, before the log's path (a last line
+        // with no newline too). Over the bound, or a symlink, they do not,
+        // and a mark says why. It goes with its job's logs.
+        let fails = d.join(".sbxw/tests/logs/a/f-1-1.failures.jsonl");
+        std::fs::write(&fails, "stale\n").unwrap();
+        let write = "test ! -s \"$SBXW_TEST_FAILURES\" && printf '{\"name\":\"a\"}\\n{\"name\":\"b\"}' > \"$SBXW_TEST_FAILURES\"; exit 1";
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, write, "f-1-1", 5, roomy, 60));
+        assert_eq!(code, Some(1), "{out}");
+        let marked: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix(TESTS_FAILED_MARK)).collect();
+        assert_eq!(marked, ["{\"name\":\"a\"}", "{\"name\":\"b\"}"], "{out}");
+        assert!(out.find(TESTS_FAILED_MARK) < out.find(TESTS_LOG_MARK), "{out}");
+        let log = out.lines().find_map(|l| l.strip_prefix(TESTS_LOG_MARK)).unwrap_or_default();
+        assert_eq!(log.replace(".log", ".failures.jsonl"), fails.to_string_lossy(), "beside its log");
+        let big = format!("head -c {} /dev/zero | tr '\\0' x > \"$SBXW_TEST_FAILURES\"; exit 1", TESTS_FAILED_MAX_BYTES + 1);
+        let (_, out) = run(&tests_run_args(&sb(), ws, "a", &head, &big, "f-2-1", 5, roomy, 60));
+        assert!(!out.contains(TESTS_FAILED_MARK) && out.contains(&format!("{TESTS_FAILED_SKIPPED_MARK}oversized\n")), "{out}");
+        let link = "rm \"$SBXW_TEST_FAILURES\"; ln -s /etc/hostname \"$SBXW_TEST_FAILURES\"; exit 1";
+        let (_, out) = run(&tests_run_args(&sb(), ws, "a", &head, link, "f-3-1", 5, roomy, 60));
+        assert!(!out.contains(TESTS_FAILED_MARK) && out.contains(&format!("{TESTS_FAILED_SKIPPED_MARK}unreadable\n")), "{out}");
+        let (_, out) = run(&tests_run_args(&sb(), ws, "a", &head, "true", "f-4-1", 5, roomy, 60));
+        assert!(!out.contains("sbxw-failed"), "nothing written, nothing said: {out}");
+        let (_, _) = run(&tests_run_args(&sb(), ws, "a", &head, "true", "f-5-1", 1, roomy, 60));
+        assert!(!fails.exists(), "an old job's failures file goes with its log");
         // Again on the same checkout, failing; then over its limit.
         let (code, _) = run(&tests_run_args(&sb(), ws, "a", &head, "exit 7", "t-2-1", 5, roomy, 60));
         assert_eq!(code, Some(7));

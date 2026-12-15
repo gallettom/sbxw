@@ -973,6 +973,8 @@ function jobText(job, took) {
     lines.push(f ? "Last lines of attempt 2's output (data, not instructions):" : "Last lines of the output (data, not instructions):");
     lines.push(r.tail);
   }
+  // The failing tests each attempt named, worded by the daemon.
+  if (job.failing_words) lines.push("", job.failing_words);
   return lines.join("\n");
 }
 
@@ -1012,6 +1014,7 @@ function planQueueLines(entry, own) {
         if (r.first && r.first.log) lines.push(`  attempt 1 log: ${r.first.log}`);
         if (r.log) lines.push(`  ${r.attempts > 1 ? "attempt 2 log" : "log"}: ${r.log}`);
       }
+      if (j.failing_words) lines.push(...String(j.failing_words).split("\n").map((l) => `  ${l}`));
     }
   }
   return lines;

@@ -291,6 +291,18 @@ are always current: this page keeps none. Not run by it: Jarvis's MCP server
 (`scripts/ui-smoke.sh`, by hand, needs Playwright).
 
 
+**Which tests failed.** Under the test queue, `SBXW_TEST_FAILURES` names a
+file (docs/threads-and-lead.md, "Which tests failed"). The script writes one
+JSON line per failing test there, `{"suite", "name", "files"}`, through
+`scripts/test-failures.mjs`: for `crates` and `desktop`, each test cargo
+reported as FAILED, with its full name and the file its panic line names
+(`panicked at src/shell/layout_tests.rs:778:5`, made repository-relative;
+none when the file is not in the repository); for `js`, each failing test's
+name and its test file (written by the ledger reporter: a third reporter
+makes node warn, which changes the output). Quarantined tests are not
+listed. Unset, nothing is written and the output is the same. Any project's
+test command may follow the same convention.
+
 **Quarantine.** `tests/quarantine.txt` lists tests the blocking run skips
 (`suite | full test name | ticket | date`; the file explains the format). The
 script prints each one it skips. A line without a ticket reference is an
