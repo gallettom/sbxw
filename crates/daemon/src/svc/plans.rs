@@ -107,7 +107,33 @@ impl App {
         if let Err(e) = res {
             tracing::warn!("plans: could not save {}: {e:#}", path.display());
         }
+        self.persist_batches(sandbox);
         self.persist_team_logs(sandbox);
+    }
+
+    /// Where `sandbox`'s batches live: `state/batches/<sandbox>.json`, not
+    /// under `state/plans/` (every json file there is read as a plan list).
+    pub(crate) fn batches_file(&self, sandbox: &str) -> std::path::PathBuf {
+        batches_dir(&self.store.paths).join(format!("{sandbox}.json"))
+    }
+
+    /// Write `sandbox`'s batches (or remove the file when none are left).
+    /// Called with every plan write: a batch transition changes its member
+    /// plans too, so both files are written together.
+    pub(crate) fn persist_batches(&self, sandbox: &str) {
+        let list = self.plans.lock().unwrap().batches_of(sandbox);
+        let path = self.batches_file(sandbox);
+        let res = if list.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            }
+        } else {
+            serde_json::to_vec_pretty(&list).map_err(anyhow::Error::from).and_then(|b| write_atomic(&path, &b))
+        };
+        if let Err(e) = res {
+            tracing::warn!("plans: could not save {}: {e:#}", path.display());
+        }
     }
 
     pub fn plans_list(&self) -> Vec<Plan> {
@@ -148,6 +174,13 @@ impl App {
             if let Some(why) = self.tests_machine_wait(&plan.sandbox) {
                 v["detail"] = format!("The plan's tests are {why}").into();
             }
+        }
+        // A batch's member: which batch, and the plans its one Merge takes
+        // together (the status says why the plan has no Merge of its own).
+        if let Some(b) = m.batch.as_deref().and_then(|id| self.batch(id)) {
+            v["batch_state"] = serde_json::to_value(b.state).unwrap_or_default();
+            v["batch_plans"] = b.plans().into();
+            return Some(v);
         }
         if m.ci.is_none() && plan.variant.is_split() && plan.approved_tests.is_some() {
             if let Err(why) = self.ci_applies(plan, &m.order) {
@@ -595,6 +628,13 @@ impl App {
         let plan = self.plan(id).ok_or_else(|| format!("no plan '{id}'"))?;
         let merge = plan.merge.clone().ok_or_else(|| format!("plan {id} has no merge proposed"))?;
         let sandbox = SandboxRef::parse(&plan.sandbox).map_err(|e| e.to_string())?;
+        // A batch's member: the click is the batch's, all or nothing. Said
+        // in the core's words before anything is read or settled (the core's
+        // `start_merge` refuses it too).
+        if let Some(b) = merge.batch.as_deref() {
+            let st = sbxw_core::plans::merge_status(&merge);
+            return Err(format!("plan {id} cannot be merged on its own: {}", st.why_not.unwrap_or_else(|| format!("it is in batch {b}"))));
+        }
         if plan.variant == Variant::Shared {
             self.refuse_while_claimed(&plan)?;
             return self.plan_merge_shared(plan, merge, &sandbox, close_threads, distillate, pins).await;
@@ -705,12 +745,29 @@ impl App {
     /// Once a split merge ended: the other threads told that main moved,
     /// the merged ones closed (`close_threads`), the lead told in one line.
     pub(crate) async fn merge_wrap_up(self: &Arc<Self>, sandbox: &SandboxRef, id: &str, plan: &Plan, merge: sbxw_core::plans::Merge, done_before: &[String], close_threads: bool) -> sbxw_core::plans::Merge {
+        self.merge_wrap_up_with(sandbox, id, plan, merge, done_before, close_threads, &[]).await
+    }
+
+    /// [`App::merge_wrap_up`]; `also_merged`: threads another plan's
+    /// merge landed at the same time (a batch), not told that main moved.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn merge_wrap_up_with(
+        self: &Arc<Self>,
+        sandbox: &SandboxRef,
+        id: &str,
+        plan: &Plan,
+        merge: sbxw_core::plans::Merge,
+        done_before: &[String],
+        close_threads: bool,
+        also_merged: &[String],
+    ) -> sbxw_core::plans::Merge {
         let sandbox = sandbox.clone();
         let mut summary = messages::merge_summary(&merge);
         // The other threads of the sandbox hear that their base moved.
         let merged_now: Vec<String> = merge.results.iter().filter(|r| r.ok && !done_before.contains(&r.thread)).map(|r| r.thread.clone()).collect();
         // Threads merged by this merge or an earlier one are not told.
-        let all_merged: Vec<String> = plan.merged_threads().into_iter().map(str::to_string).collect();
+        let mut all_merged: Vec<String> = plan.merged_threads().into_iter().map(str::to_string).collect();
+        all_merged.extend(also_merged.iter().cloned());
         let told = self.tell_main_moved(&sandbox, &merged_now, &all_merged, merge.base.as_deref());
         if !told.is_empty() {
             summary.push_str(&format!(" Told that {} moved: {}.", merge.base.as_deref().unwrap_or("main"), told.join(", ")));
@@ -719,7 +776,8 @@ impl App {
             let (mut closed, mut unclosed) = (Vec::new(), Vec::new());
             // A CI merge took the tested tip, not the branches: a branch with
             // a commit main lacks (made after the click's check) is kept.
-            let (keep, unread) = if merge.ci.is_some() { self.ci_unmerged_branches(plan).await } else { Default::default() };
+            // So did a batch's (`merge.batch`).
+            let (keep, unread) = if merge.ci.is_some() || merge.batch.is_some() { self.ci_unmerged_branches(plan).await } else { Default::default() };
             if let Some(e) = &unread {
                 summary.push_str(&format!(" sbxw could not read the thread branches ({e}), so every branch was kept."));
             }
@@ -1373,6 +1431,11 @@ fn main_session(app: &App, infos: &[SessionInfo], sandbox: &SandboxRef) -> Optio
     sbxw_core::remote_access::reach::main_index(&cands, &sandbox.to_string())
         .filter(|&i| !cands[i].exited)
         .and_then(|i| infos[i].session_id.clone())
+}
+
+/// `state/batches/`: each sandbox's batches, a file of their own.
+pub(crate) fn batches_dir(paths: &crate::store::Paths) -> std::path::PathBuf {
+    paths.state().join("batches")
 }
 
 /// The leads on disk, unbound: each waits for its own session.

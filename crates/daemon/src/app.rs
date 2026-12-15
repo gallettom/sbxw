@@ -278,6 +278,9 @@ impl AppBuilder {
         let lead_recs = crate::svc::plans::load_leads(&store);
         let mut plan_book = PlanBook::load(plans);
         plan_book.load_logs(load_team_logs(&store.paths.plans().join("team")));
+        // Always, a file or not: a member plan whose batch did not come back
+        // is set back (abandoned, said on its log), never left waiting.
+        let set_back = plan_book.load_batches(load_batches(&crate::svc::plans::batches_dir(&store.paths)), now_ms());
         let daemon_kits = Mutex::new(self.cfg.kits.clone());
         let emphasis = Mutex::new(self.cfg.emphasis.clone());
         let remote_access = Mutex::new(crate::svc::remote_access::RemoteRuntime::load(&store.paths.root));
@@ -287,7 +290,7 @@ impl AppBuilder {
         let inbox = crate::svc::inbox::load(&store.paths.state().join("inbox.json"));
         let jarvis = sbxw_core::jarvis::Book::load(crate::svc::jarvis::load(&store.paths.state().join("jarvis.json")));
         let timings = crate::svc::timings::load(&store.paths.state().join("timings.json"));
-        Arc::new(App {
+        let app = Arc::new(App {
             store,
             sbx: self.sbx,
             bus: Bus::new(),
@@ -361,8 +364,48 @@ impl AppBuilder {
             inbox_running: std::sync::atomic::AtomicBool::new(false),
             timings: Mutex::new(timings),
             accounts: crate::svc::accounts::Runtime::new(),
-        })
+        });
+        let mut sandboxes: Vec<String> = set_back.into_iter().map(|p| p.sandbox).collect();
+        sandboxes.sort();
+        sandboxes.dedup();
+        for sb in sandboxes {
+            app.persist_plans(&sb);
+        }
+        app
     }
+}
+
+/// Every sandbox's batches (`batches/<sandbox>.json`, a list), read with
+/// [`sbxw_core::plans::parse_batches`]. A file that is not a list is
+/// skipped whole; within one, a batch this build cannot read is skipped
+/// alone, named by its id and the kind of error only (never its content):
+/// its sandbox's other batches load.
+pub(crate) fn load_batches(dir: &Path) -> Vec<sbxw_core::plans::Batch> {
+    let mut out = Vec::new();
+    for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        if p.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let text = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("plans: skipping the batches of {}: {:?} error", p.display(), e.kind());
+                continue;
+            }
+        };
+        let Some((ok, bad)) = sbxw_core::plans::parse_batches(&text) else {
+            tracing::warn!("plans: skipping the batches of {}: not a list of batches", p.display());
+            continue;
+        };
+        for b in bad {
+            // `<id>: <serde error>`: the id only, if it is one; an entry read
+            // from a JSON value fails on its data, never its syntax.
+            let id = b.split(": ").next().filter(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')).unwrap_or("(no valid id)");
+            tracing::warn!("plans: skipping batch {id} of {}: this sbxw cannot read it (data error)", p.display());
+        }
+        out.extend(ok);
+    }
+    out
 }
 
 /// Plans written by this daemon or an older one (same file format). A file

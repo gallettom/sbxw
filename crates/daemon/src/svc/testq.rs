@@ -134,25 +134,7 @@ impl App {
             (None, None, Some(h)) => h.to_string(),
             (None, None, None) => return Err("name the commit to test (ref): your HEAD could not be read".into()),
         };
-        if let Some(why) = testq::ref_error(&git_ref) {
-            return Err(format!("ref {git_ref:?} refused: {why}"));
-        }
-        let ws = self.store.workspace(sb).ok_or_else(|| format!("sbxw has no workspace recorded for '{sb}', so it has no repository to test"))?;
-        let args = tests_probe_args(&sb.name, &ws.to_string_lossy(), &git_ref);
-        let probe = async { self.sbx_for(sb).await?.raw(Invocation::new(args)).await };
-        let out = match tokio::time::timeout(PROBE_MAX, probe).await {
-            Err(_) => return Err(format!("reading {git_ref} in '{sb}' took over {} s", PROBE_MAX.as_secs())),
-            Ok(Err(e)) => return Err(format!("could not read {git_ref} in '{sb}': {e:#}")),
-            Ok(Ok(o)) => o,
-        };
-        let text = out.stdout_str();
-        if let Some(e) = text.lines().find_map(|l| l.strip_prefix("error=")) {
-            return Err(e.trim().to_string());
-        }
-        let probe = testq::parse_probe(&text).ok_or_else(|| {
-            let why = testq::tail(if out.stderr.is_empty() { &out.stdout } else { &out.stderr });
-            format!("could not read {git_ref} in '{sb}' (exit {}): {why}", out.code.unwrap_or(-1))
-        })?;
+        let probe = self.tests_probe(sb, &git_ref).await?;
         let key = testq::cache_key(&tests.command, &probe.tree);
         let by = ask.by.map(str::to_string).unwrap_or_else(|| ask.thread.map_or_else(|| "lead".to_string(), |t| t.to_string()));
         let sandbox = sb.to_string();
@@ -170,6 +152,60 @@ impl App {
             Took::Joined => {}
         }
         Ok((job, took))
+    }
+
+    /// The commit and tree `git_ref` names in `sb`'s workspace repository,
+    /// read inside the sandbox. Refused: a ref that is not a plain revision
+    /// or not a commit of that repository.
+    async fn tests_probe(&self, sb: &SandboxRef, git_ref: &str) -> Result<testq::Probe, String> {
+        if let Some(why) = testq::ref_error(git_ref) {
+            return Err(format!("ref {git_ref:?} refused: {why}"));
+        }
+        let ws = self.store.workspace(sb).ok_or_else(|| format!("sbxw has no workspace recorded for '{sb}', so it has no repository to test"))?;
+        let args = tests_probe_args(&sb.name, &ws.to_string_lossy(), git_ref);
+        let probe = async { self.sbx_for(sb).await?.raw(Invocation::new(args)).await };
+        let out = match tokio::time::timeout(PROBE_MAX, probe).await {
+            Err(_) => return Err(format!("reading {git_ref} in '{sb}' took over {} s", PROBE_MAX.as_secs())),
+            Ok(Err(e)) => return Err(format!("could not read {git_ref} in '{sb}': {e:#}")),
+            Ok(Ok(o)) => o,
+        };
+        let text = out.stdout_str();
+        if let Some(e) = text.lines().find_map(|l| l.strip_prefix("error=")) {
+            return Err(e.trim().to_string());
+        }
+        testq::parse_probe(&text).ok_or_else(|| {
+            let why = testq::tail(if out.stderr.is_empty() { &out.stdout } else { &out.stderr });
+            format!("could not read {git_ref} in '{sb}' (exit {}): {why}", out.code.unwrap_or(-1))
+        })
+    }
+
+    /// A batch's tests: its plans' one approved command on its CI tip
+    /// `git_ref`, queued, joined or answered from the stored result as a
+    /// plan's are ([`App::tests_request`]); the job is the batch's
+    /// (`Book::request_batch`), asked by sbxw.
+    pub async fn tests_request_batch(self: &Arc<Self>, sb: &SandboxRef, batch: &str, git_ref: &str) -> Result<(Job, Took), String> {
+        let tests = self.plans.lock().unwrap().batch(batch).map(|b| b.tests.clone()).ok_or_else(|| format!("no batch '{batch}'"))?;
+        let probe = self.tests_probe(sb, git_ref).await?;
+        let key = testq::cache_key(&tests.command, &probe.tree);
+        let by = team::SBXW;
+        let sandbox = sb.to_string();
+        let (job, took) = self.tests.lock().unwrap().request_batch(
+            testq::job_id(),
+            &Ask { sandbox: &sandbox, tests: &tests, key: &key, commit: &probe.commit, plan: None, by, rerun: false },
+            batch,
+            now_ms(),
+        );
+        tracing::info!("tests: '{sb}' {by} asked for batch {batch}'s tests at {} ({took:?}, job {})", short(&probe.commit), job.id);
+        self.tests_changed();
+        if took == Took::Queued {
+            self.tests_kick(&sandbox);
+        }
+        Ok((job, took))
+    }
+
+    /// The queue's jobs under batch `batch`: run, or answered without running.
+    pub fn tests_batch_counts(&self, batch: &str) -> testq::Counts {
+        self.tests.lock().unwrap().batch_counts(batch)
     }
 
     /// Park until the job is done or the bound passes; the job as it stands.

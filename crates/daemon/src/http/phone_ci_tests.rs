@@ -114,3 +114,43 @@ async fn checked_ci_a_ci_run_building_testing_or_failed_is_not_offered_to_the_ph
         assert_ne!(d.status, StatusCode::OK, "{state:?}: {}", d.text());
     }
 }
+
+/// A plan in a batch is Merged to CI with its batch, but its click is the
+/// batch's: the phone never lists it, never counts it as a merge waiting
+/// (the push badge), never merges it alone, and has no batch route.
+#[tokio::test]
+async fn checked_ci_a_batch_member_is_never_offered_counted_or_merged_from_the_phone() {
+    use sbxw_core::plans::{batch_id, BatchThread, TestsChoice};
+    use sbxw_core::testq::PlanTests;
+    let w = world();
+    let p = enrolled(&w, "phone").await;
+    let id = pending_plan(&w, "myapp", "batch me");
+    let bid = batch_id();
+    {
+        let mut book = w.app.plans.lock().unwrap();
+        book.note_proposed_tests(&id, PlanTests::proposed(Some("true"), Some(5)).unwrap());
+        let threads = book.get(&id).unwrap().threads.clone();
+        book.approve_with(&id, threads, None, None, TestsChoice::Approve, 2).unwrap();
+        book.set_thread("myapp", "alpha", ThreadState::Done, "done", false, 3).unwrap();
+        book.propose_batch(bid.clone(), "myapp", vec![BatchThread::new(&id, "alpha")], "", &[], &|_, _| Ok(()), 4).unwrap();
+        let (base, tip) = ("b".repeat(40), "c".repeat(40));
+        let built = Built { base_branch: "main".into(), base, tip: tip.clone(), merged: vec![CiStep { thread: "alpha".into(), tip: "d".repeat(40), commit: tip.clone() }], skipped: vec![] };
+        book.batch_built(&bid, 1, built, vec![], 5).unwrap();
+        book.batch_tested(&bid, 1, CiTests { job: "j".into(), outcome: Outcome::Passed, reused: false, commit: tip, attempts: vec![] }, vec![], 6).unwrap();
+    }
+    let m = w.app.plan(&id).unwrap().merge.unwrap();
+    assert_eq!((m.state, m.batch.as_deref()), (MergeState::MergedCi, Some(bid.as_str())));
+    let l = call(&w.router, "GET", "/r/merges", Some(&p.token), json!({})).await;
+    assert!(!listed(&l, &id), "{}", l.text());
+    let d = call(&w.router, "GET", &format!("/r/merges/{id}"), Some(&p.token), json!({})).await;
+    assert_ne!(d.status, StatusCode::OK, "{}", d.text());
+    assert!(w.app.remote_waiting().get("myapp").is_none_or(|x| x.merges == 0), "not a merge waiting for the push badge");
+    let r = call(&w.router, "POST", &format!("/r/merges/{id}/merge"), Some(&p.token), json!({ "assertion": {} })).await;
+    assert!(!r.status.is_success(), "{}", r.text());
+    for path in [format!("/api/batches/{bid}/merge"), format!("/api/batches/{bid}/abandon")] {
+        let r = call(&w.router, "POST", &path, Some(&p.token), json!({})).await;
+        assert!(!r.status.is_success(), "{path}: the phone has no batch route: {}", r.status);
+    }
+    assert_eq!(w.app.plan(&id).unwrap().merge.unwrap().state, MergeState::MergedCi, "nothing merged");
+    assert_eq!(w.app.batch(&bid).unwrap().state, sbxw_core::plans::BatchState::Passed);
+}

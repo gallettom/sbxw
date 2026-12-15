@@ -166,6 +166,9 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/plans/:id/dismiss", post(plan_dismiss))
         .route("/api/plans/:id/merge", post(plan_merge))
         .route("/api/plans/:id/merge/abandon", post(plan_merge_abandon))
+        .route("/api/sandboxes/:name/batches", get(batches))
+        .route("/api/batches/:id/merge", post(batch_merge))
+        .route("/api/batches/:id/abandon", post(batch_abandon))
         // Relay (the human's half).
         .route("/api/relay", get(relay_list))
         .route("/api/relay/:id/route", post(relay_route))
@@ -1730,6 +1733,33 @@ async fn plan_merge(State(app): S, Path(id): Path<String>, Json(b): Json<MergeBo
 async fn plan_merge_abandon(State(app): S, Path(id): Path<String>) -> ApiResult {
     let plan = app.plan_abandon_merge(&id).await?;
     Ok(ok_with(json!({ "plan": plan })))
+}
+
+/// A sandbox's open batches (`App::batches_view`).
+async fn batches(State(app): S, Path(name): Path<String>) -> ApiResult {
+    Ok(ok_with(app.batches_view(&sandbox(&name)?)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BatchMergeBody {
+    close_threads: bool,
+}
+
+/// The person's one Merge of a batch Merged to CI (`App::batch_merge`).
+/// Only on this listener, behind `guard::ui_guard` (the person's UI token):
+/// an agent's sandbox token is for the agent listener, which has no such
+/// route, and the phone's routes have none either.
+async fn batch_merge(State(app): S, Path(id): Path<String>, Json(b): Json<BatchMergeBody>) -> ApiResult {
+    let m = app.batch_merge(&id, b.close_threads).await?;
+    let merges: serde_json::Map<String, Value> = m.merges.into_iter().map(|(p, merge)| (p, serde_json::to_value(merge).unwrap_or_default())).collect();
+    Ok(ok_with(json!({ "batch": m.batch, "merges": merges })))
+}
+
+/// The person abandons a batch: nothing is merged (`App::batch_abandon`).
+async fn batch_abandon(State(app): S, Path(id): Path<String>) -> ApiResult {
+    let batch = app.batch_abandon(&id).await?;
+    Ok(ok_with(json!({ "batch": batch })))
 }
 
 // ── Relay ────────────────────────────────────────────────────────────────

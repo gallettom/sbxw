@@ -21,6 +21,7 @@ pub mod models;
 pub mod my_skills;
 pub mod open;
 pub mod plans;
+pub mod plans_batch;
 pub mod plans_ci;
 pub mod relay;
 pub mod remote;

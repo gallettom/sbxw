@@ -205,7 +205,18 @@ async fn another_sandbox_is_refused_whatever_it_posts_and_gets_no_plan_back() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "{path}: {v}");
         assert!(text(&v).contains("no plan"), "{path}: {v}");
     }
-    let _ = other;
+    // propose_batch: every plan named must be the caller's. Another
+    // sandbox's plan, alone or beside one of the caller's, refuses the
+    // whole batch, and nothing is proposed.
+    let (st, v) = post(&app, "reopen-other", "/api/plans/propose_batch", json!({ "order": [{ "plan": id, "thread": "a" }] })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(text(&v).contains("no plan"), "{v}");
+    let theirs = approved_done(&app, &other).await;
+    let (st, v) = post(&app, "reopen-mine", "/api/plans/propose_batch", json!({ "order": [{ "plan": id, "thread": "a" }, { "plan": theirs, "thread": "b" }] })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(text(&v).contains("no plan"), "{v}");
+    assert!(app.plans.lock().unwrap().batches_of("reopen-mine").is_empty() && app.plans.lock().unwrap().batches_of("reopen-other").is_empty());
+    assert!(app.plan(&id).unwrap().merge.is_none() && app.plan(&theirs).unwrap().merge.is_none());
 }
 
 #[tokio::test]

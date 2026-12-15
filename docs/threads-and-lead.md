@@ -527,6 +527,55 @@ moved: CI rebuild waits", "CI failed", ...), `detail`, `can_merge`, and
 team's timeline (`data.step`: built, failed, passed, stale, rebuild, closed;
 `data.status`, the word). The desktop draws them in a later change.
 
+#### Batch CI: one battery and one Merge for several plans
+
+The lead may put the done threads of several approved split plans of the
+sandbox into ONE CI branch, tested once, merged by ONE click: every plan of
+the batch is Merged to main at the same commit, or none is. At most five
+branches; a plan flagged risky goes alone; the plans share one approved test
+command and time limit.
+
+- **Propose** (agent listener): `POST /api/plans/propose_batch` with
+  `{ "order": [{ "plan": "p-…", "thread": "a" }, …], "note": "…",
+  "risky": ["p-…"] }`. Behind the same checks as `propose_merge`, for EVERY
+  plan named: the caller is the sandbox's lead (its process) and the plan is
+  one it leads; another sandbox's plan refuses the whole batch. A plan's own
+  CI run is replaced (its queued job taken back, `sbxw/ci-<plan>` removed);
+  a failed batch of the same plans is replaced too (`replaced`, its branch
+  removed) and the new one starts fresh. Refusals are the core's words.
+- **Built and tested** as a plan's CI branch, with the batch id
+  (`b-<hex>`): `sbxw/ci-b-…` in `.sbxw-worktrees/.ci-b-…`, the files each
+  merge step changed kept for attributing failures, one test job through the
+  queue (asked by `sbxw`). The lead hears `[sbxw] Merged to CI: batch …`,
+  `[sbxw] CI failed for batch …` (a conflict names the thread, its plan and
+  the files) or the rebuild line.
+- **Stale and rebuilt**: main moved, a member's branch moved, a member plan
+  closed or reopened. Plans' own CI runs and batches take turns: one rebuild
+  at a time per sandbox, the oldest pass first, coalesced on the newest
+  main. After a restart, a batch building or testing starts again.
+- **Merge and abandon** (UI listener only, the person's session):
+  `POST /api/batches/<id>/merge` with `{ "close_threads": bool }`, and
+  `POST /api/batches/<id>/abandon`. The merge runs the CI merge's checks:
+  passed, its tip on record, no thread with a commit the CI branch did not
+  test (unreadable branches refuse it), every member still approved and
+  waiting on it, main checked again by the fast-forward itself. A refusal
+  leaves it Merged to CI with the reason; main moved sends it to be rebuilt.
+  Then, once per member plan, what a plan merge does: threads told main
+  moved (not those the batch merged), closing with Close threads (a branch
+  with a commit made after the check is kept), the lead's line. The agent
+  listener and the phone have no batch route.
+- **Views**: `GET /api/sandboxes/<name>/batches` answers `{ "batches": [ {
+  …the batch, "status": { word, detail, can_merge, why_not, ci, batch },
+  "plans": [{ id, summary, threads }], "tests": { ran, reused }, "jobs": [
+  … ] } ] }`, open batches only; text from the lead or a suite is data. A
+  member plan's `merge_status` says it is in the batch (`batch`,
+  `batch_state`, `batch_plans`), `can_merge` false and why: its own Merge
+  (and the phone's) is refused, the batch's merges it with the others.
+- **Stored** in `state/batches/<sandbox>.json`, written with the plans. An
+  entry this sbxw cannot read is skipped alone (logged by file, batch id and
+  error kind); a member plan whose batch did not come back is set back to
+  abandoned, never left waiting.
+
 **Nothing to merge.** Before that, sbxw asks git on the host about each
 thread of the order. A thread whose branch is already in the base (a
 read-only study with no commit of its own, or a branch merged by hand) or

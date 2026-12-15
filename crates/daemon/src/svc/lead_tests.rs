@@ -384,6 +384,7 @@ async fn a_resumed_copy_takes_the_lead_and_the_old_one_is_refused_and_told() {
         ("/api/plans/wait", json!({"id": "p-lo", "timeout": 1})),
         ("/api/plans/mark_done", json!({"id": "p-lo", "thread": "api"})),
         ("/api/plans/propose_merge", json!({"id": "p-lo", "order": []})),
+        ("/api/plans/propose_batch", json!({"order": [{"plan": "p-lo", "thread": "api"}]})),
         ("/api/plans/propose", json!({"summary": "x", "threads": [], "justification": "y"})),
         ("/api/plans/remarks", json!({"id": "p-lo"})),
         ("/api/plans/revise", json!({"id": "p-lo", "threads": [], "outcomes": []})),

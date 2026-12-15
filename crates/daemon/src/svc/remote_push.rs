@@ -510,12 +510,13 @@ impl App {
     /// Plans waiting for the person's approval plus merges proposed, per
     /// sandbox. A plan whose changes were asked waits for its lead's next
     /// version, not for the person: not counted.
-    fn remote_waiting(&self) -> BTreeMap<String, Waiting> {
+    pub(crate) fn remote_waiting(&self) -> BTreeMap<String, Waiting> {
         use sbxw_core::plans::{MergeState, PlanState};
         let mut out: BTreeMap<String, Waiting> = BTreeMap::new();
         for p in self.plans_list().iter() {
             let plan = p.state == PlanState::Pending && !p.closed;
-            let merge = p.merge.as_ref().is_some_and(|m| matches!(m.state, MergeState::Proposed | MergeState::MergedCi));
+            // A batch's member: its click is the batch's, never pushed.
+            let merge = p.merge.as_ref().is_some_and(|m| matches!(m.state, MergeState::Proposed | MergeState::MergedCi) && sbxw_core::plans::merge_status(m).can_merge);
             if plan || merge {
                 let w = out.entry(p.sandbox.clone()).or_default();
                 // A plan still pending counts as a plan, else its merge.
