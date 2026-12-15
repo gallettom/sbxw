@@ -677,3 +677,6 @@ async fn when_the_branches_cannot_be_read_the_click_is_refused_and_every_branch_
     assert_eq!(keep, ["a".to_string(), "b".to_string()].into_iter().collect());
     assert!(why.unwrap().contains("no-such-repo"));
 }
+
+#[path = "plans_batch_tests.rs"]
+mod batch;
