@@ -291,6 +291,11 @@ pub struct Job {
     /// The plan the request was made under, for the plan's counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// The batch whose CI run asked for it ([`Book::request_batch`]), in
+    /// place of a plan: its counts and its logs are the batch's. Absent on
+    /// every plan's job, as before batches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
     /// Who asked first: a thread's name, or `lead` / `main`.
     pub by: String,
     pub state: JobState,
@@ -316,6 +321,17 @@ impl Job {
     pub fn concerns(&self, plan: &str) -> bool {
         self.plan.as_deref() == Some(plan) || self.joiners.iter().any(|j| j.plan.as_deref() == Some(plan))
     }
+
+    /// Asked by batch `batch`'s CI run, or joined from it.
+    pub fn concerns_batch(&self, batch: &str) -> bool {
+        self.batch.as_deref() == Some(batch) || self.joiners.iter().any(|j| j.batch.as_deref() == Some(batch))
+    }
+
+    /// The name its logs are kept under (`~/.sbxw/tests/logs/<suite>/`,
+    /// `SBXW_TEST_SUITE`): its batch's id, else its plan's.
+    pub fn suite(&self) -> Option<&str> {
+        self.batch.as_deref().or(self.plan.as_deref())
+    }
 }
 
 /// A request that joined a job already queued or running.
@@ -323,6 +339,8 @@ impl Job {
 pub struct Joiner {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
     pub by: String,
 }
 
@@ -352,6 +370,10 @@ pub struct Book {
     pub results: BTreeMap<String, TestResult>,
     #[serde(default)]
     pub plans: BTreeMap<String, Counts>,
+    /// Counts per batch, as `plans` per plan. Absent when there are none:
+    /// a file without batches keeps its shape.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub batches: BTreeMap<String, Counts>,
 }
 
 fn result_key(sandbox: &str, key: &str) -> String {
@@ -382,7 +404,7 @@ impl Book {
         }
         let v: serde_json::Value = serde_json::from_str(text).ok()?;
         let o = v.as_object()?;
-        Some(Book { jobs: each(o.get("jobs")), results: each(o.get("results")), plans: each(o.get("plans")) })
+        Some(Book { jobs: each(o.get("jobs")), results: each(o.get("results")), plans: each(o.get("plans")), batches: each(o.get("batches")) })
     }
 
     /// A book read back after a restart: what was running died with the
@@ -400,15 +422,28 @@ impl Book {
     /// Queue `ask`, join the job already queued or running for its key, or
     /// answer the stored result.
     pub fn request(&mut self, id: String, ask: &Ask, now: u64) -> (Job, Took) {
+        self.request_for(id, ask, None, now)
+    }
+
+    /// [`Book::request`] for batch `batch`'s CI run: the job (or the join)
+    /// is the batch's, not a plan's (`ask.plan` is not used). Its stored
+    /// result is found and kept under the same key as any job's: a batch
+    /// runs its plans' one command, so the same tree is the same run.
+    pub fn request_batch(&mut self, id: String, ask: &Ask, batch: &str, now: u64) -> (Job, Took) {
+        let ask = Ask { plan: None, ..*ask };
+        self.request_for(id, &ask, Some(batch), now)
+    }
+
+    fn request_for(&mut self, id: String, ask: &Ask, batch: Option<&str>, now: u64) -> (Job, Took) {
         if let Some(j) = self
             .jobs
             .values_mut()
             .find(|j| j.sandbox == ask.sandbox && j.key == ask.key && j.state != JobState::Done)
         {
             j.joined += 1;
-            j.joiners.push(Joiner { plan: ask.plan.map(str::to_string), by: ask.by.to_string() });
+            j.joiners.push(Joiner { plan: ask.plan.map(str::to_string), batch: batch.map(str::to_string), by: ask.by.to_string() });
             let j = j.clone();
-            self.count(ask.plan, false);
+            self.count(ask.plan, batch, false);
             return (j, Took::Joined);
         }
         let stored = if ask.rerun { None } else { self.results.get(&result_key(ask.sandbox, ask.key)).cloned() };
@@ -421,6 +456,7 @@ impl Book {
             key: ask.key.to_string(),
             commit: ask.commit.to_string(),
             plan: ask.plan.map(str::to_string),
+            batch: batch.map(str::to_string),
             by: ask.by.to_string(),
             state: if reused { JobState::Done } else { JobState::Queued },
             reused,
@@ -432,14 +468,18 @@ impl Book {
         };
         self.jobs.insert(id, job.clone());
         if reused {
-            self.count(ask.plan, false);
+            self.count(ask.plan, batch, false);
         }
         (job, if reused { Took::Reused } else { Took::Queued })
     }
 
-    fn count(&mut self, plan: Option<&str>, ran: bool) {
-        if let Some(p) = plan {
-            let c = self.plans.entry(p.to_string()).or_default();
+    fn count(&mut self, plan: Option<&str>, batch: Option<&str>, ran: bool) {
+        let entry = match (batch, plan) {
+            (Some(b), _) => Some(self.batches.entry(b.to_string()).or_default()),
+            (None, Some(p)) => Some(self.plans.entry(p.to_string()).or_default()),
+            (None, None) => None,
+        };
+        if let Some(c) = entry {
             if ran {
                 c.ran += 1;
             } else {
@@ -508,7 +548,7 @@ impl Book {
         if result.outcome.reusable() {
             self.results.insert(result_key(&j.sandbox, &j.key), result);
         }
-        self.count(j.plan.as_deref(), true);
+        self.count(j.plan.as_deref(), j.batch.as_deref(), true);
         Some(j)
     }
 
@@ -543,6 +583,24 @@ impl Book {
 
     pub fn counts(&self, plan: &str) -> Counts {
         self.plans.get(plan).copied().unwrap_or_default()
+    }
+
+    /// Batch `batch`'s counts.
+    pub fn batch_counts(&self, batch: &str) -> Counts {
+        self.batches.get(batch).copied().unwrap_or_default()
+    }
+
+    /// Jobs queued or running in `sandbox` for `batch`, oldest first.
+    pub fn batch_active(&self, sandbox: &str, batch: &str) -> Vec<&Job> {
+        self.active(sandbox).into_iter().filter(|j| j.concerns_batch(batch)).collect()
+    }
+
+    /// The last `n` finished jobs in `sandbox` for `batch`, newest first.
+    pub fn batch_latest(&self, sandbox: &str, batch: &str, n: usize) -> Vec<&Job> {
+        let mut v = self.latest(sandbox, usize::MAX);
+        v.retain(|j| j.concerns_batch(batch));
+        v.truncate(n);
+        v
     }
 
     /// Drop old results and finished jobs. True when anything went.
@@ -760,6 +818,7 @@ mod tests {
         let mut nb = Book::default();
         nb.request("j1".into(), &ask("k", Some("p")), 1);
         assert_eq!(Book::parse_lenient(&serde_json::to_string(&nb).unwrap()).unwrap(), nb, "the current format round-trips");
+        assert!(serde_json::to_value(&nb).unwrap().get("batches").is_none(), "a book without batches keeps its shape");
     }
 
     #[test]
@@ -884,8 +943,28 @@ mod tests {
         b.request("j1".into(), &ask("k", Some("p")), 1);
         b.request("j2".into(), &Ask { by: "lead", ..ask("k", Some("q")) }, 2);
         let j = b.jobs["j1"].clone();
-        assert_eq!(j.joiners, vec![Joiner { plan: Some("q".into()), by: "lead".into() }]);
+        assert_eq!(j.joiners, vec![Joiner { plan: Some("q".into()), batch: None, by: "lead".into() }]);
         assert_eq!(j.joined, 1);
+        // A batch's CI run: its job, counts and logs are the batch's, its
+        // stored result the same key's; a plan's job is as before.
+        let (jb, took) = b.request_batch("jb".into(), &ask("kb", Some("p")), "b-1", 3);
+        assert_eq!((took, jb.plan.as_deref(), jb.batch.as_deref(), jb.suite()), (Took::Queued, None, Some("b-1"), Some("b-1")));
+        assert_eq!(b.jobs["j1"].suite(), Some("p"));
+        assert!(serde_json::to_value(&b.jobs["j1"]).unwrap().get("batch").is_none(), "a plan's job is stored as before");
+        b.request("jp".into(), &ask("kb", Some("q")), 4);
+        let jb = b.jobs["jb"].clone();
+        assert!(jb.concerns_batch("b-1") && jb.concerns("q") && !jb.concerns("p"));
+        assert_eq!(b.batch_active("sb", "b-1").len(), 1);
+        b.start_next("sb", 5);
+        b.finish("j1", result(Outcome::Passed, 6));
+        b.start_next("sb", 7);
+        b.finish("jb", result(Outcome::Passed, 8));
+        assert_eq!((b.batch_counts("b-1"), b.counts("p")), (Counts { ran: 1, reused: 0 }, Counts { ran: 1, reused: 0 }));
+        assert_eq!(b.batch_latest("sb", "b-1", 5)[0].id, "jb");
+        // The same tree under the same command: a plan answered from the batch's run.
+        assert_eq!(b.request("jr".into(), &ask("kb", Some("p")), 9).1, Took::Reused);
+        let back = Book::parse_lenient(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back, b, "what is written loads again");
     }
 
     #[test]

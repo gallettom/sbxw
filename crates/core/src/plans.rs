@@ -18,12 +18,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod batch;
 mod ci;
 mod review;
 pub use review::{
     plan_note, word_diff, ByteRange, FieldChange, Outcome, OutcomeIn, PlanReview, PlanVersion, Remark, RemarkDraft, RemarkKind,
     RemarkOutcome, Revision, Round, Target, ThreadChange, ThreadDiff, VersionDiff, WordOp, Words, MAX_APPROVAL_NOTE, MAX_REMARKS,
     PLAN_NOTE_REQUIRED, PLAN_NOTE_WARNING,
+};
+pub use batch::{
+    attribute, batch_id, batch_status, parse_batches, Batch, CiApplies, BatchChange, BatchProposed, BatchState, BatchThread, DroppedCi, FailedTest, FailedTestIn, Rebuild,
+    StepFiles, MAX_BATCH_BRANCHES, MAX_FAILED_TESTS, MAX_STEP_FILES, MAX_TEST_FILES,
 };
 pub use ci::{ci_branch, ci_worktree, merge_status, skipped_line, Built, Ci, CiFailKind, CiFailure, CiSkip, CiStep, CiTests, MergeStatus, MERGED_TO_CI, MERGED_TO_MAIN};
 
@@ -252,6 +257,11 @@ pub struct Merge {
     /// proposed, each branch in turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<Ci>,
+    /// The batch ([`batch`]) this merge belongs to: its state mirrors the
+    /// batch's, it has no `ci` of its own, and the batch's one click
+    /// merges it. `None`: the plan's own merge, as before batches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
 }
 
 /// What approving a plan does with the test command the lead proposed.
@@ -513,6 +523,9 @@ pub struct PlanBook {
     /// Each plan's history, for its timeline (`team`): kept apart from the
     /// plan, which reaches the lead's tools whole.
     logs: HashMap<String, TeamLog>,
+    /// Batch CI ([`batch`]): kept here so a transition changes a batch and
+    /// its member plans together; written to a file of their own.
+    batches: HashMap<String, Batch>,
 }
 
 impl PlanBook {
@@ -525,6 +538,7 @@ impl PlanBook {
         Self {
             plans: plans.into_iter().map(|p| (p.id.clone(), p)).collect(),
             logs: HashMap::new(),
+            batches: HashMap::new(),
         }
     }
 
@@ -884,7 +898,11 @@ impl PlanBook {
                 _ => self.note(&p.id, now, EventKind::TeamClosed, team::USER, Some(team::LEAD), Some("Team mode ended"), Value::Null),
             }
         }
-        ended
+        for p in ended.iter().filter(|p| p.closed) {
+            self.batch_member_changed(&p.id, &format!("plan {} was closed (lead mode ended)", p.id), now);
+        }
+        // Member plans' merges as the batches left them.
+        ended.into_iter().map(|p| self.plans.get(&p.id).cloned().unwrap_or(p)).collect()
     }
 
     /// The person closes a settled plan from the Kanban. Refused while a
@@ -905,6 +923,10 @@ impl PlanBook {
             }
             p.dismissed = true;
             Ok(())
+        })
+        .map(|p| match self.batch_member_changed(id, &format!("plan {id} was closed from the Kanban"), now) {
+            Some(_) => self.plans.get(id).cloned().unwrap_or(p),
+            None => p,
         })
     }
 
@@ -942,7 +964,10 @@ impl PlanBook {
             })
             .collect();
         out.sort_by(|a, b| a.created_ms.cmp(&b.created_ms).then(a.id.cmp(&b.id)));
-        out
+        for p in &out {
+            self.batch_member_changed(&p.id, &format!("plan {} was reopened (Team mode on again)", p.id), now);
+        }
+        out.into_iter().map(|p| self.plans.get(&p.id).cloned().unwrap_or(p)).collect()
     }
 
     /// The lead proposes merging finished threads, in order. A shared plan has
@@ -977,6 +1002,13 @@ impl PlanBook {
         now: u64,
     ) -> Result<Plan, String> {
         let plan = self.led(id, sandbox)?;
+        if let Some(b) = self.open_batch_of(id) {
+            return Err(format!(
+                "plan {id} is in batch {} ({}): a plan in a batch has no merge of its own. Propose the batch again (it may hold this plan alone), or the person abandons the batch",
+                b.id,
+                batch_status(b).word
+            ));
+        }
         if plan.merge.as_ref().is_some_and(|m| m.state == MergeState::CiBuilding) {
             return Err(format!("the CI branch of plan {id} is being built: propose again once it is built (plan_status says when)"));
         }
@@ -1045,6 +1077,7 @@ impl PlanBook {
                 distillate,
                 abandoned_ms: None,
                 ci: run,
+                batch: None,
             });
             Ok(())
         })
@@ -1060,6 +1093,9 @@ impl PlanBook {
     /// merge keeps its results (a thread a failed merge already merged
     /// stays merged), and the lead may propose again.
     pub fn abandon_merge(&mut self, id: &str, now: u64) -> Result<Plan, String> {
+        if let Some(b) = self.open_batch_of(id) {
+            return Err(format!("plan {id} is in batch {}: abandon the batch, which abandons every plan of it", b.id));
+        }
         self.mutate(id, now, |p| {
             if p.state != PlanState::Approved {
                 return Err(format!("plan {id} is not approved"));
@@ -1086,6 +1122,9 @@ impl PlanBook {
     /// A person clicked Merge, keeping `distillate` (`None`: as proposed).
     pub fn start_merge(&mut self, id: &str, base: Option<String>, distillate: Option<Vec<DistillItem>>, now: u64) -> Result<Plan, String> {
         let distillate = distillate.map(clean_distillate).transpose()?;
+        if let Some(b) = self.open_batch_of(id) {
+            return Err(format!("plan {id} is in batch {}: the batch's Merge merges it with the others, all or nothing", b.id));
+        }
         self.mutate(id, now, |p| {
             if p.state != PlanState::Approved {
                 return Err(format!("plan {id} is not approved"));
@@ -1362,6 +1401,7 @@ impl PlanBook {
         });
         let plans = &self.plans;
         self.logs.retain(|id, _| plans.contains_key(id));
+        touched.extend(self.prune_batches());
         touched.sort();
         touched.dedup();
         touched
@@ -1730,6 +1770,20 @@ mod tests {
         }
         let raw = r#"{"order":["a"],"note":"","state":"merged"}"#;
         assert!(serde_json::from_str::<Merge>(raw).unwrap().distillate.is_empty());
+        // A plan's own CI merge written before batches: no batch, the same
+        // status, and written back exactly as it was read.
+        let raw = r#"{"order":["a"],"note":"n","state":"merged_ci","base":"main","results":[],
+                      "ci":{"branch":"sbxw/ci-p-1","worktree":".sbxw-worktrees/.ci-p-1","run":1,"builds":1,"base":"b1","tip":"t1","passed_ms":5}}"#;
+        let m: Merge = serde_json::from_str(raw).unwrap();
+        assert_eq!((m.batch.as_deref(), m.state), (None, MergeState::MergedCi));
+        let st = merge_status(&m);
+        assert_eq!((st.word, st.can_merge, st.batch.as_deref()), (MERGED_TO_CI, true, None));
+        assert!(serde_json::to_value(&st).unwrap().get("batch").is_none());
+        let back: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(serde_json::to_value(&m).unwrap(), back, "loads and saves unchanged");
+        let mut b = PlanBook::load(vec![Plan { merge: Some(m), ..p.clone() }]);
+        assert!(b.load_batches(vec![], 2).is_empty(), "no batch file: nothing set back");
+        assert!(b.batches_of("n").is_empty() && b.open_batch_of("p-1").is_none());
     }
 
     #[test]
