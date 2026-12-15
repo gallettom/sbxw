@@ -262,6 +262,24 @@ pub struct Merge {
     /// merges it. `None`: the plan's own merge, as before batches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
+    /// The lead's chapters for the diff review ([`crate::diff_review`]):
+    /// the heart of the change first, then its effects, then the glue.
+    /// Absent on a merge proposed without them, and on every merge stored
+    /// before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<crate::diff_review::Chapter>,
+}
+
+/// What the lead's `propose_merge` carries ([`PlanBook::propose_merge_full`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MergeProposal {
+    pub order: Vec<String>,
+    pub note: String,
+    pub distillate: Vec<DistillItem>,
+    /// Checked with [`crate::diff_review::clean_chapters`].
+    pub chapters: Vec<crate::diff_review::Chapter>,
+    /// A CI merge (the daemon decides): see [`PlanBook::propose_merge_with`].
+    pub ci: bool,
 }
 
 /// What approving a plan does with the test command the lead proposed.
@@ -424,7 +442,7 @@ pub fn clip(s: &str) -> String {
 }
 
 /// `s` trimmed, or an error naming `what` when it is over `max` chars.
-fn brief(s: &str, max: usize, what: &str) -> Result<String, String> {
+pub(crate) fn brief(s: &str, max: usize, what: &str) -> Result<String, String> {
     let s = s.trim();
     let n = s.chars().count();
     if n > max {
@@ -1001,6 +1019,15 @@ impl PlanBook {
         ci: bool,
         now: u64,
     ) -> Result<Plan, String> {
+        self.propose_merge_full(id, sandbox, MergeProposal { order, note: note.to_string(), distillate, chapters: vec![], ci }, now)
+    }
+
+    /// [`PlanBook::propose_merge_with`], with the lead's chapters for the
+    /// diff review, checked ([`crate::diff_review::clean_chapters`]) and
+    /// kept on the merge. Refused as a whole when a chapter is over a limit.
+    pub fn propose_merge_full(&mut self, id: &str, sandbox: &str, proposal: MergeProposal, now: u64) -> Result<Plan, String> {
+        let MergeProposal { order, note, distillate, chapters, ci } = proposal;
+        let note = note.as_str();
         let plan = self.led(id, sandbox)?;
         if let Some(b) = self.open_batch_of(id) {
             return Err(format!(
@@ -1016,6 +1043,7 @@ impl PlanBook {
             return Err(format!("plan {id} is not approved, so there is nothing to merge"));
         }
         let distillate = clean_distillate(distillate)?;
+        let chapters = crate::diff_review::clean_chapters(chapters)?;
         let order = match plan.variant {
             Variant::Split => order,
             Variant::Shared => {
@@ -1078,6 +1106,7 @@ impl PlanBook {
                 abandoned_ms: None,
                 ci: run,
                 batch: None,
+                chapters,
             });
             Ok(())
         })
@@ -1459,6 +1488,33 @@ mod tests {
         let p = proposed(&mut b, "n", &["a"]);
         let p = b.approve_with(&p.id, vec![t("a")], None, None, TestsChoice::Clear, 2).unwrap();
         assert_eq!((p.approved_tests, p.tests_not_approved), (None, None));
+    }
+
+    /// New: chapters ride on the merge proposal; a merge stored without
+    /// them loads and is written back unchanged.
+    #[test]
+    fn a_merge_carries_the_lead_s_chapters_and_old_merges_load_unchanged() {
+        use crate::diff_review::{Chapter, Part};
+        let mut b = PlanBook::new();
+        let p = proposed(&mut b, "n", &["a"]);
+        b.approve(&p.id, vec![t("a")], None, None, 2).unwrap();
+        b.set_thread("n", "a", ThreadState::Done, "done", false, 3).unwrap();
+        let chapter = |title: &str| Chapter { title: title.into(), sentence: "The core.".into(), parts: vec![Part::from("src/a.rs#@@ -1,2 +1,3 @@".to_string())] };
+        let refused = b.propose_merge_full(&p.id, "n", MergeProposal { order: vec!["a".into()], chapters: vec![chapter(" ")], ..Default::default() }, 4).unwrap_err();
+        assert!(refused.contains("needs a title"), "{refused}");
+        assert!(b.get(&p.id).unwrap().merge.is_none(), "refused whole");
+        let q = b.propose_merge_full(&p.id, "n", MergeProposal { order: vec!["a".into()], note: "n".into(), chapters: vec![chapter(" Heart\n")], ..Default::default() }, 4).unwrap();
+        let m = q.merge.as_ref().unwrap();
+        assert_eq!((m.chapters[0].title.as_str(), m.state), ("Heart", MergeState::Proposed));
+        let v = serde_json::to_value(&q).unwrap();
+        assert_eq!(v["merge"]["chapters"], serde_json::json!([{ "title": "Heart", "sentence": "The core.", "parts": ["src/a.rs#@@ -1,2 +1,3 @@"] }]));
+        // Proposed again the old way: no chapters, and none written.
+        let q = b.propose_merge(&p.id, "n", vec!["a".into()], "", vec![], 5).unwrap();
+        assert!(q.merge.as_ref().unwrap().chapters.is_empty());
+        let old = serde_json::to_value(&q).unwrap();
+        assert!(old["merge"].get("chapters").is_none(), "absent, as before chapters");
+        let back: Plan = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), old, "written back unchanged");
     }
 
     #[test]

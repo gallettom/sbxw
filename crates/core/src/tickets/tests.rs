@@ -33,7 +33,7 @@ fn plan(id: &str, state: PlanState, threads: Vec<PlanThread>) -> Plan {
 }
 
 fn merge(state: MergeState, order: &[&str], results: Vec<MergeResult>) -> Option<Merge> {
-    Some(Merge { order: order.iter().map(|s| s.to_string()).collect(), note: String::new(), state, base: None, results, distillate: vec![], abandoned_ms: None, ci: None, batch: None })
+    Some(Merge { order: order.iter().map(|s| s.to_string()).collect(), note: String::new(), state, base: None, results, distillate: vec![], abandoned_ms: None, ci: None, batch: None, chapters: vec![] })
 }
 
 fn ok(t: &str, ok: bool) -> MergeResult {

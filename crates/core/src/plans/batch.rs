@@ -597,6 +597,7 @@ impl PlanBook {
                     abandoned_ms: None,
                     ci: None,
                     batch: Some(id.clone()),
+                    chapters: vec![],
                 });
                 Ok(())
             })?;
