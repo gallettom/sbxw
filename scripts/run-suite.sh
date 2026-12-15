@@ -115,15 +115,25 @@ for f in ${filters[@]+"${filters[@]}"}; do
 done
 
 # The heavy-job lock (see the header). Who holds it: the holder file's text,
-# when the process it names still runs.
+# when the process it names still runs. A holder writes it just after it
+# takes the lock, so a run that finds the lock taken in between would read
+# the last holder's (gone) or none: with `patient`, it reads again for up
+# to 2 s before saying it does not know (a queue script of an older daemon
+# never writes it).
 lock="${HOME:-/tmp}/.sbxw/tests/queue.lock"
 lock_holder() {
-  local pid rest
-  if [ -s "$lock.holder" ] && read -r pid rest < "$lock.holder" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-    echo "$rest (pid $pid)"
-  else
-    echo "a job that did not say who it is"
-  fi
+  local pid rest tries=1
+  [ "${1:-}" = patient ] && tries=20
+  while :; do
+    if [ -s "$lock.holder" ] && read -r pid rest < "$lock.holder" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "$rest (pid $pid)"
+      return
+    fi
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || break
+    sleep 0.1
+  done
+  echo "a job that did not say who it is"
 }
 take_lock() {
   local wait="${RUN_SUITE_LOCK_WAIT:-1800}" every="${RUN_SUITE_LOCK_EVERY:-60}" start=$SECONDS step left next fd="" f real queue=""
@@ -156,7 +166,7 @@ take_lock() {
     fi
     # The queue's script waited for it (15 minutes) and ran without it.
     if [ -n "$queue" ]; then
-      echo "run-suite: the heavy-job lock is held by $(lock_holder) and the test queue already waited for it: running without it" >&2
+      echo "run-suite: the heavy-job lock is held by $(lock_holder patient) and the test queue already waited for it: running without it" >&2
       return 0
     fi
   else
@@ -167,7 +177,7 @@ take_lock() {
     fd=8
   fi
   if ! flock -n "$fd"; then
-    echo "run-suite: waiting for the heavy-job lock, held by $(lock_holder); giving up after ${wait} s" >&2
+    echo "run-suite: waiting for the heavy-job lock, held by $(lock_holder patient); giving up after ${wait} s" >&2
     next=$every
     while :; do
       left=$((wait - (SECONDS - start)))
