@@ -24,8 +24,10 @@ use std::sync::Arc;
 
 /// The failing tests a finished job's result names, for
 /// [`sbxw_core::plans::PlanBook`]'s `batch_tested`: the last attempt's list,
-/// as the test command wrote it and the queue read it (bounded, cleaned).
-/// The suite's own output is never parsed here.
+/// as the test command wrote it and the queue read it (bounded, cleaned),
+/// each with what it came to run again alone when the queue reran it
+/// (`App::tests_rerun_alone`; a reused result has none). The suite's own
+/// output is never parsed here.
 pub(crate) fn failed_tests_of(result: &TestResult) -> Vec<FailedTestIn> {
     result.failing.iter().cloned().map(Into::into).collect()
 }

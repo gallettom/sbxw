@@ -17,6 +17,13 @@
 //!   log) come back marked before the log's path, and each attempt keeps
 //!   them, bounded and cleaned (`testq::parse_failing`); the job view words
 //!   them for `check_tests` and `list_tests` (`failing_words`).
+//! * A batch's battery that failed: the first [`testq::MAX_ALONE`] failing
+//!   tests its command said it can run alone (`runs_alone`) are run again
+//!   alone, by the same command, inside the same job (so under the same
+//!   worker, machine turn and heavy-job lock), with a limit of its own
+//!   ([`App::tests_rerun_alone`]). What each came to rides on the job's
+//!   result (`FailingTest::alone`), never on the stored one; the result's
+//!   outcome is never touched. A plan's own job is never rerun.
 //! * Jobs and results live in `state/tests.json`: a job id outlives a daemon
 //!   restart, a job that was running runs again, and a result stays reusable.
 //!   See `sbxw_core::testq` for the rules.
@@ -36,7 +43,8 @@ use sbxw_core::testq::{self, Ask, Attempt, Book, Job, JobState, Outcome, TestRes
 use sbxw_core::{SandboxRef, ThreadName};
 use sbxw_sbx::runner::Invocation;
 use sbxw_sbx::scripts::{
-    tests_probe_args, tests_run_args, SpaceBounds, TESTS_ERROR_MARK, TESTS_FAILED_MARK, TESTS_FAILED_SKIPPED_MARK, TESTS_LOG_MARK, TESTS_NOSPACE_MARK,
+    tests_alone_args, tests_probe_args, tests_run_args, SpaceBounds, TESTS_ALONE_MARK, TESTS_ALONE_SKIPPED_MARK, TESTS_ERROR_MARK, TESTS_FAILED_MARK,
+    TESTS_FAILED_SKIPPED_MARK, TESTS_LOG_MARK, TESTS_NOSPACE_MARK,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -500,21 +508,93 @@ impl App {
         };
         let Ok(sb) = SandboxRef::parse(&job.sandbox) else { return error(format!("'{}' is not a sandbox name", job.sandbox)) };
         let Some(ws) = self.store.workspace(&sb) else { return error(format!("sbxw has no workspace recorded for '{sb}'")) };
-        let first = self.tests_attempt(&sb, &ws.to_string_lossy(), job, 1).await;
+        let ws = ws.to_string_lossy();
+        let first = self.tests_attempt(&sb, &ws, job, 1).await;
         // One retry, of a failure only: a time-out already took the whole limit.
-        if first.outcome != Outcome::Failed {
-            return first;
+        let mut result = if first.outcome != Outcome::Failed {
+            first
+        } else {
+            tracing::info!("tests: '{sb}' {} failed at {}; running it once more", job.id, short(&job.commit));
+            let second = self.tests_attempt(&sb, &ws, job, 2).await;
+            let kept = Attempt { outcome: first.outcome, duration_ms: first.duration_ms, log: first.log, tail: first.tail, failing: first.failing };
+            TestResult {
+                attempts: 2,
+                first_outcome: Some(kept.outcome),
+                duration_ms: kept.duration_ms + second.duration_ms,
+                first: Some(kept),
+                ..second
+            }
+        };
+        // A batch's failure: its failing tests, run again alone, tell a
+        // flaky test from a real failure. The outcome stays the battery's.
+        if job.batch.is_some() && result.outcome == Outcome::Failed {
+            self.tests_rerun_alone(&sb, &ws, job, &mut result.failing).await;
         }
-        tracing::info!("tests: '{sb}' {} failed at {}; running it once more", job.id, short(&job.commit));
-        let second = self.tests_attempt(&sb, &ws.to_string_lossy(), job, 2).await;
-        let kept = Attempt { outcome: first.outcome, duration_ms: first.duration_ms, log: first.log, tail: first.tail, failing: first.failing };
-        TestResult {
-            attempts: 2,
-            first_outcome: Some(kept.outcome),
-            duration_ms: kept.duration_ms + second.duration_ms,
-            first: Some(kept),
-            ..second
+        result
+    }
+
+    /// The first [`testq::MAX_ALONE`] of `failing` whose command can run
+    /// them alone, run again alone by the job's command
+    /// ([`tests_alone_args`]: `SBXW_TEST_ONLY`, `SBXW_TEST_ALONE`), each
+    /// given what it came to (`alone`). Its limit: the plan's, at most
+    /// [`testq::ALONE_MAX_MINUTES`]. Its results are the suite's data, read
+    /// as the failures file is ([`testq::parse_alone`]): a result for a test
+    /// not asked is dropped. A rerun that cannot run or times out leaves
+    /// every test not run alone, and says why in the daemon's log.
+    async fn tests_rerun_alone(&self, sb: &SandboxRef, ws: &str, job: &Job, failing: &mut [testq::FailingTest]) {
+        let picked: Vec<usize> = failing.iter().enumerate().filter(|(_, t)| t.runs_alone).map(|(i, _)| i).take(testq::MAX_ALONE).collect();
+        if picked.is_empty() {
+            return;
         }
+        let asked: Vec<testq::FailingTest> = picked.iter().map(|&i| failing[i].clone()).collect();
+        let only = asked.iter().map(|t| serde_json::json!({ "suite": t.suite, "name": t.name, "files": t.files }).to_string()).collect::<Vec<_>>().join("\n");
+        let minutes = job.timeout_minutes.clamp(1, testq::ALONE_MAX_MINUTES);
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        let label = job.suite().unwrap_or("tests");
+        let args = tests_alone_args(&sb.name, ws, label, &job.commit, &job.command, &job.id, testq::KEEP_LOG_JOBS, space_bounds(), limit.as_secs(), &only);
+        tracing::info!("tests: '{sb}' {} failed: running {} of its {} failing tests alone", job.id, asked.len(), failing.len());
+        let run = async { self.sbx_for(sb).await?.raw(Invocation::new(args)).await };
+        let not_run = |why: &str| tracing::warn!("tests: '{sb}' {}: the failing tests were not run alone: {why}", job.id);
+        let out = match tokio::time::timeout(limit + BACKSTOP, run).await {
+            Err(_) => return not_run(&format!("still running after {minutes} minutes, stopped by sbxw")),
+            Ok(Err(e)) => return not_run(&format!("could not run: {e:#}")),
+            Ok(Ok(o)) => o,
+        };
+        let text = out.stdout_str();
+        let mut log = "";
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            if let (Some(l), true) = (line.strip_prefix(TESTS_ALONE_MARK), log.is_empty()) {
+                lines.push(l);
+            } else if let (Some(why), true) = (line.strip_prefix(TESTS_ALONE_SKIPPED_MARK), log.is_empty()) {
+                return not_run(&format!("its results file was ignored: {}", failure_category(why)));
+            } else if let Some(e) = line.strip_prefix(TESTS_ERROR_MARK) {
+                return not_run(e.trim());
+            } else if let Some(p) = line.strip_prefix(TESTS_LOG_MARK) {
+                log = p.trim();
+            }
+        }
+        if out.code == Some(124) {
+            return not_run(&format!("over its limit of {minutes} minutes, stopped (log: {log})"));
+        }
+        if log.is_empty() {
+            return not_run(&format!("sbx exec failed (exit {}): {}", out.code.unwrap_or(-1), testq::tail(&out.stderr)));
+        }
+        let (outcomes, bad) = testq::parse_alone(&asked, lines);
+        if let Some(why) = bad {
+            tracing::warn!("tests: {}: lines of its results alone were ignored: {why}", job.id);
+        }
+        for (&i, o) in picked.iter().zip(outcomes) {
+            failing[i].alone = o;
+        }
+        let count = |o: Outcome| picked.iter().filter(|&&i| failing[i].alone == Some(o)).count();
+        tracing::info!(
+            "tests: '{sb}' {} alone: {} passed, {} failed, {} not run (log: {log})",
+            job.id,
+            count(Outcome::Passed),
+            count(Outcome::Failed),
+            picked.len() - count(Outcome::Passed) - count(Outcome::Failed)
+        );
     }
 
     /// Attempt `n` of `job`, logged to its own file (`<job>-<n>.log`).
