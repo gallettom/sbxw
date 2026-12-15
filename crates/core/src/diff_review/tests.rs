@@ -154,6 +154,13 @@ fn drafts_are_the_person_s_alone_until_sent() {
     // The remark's Debug never holds the person's words or the quote.
     let dbg = format!("{:?}", r.remark(&draft).unwrap());
     assert!(!dbg.contains("secret") && dbg.contains("text_chars: 12"), "{dbg}");
+    // Nor do the two inputs': the draft the screen sends, the agent's answer.
+    let input = on_lines(DiffRemarkKind::Comment, "src/secret_path.rs", 1, "secret line", HDR, "secret words", Addressee::Lead);
+    let dbg = format!("{input:?}");
+    assert!(!dbg.contains("secret") && dbg.contains("text_chars: 12") && dbg.contains("quote_chars: 11") && dbg.contains("head: \"1111111\""), "{dbg}");
+    let a = AnswerIn { remark: "r1".into(), outcome: Some(Outcome::NotDone), answer: "secret reason".into(), passed_to: Some("api".into()) };
+    let dbg = format!("{a:?}");
+    assert!(!dbg.contains("secret") && dbg.contains("answer_chars: 13") && dbg.contains("remark: \"r1\"") && dbg.contains("NotDone") && dbg.contains("\"api\""), "{dbg}");
 }
 
 #[test]

@@ -363,7 +363,7 @@ pub struct DiffRound {
 }
 
 /// A remark as the person's screen sends it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiffRemarkDraft {
     pub kind: DiffRemarkKind,
     #[serde(default)]
@@ -385,7 +385,7 @@ pub struct DiffRemarkDraft {
 
 /// One answer as `review_answer` gives it: an outcome, a pass to a thread
 /// (the lead only), or both.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnswerIn {
     pub remark: String,
     #[serde(default)]
@@ -394,6 +394,36 @@ pub struct AnswerIn {
     pub answer: String,
     #[serde(default)]
     pub passed_to: Option<String>,
+}
+
+/// Lengths only, as [`DiffRemark`]'s: the person's words and the quoted
+/// lines never reach a log.
+impl fmt::Debug for DiffRemarkDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiffRemarkDraft")
+            .field("kind", &self.kind)
+            .field("file_bytes", &self.file.len())
+            .field("side", &self.side)
+            .field("lines", &self.lines)
+            .field("quote_chars", &self.quote.chars().count())
+            .field("hunk_chars", &self.hunk.chars().count())
+            .field("text_chars", &self.text.chars().count())
+            .field("to", &self.to)
+            .field("head", &short(&self.head))
+            .finish()
+    }
+}
+
+/// Lengths only: an agent's answer is data and never reaches a log whole.
+impl fmt::Debug for AnswerIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AnswerIn")
+            .field("remark", &clip_chars(&self.remark, 16))
+            .field("outcome", &self.outcome)
+            .field("answer_chars", &self.answer.chars().count())
+            .field("passed_to", &self.passed_to.as_deref().map(|t| clip_chars(t, 64)))
+            .finish()
+    }
 }
 
 /// The counts the screens show.
