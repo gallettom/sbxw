@@ -7,6 +7,9 @@
 // where they stand; that shows on their chips (see paintGroups in panes.js).
 
 const plans = new Map();          // id -> plan, as the daemon last sent it
+// sandbox -> its open batches, as GET /api/sandboxes/:name/batches last
+// answered (see "Batches" below).
+const batches = new Map();
 const panesOpenedFor = new Set(); // approved plans whose threads this tab put on screen
 let planShown = null;             // id of the plan in the dialog
 // The git repos of the shown plan's workspace, from /repos: `{sandbox, ok,
@@ -198,9 +201,10 @@ function refreshPlanButtons() {
     if (btn) btn.hidden = !(i < paneCount && p.sandbox && !p.thread && pendingPlanFor(p.sandbox));
     const merge = document.getElementById(`pmerge-${i}`);
     if (!merge) return;
-    const mp = i < paneCount && p.sandbox && !p.thread ? mergePlanFor(p.sandbox) : null;
-    merge.hidden = !mp;
-    if (mp) merge.textContent = mp.merge.state === 'merging' ? 'Merging…' : mp.merge.state === 'failed' ? 'Retry merge' : 'Merge';
+    const t = i < paneCount && p.sandbox && !p.thread ? mergeTargetFor(p.sandbox) : null;
+    merge.hidden = !t;
+    if (t?.batch) merge.textContent = t.batch.state === 'merging' ? 'Merging…' : 'Batch';
+    else if (t) merge.textContent = t.plan.merge.state === 'merging' ? 'Merging…' : t.plan.merge.state === 'failed' ? 'Retry merge' : 'Merge';
   });
 }
 
@@ -230,11 +234,20 @@ let mergeAsk = null;
 // A merge to do: proposed, under way, or failed (and can be retried). One the
 // person abandoned is none: the pane's Merge button goes, the dialog shows
 // the record. Abandon merge is offered while it is proposed or failed only.
+// A plan in a batch (`merge.batch`) has neither: the batch's one Merge and
+// Abandon take it with the others (the batch dialog below).
 function mergeToDo(m) {
-  return !!m && ['proposed', 'merging', 'failed', 'merged_ci'].includes(m.state);
+  return !!m && !m.batch && ['proposed', 'merging', 'failed', 'merged_ci'].includes(m.state);
 }
 function mergeAbandonable(m) {
-  return !!m && (m.state === 'proposed' || m.state === 'failed' || m.state === 'merged_ci');
+  return !!m && !m.batch && (m.state === 'proposed' || m.state === 'failed' || m.state === 'merged_ci');
+}
+// What a batch member's merge says instead of a Merge: the daemon's why_not.
+function mergeBatchText(plan) {
+  const m = plan?.merge;
+  if (!m?.batch) return '';
+  const why = plan.merge_status?.why_not;
+  return `This plan is in batch ${m.batch}: ${why || 'the batch\'s one Merge merges it with the other plans in it, all or nothing'}.`;
 }
 const MERGE_ABANDON_ASK = 'Abandon the proposed merge? Nothing is merged, and the threads, their branches and worktrees stay as they are. The lead is told.';
 // The outcome line of an abandoned merge: what merged before stays merged.
@@ -258,9 +271,21 @@ function mergePlanFor(sandbox) {
   return best;
 }
 
-function openMergePlan(sandbox) {
+// What the pane's Merge button opens: a batch whose Merge the daemon offers,
+// else a plan's merge to do, else any open batch of the sandbox.
+function mergeTargetFor(sandbox) {
+  const open = batchesOf(sandbox);
+  const ready = open.find(b => b.status?.can_merge);
+  if (ready) return { batch: ready };
   const p = mergePlanFor(sandbox);
-  if (p) showMerge(p);
+  if (p) return { plan: p };
+  return open.length ? { batch: open[0] } : null;
+}
+
+function openMergePlan(sandbox) {
+  const t = mergeTargetFor(sandbox);
+  if (t?.batch) showBatch(sandbox, t.batch.id);
+  else if (t) showMerge(t.plan);
 }
 
 // ── Shared plans at the merge ──
@@ -485,6 +510,8 @@ function paintMerge(plan) {
       + (rest.length ? ` The remaining thread${rest.length === 1 ? ' was' : 's were'} not merged: ${rest.join(', ')}.` : '');
   } else if (m.state === 'abandoned') {
     outcome.textContent = mergeAbandonedText(m);
+  } else if (m.batch) {
+    outcome.textContent = mergeBatchText(plan);
   } else {
     outcome.textContent = '';
   }
@@ -563,6 +590,203 @@ mergeAll.addEventListener('click', async () => {
   schedulePaintGroups();
 });
 mergeLater.addEventListener('click', closePlan);
+
+// ── Batches ──
+// The lead may propose the done threads of several plans as one batch: one
+// CI branch, one battery, and one Merge that lands every plan of it, all or
+// nothing. A plan of a batch has no Merge of its own (mergeToDo). The batch
+// dialog shows the batch as the daemon sends it and calls its two routes;
+// whether a Merge may go through is the daemon's to say, and its refusal is
+// shown in its words. Every text in it (the lead's note, plan summaries,
+// thread names, test names, the suite's output) is data: escaped, never a link.
+
+// BEGIN plans batch pure
+// The two calls a batch dialog makes, and their bodies.
+function batchCall(kind, id, closeThreads) {
+  const url = `/api/batches/${encodeURIComponent(id)}/${kind === 'merge' ? 'merge' : 'abandon'}`;
+  return kind === 'merge' ? { url, body: { close_threads: !!closeThreads } } : { url, body: {} };
+}
+const BATCH_ABANDON_ASK = 'Abandon this batch? Nothing is merged, and the threads, their branches and worktrees stay as they are. The lead is told, and may propose the plans again.';
+
+// The body of a batch's dialog, from its view.
+function batchHtml(b) {
+  const st = b.status || {};
+  const plans = Array.isArray(b.plans) ? b.plans : [];
+  const planIdx = id => Math.max(0, plans.findIndex(p => p.id === id));
+  const hues = ['--c-group-1', '--c-group-2', '--c-group-3', '--c-group-4'];
+  let h = `<p class="batch-status"><strong>${escHtml(st.word || b.state)}</strong>${st.detail ? `. ${escHtml(st.detail)}` : ''}</p>`;
+  if (st.why_not) h += `<p class="wt-note">Merge is not offered yet: ${escHtml(st.why_not)}.</p>`;
+  if (b.note) h += `<p class="plan-summary batch-note">${escHtml(b.note)}</p>`;
+  h += `<h3 class="merge-h">Plans</h3><ul class="batch-plans">${plans.map((p, i) =>
+    `<li style="--plan-accent: var(${hues[i % hues.length]})"><code>${escHtml(p.id)}</code> ${escHtml(p.summary || '')}</li>`).join('')}</ul>`;
+  h += `<h3 class="merge-h">Threads, in merge order</h3><ol class="merge-list">${(b.order || []).map(t =>
+    `<li class="merge-row" style="--plan-accent: var(${hues[planIdx(t.plan) % hues.length]})"><span class="merge-name">${escHtml(t.thread)}</span><code class="plan-repo-chip">${escHtml(t.plan)}</code></li>`).join('')}</ol>`;
+  const c = b.tests || {};
+  h += `<p class="wt-note">Test jobs for this batch: ${Number(c.ran) || 0} run, ${Number(c.reused) || 0} answered from a stored result.</p>`;
+  const ci = b.ci || {};
+  const f = ci.failure;
+  if (f) {
+    const text = f.kind === 'conflict'
+      ? `sbxw/${f.thread || '?'} conflicts in ${(f.files || []).join(', ') || 'files git did not name'}.`
+      : `${f.text || 'failed'}.`;
+    h += `<p class="merge-outcome failed">${escHtml(text)}</p>`;
+  }
+  const t = ci.tests;
+  if (t && Array.isArray(t.attempts) && t.attempts.length) {
+    h += `<h3 class="merge-h">Tests on the batch's tip: ${escHtml(t.outcome || '')}</h3><ol class="batch-attempts">${t.attempts.map((a, i) =>
+      `<li>Attempt ${i + 1} of ${t.attempts.length}: ${escHtml(a.outcome || '')}${a.log ? `, log <code>${escHtml(a.log)}</code>` : ''}${
+        a.tail && t.outcome !== 'passed' ? `<pre class="batch-tail">${escHtml(a.tail)}</pre>` : ''}</li>`).join('')}</ol>`;
+  }
+  const failed = Array.isArray(b.failed_tests) ? b.failed_tests : [];
+  if (failed.length) {
+    const alone = a => ({ passed: 'passed alone: possibly flaky', failed: 'failed alone: a real failure' }[a] || 'not run alone');
+    h += `<h3 class="merge-h">Failing tests</h3><ul class="batch-failed">${failed.map(x =>
+      `<li><code>${escHtml(x.name)}</code>: ${alone(x.alone)}; ${x.attributed
+        ? `attributed to <code>sbxw/${escHtml(x.attributed.thread)}</code> (plan ${escHtml(x.attributed.plan)})`
+        : `not attributed${x.why_not ? `: ${escHtml(x.why_not)}` : ''}`}</li>`).join('')}</ul>`;
+  }
+  return h;
+}
+// END plans batch pure
+
+const batchOverlay = document.getElementById('batch-overlay');
+const batchBody = document.getElementById('batch-body');
+const batchError = document.getElementById('batch-error');
+const batchMerge = document.getElementById('batch-merge');
+const batchAbandon = document.getElementById('batch-abandon');
+const batchAbandonAsk = document.getElementById('batch-abandon-ask');
+const batchAbandonYes = document.getElementById('batch-abandon-yes');
+const batchClose = document.getElementById('batch-close');
+const batchOutcome = document.getElementById('batch-outcome');
+let batchShown = null;    // { sandbox, id, view, over } while the dialog is up
+let batchAsk = false;     // a call on its way
+let batchTimer = null;
+const batchSoon = new Map(); // sandbox -> pending refresh
+
+function batchesOf(sandbox) {
+  return batches.get(sandbox) || [];
+}
+
+async function refreshBatches(sandbox) {
+  let list = null;
+  try {
+    const r = await (await fetch(`/api/sandboxes/${encodeURIComponent(sandbox)}/batches`)).json();
+    if (r && Array.isArray(r.batches)) list = r.batches;
+  } catch { /* kept as it was */ }
+  if (!list) return;
+  if (list.length) batches.set(sandbox, list); else batches.delete(sandbox);
+  if (batchShown?.sandbox === sandbox && !batchShown.over) {
+    const now = list.find(b => b.id === batchShown.id);
+    if (now) { batchShown.view = now; paintBatch(); }
+  }
+  schedulePaintGroups();
+}
+
+function refreshBatchesSoon(sandbox) {
+  if (batchSoon.has(sandbox)) return;
+  batchSoon.set(sandbox, setTimeout(() => { batchSoon.delete(sandbox); refreshBatches(sandbox); }, 300));
+}
+
+// A batch moves on its own (built, tested, stale): read again while one is
+// open, and more often while its dialog is up.
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  for (const sandbox of batches.keys()) refreshBatches(sandbox);
+}, 15000);
+
+function showBatch(sandbox, id) {
+  const view = batchesOf(sandbox).find(b => b.id === id);
+  if (!view) return;
+  batchShown = { sandbox, id, view, over: '' };
+  batchClose.checked = true;
+  batchAbandonAsk.hidden = true;
+  showNote(batchError, '');
+  paintBatch();
+  modalOpen(batchOverlay);
+  (batchMerge.hidden ? document.getElementById('batch-later') : batchMerge).focus();
+  clearInterval(batchTimer);
+  batchTimer = setInterval(() => { if (document.visibilityState === 'visible' && batchShown) refreshBatches(batchShown.sandbox); }, 4000);
+}
+
+function closeBatch() {
+  if (batchOverlay.open) batchOverlay.close();
+}
+// However it closes (a button, Escape, a press outside): stop reading.
+batchOverlay.addEventListener('close', () => {
+  clearInterval(batchTimer);
+  batchTimer = null;
+  batchShown = null;
+});
+
+function paintBatch() {
+  const s = batchShown;
+  if (!s) return;
+  const b = s.view;
+  document.getElementById('batch-title').textContent = `Batch of ${s.sandbox}`;
+  batchBody.innerHTML = batchHtml(b);
+  batchOutcome.textContent = s.over;
+  batchOutcome.hidden = !s.over;
+  const running = batchAsk || b.state === 'merging';
+  // The daemon's word: Merge only when it offers it, and it decides again
+  // when clicked.
+  batchMerge.hidden = !!s.over || !b.status?.can_merge;
+  batchMerge.disabled = running;
+  batchMerge.textContent = running ? 'Merging…' : 'Merge all';
+  batchAbandon.hidden = !!s.over || running;
+  if (batchAbandon.hidden) batchAbandonAsk.hidden = true;
+  document.getElementById('batch-close-row').hidden = !!s.over;
+  batchClose.disabled = running;
+  document.getElementById('batch-later').textContent = s.over ? 'Close' : running ? 'Hide' : 'Not now';
+}
+
+batchMerge.addEventListener('click', async () => {
+  const s = batchShown;
+  if (!s || batchAsk) return;
+  batchAsk = true;
+  showNote(batchError, '');
+  paintBatch();
+  const call = batchCall('merge', s.id, batchClose.checked);
+  const res = await postJsonOrError(call.url, call.body);
+  batchAsk = false;
+  if (batchShown === s) {
+    if (res.ok) s.over = `Merged into main: ${(s.view.plans || []).map(p => p.id).join(', ')}, at the tested commit.`;
+    else showNote(batchError, res.error || 'could not merge');
+    paintBatch();
+  }
+  refreshBatches(s.sandbox);
+});
+
+batchAbandon.addEventListener('click', () => {
+  document.getElementById('batch-abandon-text').textContent = BATCH_ABANDON_ASK;
+  batchAbandonYes.disabled = false;
+  batchAbandonYes.textContent = 'Abandon batch';
+  batchAbandonAsk.hidden = false;
+  showNote(batchError, '');
+  batchAbandonYes.focus();
+});
+document.getElementById('batch-abandon-no').addEventListener('click', () => {
+  batchAbandonAsk.hidden = true;
+  batchAbandon.focus();
+});
+batchAbandonYes.addEventListener('click', async () => {
+  const s = batchShown;
+  if (!s || batchAbandonYes.disabled) return;
+  batchAbandonYes.disabled = true;
+  batchAbandonYes.textContent = 'Abandoning…';
+  const call = batchCall('abandon', s.id);
+  const res = await postJsonOrError(call.url, call.body);
+  batchAbandonYes.disabled = false;
+  batchAbandonYes.textContent = 'Abandon batch';
+  if (batchShown === s) {
+    if (res.ok) { batchAbandonAsk.hidden = true; s.over = 'You abandoned this batch: nothing was merged. The lead may propose the plans again.'; }
+    else showNote(batchError, `Abandon batch refused: ${res.error || 'no reason given'}`);
+    paintBatch();
+  }
+  refreshBatches(s.sandbox);
+});
+document.getElementById('batch-later').addEventListener('click', closeBatch);
+document.getElementById('batch-x').addEventListener('click', closeBatch);
+wireModal(batchOverlay, closeBatch);
 
 // The group hues, in the order panes use them: a thread keeps its colour from
 // the card edge to every file it owns, so whose-is-what reads at a glance.
@@ -931,6 +1155,7 @@ function ingestPlan(plan, seed = false) {
     panesOpenedFor.add(plan.id);
     openPlanPanes(plan);
   }
+  if (plan.merge?.batch || prev?.merge?.batch || batches.has(plan.sandbox)) refreshBatchesSoon(plan.sandbox);
   if (planShown === plan.id) {
     if (planView === 'merge') { if (plan.merge) paintMerge(plan); else closePlan(); }
     else if (!planIsOpen(plan) || plan.closed) closePlan();

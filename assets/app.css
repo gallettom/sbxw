@@ -1301,6 +1301,13 @@
   .merge-abandon-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); padding: var(--sp-2); border-radius: var(--r-sm); border: 1px solid var(--c-border); font-size: var(--fs-sm); }
   .merge-abandon-ask p { margin: 0; flex: 1 1 100%; line-height: 1.5; }
   .merge-abandon-ask[hidden] { display: none; }
+  /* A batch: its status, its plans and its threads in merge order, then what
+     its tests said. Suite text in a scrolling block, never wider than the dialog. */
+  .batch-body { display: flex; flex-direction: column; gap: var(--sp-2); }
+  .batch-status { margin: 0; font-size: var(--fs-sm); line-height: 1.5; }
+  .batch-plans, .batch-failed, .batch-attempts { margin: 0; padding-left: var(--sp-4); font-size: var(--fs-sm); line-height: 1.6; }
+  .batch-plans li { border-left: 3px solid var(--plan-accent, var(--c-border)); padding-left: var(--sp-2); list-style: none; margin-left: calc(-1 * var(--sp-4)); }
+  .batch-tail { margin: var(--sp-1) 0 0; max-height: 12em; overflow: auto; padding: var(--sp-2); border-radius: var(--r-sm); background: var(--c-red-tint); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
   #merge-close-row input:focus-visible,
   .plan-merge-part button:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
   .plan-merge-part button[hidden] { display: none; }
