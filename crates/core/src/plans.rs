@@ -262,6 +262,24 @@ pub struct Merge {
     /// merges it. `None`: the plan's own merge, as before batches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
+    /// The lead's chapters for the diff review ([`crate::diff_review`]):
+    /// the heart of the change first, then its effects, then the glue.
+    /// Absent on a merge proposed without them, and on every merge stored
+    /// before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<crate::diff_review::Chapter>,
+}
+
+/// What the lead's `propose_merge` carries ([`PlanBook::propose_merge_full`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MergeProposal {
+    pub order: Vec<String>,
+    pub note: String,
+    pub distillate: Vec<DistillItem>,
+    /// Checked with [`crate::diff_review::clean_chapters`].
+    pub chapters: Vec<crate::diff_review::Chapter>,
+    /// A CI merge (the daemon decides): see [`PlanBook::propose_merge_with`].
+    pub ci: bool,
 }
 
 /// What approving a plan does with the test command the lead proposed.
@@ -424,7 +442,7 @@ pub fn clip(s: &str) -> String {
 }
 
 /// `s` trimmed, or an error naming `what` when it is over `max` chars.
-fn brief(s: &str, max: usize, what: &str) -> Result<String, String> {
+pub(crate) fn brief(s: &str, max: usize, what: &str) -> Result<String, String> {
     let s = s.trim();
     let n = s.chars().count();
     if n > max {
@@ -1001,6 +1019,15 @@ impl PlanBook {
         ci: bool,
         now: u64,
     ) -> Result<Plan, String> {
+        self.propose_merge_full(id, sandbox, MergeProposal { order, note: note.to_string(), distillate, chapters: vec![], ci }, now)
+    }
+
+    /// [`PlanBook::propose_merge_with`], with the lead's chapters for the
+    /// diff review, checked ([`crate::diff_review::clean_chapters`]) and
+    /// kept on the merge. Refused as a whole when a chapter is over a limit.
+    pub fn propose_merge_full(&mut self, id: &str, sandbox: &str, proposal: MergeProposal, now: u64) -> Result<Plan, String> {
+        let MergeProposal { order, note, distillate, chapters, ci } = proposal;
+        let note = note.as_str();
         let plan = self.led(id, sandbox)?;
         if let Some(b) = self.open_batch_of(id) {
             return Err(format!(
@@ -1016,6 +1043,7 @@ impl PlanBook {
             return Err(format!("plan {id} is not approved, so there is nothing to merge"));
         }
         let distillate = clean_distillate(distillate)?;
+        let chapters = crate::diff_review::clean_chapters(chapters)?;
         let order = match plan.variant {
             Variant::Split => order,
             Variant::Shared => {
@@ -1078,6 +1106,7 @@ impl PlanBook {
                 abandoned_ms: None,
                 ci: run,
                 batch: None,
+                chapters,
             });
             Ok(())
         })

@@ -1158,6 +1158,7 @@ mod tests {
             abandoned_ms: None,
             ci: None,
             batch: None,
+            chapters: vec![],
         };
         assert_eq!(merge_summary(&m), "[sbxw] Merged: a. Failed: b (conflict in x y). Not tried: c.");
         // A batch's member merged with its batch: Merged to main, as a CI
