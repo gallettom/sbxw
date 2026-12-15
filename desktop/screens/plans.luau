@@ -245,6 +245,123 @@ local function ci_view(mv)
   return column(out)
 end
 
+-- ── A batch: several plans in one CI branch, one Merge ──────────────────
+-- `threads_view[sb].batches[id]` (threads::model::batch_view): the
+-- daemon's status, its plans and their threads in merge order, the CI run,
+-- each attempt's failing tests with their rerun alone and attribution.
+-- Every string is data (the daemon's, the lead's note, a suite's names and
+-- output): plain text, clipped by the model, never Markdown or a link.
+
+local function batch_of(data, p, id)
+  local v = (data.threads_view or {})[p.sandbox] or {}
+  return (v.batches or {})[id]
+end
+
+local function batch_card(data, p, b)
+  local ui = data.threads_ui or {}
+  local out = { gap = 8, w = "full", key = "batch-card" }
+  local head = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = b.tone ~= "neutral" and b.tone or nil, lift = "card", key = "batch-status",
+    row{ gap = 8, w = "full", badge{ b.word, tone = b.tone, key = "batch-word" }, text{ "Batch of " .. plural(#(b.plans or {}), "plan"), size = "sm", color = "text-muted", truncate = true, grow = 1, key = "batch-size" } },
+    (b.detail ~= "") and text{ b.detail, size = "sm", wrap = true, key = "batch-detail" } or false,
+  }
+  if not b.can_merge and b.why_not then
+    table.insert(head, text{ "Why Merge waits: " .. b.why_not, size = "sm", color = "text-muted", wrap = true, key = "batch-why-not" })
+  end
+  table.insert(out, column(head))
+  -- Its plans, this one marked.
+  local plans = { gap = 4, w = "full", key = "batch-plans" }
+  for _, bp in ipairs(b.plans or {}) do
+    local mine = bp.id == p.id
+    table.insert(plans, column{ gap = 2, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = hues[((bp.n - 1) % 4) + 1], key = "batch-plan-" .. bp.n,
+      row{ gap = 8, w = "full",
+        text{ "Plan " .. bp.id, size = "sm", weight = "medium", color = "text-bright", truncate = true, grow = 1 },
+        mine and badge{ "this plan", tone = "blue" } or false },
+      (bp.summary ~= "") and text{ bp.summary, size = "sm", color = "text-soft", wrap = true } or false,
+      (#(bp.threads or {}) > 0) and text{ "Threads: " .. table.concat(bp.threads, ", "), size = "sm", color = "text-muted", wrap = true } or false })
+  end
+  table.insert(out, column(plans))
+  -- The threads in merge order, each with its plan.
+  if #(b.threads or {}) > 0 then
+    local rows = { gap = 4, w = "full", key = "batch-threads" }
+    table.insert(rows, text{ "Merge order", size = "sm", weight = "semibold", color = "text-muted" })
+    for _, t in ipairs(b.threads) do
+      table.insert(rows, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = hues[(((t.plan_n or 1) - 1) % 4) + 1], key = "batch-thread-" .. t.n,
+        text{ t.n .. ".", size = "sm", color = "text-muted" },
+        text{ t.mark, color = t.tone },
+        text{ t.name, weight = "medium", truncate = true, max_w = 220 },
+        text{ "plan " .. t.plan, size = "sm", color = "text-muted", truncate = true, max_w = 160 },
+        text{ t.text, size = "sm", color = t.tone == "red" and "red" or "text-muted", wrap = true, grow = 1 } })
+    end
+    table.insert(out, column(rows))
+  end
+  local facts = { gap = 4, w = "full", key = "batch-facts" }
+  for _, f in ipairs(b.facts or {}) do
+    table.insert(facts, row{ gap = 8, w = "full", align = "start", key = "batch-" .. f.k,
+      text{ f.label, size = "sm", color = "text-muted", w = 96 },
+      text{ f.text, size = "sm", mono = f.mono, wrap = true, grow = 1 } })
+  end
+  table.insert(out, column(facts))
+  if b.note then
+    table.insert(out, row{ gap = 8, w = "full", align = "start", key = "batch-note", text{ "Lead's note", size = "sm", color = "text-muted", w = 96 }, text{ b.note, size = "sm", wrap = true, grow = 1 } })
+  end
+  local f = b.failure
+  if f then
+    local box = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "red-tint", border = "red", key = "batch-failure",
+      text{ f.line, color = "red", wrap = true, key = "batch-failure-line" } }
+    if f.kind == "conflict" then
+      table.insert(box, row{ gap = 8, w = "full", text{ "Thread", size = "sm", color = "text-muted" }, text{ f.thread or "?", size = "sm", weight = "medium", truncate = true, key = "batch-conflict-thread" },
+        text{ "plan " .. (f.plan or "?"), size = "sm", color = "text-muted", truncate = true, key = "batch-conflict-plan" } })
+      local files = { gap = 4, w = "full", wrap = true, key = "batch-files", text{ "Files", size = "sm", color = "text-muted" } }
+      for i, x in ipairs(f.files or {}) do table.insert(files, row{ key = "batch-file-" .. i, badge{ chip_text(x), tone = "neutral" } }) end
+      table.insert(box, row(files))
+    elseif f.kind ~= "tests" and f.text ~= "" then
+      table.insert(box, text{ f.text, size = "sm", mono = true, wrap = true, key = "batch-failure-text" })
+    end
+    table.insert(out, column(box))
+  end
+  if b.tests then table.insert(out, text{ b.tests, size = "sm", color = b.tests_tone or "text-muted", wrap = true, key = "batch-tests" }) end
+  if b.counts then table.insert(out, text{ b.counts, size = "sm", color = "text-muted", wrap = true, key = "batch-counts" }) end
+  for i, a in ipairs(b.attempts or {}) do
+    table.insert(out, text{ a.line, size = "sm", color = a.tone, key = "batch-attempt-" .. i })
+    if #(a.failing or {}) > 0 then
+      local list = { gap = 4, w = "full", key = "batch-failing-" .. i }
+      for j, t in ipairs(a.failing) do
+        local item = { gap = 2, w = "full", pad = 8, radius = "sm", fill = "surface-alt", key = "batch-test-" .. i .. "-" .. j,
+          text{ t.name, size = "sm", mono = true, wrap = true, w = "full", key = "batch-test-" .. i .. "-" .. j .. "-name" } }
+        if t.alone ~= "" then table.insert(item, text{ t.alone, size = "sm", color = t.alone_tone, wrap = true, key = "batch-test-" .. i .. "-" .. j .. "-alone" }) end
+        if t.who ~= "" then table.insert(item, text{ t.who, size = "sm", color = "text-soft", wrap = true, key = "batch-test-" .. i .. "-" .. j .. "-who" }) end
+        if #(t.files or {}) > 0 then
+          local files = { gap = 4, w = "full", wrap = true }
+          for _, x in ipairs(t.files) do table.insert(files, badge{ chip_text(x), tone = "neutral" }) end
+          table.insert(item, row(files))
+        end
+        table.insert(list, column(item))
+      end
+      table.insert(out, column(list))
+    end
+    if a.tail and a.tail ~= "" then
+      table.insert(out, column{ w = "full", pad = 8, radius = "sm", fill = "surface-alt", key = "batch-tail-" .. i,
+        text{ a.tail, size = "sm", mono = true, wrap = true, color = "text-soft", w = "full" } })
+    end
+  end
+  if b.click_refused then table.insert(out, text{ b.click_refused, color = "amber", wrap = true, key = "batch-click-refused" }) end
+  if b.ff then table.insert(out, text{ b.ff, size = "sm", wrap = true, key = "batch-ff" }) end
+  local err = (ui.batch_error or {})[b.id]
+  if err then table.insert(out, text{ err, color = "red", wrap = true, key = "batch-error" }) end
+  return column(out)
+end
+
+-- A member whose batch is not (or no longer) listed: its own status in the
+-- daemon's words, never a Merge or Abandon of its own.
+local function member_block(mv)
+  local out = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = mv.tone ~= "neutral" and mv.tone or nil, lift = "card", key = "merge-status",
+    row{ gap = 8, w = "full", badge{ mv.word, tone = mv.tone, key = "merge-word" }, text{ "In batch " .. mv.batch, size = "sm", color = "text-muted", truncate = true, grow = 1, key = "merge-batch" } },
+    (mv.detail ~= "") and text{ mv.detail, size = "sm", wrap = true, key = "merge-detail" } or false,
+  }
+  if mv.why_not then table.insert(out, text{ "Why this plan has no Merge of its own: " .. mv.why_not, size = "sm", color = "text-muted", wrap = true, key = "merge-why-not" }) end
+  return column(out)
+end
+
 local function approved(state, data, p)
   local ui = data.threads_ui or {}
   local out = { gap = 12, w = "full", h = "full" }
@@ -257,10 +374,21 @@ local function approved(state, data, p)
   -- invitation to merge.
   local title = (todo and "Merge the threads of " or "Plan of ") .. p.sandbox
   if todo and mv and not mv.can_merge and p.merge.state ~= "merging" then title = mv.word .. " for " .. p.sandbox end
+  -- A batch's member: the batch's one Merge, drawn here, is its merge.
+  local batch = mv and mv.batch and batch_of(data, p, mv.batch)
+  if batch then
+    title = (batch.can_merge and "Merge the batch of " or (batch.word .. " for ")) .. p.sandbox
+  elseif mv and mv.batch then
+    title = "Plan of " .. p.sandbox
+  end
   table.insert(out, header(title, p.summary))
   if p.closed then table.insert(out, note("Team mode was ended: the threads run on, their reports no longer reach the lead.")) end
   local body = { gap = 12, w = "full" }
-  if mv and mv.ci then
+  if batch then
+    table.insert(body, batch_card(data, p, batch))
+  elseif mv and mv.batch then
+    table.insert(body, member_block(mv))
+  elseif mv and mv.ci then
     table.insert(body, ci_view(mv))
     if p.merge.note and p.merge.note ~= "" then table.insert(body, row{ gap = 8, w = "full", text{ "Lead's note", size = "sm", color = "text-muted" }, text{ p.merge.note, size = "sm", wrap = true, grow = 1 } }) end
     local mn = (ui.merge_note or {})[p.id]
@@ -277,7 +405,18 @@ local function approved(state, data, p)
   local buttons = { gap = 8, w = "full" }
   table.insert(buttons, button{ icon = "reload", on = "reload", help = "Read the plan again", key = "plan-reload" })
   table.insert(buttons, spacer{})
-  if todo then
+  if batch then
+    -- The batch's one Merge and Abandon: a member has none of its own.
+    local running = batch.batch_state == "merging"
+    local close = (ui.merge_close or {})[batch.id]
+    if close == nil then close = true end
+    table.insert(buttons, checkbox{ "Close each thread once merged", value = close, on = "close_set", arg = batch.id, disabled = running, key = "batch-close" })
+    if batch.abandonable then table.insert(buttons, button{ "Abandon batch", variant = "ghost", on = "batch_abandon", arg = batch.id, key = "batch-abandon", help = "Give the batch up: nothing is merged, closed or deleted" }) end
+    table.insert(buttons, button{ "Not now", on = "later", key = "merge-later" })
+    local waits = not batch.can_merge and not running
+    table.insert(buttons, button{ batch.button, variant = waits and "neutral" or "primary", on = "batch_merge", arg = batch.id, busy = running, disabled = waits, key = "batch-merge",
+      help = waits and (batch.why_not or batch.detail) or batch.ff })
+  elseif todo and not (mv and mv.batch) then
     local running = p.merge.state == "merging"
     local close = (ui.merge_close or {})[p.id]
     if close == nil then close = true end
@@ -333,6 +472,8 @@ return {
     review = function(_, id) return intent("plan_review", { id = id }) end,
     merge = function(_, id) return intent("plan_merge", { id = id }) end,
     abandon = function(_, id) return intent("plan_merge_abandon", { id = id }) end,
+    batch_merge = function(_, id) return intent("batch_merge", { id = id }) end,
+    batch_abandon = function(_, id) return intent("batch_abandon", { id = id }) end,
     close_set = function(_, id, on) return intent("merge_close_set", { id = id, on = on }) end,
     open = function(_, a) return intent("open_terminal", { sandbox = a.sandbox, thread = a.thread, pane = "spare" }) end,
   },
