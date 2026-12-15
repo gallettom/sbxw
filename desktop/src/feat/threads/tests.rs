@@ -1752,7 +1752,7 @@ fn each_batch_state_draws_one_merge_and_no_member_is_a_merge_waiting() {
                     continue;
                 }
                 let t = find_key(&tree, &format!("plan-batch-{pid}")).unwrap_or_else(|| panic!("{pid}: no batch line")).text.clone();
-                assert!(t.contains(&format!("in batch {BATCH}")) && t.ends_with("all or nothing"), "{pid}: {t}");
+                assert!(t.starts_with("In a batch: ") && t.contains(BATCH) && t.ends_with("all or nothing"), "{pid}: {t}");
                 assert_eq!(controls(row.unwrap()), 1, "{pid}: Status only");
             }
         }));

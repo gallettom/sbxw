@@ -135,9 +135,8 @@ local function plan_block(data, v, sb)
       table.insert(out, column{ gap = 2, w = "full", pad = 8, radius = "sm", fill = "surface-alt", lift = "card", key = "plan-" .. p.id,
         row{ gap = 8, w = "full",
           text{ "Plan: " .. done .. " of " .. plural(n, "thread") .. " done" .. ((p.merge and p.merge.state == "abandoned") and ", merge abandoned" or ""), grow = 1, truncate = true },
-          member and badge{ "in a batch", tone = "blue", key = "plan-batch-badge-" .. p.id } or false,
           button{ "Status", on = "review", arg = p.id, key = "plan-status-" .. p.id } },
-        member and text{ mv.word .. ", in batch " .. mv.batch .. (mv.why_not and (": " .. mv.why_not) or ""), size = "sm", color = "text-muted", wrap = true, key = "plan-batch-" .. p.id } or false })
+        member and text{ "In a batch: " .. (mv.why_not or ("batch " .. mv.batch)), size = "sm", color = "text-muted", wrap = true, key = "plan-batch-" .. p.id } or false })
     end
   end
   return column(out)

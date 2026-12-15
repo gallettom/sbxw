@@ -2526,9 +2526,9 @@ person only merges or abandons it. A member plan's merge carries
   bar's Merge, the notices' counts) and `model::live_merge_plan` (the
   banner) skip it; its merge view has `batch` and is not `abandonable`; its
   dialog draws no `merge-all`, `merge-abandon` or `merge-close`; its row in
-  the Threads panel (`plan-<id>`) says "in a batch" (`plan-batch-badge-<id>`)
-  and the daemon's word and `why_not` (`plan-batch-<id>`), with Status as
-  its only button; `plan_merge` and `plan_merge_abandon` refuse it with the
+  the Threads panel (`plan-<id>`) says "In a batch: " and the daemon's
+  `why_not`, which names the batch (`plan-batch-<id>`), with Status as its
+  only button; `plan_merge` and `plan_merge_abandon` refuse it with the
   daemon's words. Its own news (CI started, Merged to CI, CI failed) is not
   said: the batch's is.
 - `model::batch_view` makes `threads_view[sb].batches[id]` of a listed
@@ -2544,14 +2544,16 @@ person only merges or abandons it. A member plan's merge carries
   Every string is clipped there (a test's name to 300 characters) and drawn
   as plain text.
 - The plan dialog of any member draws the batch card (`batch-card`) where a
-  CI merge is drawn: `batch-status` (`batch-word`, `batch-detail`,
-  `batch-why-not`), `batch-plan-<n>` (this plan marked), `batch-thread-<n>`,
-  `batch-facts` (`batch-branch`, `batch-base`, `batch-tip`,
-  `batch-builds`, `batch-stale`), `batch-note`, `batch-failure`
-  (`batch-conflict-thread`, `batch-conflict-plan`, `batch-file-<n>`),
-  `batch-tests`, `batch-counts`, `batch-attempt-<n>`, `batch-test-<n>-<m>`
-  (`-name`, `-alone`, `-who`), `batch-tail-<n>`, `batch-click-refused`,
-  `batch-ff`, `batch-error`. Its footer: Close each thread once merged
+  CI merge is drawn (its header without the plan's summary: the card names
+  each plan with its own). First the status, `batch-status` (`batch-word`,
+  `batch-detail`, `batch-why-not`), then what the run came to:
+  `batch-failure` (`batch-conflict-thread`, `batch-conflict-plan`,
+  `batch-file-<n>`), `batch-tests`, `batch-counts`, `batch-attempt-<n>`,
+  `batch-test-<n>-<m>` (`-name`, `-alone`, `-who`), `batch-tail-<n>`,
+  `batch-click-refused`, `batch-ff`; then `batch-plan-<n>` (this plan
+  marked), `batch-thread-<n>` (merge order), `batch-facts`
+  (`batch-branch`, `batch-base`, `batch-tip`, `batch-builds`,
+  `batch-stale`), `batch-note`, `batch-error`. Its footer: Close each thread once merged
   (`batch-close`, `merge_close_set` with the batch's id), Abandon batch
   (`batch-abandon`), Not now, and ONE Merge batch (`batch-merge`), off while
   `can_merge` is false with `why_not` as its help. A member whose batch is

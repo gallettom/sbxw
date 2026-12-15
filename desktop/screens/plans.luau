@@ -247,8 +247,10 @@ end
 
 -- ── A batch: several plans in one CI branch, one Merge ──────────────────
 -- `threads_view[sb].batches[id]` (threads::model::batch_view): the
--- daemon's status, its plans and their threads in merge order, the CI run,
--- each attempt's failing tests with their rerun alone and attribution.
+-- daemon's status; what the run came to (a failure, the tests, each
+-- attempt's failing tests with their rerun alone and attribution, a refused
+-- click, the fast-forward), first, as what the person reads first; then its
+-- plans, their threads in merge order, the CI branch's facts.
 -- Every string is data (the daemon's, the lead's note, a suite's names and
 -- output): plain text, clipped by the model, never Markdown or a link.
 
@@ -268,42 +270,6 @@ local function batch_card(data, p, b)
     table.insert(head, text{ "Why Merge waits: " .. b.why_not, size = "sm", color = "text-muted", wrap = true, key = "batch-why-not" })
   end
   table.insert(out, column(head))
-  -- Its plans, this one marked.
-  local plans = { gap = 4, w = "full", key = "batch-plans" }
-  for _, bp in ipairs(b.plans or {}) do
-    local mine = bp.id == p.id
-    table.insert(plans, column{ gap = 2, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = hues[((bp.n - 1) % 4) + 1], key = "batch-plan-" .. bp.n,
-      row{ gap = 8, w = "full",
-        text{ "Plan " .. bp.id, size = "sm", weight = "medium", color = "text-bright", truncate = true, grow = 1 },
-        mine and badge{ "this plan", tone = "blue" } or false },
-      (bp.summary ~= "") and text{ bp.summary, size = "sm", color = "text-soft", wrap = true } or false,
-      (#(bp.threads or {}) > 0) and text{ "Threads: " .. table.concat(bp.threads, ", "), size = "sm", color = "text-muted", wrap = true } or false })
-  end
-  table.insert(out, column(plans))
-  -- The threads in merge order, each with its plan.
-  if #(b.threads or {}) > 0 then
-    local rows = { gap = 4, w = "full", key = "batch-threads" }
-    table.insert(rows, text{ "Merge order", size = "sm", weight = "semibold", color = "text-muted" })
-    for _, t in ipairs(b.threads) do
-      table.insert(rows, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = hues[(((t.plan_n or 1) - 1) % 4) + 1], key = "batch-thread-" .. t.n,
-        text{ t.n .. ".", size = "sm", color = "text-muted" },
-        text{ t.mark, color = t.tone },
-        text{ t.name, weight = "medium", truncate = true, max_w = 220 },
-        text{ "plan " .. t.plan, size = "sm", color = "text-muted", truncate = true, max_w = 160 },
-        text{ t.text, size = "sm", color = t.tone == "red" and "red" or "text-muted", wrap = true, grow = 1 } })
-    end
-    table.insert(out, column(rows))
-  end
-  local facts = { gap = 4, w = "full", key = "batch-facts" }
-  for _, f in ipairs(b.facts or {}) do
-    table.insert(facts, row{ gap = 8, w = "full", align = "start", key = "batch-" .. f.k,
-      text{ f.label, size = "sm", color = "text-muted", w = 96 },
-      text{ f.text, size = "sm", mono = f.mono, wrap = true, grow = 1 } })
-  end
-  table.insert(out, column(facts))
-  if b.note then
-    table.insert(out, row{ gap = 8, w = "full", align = "start", key = "batch-note", text{ "Lead's note", size = "sm", color = "text-muted", w = 96 }, text{ b.note, size = "sm", wrap = true, grow = 1 } })
-  end
   local f = b.failure
   if f then
     local box = { gap = 4, w = "full", pad = 8, radius = "sm", fill = "red-tint", border = "red", key = "batch-failure",
@@ -339,13 +305,53 @@ local function batch_card(data, p, b)
       end
       table.insert(out, column(list))
     end
+  end
+  -- The output of each attempt after every attempt's tests: the tests are
+  -- what the person reads first, the output what they read to dig in.
+  for i, a in ipairs(b.attempts or {}) do
     if a.tail and a.tail ~= "" then
-      table.insert(out, column{ w = "full", pad = 8, radius = "sm", fill = "surface-alt", key = "batch-tail-" .. i,
+      table.insert(out, column{ gap = 4, w = "full", pad = 8, radius = "sm", fill = "surface-alt", key = "batch-tail-" .. i,
+        text{ "Attempt " .. i .. "'s output, its last lines", size = "sm", color = "text-muted" },
         text{ a.tail, size = "sm", mono = true, wrap = true, color = "text-soft", w = "full" } })
     end
   end
   if b.click_refused then table.insert(out, text{ b.click_refused, color = "amber", wrap = true, key = "batch-click-refused" }) end
   if b.ff then table.insert(out, text{ b.ff, size = "sm", wrap = true, key = "batch-ff" }) end
+  -- Its plans, this one marked.
+  local plans = { gap = 4, w = "full", key = "batch-plans" }
+  for _, bp in ipairs(b.plans or {}) do
+    local mine = bp.id == p.id
+    table.insert(plans, column{ gap = 2, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = hues[((bp.n - 1) % 4) + 1], key = "batch-plan-" .. bp.n,
+      row{ gap = 8, w = "full",
+        text{ "Plan " .. bp.id, size = "sm", weight = "medium", color = "text-bright", truncate = true, grow = 1 },
+        mine and badge{ "this plan", tone = "blue" } or false },
+      (bp.summary ~= "") and text{ bp.summary, size = "sm", color = "text-soft", wrap = true } or false })
+  end
+  table.insert(out, column(plans))
+  -- The threads in merge order, each with its plan.
+  if #(b.threads or {}) > 0 then
+    local rows = { gap = 4, w = "full", key = "batch-threads" }
+    table.insert(rows, text{ "Merge order", size = "sm", weight = "semibold", color = "text-muted" })
+    for _, t in ipairs(b.threads) do
+      table.insert(rows, row{ gap = 8, w = "full", pad = 8, radius = "sm", fill = "surface-alt", border = hues[(((t.plan_n or 1) - 1) % 4) + 1], key = "batch-thread-" .. t.n,
+        text{ t.n .. ".", size = "sm", color = "text-muted" },
+        text{ t.mark, color = t.tone },
+        text{ t.name, weight = "medium", truncate = true },
+        text{ "plan " .. t.plan, size = "sm", color = "text-muted", truncate = true },
+        text{ t.text, size = "sm", color = t.tone == "red" and "red" or "text-muted", wrap = true, grow = 1 } })
+    end
+    table.insert(out, column(rows))
+  end
+  local facts = { gap = 4, w = "full", key = "batch-facts" }
+  for _, f in ipairs(b.facts or {}) do
+    table.insert(facts, row{ gap = 8, w = "full", align = "start", key = "batch-" .. f.k,
+      text{ f.label, size = "sm", color = "text-muted", w = 96 },
+      text{ f.text, size = "sm", mono = f.mono, wrap = true, grow = 1 } })
+  end
+  table.insert(out, column(facts))
+  if b.note then
+    table.insert(out, row{ gap = 8, w = "full", align = "start", key = "batch-note", text{ "Lead's note", size = "sm", color = "text-muted", w = 96 }, text{ b.note, size = "sm", wrap = true, grow = 1 } })
+  end
   local err = (ui.batch_error or {})[b.id]
   if err then table.insert(out, text{ err, color = "red", wrap = true, key = "batch-error" }) end
   return column(out)
@@ -381,7 +387,8 @@ local function approved(state, data, p)
   elseif mv and mv.batch then
     title = "Plan of " .. p.sandbox
   end
-  table.insert(out, header(title, p.summary))
+  -- A batch's card names each plan with its summary: the header does not repeat one.
+  table.insert(out, header(title, not batch and p.summary or nil))
   if p.closed then table.insert(out, note("Team mode was ended: the threads run on, their reports no longer reach the lead.")) end
   local body = { gap = 12, w = "full" }
   if batch then
