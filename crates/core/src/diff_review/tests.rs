@@ -193,6 +193,14 @@ fn re_anchoring_finds_moved_lines_and_outdates_changed_or_gone_ones() {
 }
 
 #[test]
+fn re_anchoring_reads_the_hunks_git_s_parser_gives() {
+    let patch = "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -10,3 +10,3 @@ fn f()\n a\n-b\n+B\n c\n";
+    let h = crate::diff::parse_patch(patch).unwrap();
+    assert_eq!(h, vec![hunk(10, 10, &[" a", "-b", "+B", " c"])], "the test helper builds what git's parser does");
+    assert_eq!(find_lines(&h, Side::New, "B\nc", None), Some((LineRange { from: 11, to: 12 }, "@@ -10,3 +10,3 @@ fn f()".into())));
+}
+
+#[test]
 fn duplicated_lines_go_to_the_run_nearest_their_last_place() {
     let h = vec![hunk(1, 1, &[" }", " x", " }", " y", " }"]), hunk(40, 40, &[" }", "+z"])];
     assert_eq!(find_lines(&h, Side::New, "}", Some(3)), Some((LineRange { from: 3, to: 3 }, h[0].header.clone())));
@@ -271,6 +279,11 @@ fn a_viewed_mark_holds_for_the_blob_it_was_made_on() {
     r.mark_viewed("b.rs", "bbbb", 2).unwrap();
     assert!(r.is_viewed("a.rs", "aaaa") && !r.is_viewed("a.rs", "cccc"), "a different blob: not viewed");
     assert_eq!(r.progress([("a.rs", "aaaa"), ("b.rs", "b0b0"), ("c.rs", "cccc")]), (1, 3));
+    // A deleted file is held against its blob at the merge base.
+    r.mark_viewed("gone.rs", "dddd", 2).unwrap();
+    let range = [file("a.rs", Some("aaaa"), Some("0000")), file("gone.rs", None, Some("dddd")), file("b.rs", Some("b0b0"), None)];
+    assert_eq!(viewed_blob(&range[1]), "dddd");
+    assert_eq!(r.progress_of(&range), (2, 3));
     r.unmark_viewed("a.rs", 3);
     assert_eq!(r.progress([("a.rs", "aaaa")]), (0, 1));
     assert!(r.mark_viewed("a.rs", "not hex", 4).is_err());
@@ -279,7 +292,23 @@ fn a_viewed_mark_holds_for_the_blob_it_was_made_on() {
         r.mark_viewed(&format!("f{i}"), "aa", 5).unwrap();
     }
     assert!(r.mark_viewed("one-more", "aa", 6).unwrap_err().contains(&MAX_VIEWED.to_string()));
-    r.mark_viewed("f1", "bb", 6).unwrap();
+    r.mark_viewed("b.rs", "b0b0", 6).unwrap_or_else(|e| panic!("a file already marked is marked again at the limit: {e}"));
+}
+
+fn file(path: &str, blob: Option<&str>, old_blob: Option<&str>) -> RangeFile {
+    RangeFile {
+        path: path.into(),
+        old_path: None,
+        status: if blob.is_some() { crate::diff::FileStatus::Modified } else { crate::diff::FileStatus::Deleted },
+        added: Some(1),
+        removed: Some(1),
+        binary: false,
+        old_mode: None,
+        new_mode: None,
+        old_blob: old_blob.map(String::from),
+        blob: blob.map(String::from),
+        hunk_headers: None,
+    }
 }
 
 fn ch(title: &str, parts: &[&str]) -> Chapter {
@@ -308,7 +337,7 @@ fn chapters_are_bounded_and_cleaned_as_lead_text() {
 
 #[test]
 fn chapters_place_hunks_fall_back_to_the_file_and_leave_the_rest_last() {
-    let fh = |p: &str, h: Option<&[&str]>| FileHunks { path: p.into(), hunks: h.map(|h| h.iter().map(|s| s.to_string()).collect()) };
+    let fh = |p: &str, h: Option<&[&str]>| RangeFile { hunk_headers: h.map(|h| h.iter().map(|s| s.to_string()).collect()), ..file(p, Some("aaaa"), None) };
     let files = vec![
         fh("core.rs", Some(&["@@ -1,2 +1,3 @@ fn a", "@@ -20,2 +21,3 @@ fn b"])),
         fh("api.rs", Some(&["@@ -5,1 +5,2 @@"])),

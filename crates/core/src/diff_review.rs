@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
-pub use crate::diff::{DiffLine, Hunk, LineKind};
+pub use crate::diff::{DiffLine, Hunk, LineKind, RangeFile};
 
 /// Remarks in one review, drafts and sent, the general comments included.
 pub const MAX_REVIEW_REMARKS: usize = 500;
@@ -47,11 +47,10 @@ pub const MAX_ROUNDS: usize = 50;
 pub const MAX_VIEWED: usize = 1000;
 /// Reviews of one plan (one per source).
 pub const MAX_REVIEWS_PER_PLAN: usize = 16;
-/// Lines of one file's patch re-anchoring looks at: F3's per-file cap,
-/// past which the daemon shows "too large to review here".
-pub const MAX_PATCH_LINES: usize = 6000;
-/// A file's patch in bytes, F3's per-file cap (for the daemon).
-pub const MAX_PATCH_BYTES: usize = 256 * 1024;
+/// Lines of one file's patch re-anchoring looks at: the per-file cap of
+/// [`crate::diff::parse_patch`], past which the daemon shows "too large
+/// to review here".
+const MAX_PATCH_LINES: usize = crate::diff::LINES_MAX as usize;
 /// Chapters on one merge, their title and sentence in characters, and
 /// their parts in all.
 pub const MAX_CHAPTERS: usize = 20;
@@ -801,11 +800,23 @@ impl DiffReview {
         self.viewed.get(file).is_some_and(|b| b == blob_at_head)
     }
 
+    /// "N of M files viewed" over the range's files: each held against its
+    /// blob at head, a deleted file against its blob at the merge base.
+    pub fn progress_of(&self, files: &[RangeFile]) -> (usize, usize) {
+        self.progress(files.iter().map(|f| (f.path.as_str(), viewed_blob(f))))
+    }
+
     /// "N of M files viewed": `files` are the range's, with their blob at
     /// head.
     pub fn progress<'a>(&self, files: impl IntoIterator<Item = (&'a str, &'a str)>) -> (usize, usize) {
         files.into_iter().fold((0, 0), |(n, m), (f, b)| (n + self.is_viewed(f, b) as usize, m + 1))
     }
+}
+
+/// The blob a viewed mark on `f` is made and held against: at head, or at
+/// the merge base for a deleted file ("" when git gave neither).
+pub fn viewed_blob(f: &RangeFile) -> &str {
+    f.blob.as_deref().or(f.old_blob.as_deref()).unwrap_or("")
 }
 
 // ─── Re-anchoring ────────────────────────────────────────────────────────
@@ -976,17 +987,6 @@ pub fn clean_chapters(chapters: Vec<Chapter>) -> Result<Vec<Chapter>, String> {
     Ok(out)
 }
 
-/// A file of the range with its hunks' headers, in the diff's order.
-/// `Some(empty)`: a file without hunks (binary, a rename alone). `None`:
-/// headers not known; the file is one unit, placed whole by the first
-/// chapter naming it or one of its hunks.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileHunks {
-    pub path: String,
-    #[serde(default)]
-    pub hunks: Option<Vec<String>>,
-}
-
 /// A file as a chapter shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacedFile {
@@ -1013,20 +1013,22 @@ pub struct PlacedChapter {
 /// matched on [`header_core`]), then to the first naming its file whole or
 /// naming a hunk of it that is gone (the fallback to the file). A file
 /// without hunks is one unit. What no chapter takes goes to a last
-/// chapter, [`NOT_IN_A_CHAPTER`]. A part naming a file not in the range is
+/// chapter, [`NOT_IN_A_CHAPTER`]. A file whose headers were not read
+/// ([`RangeFile::hunk_headers`] `None`) is one unit, placed whole by the
+/// first chapter naming it or a hunk of it. A part naming a file not in the range is
 /// skipped; a chapter left empty is dropped. Files in a chapter come in the
 /// order its parts name them, in the last one in the range's order. No
 /// chapters: an empty list (the screen shows threads, then files).
-pub fn place_chapters(chapters: &[Chapter], files: &[FileHunks]) -> Vec<PlacedChapter> {
+pub fn place_chapters(chapters: &[Chapter], files: &[RangeFile]) -> Vec<PlacedChapter> {
     if chapters.is_empty() {
         return vec![];
     }
     let index: BTreeMap<&str, usize> = files.iter().enumerate().map(|(i, f)| (f.path.as_str(), i)).collect();
     // owner[file][unit]: the chapter it went to. A file without hunks has
     // one unit.
-    let mut owner: Vec<Vec<Option<usize>>> = files.iter().map(|f| vec![None; f.hunks.as_ref().map_or(1, |h| h.len().max(1))]).collect();
+    let mut owner: Vec<Vec<Option<usize>>> = files.iter().map(|f| vec![None; f.hunk_headers.as_ref().map_or(1, |h| h.len().max(1))]).collect();
     let mut fallback: HashSet<(usize, usize)> = HashSet::new();
-    let headers = |fi: usize| files[fi].hunks.as_deref().unwrap_or(&[]);
+    let headers = |fi: usize| files[fi].hunk_headers.as_deref().unwrap_or(&[]);
     let hunk_of = |fi: usize, h: &str| headers(fi).iter().position(|x| header_core(x) == header_core(h));
     for (ci, c) in chapters.iter().enumerate() {
         for p in &c.parts {
@@ -1040,7 +1042,7 @@ pub fn place_chapters(chapters: &[Chapter], files: &[FileHunks]) -> Vec<PlacedCh
         for p in &c.parts {
             let Some(&fi) = index.get(p.path.as_str()) else { continue };
             // Headers not known: a hunk part names its file, no fallback said.
-            let known = files[fi].hunks.is_some();
+            let known = files[fi].hunk_headers.is_some();
             let gone = known && p.hunk.as_deref().is_some_and(|h| hunk_of(fi, h).is_none());
             let unknown = !known && p.hunk.is_some();
             if p.hunk.is_none() || gone || unknown {
