@@ -23,14 +23,11 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// The failing tests a finished job's result names, for
-/// [`sbxw_core::plans::PlanBook`]'s `batch_tested`. Empty until the test
-/// queue's result carries them: it becomes
-/// `result.failing.iter().cloned().map(Into::into).collect()` (the last
-/// attempt's list) once that field is on the result. The suite's own
-/// output is never parsed here.
+/// [`sbxw_core::plans::PlanBook`]'s `batch_tested`: the last attempt's list,
+/// as the test command wrote it and the queue read it (bounded, cleaned).
+/// The suite's own output is never parsed here.
 pub(crate) fn failed_tests_of(result: &TestResult) -> Vec<FailedTestIn> {
-    let _ = result;
-    Vec::new()
+    result.failing.iter().cloned().map(Into::into).collect()
 }
 
 /// What the click did: the batch, and each member plan's merge.

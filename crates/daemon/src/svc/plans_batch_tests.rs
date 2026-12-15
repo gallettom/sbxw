@@ -136,20 +136,30 @@ async fn a_failed_battery_fails_the_batch_and_proposed_again_without_one_plan_it
     if !has_tools() {
         return;
     }
+    // The command names its failing tests in `SBXW_TEST_FAILURES`, from a
+    // file b's branch carries: one changed by b, one by a.
+    const NAMES: &str = "test \"$(cat verdict)\" = pass || { test -f failures && cat failures >> \"$SBXW_TEST_FAILURES\"; exit 1; }";
     let r = rig();
     branch(r.ws.path(), "a", "a.txt", "a's");
     branch(r.ws.path(), "b", "verdict", "fail");
-    r.plan("p1", &["a"], Some(COMMAND));
-    r.plan("p2", &["b"], Some(COMMAND));
+    branch_commit(r.ws.path(), "b", "failures", "{\"suite\":\"unit\",\"name\":\"verdict_holds\",\"files\":[\"verdict\"]}\n{\"suite\":\"unit\",\"name\":\"a_reads\",\"files\":[\"a.txt\"]}\n");
+    r.plan("p1", &["a"], Some(NAMES));
+    r.plan("p2", &["b"], Some(NAMES));
     let before = r.main();
     let old = r.batch(&[("p1", "a"), ("p2", "b")]).await;
     let old = r.until_batch(&old.id, BatchState::Failed).await;
     let t = old.ci.tests.clone().unwrap();
     assert_eq!((t.outcome, t.attempts.len()), (Outcome::Failed, 2), "{t:?}");
+    assert!(t.attempts.iter().all(|a| a.log.contains(&format!("/logs/{}/", old.id))), "the logs are under the batch id: {:?}", t.attempts.iter().map(|a| &a.log).collect::<Vec<_>>());
     assert_eq!(r.main(), before, "nothing reached main");
     assert_eq!((r.state("p1"), r.state("p2")), (MergeState::CiFailed, MergeState::CiFailed));
+    // The failing tests the result named reach the batch, each attributed
+    // by the files its thread's merge step changed.
+    let named: Vec<(&str, Option<(&str, &str)>)> = old.failed_tests.iter().map(|f| (f.name.as_str(), f.attributed.as_ref().map(|a| (a.plan.as_str(), a.thread.as_str())))).collect();
+    assert_eq!(named, [("verdict_holds", Some(("p2", "b"))), ("a_reads", Some(("p1", "a")))]);
     let line = r.lead_line(&format!("[sbxw] CI failed for batch {}", old.id)).await;
-    assert!(line.contains("=== Attempt 1 of 2 ===") && line.contains("named no failing test"), "{line}");
+    assert!(line.contains("=== Attempt 1 of 2 ==="), "{line}");
+    assert!(line.contains("- verdict_holds: not run alone; attributed to sbxw/b (plan p2)") && line.contains("- a_reads: not run alone; attributed to sbxw/a (plan p1)"), "{line}");
     let new = r.batch(&[("p1", "a")]).await;
     assert_eq!(r.bstate(&old.id), BatchState::Replaced);
     assert!(!r.has_ci_branch(&old.id), "the replaced batch's branch is removed");
