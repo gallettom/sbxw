@@ -11,9 +11,10 @@ import vm from 'node:vm';
 
 const src = readFileSync(new URL('../../assets/relay-mcp.js', import.meta.url), 'utf8');
 const pure = src.slice(src.indexOf('// BEGIN merge status'), src.indexOf('// END merge status'));
+const batch = src.slice(src.indexOf('// BEGIN batch'), src.indexOf('// END batch'));
 const ctx = vm.createContext({});
-vm.runInContext(`${pure}\nglobalThis.api = { mergeStatusLines };`, ctx);
-const { mergeStatusLines } = ctx.api;
+vm.runInContext(`${pure}\n${batch}\nglobalThis.api = { mergeStatusLines, batchBody, batchText };`, ctx);
+const { mergeStatusLines, batchBody, batchText } = ctx.api;
 
 const ci = {
   branch: 'sbxw/ci-p-1', builds: 1, base_branch: 'main', base: 'aaaaaaa1111', tip: 'bbbbbbb2222', job: 't-9',
@@ -57,5 +58,50 @@ test('the CI text: Merged to CI, CI failed, a conflict or a rebuild, and no CI',
     assert.deepEqual([...l], ['Status: Merge proposed. waits', 'No CI branch for this merge: the plan has no approved test command; it merges each branch as proposed.']);
     assert.deepEqual([...mergeStatusLines(undefined, undefined)], []);
   }
+  // a batch member (plan_status, check_plan): which batch, the plans with it,
+  // and why it has no Merge of its own
+  {
+    const l = mergeStatusLines(
+      { word: 'Merged to CI', detail: 'd', can_merge: false, batch: 'b-1', batch_state: 'passed', batch_plans: ['p-2', 'p-1'],
+        why_not: 'the Merge of batch b-1 merges this plan with the others in it, all or nothing' },
+      undefined,
+    ).join('\n');
+    assert.match(l, /Merge is not offered yet: the Merge of batch b-1 merges this plan with the others in it, all or nothing\./);
+    assert.match(l, /In batch b-1 \(passed\) with plans p-2, p-1: no Merge of its own, the batch's one Merge lands them all\./);
+  }
+});
+
+test('propose_batch: its body, the batch it prints and a failure with its tests', () => {
+  const body = batchBody(
+    { order: [{ plan: ' p-1 ', thread: 'web ' }, { plan: 'p-2', thread: 'core' }], note: 'together', risky: ['', 'p-2'], extra: 1 },
+    { agent_proc: '1:2', session_name: 'lead' },
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(body)), {
+    agent_proc: '1:2', session_name: 'lead', order: [{ plan: 'p-1', thread: 'web' }, { plan: 'p-2', thread: 'core' }], note: 'together', risky: ['p-2'],
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(batchBody({}, {}))), { order: [], note: '', risky: [] });
+  const b = {
+    id: 'b-9', state: 'building', order: [{ plan: 'p-1', thread: 'web' }, { plan: 'p-2', thread: 'core' }, { plan: 'p-1', thread: 'api' }],
+    tests: { command: 'make test', timeout_minutes: 20 }, ci: { branch: 'sbxw/ci-b-9' }, replaces: ['b-8'],
+  };
+  const t = batchText({ batch: b, status: { word: "Building the batch's CI branch", detail: 'Merging', why_not: 'sbxw is building' } });
+  assert.match(t, /^Batch b-9 accepted, building: Building the batch's CI branch\. Merging/);
+  assert.match(t, /Merge is not offered yet: sbxw is building\./);
+  assert.match(t, /Plans: p-1, p-2\.\nThreads, in merge order:\n1\. sbxw\/web \(plan p-1\)\n2\. sbxw\/core \(plan p-2\)\n3\. sbxw\/api \(plan p-1\)/);
+  assert.match(t, /Tests: `make test` \(limit 20 min\)/);
+  assert.match(t, /It replaces batch b-8\./);
+  assert.match(t, /one Merge lands every plan of it, all or nothing/);
+  assert.ok(!t.includes('—'), 'no em dash');
+  const f = batchText({
+    batch: { ...b, state: 'failed', failed_tests: [
+      { name: 'a::flaky', alone: 'passed', why_not: 'its files are in no step' },
+      { name: 'b::real', alone: 'failed', attributed: { plan: 'p-2', thread: 'core' } },
+      { name: 'c::?' },
+    ] },
+    status: { word: 'CI failed' },
+  });
+  assert.match(f, /> a::flaky: passed alone: possibly flaky; not attributed: its files are in no step/);
+  assert.match(f, /> b::real: failed alone: a real failure; attributed to sbxw\/core \(plan p-2\)/);
+  assert.match(f, /> c::\?: not run alone; not attributed/);
 });
 

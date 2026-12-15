@@ -164,7 +164,7 @@ test("team_note's answer names who may not be able to read it", async () => {
   mkdirSync(join(named, '.claude', 'sessions'), { recursive: true });
   writeFileSync(join(named, '.claude', 'sessions', '1.json'), JSON.stringify({ messagingSocketPath: '/tmp/sock-main', name: 'main-b' }));
   const mainEnv = { CLAUDE_CODE_MESSAGING_SOCKET: '/tmp/sock-main', CLAUDE_CONFIG_DIR: join(named, '.claude') };
-  for (const [tool, path, args] of [['lead_ack', '/api/lead/ack', {}], ['propose_merge', '/api/plans/propose_merge', { plan_id: 'p-1', order: [] }]]) {
+  for (const [tool, path, args] of [['lead_ack', '/api/lead/ack', {}], ['propose_merge', '/api/plans/propose_merge', { plan_id: 'p-1', order: [] }], ['propose_batch', '/api/plans/propose_batch', { order: [{ plan: 'p-1', thread: 'web' }], note: 'n' }]]) {
     const before = d.seen.length;
     await call(named, tool, args, mainEnv);
     const sent = d.seen.slice(before).find((x) => x.path === path);
@@ -182,3 +182,30 @@ test("team_note's answer names who may not be able to read it", async () => {
   }
 });
 
+
+test('propose_batch posts the order to the daemon and prints the batch, or its refusal in its words', async () => {
+  const batch = { id: 'b-1', state: 'building', order: [{ plan: 'p-1', thread: 'web' }, { plan: 'p-2', thread: 'core' }], ci: { branch: 'sbxw/ci-b-1' } };
+  const d = await fakeDaemon((url, body, n) =>
+    n === 1
+      ? [200, { ok: true, batch, status: { word: "Building the batch's CI branch", detail: 'Merging the threads of p-1, p-2 into sbxw/ci-b-1', can_merge: false } }]
+      : [400, { ok: false, error: 'a batch takes at most 5 branches' }]);
+  try {
+    const home = sandbox(d.port);
+    const args = { order: [{ plan: 'p-1', thread: 'web' }, { plan: 'p-2', thread: 'core' }], note: 'both done', risky: [] };
+    const ok = await call(home, 'propose_batch', args);
+    assert.equal(ok.isError, false);
+    assert.match(ok.content[0].text, /^Batch b-1 accepted, building: Building the batch's CI branch\./);
+    assert.match(ok.content[0].text, /1\. sbxw\/web \(plan p-1\)\n2\. sbxw\/core \(plan p-2\)/);
+    const sent = d.seen[0];
+    assert.equal(sent.path, '/api/plans/propose_batch');
+    assert.deepEqual(sent.body.order, args.order);
+    assert.equal(sent.body.note, 'both done');
+    assert.deepEqual(sent.body.risky, []);
+    assert.equal(sent.body.sandbox, undefined, 'never names a sandbox');
+    const no = await call(home, 'propose_batch', args);
+    assert.equal(no.isError, true);
+    assert.equal(no.content[0].text, 'sbxw refused the batch, nothing was proposed: a batch takes at most 5 branches');
+  } finally {
+    d.server.close();
+  }
+});
