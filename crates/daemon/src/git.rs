@@ -52,6 +52,10 @@ async fn filter_overrides(host: &Host, dir: &Path) -> Vec<String> {
 }
 
 async fn run_git(host: &Host, dir: &Path, overrides: &[String], args: &[&str]) -> Option<String> {
+    run_git_for(host, dir, GIT_TIMEOUT, None, overrides, args).await
+}
+
+async fn run_git_for(host: &Host, dir: &Path, timeout: Duration, stdin: Option<Vec<u8>>, overrides: &[String], args: &[&str]) -> Option<String> {
     let mut argv = vec!["--no-optional-locks".to_string()];
     for kv in NO_PROGRAMS {
         argv.extend(["-c".to_string(), kv.to_string()]);
@@ -59,9 +63,10 @@ async fn run_git(host: &Host, dir: &Path, overrides: &[String], args: &[&str]) -
     argv.extend(overrides.iter().cloned());
     argv.extend(["-C".to_string(), dir.to_string_lossy().into_owned()]);
     argv.extend(args.iter().map(|a| a.to_string()));
-    // No stdin (git must never wait for input); the host enforces the timeout
-    // by killing the command. An unreachable host reads as a failed git.
-    let cmd = HostCmd { timeout: Some(GIT_TIMEOUT), ..HostCmd::new("git", argv) };
+    // No stdin but what is given, then closed (git must never wait for
+    // input); the host enforces the timeout by killing the command. An
+    // unreachable host reads as a failed git.
+    let cmd = HostCmd { timeout: Some(timeout), stdin, ..HostCmd::new("git", argv) };
     let out = host.exec.exec(cmd).await.ok()?;
     // Lossy: a commit subject is whatever bytes its author typed.
     out.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -756,6 +761,334 @@ pub async fn commit_detail(host: &Host, workspace: &Path, hash: &str) -> Result<
     Ok(None)
 }
 
+// ── A range's diff, for the diff review before Merge ──────────────────────
+//
+// What `git diff base...head` shows (what head added since it left base),
+// read as `<merge base> <head>` so the old side is the merge base the answer
+// names, whatever git would pick among several. The file list first, then one
+// file's patch when it is opened. Both commits are full hashes checked to name
+// commits of the repo before git sees them; a path is only ever one git itself
+// listed for the range, passed after `--` as a literal pathspec. Paths and
+// patch text are the repo's data: shown, never interpreted.
+
+pub use sbxw_core::diff::{DiffLine, FileStatus, Hunk, LineKind, RangeFile, TooLarge};
+use sbxw_core::diff::{parse_hunk_header, parse_patch, LINES_MAX};
+
+/// A range diff walks two trees and looks for renames: longer than a status.
+const RANGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// A file's two blobs together: past this its patch is not asked of git at
+/// all. A patch holds at most both blobs and a prefix per line, so this bounds
+/// what a read can bring into memory (the host command has no output cap).
+pub const REVIEW_BLOBS_MAX: u64 = 8 * 1024 * 1024;
+
+/// Every range read: no program the repo names (external diff driver,
+/// textconv), no color, and the renames, prefixes and paths the parsers
+/// expect whatever the repo's `diff.*` config says.
+const RANGE_FLAGS: &[&str] = &["--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/"];
+
+/// The files of a range, at most [`hist::FILES_MAX`].
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct RangeFiles {
+    pub base: String,
+    pub head: String,
+    /// The old side of every patch of the range.
+    pub merge_base: String,
+    pub files: Vec<RangeFile>,
+    /// Files past the cap, not listed.
+    pub files_more: usize,
+}
+
+/// Where head stands against base: "main moved since" is `!head_contains_base`.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct RangeBase {
+    pub merge_base: String,
+    pub head_contains_base: bool,
+}
+
+/// One file's patch in a range. No hunks for a binary file, a mode change
+/// only, a pure rename or an empty new file; `too_large` set and no hunks
+/// past [`sbxw_core::diff::PATCH_MAX`] or [`LINES_MAX`] (never a cut patch).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct FilePatch {
+    pub merge_base: String,
+    pub head: String,
+    pub file: RangeFile,
+    pub hunks: Vec<Hunk>,
+    pub too_large: Option<TooLarge>,
+}
+
+/// Why a range read was refused, so a route can answer 400, 404 or 502.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RangeError {
+    /// Not a full lowercase hexadecimal object name.
+    BadCommit(String),
+    /// A full name, but no commit of the repository.
+    UnknownCommit(String),
+    /// A path the range did not change.
+    NotInRange(String),
+    /// git failed, timed out, or the commits share no history.
+    Git(String),
+}
+
+impl std::fmt::Display for RangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadCommit(c) => write!(f, "'{c}' is not a full commit hash (40 or 64 lowercase hex digits)"),
+            Self::UnknownCommit(c) => write!(f, "commit {c} is not in this repository"),
+            Self::NotInRange(p) => write!(f, "{p:?} is not a file this range changed"),
+            Self::Git(e) => f.write_str(e),
+        }
+    }
+}
+
+async fn range_git(host: &Host, repo: &Path, args: &[&str]) -> Option<String> {
+    run_git_for(host, repo, RANGE_TIMEOUT, None, &[], args).await
+}
+
+/// `sha` is a full hash and names a commit of `repo`.
+async fn checked_commit(host: &Host, repo: &Path, sha: &str) -> Result<(), RangeError> {
+    if !hist::is_full_hash(sha) {
+        return Err(RangeError::BadCommit(sha.chars().take(80).collect()));
+    }
+    let obj = format!("{sha}^{{commit}}");
+    match one_line(git(host, repo, &["rev-parse", "--verify", "--quiet", "--end-of-options", &obj]).await) {
+        Some(full) if full == sha => Ok(()),
+        _ => Err(RangeError::UnknownCommit(sha.to_string())),
+    }
+}
+
+/// The merge base of `base` and `head` (both checked), and whether head
+/// already contains base (a new commit on main says no).
+pub async fn range_base(host: &Host, repo: &Path, base: &str, head: &str) -> Result<RangeBase, RangeError> {
+    let (b, h) = tokio::join!(checked_commit(host, repo, base), checked_commit(host, repo, head));
+    b?;
+    h?;
+    let mb = one_line(git(host, repo, &["merge-base", "--end-of-options", base, head]).await)
+        .filter(|m| hist::is_full_hash(m))
+        .ok_or_else(|| RangeError::Git(format!("{base} and {head} share no history")))?;
+    Ok(RangeBase { head_contains_base: mb == base, merge_base: mb })
+}
+
+/// Every file changed between two checked commits, git's order, uncapped.
+async fn read_range_files(host: &Host, repo: &Path, from: &str, head: &str) -> Result<Vec<RangeFile>, RangeError> {
+    let mut args = vec!["diff", "--raw", "--numstat", "-z", "--no-abbrev"];
+    args.extend(RANGE_FLAGS);
+    args.extend(["--end-of-options", from, head]);
+    let raw = range_git(host, repo, &args).await.ok_or_else(|| RangeError::Git(format!("git on the host could not diff {from} and {head}")))?;
+    Ok(parse_range_files(&raw))
+}
+
+/// One file's patch and the range's hunk headers are read with the same
+/// flags, so a header a chapter names is a hunk of the file's patch.
+const PATCH_FLAGS: &[&str] = &["--patch", "--unified=3", "--inter-hunk-context=0"];
+/// The range's hunk headers are read for the files within the per-file caps,
+/// in order, while their blobs total at most this; the rest get none.
+pub const HEADERS_BLOBS_TOTAL: u64 = 16 * 1024 * 1024;
+
+/// The files `base...head` changed, at most [`hist::FILES_MAX`], with their
+/// hunk headers where the budget allows.
+pub async fn range_files(host: &Host, repo: &Path, base: &str, head: &str) -> Result<RangeFiles, RangeError> {
+    let rb = range_base(host, repo, base, head).await?;
+    let mut files = read_range_files(host, repo, &rb.merge_base, head).await?;
+    let files_more = files.len().saturating_sub(hist::FILES_MAX);
+    files.truncate(hist::FILES_MAX);
+    add_hunk_headers(host, repo, &rb.merge_base, head, &mut files).await;
+    Ok(RangeFiles { base: base.to_string(), head: head.to_string(), merge_base: rb.merge_base, files, files_more })
+}
+
+/// The sizes of these blobs, one `cat-file --batch-check` fed on stdin. A
+/// hash that is not a blob of the repo (a submodule's commit) is absent.
+async fn blob_sizes(host: &Host, repo: &Path, blobs: &[&str]) -> BTreeMap<String, u64> {
+    let wanted: BTreeSet<&str> = blobs.iter().copied().filter(|b| hist::is_full_hash(b)).collect();
+    if wanted.is_empty() {
+        return BTreeMap::new();
+    }
+    let input: String = wanted.iter().map(|b| format!("{b}\n")).collect();
+    let args = ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"];
+    let Some(out) = run_git_for(host, repo, RANGE_TIMEOUT, Some(input.into_bytes()), &[], &args).await else { return BTreeMap::new() };
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.split(' ');
+            let (Some(h), Some("blob"), Some(n)) = (f.next(), f.next(), f.next()) else { return None };
+            Some((h.to_string(), n.parse().ok()?))
+        })
+        .collect()
+}
+
+/// A file's two blobs together; a submodule side counts 0, a blob of
+/// unknown size makes the whole unknown.
+fn sides_size(f: &RangeFile, sizes: &BTreeMap<String, u64>) -> Option<u64> {
+    let side = |blob: &Option<String>, mode: &Option<String>| match blob {
+        None => Some(0),
+        Some(_) if mode.as_deref() == Some("160000") => Some(0),
+        Some(b) => sizes.get(b).copied(),
+    };
+    Some(side(&f.old_blob, &f.old_mode)?.saturating_add(side(&f.blob, &f.new_mode)?))
+}
+
+/// Whether a text file's patch may be asked of git: its changed lines and
+/// its blobs within the caps; what ruled it out otherwise.
+fn within_caps(f: &RangeFile, size: Option<u64>) -> Result<u64, TooLarge> {
+    let changed = f.added.unwrap_or(0) + f.removed.unwrap_or(0);
+    match size {
+        Some(s) if changed <= LINES_MAX && s <= REVIEW_BLOBS_MAX => Ok(s),
+        s => Err(TooLarge { bytes: s.unwrap_or(0), lines: changed }),
+    }
+}
+
+/// The literal pathspecs of a file: its path, and where it was renamed from
+/// (rename detection needs both sides).
+fn pathspecs(f: &RangeFile) -> Vec<String> {
+    std::iter::once(&f.path).chain(f.old_path.iter()).map(|p| format!(":(literal){p}")).collect()
+}
+
+/// The parts of a patch, one per `diff --git` line (a hunk's own lines all
+/// start with a space, `+`, `-` or a backslash, so none is taken for one).
+fn patch_blocks(patch: &str) -> Vec<&str> {
+    let mut starts: Vec<usize> = patch.match_indices("diff --git ").filter(|(i, _)| *i == 0 || patch.as_bytes()[i - 1] == b'\n').map(|(i, _)| i).collect();
+    starts.push(patch.len());
+    starts.windows(2).map(|w| &patch[w[0]..w[1]]).collect()
+}
+
+/// Fill each file's `hunk_headers`: one diff of the files within the caps
+/// and the budget, `--raw -z` and `--patch` together. git prints the raw
+/// records, a NUL, then one `diff --git` part per record in the same order,
+/// so a part is matched to its file by position, never by parsing the
+/// quoted path in its header. Anything unexpected leaves the headers `None`.
+async fn add_hunk_headers(host: &Host, repo: &Path, from: &str, head: &str, files: &mut [RangeFile]) {
+    let blobs: Vec<&str> = files.iter().flat_map(|f| [f.old_blob.as_deref(), f.blob.as_deref()]).flatten().collect();
+    let sizes = blob_sizes(host, repo, &blobs).await;
+    let mut budget = HEADERS_BLOBS_TOTAL;
+    let mut paths: Vec<String> = vec![];
+    for f in files.iter().filter(|f| !f.binary) {
+        let Ok(size) = within_caps(f, sides_size(f, &sizes)) else { continue };
+        if size <= budget {
+            budget -= size;
+            paths.extend(pathspecs(f));
+        }
+    }
+    if paths.is_empty() {
+        return;
+    }
+    let mut args = vec!["diff", "--raw", "-z", "--no-abbrev"];
+    args.extend(PATCH_FLAGS);
+    args.extend(RANGE_FLAGS);
+    args.extend(["--end-of-options", from, head, "--"]);
+    args.extend(paths.iter().map(String::as_str));
+    let Some(out) = range_git(host, repo, &args).await else { return };
+    let Some((raw, patch)) = out.split_once("\0\0") else { return };
+    let listed = parse_range_files(raw);
+    let blocks = patch_blocks(patch);
+    if listed.len() != blocks.len() {
+        return;
+    }
+    for (l, block) in listed.iter().zip(blocks) {
+        let headers: Vec<String> = block.split('\n').filter(|h| parse_hunk_header(h).is_some()).map(str::to_string).collect();
+        if let Some(f) = files.iter_mut().find(|f| f.path == l.path && f.old_path == l.old_path && !f.binary) {
+            f.hunk_headers = Some(headers);
+        }
+    }
+}
+
+/// One file's patch in `base...head`: `path` must be a path the range
+/// changed (its path at head, or a deleted file's).
+pub async fn file_patch(host: &Host, repo: &Path, base: &str, head: &str, path: &str) -> Result<FilePatch, RangeError> {
+    let rb = range_base(host, repo, base, head).await?;
+    let files = read_range_files(host, repo, &rb.merge_base, head).await?;
+    let file = files.into_iter().find(|f| f.path == path).ok_or_else(|| RangeError::NotInRange(path.chars().take(200).collect()))?;
+    let mut out = FilePatch { merge_base: rb.merge_base, head: head.to_string(), file, hunks: vec![], too_large: None };
+    let f = &out.file;
+    if f.binary {
+        return Ok(out);
+    }
+    let sizes = blob_sizes(host, repo, &[f.old_blob.as_deref(), f.blob.as_deref()].into_iter().flatten().collect::<Vec<_>>()).await;
+    if let Err(t) = within_caps(f, sides_size(f, &sizes)) {
+        out.too_large = Some(t);
+        return Ok(out);
+    }
+    let paths = pathspecs(f);
+    let mut args = vec!["diff"];
+    args.extend(PATCH_FLAGS);
+    args.extend(RANGE_FLAGS);
+    args.extend(["--end-of-options", out.merge_base.as_str(), head, "--"]);
+    args.extend(paths.iter().map(String::as_str));
+    let raw = range_git(host, repo, &args).await.ok_or_else(|| RangeError::Git(format!("git on the host could not read the patch of {path:?}")))?;
+    match parse_patch(&raw) {
+        Ok(h) => out.hunks = h,
+        Err(t) => out.too_large = Some(t),
+    }
+    Ok(out)
+}
+
+/// `git diff --raw --numstat -z` read: the raw records (`:modes blobs
+/// letter`, then one path, or two for a rename or copy) joined with the
+/// numstat records (`added\tremoved\tpath`, or `added\tremoved\t` then the
+/// two paths), which git prints after them in the same order. NUL-separated,
+/// so a path is never quoted and may hold any byte but NUL.
+pub fn parse_range_files(raw: &str) -> Vec<RangeFile> {
+    let opt = |s: &str, zero: &str| (s != zero && !s.is_empty()).then(|| s.to_string());
+    let zero_hash = |s: &str| s.bytes().all(|b| b == b'0');
+    let mut files: Vec<RangeFile> = vec![];
+    let mut nums: Vec<(Option<u64>, Option<u64>, String)> = vec![];
+    let mut it = raw.split('\0');
+    while let Some(tok) = it.next() {
+        let tok = tok.trim_start_matches('\n');
+        if tok.is_empty() {
+            continue;
+        }
+        if let Some(meta) = tok.strip_prefix(':') {
+            let m: Vec<&str> = meta.split(' ').collect();
+            let [old_mode, new_mode, old_blob, new_blob, letter] = m.as_slice() else { break };
+            let status = match letter.chars().next() {
+                Some('A') => FileStatus::Added,
+                Some('D') => FileStatus::Deleted,
+                Some('R') => FileStatus::Renamed,
+                Some('C') => FileStatus::Copied,
+                Some('T') => FileStatus::TypeChanged,
+                _ => FileStatus::Modified,
+            };
+            let Some(first) = it.next() else { break };
+            let (path, old_path) = if matches!(status, FileStatus::Renamed | FileStatus::Copied) {
+                let Some(second) = it.next() else { break };
+                (second.to_string(), Some(first.to_string()))
+            } else {
+                (first.to_string(), None)
+            };
+            files.push(RangeFile {
+                path,
+                old_path,
+                status,
+                added: None,
+                removed: None,
+                binary: false,
+                old_mode: opt(old_mode, "000000"),
+                new_mode: opt(new_mode, "000000"),
+                old_blob: (!zero_hash(old_blob)).then(|| old_blob.to_string()),
+                blob: (!zero_hash(new_blob)).then(|| new_blob.to_string()),
+                hunk_headers: None,
+            });
+        } else {
+            let mut f = tok.splitn(3, '\t');
+            let (Some(a), Some(r), Some(p)) = (f.next(), f.next(), f.next()) else { break };
+            let path = if p.is_empty() {
+                let (Some(_old), Some(new)) = (it.next(), it.next()) else { break };
+                new.to_string()
+            } else {
+                p.to_string()
+            };
+            nums.push((a.parse().ok(), r.parse().ok(), path));
+        }
+    }
+    for (i, f) in files.iter_mut().enumerate() {
+        let n = nums.get(i).filter(|n| n.2 == f.path).or_else(|| nums.iter().find(|n| n.2 == f.path));
+        if let Some((a, r, _)) = n {
+            (f.added, f.removed) = (*a, *r);
+            f.binary = a.is_none() && r.is_none();
+        }
+    }
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -927,6 +1260,11 @@ mod tests {
             std::fs::write(r.join("a.txt"), "1").unwrap();
             run(&r, &["add", "a.txt"]);
             run(&r, &["commit", "-qm", "one"]);
+            std::fs::write(r.join("b.txt"), "old\n").unwrap();
+            run(&r, &["add", "b.txt"]);
+            run(&r, &["commit", "-qm", "two"]);
+            std::fs::write(r.join("b.txt"), "new\n").unwrap();
+            run(&r, &["commit", "-qam", "three"]);
             // What a sandbox could plant: a hook-style fsmonitor and a clean filter.
             let marker = d.path().join("ran");
             let evil = d.path().join("evil.sh");
@@ -940,6 +1278,18 @@ mod tests {
             let out = git(&h, &r, &["status", "--porcelain=v2", "--branch"]).await;
             assert!(out.is_some_and(|o| o.contains("a.txt")), "{n}");
             assert!(!marker.exists(), "{n}: a repo-configured program ran on the host");
+            // A range diff: an external diff driver, a per-file diff command
+            // and a textconv, all named by the repo, never run either.
+            let (c1, c2) = (head_of(&r, "HEAD~1"), head_of(&r, "HEAD"));
+            run(&r, &["config", "diff.external", e]);
+            run(&r, &["config", "diff.x.command", e]);
+            run(&r, &["config", "diff.x.textconv", e]);
+            std::fs::write(r.join(".gitattributes"), "*.txt filter=x diff=x\n").unwrap();
+            let files = range_files(&h, &r, &c1, &c2).await.unwrap();
+            assert_eq!(files.files[0].hunk_headers.as_deref(), Some(&["@@ -1 +1 @@".to_string()][..]), "{n}");
+            let p = file_patch(&h, &r, &c1, &c2, "b.txt").await.unwrap();
+            assert_eq!(p.hunks[0].lines[1].text, "new", "{n}");
+            assert!(!marker.exists(), "{n}: a repo-configured diff program ran on the host");
         }
     }
 
@@ -977,6 +1327,21 @@ mod tests {
         let c = parse_log("abc\u{1f}p1 p2\u{1f}10\u{1f}subject with \u{1f} unit\n");
         assert_eq!(c[0].parents.len(), 2);
         assert_eq!(c[0].subject, "subject with \u{1f} unit");
+        // A range's files: raw records, then numstat, NUL-separated; a
+        // rename names two paths in both; a path may hold a tab or a newline.
+        let (z, a, b) = ("0".repeat(40), "a".repeat(40), "b".repeat(40));
+        let raw = format!(
+            ":100644 100644 {a} {b} M\0x\ty\n.txt\0:100644 100644 {a} {a} R091\0old\0new\0:000000 100644 {z} {b} A\0bin\0:100644 000000 {a} {z} D\0gone\0\
+             1\t2\tx\ty\n.txt\0\n3\t0\t\0old\0new\0-\t-\tbin\0\n0\t4\tgone\0"
+        );
+        let f = parse_range_files(&raw);
+        assert_eq!(f.len(), 4);
+        assert_eq!((f[0].path.as_str(), f[0].added, f[0].removed, f[0].status), ("x\ty\n.txt", Some(1), Some(2), FileStatus::Modified));
+        assert_eq!((f[1].path.as_str(), f[1].old_path.as_deref(), f[1].added, f[1].status), ("new", Some("old"), Some(3), FileStatus::Renamed));
+        assert!(f[2].binary && f[2].added.is_none() && f[2].old_blob.is_none() && f[2].old_mode.is_none() && f[2].blob.as_deref() == Some(b.as_str()));
+        assert!(f[3].blob.is_none() && f[3].new_mode.is_none() && f[3].status == FileStatus::Deleted && f[3].removed == Some(4));
+        assert!(f.iter().all(|f| f.hunk_headers.is_none()));
+        assert_eq!(patch_blocks("diff --git a/x b/x\n@@ -1 +1 @@\n-diff --git no\ndiff --git a/y b/y\n").len(), 2);
     }
 
     /// A commit by `who` at `at` (seconds since the epoch), for author and
@@ -1067,4 +1432,139 @@ mod tests {
         }
     }
 
+    fn head_of(dir: &Path, rev: &str) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--verify", rev]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// The diff review's reads: a thread branch against main, which moved
+    /// since. Every kind of file a review meets, the caps, and every input a
+    /// caller could get wrong or an agent could plant.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_range_lists_its_files_and_reads_each_patch() {
+        if !git_ok() {
+            return;
+        }
+        let odd = ["sp ace \"q\" \u{e9}.txt", "-dash.txt", "new\nline.txt"];
+        for (n, h) in hosts() {
+            let d = tempfile::tempdir().unwrap();
+            let r = d.path();
+            run(r, &["init", "-q"]);
+            std::fs::write(r.join("keep.txt"), "a\nb\nc\nd\ne\nf\ng\n").unwrap();
+            std::fs::write(r.join("gone.txt"), "x\ny\n").unwrap();
+            std::fs::write(r.join("old.txt"), "one\ntwo\nthree\nfour\nfive\nsix\n").unwrap();
+            std::fs::write(r.join("mode.sh"), "echo\n").unwrap();
+            run(r, &["add", "."]);
+            run(r, &["commit", "-qm", "base"]);
+            let fork = head_of(r, "HEAD");
+            run(r, &["checkout", "-qb", "sbxw/t"]);
+            std::fs::write(r.join("keep.txt"), "a\nB\nc\nd\ne\nf\ng\nh").unwrap();
+            run(r, &["mv", "old.txt", "new.txt"]);
+            std::fs::write(r.join("new.txt"), "one\ntwo\nTHREE\nfour\nfive\nsix\n").unwrap();
+            run(r, &["rm", "-q", "gone.txt"]);
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(r.join("mode.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::fs::write(r.join("bin.dat"), [0u8, 1, 2, 0, 3]).unwrap();
+            for o in odd {
+                std::fs::write(r.join(o), "hi\n").unwrap();
+            }
+            let tall: String = (0..LINES_MAX + 10).map(|i| format!("{i}\n")).collect();
+            std::fs::write(r.join("tall.txt"), tall).unwrap();
+            std::fs::write(r.join("wide.txt"), format!("{}\n", "w".repeat(sbxw_core::diff::PATCH_MAX))).unwrap();
+            run(r, &["add", "-A", "--", "."]);
+            run(r, &["commit", "-qm", "thread"]);
+            let head = head_of(r, "HEAD");
+            run(r, &["checkout", "-q", "main"]);
+            std::fs::write(r.join("later.txt"), "main moved\n").unwrap();
+            run(r, &["add", "later.txt"]);
+            run(r, &["commit", "-qm", "main moved"]);
+            let main = head_of(r, "HEAD");
+
+            // Where head stands: main moved since the thread left it.
+            let rb = range_base(&h, r, &main, &head).await.unwrap();
+            assert_eq!((rb.merge_base.as_str(), rb.head_contains_base), (fork.as_str(), false), "{n}");
+            assert!(range_base(&h, r, &fork, &head).await.unwrap().head_contains_base, "{n}");
+
+            // The files: what the thread added, not what main did since.
+            let list = range_files(&h, r, &main, &head).await.unwrap();
+            assert_eq!((list.merge_base.as_str(), list.files_more), (fork.as_str(), 0), "{n}");
+            let f = |p: &str| list.files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{n}: {p} listed")).clone();
+            assert!(list.files.iter().all(|f| f.path != "later.txt"), "{n}");
+            assert_eq!(list.files.len(), 7 + odd.len(), "{n}");
+            let keep = f("keep.txt");
+            assert_eq!((keep.status, keep.added, keep.removed, keep.blob.clone()), (FileStatus::Modified, Some(2), Some(1), Some(head_of(r, &format!("{head}:keep.txt")))), "{n}");
+            assert_eq!(keep.hunk_headers.as_deref(), Some(&["@@ -1,7 +1,8 @@".to_string()][..]), "{n}");
+            let renamed = f("new.txt");
+            assert_eq!((renamed.status, renamed.old_path.as_deref(), renamed.added, renamed.removed), (FileStatus::Renamed, Some("old.txt"), Some(1), Some(1)), "{n}");
+            let gone = f("gone.txt");
+            assert!(gone.status == FileStatus::Deleted && gone.blob.is_none() && gone.old_blob.is_some(), "{n}");
+            let bin = f("bin.dat");
+            assert!(bin.binary && bin.added.is_none() && bin.status == FileStatus::Added && bin.hunk_headers.is_none(), "{n}");
+            let mode = f("mode.sh");
+            assert_eq!((mode.old_mode.as_deref(), mode.new_mode.as_deref(), mode.added, mode.hunk_headers.clone()), (Some("100644"), Some("100755"), Some(0), Some(vec![])), "{n}");
+            assert!(f("tall.txt").hunk_headers.is_none() && f("wide.txt").hunk_headers.is_some(), "{n}: over the lines cap, no headers");
+            assert!(odd.iter().all(|o| f(o).hunk_headers.as_deref() == Some(&["@@ -0,0 +1 @@".to_string()][..])), "{n}: odd names keep their headers");
+
+            // One file's patch, numbered on both sides.
+            let p = file_patch(&h, r, &main, &head, "keep.txt").await.unwrap();
+            assert_eq!(p.merge_base, fork, "{n}");
+            let hk = &p.hunks[0];
+            assert_eq!((hk.old_start, hk.old_lines, hk.new_start, hk.new_lines), (1, 7, 1, 8), "{n}");
+            let l = &hk.lines;
+            assert_eq!((l[1].kind, l[1].old, l[1].new, l[1].text.as_str()), (LineKind::Removed, Some(2), None, "b"), "{n}");
+            assert_eq!((l[2].kind, l[2].old, l[2].new, l[2].text.as_str()), (LineKind::Added, None, Some(2), "B"), "{n}");
+            let last = l.last().unwrap();
+            assert_eq!((last.text.as_str(), last.new, last.no_newline), ("h", Some(8), true), "{n}: no newline at the end");
+            // A rename: its hunk, on the new path, old numbers from the old one.
+            let p = file_patch(&h, r, &main, &head, "new.txt").await.unwrap();
+            let rm = p.hunks[0].lines.iter().find(|l| l.kind == LineKind::Removed).unwrap();
+            assert_eq!((rm.text.as_str(), rm.old), ("three", Some(3)), "{n}");
+            assert_eq!(p.hunks.iter().map(|h| h.header.clone()).collect::<Vec<_>>(), renamed.hunk_headers.unwrap(), "{n}: the list's headers are the patch's");
+            // A deletion, a binary, a mode change only.
+            let p = file_patch(&h, r, &main, &head, "gone.txt").await.unwrap();
+            assert!(p.hunks[0].lines.iter().all(|l| l.kind == LineKind::Removed && l.new.is_none()) && p.hunks[0].lines.len() == 2, "{n}");
+            let p = file_patch(&h, r, &main, &head, "bin.dat").await.unwrap();
+            assert!(p.file.binary && p.hunks.is_empty() && p.too_large.is_none(), "{n}");
+            let p = file_patch(&h, r, &main, &head, "mode.sh").await.unwrap();
+            assert!(p.hunks.is_empty() && p.too_large.is_none() && p.file.new_mode.as_deref() == Some("100755"), "{n}");
+            // Spaces, quotes, non-ASCII, a leading dash, a newline: names.
+            for o in odd {
+                let p = file_patch(&h, r, &main, &head, o).await.unwrap();
+                assert_eq!(p.hunks[0].lines[0].text, "hi", "{n}: {o:?}");
+            }
+            // Over the caps: counts, never a cut patch.
+            let p = file_patch(&h, r, &main, &head, "tall.txt").await.unwrap();
+            assert!(p.hunks.is_empty() && p.too_large.as_ref().is_some_and(|t| t.lines == LINES_MAX + 10), "{n}");
+            let p = file_patch(&h, r, &main, &head, "wide.txt").await.unwrap();
+            assert!(p.hunks.is_empty() && p.too_large.as_ref().is_some_and(|t| t.bytes > sbxw_core::diff::PATCH_MAX as u64), "{n}");
+
+            // Paths the range did not change, or that try to leave it.
+            for bad in ["later.txt", "nope.txt", "../keep.txt", "./keep.txt", "keep.txt\n", "-dash", ":(glob)*", "*.txt", ""] {
+                assert!(matches!(file_patch(&h, r, &main, &head, bad).await, Err(RangeError::NotInRange(_))), "{n}: {bad:?}");
+            }
+            // Commits: only full hashes of commits of this repo.
+            let blob = head_of(r, &format!("{head}:keep.txt"));
+            for bad in ["HEAD", "main", "--output=/tmp/x", &head[..12], &head.to_uppercase(), &format!("{head}^"), ""] {
+                assert!(matches!(range_files(&h, r, bad, &head).await, Err(RangeError::BadCommit(_))), "{n}: {bad:?}");
+                assert!(matches!(file_patch(&h, r, &main, bad, "keep.txt").await, Err(RangeError::BadCommit(_))), "{n}: {bad:?}");
+            }
+            for unknown in ["1".repeat(40), blob] {
+                assert!(matches!(range_files(&h, r, &main, &unknown).await, Err(RangeError::UnknownCommit(_))), "{n}: {unknown}");
+            }
+
+            // Past the files cap: 300 listed, the rest counted.
+            run(r, &["checkout", "-qb", "many", &fork]);
+            for i in 0..hist::FILES_MAX + 5 {
+                std::fs::write(r.join(format!("m{i:03}.txt")), format!("{i}\n")).unwrap();
+            }
+            run(r, &["add", "-A", "--", "."]);
+            run(r, &["commit", "-qm", "many"]);
+            let many = range_files(&h, r, &fork, &head_of(r, "HEAD")).await.unwrap();
+            assert_eq!((many.files.len(), many.files_more), (hist::FILES_MAX, 5), "{n}");
+            run(r, &["checkout", "-q", "main"]);
+        }
+    }
 }
