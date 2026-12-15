@@ -781,6 +781,24 @@ Nothing in `sbxw.toml` declares it; it belongs to the plan.
   attempt named and the second did not. Names and paths are data, quoted as
   the tail is. `scripts/run-suite.sh` follows the convention
   (desktop/docs/testing.md, "Which tests failed").
+- **Run alone, for a batch.** When a batch's battery fails, the queue runs
+  again, each alone, the first 10 failing tests whose line says
+  `"runs_alone": true`, to tell a flaky test from a real failure (the rest
+  stay "not run alone"). The command says so on each line it writes, so a
+  command that does not know this convention is never run a third time (an
+  older sbxw ignores the field). It is the same approved command, once more, in the same job (same
+  worker, same lock), with `SBXW_TEST_ONLY` (a file of those tests' lines),
+  `SBXW_TEST_ALONE` (where it writes `{"suite", "name", "outcome"}` per
+  test: `passed`, `failed`, `timed_out` or `not_run`) and
+  `SBXW_TEST_ALONE_LIMIT` (its seconds: the plan's limit, at most 20
+  minutes). Its log is `<job>-alone.log`, beside the attempts'. The results
+  are data, read as the failures file is: a result for a test not asked is
+  dropped, a file over 256 KB is ignored. Each test's outcome reaches the
+  batch's failure ("passed alone: possibly flaky", "failed alone: a real
+  failure", "not run alone"); the battery's outcome never changes, and the
+  stored result does not keep the rerun, so a reused result says "not run
+  alone". A rerun that cannot run or times out leaves every test "not run
+  alone", the reason in the daemon's log. A plan's own CI is never rerun.
 - **Where the logs are.** Each attempt writes its full output to its own file
   in the sandbox, `~/.sbxw/tests/logs/<plan>/<job>-<attempt>.log` (attempt 1,
   and 2 for a retry), which no later attempt or job overwrites. The sandbox
