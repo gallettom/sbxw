@@ -1433,6 +1433,11 @@ fn main_session(app: &App, infos: &[SessionInfo], sandbox: &SandboxRef) -> Optio
         .and_then(|i| infos[i].session_id.clone())
 }
 
+/// `state/batches/`: each sandbox's batches, a file of their own.
+pub(crate) fn batches_dir(paths: &crate::store::Paths) -> std::path::PathBuf {
+    paths.state().join("batches")
+}
+
 /// The leads on disk, unbound: each waits for its own session.
 pub(crate) fn load_leads(store: &Store) -> HashMap<SandboxRef, LeadRecord> {
     store.names().into_iter().filter_map(|sb| store.get(&sb).lead.map(|rec| (sb, rec))).collect()
@@ -1841,9 +1846,4 @@ pub(crate) fn abandoned_line(plan: &Plan) -> String {
     format!(
         "[sbxw] The user abandoned the proposed merge of {what}: nothing was merged. Its threads, branches and worktrees are as they were; propose the merge again if it should still be made."
     )
-}
-
-/// `state/batches/`: each sandbox's batches, a file of their own.
-pub(crate) fn batches_dir(paths: &crate::store::Paths) -> std::path::PathBuf {
-    paths.state().join("batches")
 }

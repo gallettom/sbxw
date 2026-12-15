@@ -394,7 +394,7 @@ async fn an_unreadable_batch_or_a_missing_batches_file_sets_back_only_its_member
     let plans_file = r._state.path().join(".sbxw/state/plans/myapp.json");
     assert!(plans_file.exists(), "{}", plans_file.display());
 
-    let (again, _) = crate::testing::app_in_with(r._state.path(), |a| sbx_answer(a));
+    let (again, _) = crate::testing::app_in_with(r._state.path(), sbx_answer);
     assert!(again.batch(&b1).is_some(), "the readable batch loads");
     assert!(again.batch(&b2).is_none());
     assert_eq!(again.plan("p1").unwrap().merge.unwrap().state, MergeState::CiBuilding);
@@ -403,7 +403,7 @@ async fn an_unreadable_batch_or_a_missing_batches_file_sets_back_only_its_member
     assert!(saved.contains("abandoned"), "the set-back plan is saved");
 
     std::fs::remove_file(&file).unwrap();
-    let (third, _) = crate::testing::app_in_with(r._state.path(), |a| sbx_answer(a));
+    let (third, _) = crate::testing::app_in_with(r._state.path(), sbx_answer);
     assert!(third.batch(&b1).is_none());
     assert_eq!(third.plan("p1").unwrap().merge.unwrap().state, MergeState::Abandoned);
     drop(again);

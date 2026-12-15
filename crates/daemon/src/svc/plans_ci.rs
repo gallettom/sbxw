@@ -25,8 +25,8 @@ pub(super) const CI_WAIT: Duration = Duration::from_secs(600);
 
 /// The rebuild [`App::ci_schedule`] picked and recorded.
 enum Next {
-    Plan((Plan, u32)),
-    Batch(sbxw_core::plans::BatchChange, u32),
+    Plan(Box<Plan>, u32),
+    Batch(Box<sbxw_core::plans::BatchChange>, u32),
 }
 
 /// The Apps whose watch on main runs (by address: one per App).
@@ -322,14 +322,14 @@ impl App {
         let next = {
             let mut b = self.plans.lock().unwrap();
             match b.next_rebuild(&s) {
-                Some(Rebuild::Plan(id)) => b.ci_rebuild(&id, &main, now_ms()).ok().map(Next::Plan),
-                Some(Rebuild::Batch(id)) => b.batch_rebuild(&id, &main, now_ms()).ok().map(|(c, run)| Next::Batch(c, run)),
+                Some(Rebuild::Plan(id)) => b.ci_rebuild(&id, &main, now_ms()).ok().map(|(p, run)| Next::Plan(Box::new(p), run)),
+                Some(Rebuild::Batch(id)) => b.batch_rebuild(&id, &main, now_ms()).ok().map(|(c, run)| Next::Batch(Box::new(c), run)),
                 None => None,
             }
         };
         match next {
-            Some(Next::Plan((p, run))) => self.ci_rebuilt(p, run),
-            Some(Next::Batch(c, run)) => self.batch_rebuilt(c, run),
+            Some(Next::Plan(p, run)) => self.ci_rebuilt(*p, run),
+            Some(Next::Batch(c, run)) => self.batch_rebuilt(*c, run),
             None => {}
         }
     }
