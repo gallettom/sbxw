@@ -357,16 +357,18 @@ test('parent', async (t) => { await t.test('child', () => { throw new Error('c')
     assert.match(r.stdout, /^alone: 4 passed, 2 failed, 11 not run or timed out \d+s$/m);
     assert.deepEqual(fs.readdirSync(path.join(c.dir, 'tmp')).sort(), ['job-alone.alone.jsonl', 'job-alone.only.jsonl'], 'no failures file, no temp dir left');
     // Each at most RUN_SUITE_ALONE_LIMIT seconds; the whole within
-    // SBXW_TEST_ALONE_LIMIT, 20 s kept for the end: here 5 s for the first
-    // test, which times out, and none left for the second.
+    // SBXW_TEST_ALONE_LIMIT, 20 s kept for the end and a test given at least
+    // 5 s: here 8 s for the first test (still 5 or more should up to 3
+    // whole seconds pass before it starts), which times out and so uses
+    // the rest, and none left for the second, whichever second it is.
     if (spawnSync('timeout', ['--version']).status === 0) {
       fs.writeFileSync(only, `${JSON.stringify({ suite: 'crates', name: 'slow::one' })}\n${JSON.stringify({ suite: 'crates', name: 'slow::two' })}\n`);
       fs.writeFileSync(results, '');
       fs.rmSync(path.join(c.dir, 'cargo.log'));
-      const t = c.run('crates', { SBXW_TEST_ONLY: only, SBXW_TEST_ALONE: results, CARGO_SLEEP: '30', SBXW_TEST_ALONE_LIMIT: '25' });
+      const t = c.run('crates', { SBXW_TEST_ONLY: only, SBXW_TEST_ALONE: results, CARGO_SLEEP: '30', SBXW_TEST_ALONE_LIMIT: '28' });
       assert.equal(t.status, 1);
       assert.deepEqual(fs.readFileSync(results, 'utf8').trim().split('\n').map((l) => JSON.parse(l).outcome), ['timed_out', 'not_run'], t.stderr);
-      assert.match(t.stderr, /slow::two: not run \(the rerun's 25 s were used up before it\)/);
+      assert.match(t.stderr, /slow::two: not run \(the rerun's 28 s were used up before it\)/);
       assert.equal(t.cargo.filter((l) => l.includes('--exact')).length, 1, 'the second never started');
     }
   },
