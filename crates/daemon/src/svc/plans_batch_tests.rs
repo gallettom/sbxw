@@ -137,12 +137,20 @@ async fn a_failed_battery_fails_the_batch_and_proposed_again_without_one_plan_it
         return;
     }
     // The command names its failing tests in `SBXW_TEST_FAILURES`, from a
-    // file b's branch carries: one changed by b, one by a.
-    const NAMES: &str = "test \"$(cat verdict)\" = pass || { test -f failures && cat failures >> \"$SBXW_TEST_FAILURES\"; exit 1; }";
+    // file b's branch carries: one changed by b, one by a, each it can run
+    // alone. Run again alone (`SBXW_TEST_ONLY`), b's fails and a's passes.
+    const NAMES: &str = "if [ -n \"$SBXW_TEST_ONLY\" ]; then cat alone > \"$SBXW_TEST_ALONE\"; exit 1; fi; \
+                         test \"$(cat verdict)\" = pass || { test -f failures && cat failures >> \"$SBXW_TEST_FAILURES\"; exit 1; }";
     let r = rig();
     branch(r.ws.path(), "a", "a.txt", "a's");
     branch(r.ws.path(), "b", "verdict", "fail");
-    branch_commit(r.ws.path(), "b", "failures", "{\"suite\":\"unit\",\"name\":\"verdict_holds\",\"files\":[\"verdict\"]}\n{\"suite\":\"unit\",\"name\":\"a_reads\",\"files\":[\"a.txt\"]}\n");
+    branch_commit(
+        r.ws.path(),
+        "b",
+        "failures",
+        "{\"suite\":\"unit\",\"name\":\"verdict_holds\",\"files\":[\"verdict\"],\"runs_alone\":true}\n{\"suite\":\"unit\",\"name\":\"a_reads\",\"files\":[\"a.txt\"],\"runs_alone\":true}\n",
+    );
+    branch_commit(r.ws.path(), "b", "alone", "{\"suite\":\"unit\",\"name\":\"verdict_holds\",\"outcome\":\"failed\"}\n{\"suite\":\"unit\",\"name\":\"a_reads\",\"outcome\":\"passed\"}\n");
     r.plan("p1", &["a"], Some(NAMES));
     r.plan("p2", &["b"], Some(NAMES));
     let before = r.main();
@@ -159,7 +167,13 @@ async fn a_failed_battery_fails_the_batch_and_proposed_again_without_one_plan_it
     assert_eq!(named, [("verdict_holds", Some(("p2", "b"))), ("a_reads", Some(("p1", "a")))]);
     let line = r.lead_line(&format!("[sbxw] CI failed for batch {}", old.id)).await;
     assert!(line.contains("=== Attempt 1 of 2 ==="), "{line}");
-    assert!(line.contains("- verdict_holds: not run alone; attributed to sbxw/b (plan p2)") && line.contains("- a_reads: not run alone; attributed to sbxw/a (plan p1)"), "{line}");
+    // Each with what it came to alone: a real failure, and one possibly
+    // flaky; the batch failed all the same.
+    assert_eq!(old.failed_tests.iter().map(|f| f.alone).collect::<Vec<_>>(), [Some(Outcome::Failed), Some(Outcome::Passed)]);
+    assert_eq!(old.state, BatchState::Failed, "a test that passed alone never passes the batch");
+    assert!(line.contains("- verdict_holds: failed alone: a real failure; attributed to sbxw/b (plan p2)"), "{line}");
+    assert!(line.contains("- a_reads: passed alone: possibly flaky; attributed to sbxw/a (plan p1)"), "{line}");
+    assert_eq!(r.fake.log().iter().filter(|c| c.contains("sbxw-tests-alone")).count(), 1, "rerun once, after the retry");
     let new = r.batch(&[("p1", "a")]).await;
     assert_eq!(r.bstate(&old.id), BatchState::Replaced);
     assert!(!r.has_ci_branch(&old.id), "the replaced batch's branch is removed");
