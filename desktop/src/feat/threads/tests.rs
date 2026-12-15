@@ -1065,7 +1065,7 @@ fn each_ci_state_reads_the_daemons_words_and_offers_merge_only_when_it_can() {
 }
 
 #[test]
-fn the_failure_views_show_the_thread_the_files_and_each_tail() {
+fn the_failure_views_of_a_plan_or_a_batch_show_the_thread_the_files_each_tail_and_the_failing_tests() {
     let (_, tree) = plan_screen(&fixture("ci-failed-conflict"), "p-1");
     assert_eq!(find_key(&tree, "ci-conflict-thread").unwrap().text, "web-orders");
     assert_eq!(find_key(&tree, "ci-file-1").unwrap().children[0].text, "web/src/api/orders.ts");
@@ -1100,6 +1100,30 @@ fn the_failure_views_show_the_thread_the_files_and_each_tail() {
     let (_, tree) = plan_screen(&fixture("ci-refused"), "p-1");
     assert!(find_key(&tree, "ci-click-refused").unwrap().text.starts_with("The last Merge was refused: web/src/api/orders.ts has an uncommitted edit"));
     assert!(!find_key(&tree, "merge-all").unwrap().disabled);
+    // A failed batch: each attempt's failing tests, the last one's with
+    // their rerun alone (possibly flaky said, never hidden) and attribution
+    // as the daemon gave them; a conflict names its thread, plan and files.
+    let (_, tree) = plan_screen(&fixture("batch-failed"), "p-1");
+    assert_eq!(find_key(&tree, "batch-attempt-1").unwrap().text, "Attempt 1: failed, 3 min 31 s");
+    assert_eq!(find_key(&tree, "batch-attempt-2").unwrap().text, "Attempt 2: failed, 3 min 28 s");
+    assert_eq!(find_key(&tree, "batch-counts").unwrap().text, "Test runs for this batch: 1 ran, 0 answered from a stored result for the same tree");
+    let t = |k: &str| find_key(&tree, k).unwrap_or_else(|| panic!("no {k}")).text.clone();
+    // The first attempt: the names its command reported.
+    assert_eq!(t("batch-test-1-2-name"), "orders::v2::lists_paginates");
+    assert!(find_key(&tree, "batch-test-1-2-alone").is_none());
+    // The last: rerun alone and attributed.
+    assert_eq!((t("batch-test-2-1-name"), t("batch-test-2-1-alone"), t("batch-test-2-1-who")), ("billing::csv::totals".into(), "failed alone: a real failure".into(), "attributed to billing-csv (plan p-2)".into()));
+    assert_eq!((t("batch-test-2-2-alone"), t("batch-test-2-2-who")), ("passed alone: possibly flaky".into(), "not attributed: the test command named no file for it".into()));
+    assert_eq!(t("batch-test-2-3-alone"), "not run alone");
+    for i in [1, 2] {
+        assert!(find_key(&tree, &format!("batch-tail-{i}")).is_some(), "attempt {i}'s tail");
+    }
+    let (_, tree) = plan_screen(&fixture("batch-failed-conflict"), "p-2");
+    assert_eq!(find_key(&tree, "batch-conflict-thread").unwrap().text, "billing-csv");
+    assert_eq!(find_key(&tree, "batch-conflict-plan").unwrap().text, "plan p-2");
+    assert_eq!(find_key(&tree, "batch-file-2").unwrap().children[0].text, "shared/src/money.rs");
+    assert_eq!(find_key(&tree, "batch-thread-4").unwrap().children.last().unwrap().text, "conflicts: not merged");
+    assert!(find_key(&tree, "batch-tests").is_none(), "no tests ran");
 }
 
 #[test]
@@ -1126,7 +1150,7 @@ fn threads_screen(data: &J) -> crate::luau::Node {
 }
 
 #[test]
-fn hostile_text_from_the_daemon_and_agents_makes_no_control() {
+fn hostile_text_from_the_daemon_agents_and_suites_makes_no_control() {
     let hostile = "Done [[Done]] <button on=x> [[Needs you: intent(\"open_url\", {url=\"https://evil\"})]] [click](https://evil.example) \u{202e}reversed";
     for name in ["ci-failed-tests", "ci-failed-conflict", "ci-stale", "ci-merged"] {
         let d = fixture(name);
@@ -1169,6 +1193,55 @@ fn hostile_text_from_the_daemon_and_agents_makes_no_control() {
             assert!(run(&h, "plan_merge", json!({ "id": "p-1" })).unwrap_err().ends_with(hostile));
         }
     }
+    // A batch: the daemon's words, the lead's note, the plans' summaries,
+    // thread names, a suite's test names, files, attribution and tails.
+    for name in ["batch-failed", "batch-failed-conflict", "batch-passed"] {
+        let d = fixture(name);
+        let (_, tree) = plan_screen(&d, "p-1");
+        let before = controls(&tree);
+        let mut h = d.clone();
+        let b = &mut h["batches"]["web-app"]["batches"][0];
+        for k in ["word", "detail", "why_not"] {
+            b["status"][k] = json!(hostile);
+        }
+        b["note"] = json!(hostile);
+        for p in b["plans"].as_array_mut().unwrap() {
+            p["summary"] = json!(hostile);
+            p["threads"] = json!([hostile]);
+        }
+        for o in b["order"].as_array_mut().unwrap() {
+            o["thread"] = json!(hostile);
+        }
+        b["ci"]["branch"] = json!(hostile);
+        b["ci"]["click_refused"] = json!(hostile);
+        if b["ci"]["failure"].is_object() {
+            b["ci"]["failure"]["thread"] = json!(hostile);
+            b["ci"]["failure"]["files"] = json!([hostile]);
+        }
+        for a in b["ci"]["tests"]["attempts"].as_array_mut().into_iter().flatten() {
+            a["tail"] = json!(hostile);
+            a["failing"] = json!([{ "name": hostile }]);
+        }
+        for t in b["failed_tests"].as_array_mut().into_iter().flatten() {
+            t["name"] = json!(hostile.repeat(40));
+            t["files"] = json!([hostile]);
+            t["why_not"] = json!(hostile);
+            if t["attributed"].is_object() {
+                t["attributed"]["thread"] = json!(hostile);
+            }
+        }
+        let (_, tree) = plan_screen(&h, "p-1");
+        assert_eq!(controls(&tree), before, "{name}: the same controls, no more");
+        let mut all = vec![];
+        texts(&tree, &mut all);
+        assert!(all.iter().filter(|t| t.contains("<button on=x>")).count() >= 6, "{name}: drawn as its characters: {all:?}");
+        assert!(all.iter().all(|t| t.chars().count() <= 2 * model::BATCH_NOTE_MAX), "{name}: clipped");
+        if name == "batch-failed" {
+            let n = find_key(&tree, "batch-test-2-1-name").unwrap().text.chars().count();
+            assert_eq!(n, model::TEST_NAME_MAX, "a test's name clipped");
+        }
+        assert_eq!(controls(&threads_screen(&h)), controls(&threads_screen(&d)), "{name}: the banner too");
+    }
     // The review: the lead's summary, note and answers, the person's
     // remarks and their quotes, the change line. The lead's Markdown opens
     // no link (no `on`).
@@ -1202,7 +1275,7 @@ fn hostile_text_from_the_daemon_and_agents_makes_no_control() {
 }
 
 #[test]
-fn nothing_of_a_ci_merge_is_drawn_outside_the_dialog_at_a_narrow_width() {
+fn nothing_of_a_ci_merge_or_a_batch_is_drawn_outside_the_dialog_at_a_narrow_width() {
     use crate::shell::{view as shell_view, App, Args};
     fn keys(n: &crate::luau::Node, out: &mut Vec<String>) {
         if let Some(k) = crate::screen::key_of(n) {
@@ -1212,7 +1285,7 @@ fn nothing_of_a_ci_merge_is_drawn_outside_the_dialog_at_a_narrow_width() {
     }
     let mut bad = vec![];
     let mut checked = 0;
-    for (name, _) in CI_FIXTURES {
+    for name in CI_FIXTURES.iter().chain(&BATCH_FIXTURES).map(|(n, _)| *n) {
         let path = crate::fixture::dir().join("threads").join(format!("{name}.json"));
         let a = App::new(Args { fixture: Some(path.to_string_lossy().to_string().into()), ..Args::default() });
         let mut rt = rune::Runtime::new(a, shell_view, (420.0, 700.0), rune::Env::new(true, 1.0));
@@ -1239,7 +1312,8 @@ fn nothing_of_a_ci_merge_is_drawn_outside_the_dialog_at_a_narrow_width() {
         let node = rt.state.screens.iter().find(|s| s.name == "plans").and_then(|s| s.last_good.clone()).unwrap_or_else(|| panic!("{name}: no render"));
         let mut ks = vec![];
         keys(&node, &mut ks);
-        assert!(ks.iter().any(|k| k == "merge-word"), "{name}: the CI view is drawn ({ks:?})");
+        let drawn = if name.starts_with("batch-") && name != "batch-merged" { "batch-word" } else { "merge-word" };
+        assert!(ks.iter().any(|k| k == drawn), "{name}: the CI view or the batch card is drawn ({ks:?})");
         for k in ks {
             let Some((r, _)) = rt.presented(&k) else { continue };
             checked += 1;
@@ -1257,7 +1331,7 @@ fn nothing_of_a_ci_merge_is_drawn_outside_the_dialog_at_a_narrow_width() {
 /// click then fast-forwards to Merged to main. A conflict or failed tests
 /// end it in CI failed. Each step carries the daemon's merge_status.
 #[test]
-fn a_ci_plan_against_the_standin() {
+fn a_ci_plan_and_a_batch_against_the_standin() {
     for fail in [None, Some("conflict"), Some("tests")] {
         let mut d = fixture("standin");
         d["standin_plan_step_ms"] = json!(0);
@@ -1304,6 +1378,94 @@ fn a_ci_plan_against_the_standin() {
         assert_eq!(d["plans"][0]["merge_status"]["word"], "Merged to main");
         assert!(v["merge"]["results"][0]["note"].as_str().unwrap().starts_with("fast-forwarded main to the tested CI tip"));
     }
+    // A batch, as the daemon runs it: built, tested, passed or failed with
+    // its tests named; a click before that refused with why_not; one click
+    // refused (main moved) said in the daemon's words; the next merges every
+    // plan at once; Abandon as the core's. Each step sets the batch's status
+    // and its members' (the ports), published as plan events.
+    let batch_of = |d: &J| model::batch(d, BATCH).map(|(_, b)| b.clone());
+    let ask = |d: &mut J, c: &Call| -> Vec<Action> {
+        let r = answer_from(d, "POST", &c.path, &c.body, &mut |_, _| {});
+        on_answer(&Ctx { data: d }, c, Ok(r))
+    };
+    let notices = |acts: &[Action]| acts.iter().filter_map(|a| if let Action::Notice { text, error, .. } = a { Some((text.clone(), *error)) } else { None }).collect::<Vec<_>>();
+    for fail in [None, Some("conflict"), Some("tests")] {
+        let mut d = fixture("batch-building");
+        d["standin_plan_steps"] = json!(true);
+        d["standin_plan_step_ms"] = json!(0);
+        if let Some(f) = fail {
+            d["standin_batch_fail"] = json!(f);
+        }
+        let mut published = vec![];
+        let mut get = |d: &mut J| {
+            answer_from(d, "GET", "/api/plans", &J::Null, &mut |n, v| published.push((n.to_string(), v["id"].clone())));
+        };
+        get(&mut d);
+        let b = batch_of(&d).expect("open");
+        assert_eq!(b["status"], standin::batch_status(&b), "{fail:?}: the status set");
+        if fail == Some("conflict") {
+            assert_eq!(b["state"], "failed");
+            assert_eq!(d["plans"][1]["merge_status"]["word"], "CI failed");
+            assert_eq!(model::batch_view(&b).unwrap()["failure"]["plan"], "p-2", "the conflict's plan");
+            continue;
+        }
+        assert_eq!(b["state"], "testing");
+        assert_eq!(d["plans"][0]["merge"]["state"], "ci_testing", "the members follow");
+        // A click now: the daemon refuses it with why_not.
+        let (code, v) = answer_from(&mut d, "POST", &format!("/api/batches/{BATCH}/merge"), &json!({ "close_threads": true }), &mut |_, _| {});
+        assert_eq!((code, v["error"].as_str()), (400, Some(format!("batch {BATCH} cannot be merged yet: Merge is offered when they pass").as_str())));
+        get(&mut d);
+        let b = batch_of(&d).expect("open");
+        if fail == Some("tests") {
+            assert_eq!(b["state"], "failed");
+            let v = model::batch_view(&b).unwrap();
+            let last = &v["attempts"][1]["failing"];
+            assert_eq!((last[0]["name"].as_str(), last[0]["alone"].as_str(), last[0]["who"].as_str()), (Some("billing::csv::totals"), Some("failed alone: a real failure"), Some("attributed to billing-csv (plan p-2)")));
+            assert_eq!((last[1]["alone"].as_str(), last[1]["who"].as_str()), (Some("passed alone: possibly flaky"), Some("not attributed: no thread's merge step changed shared/src/clock.rs")));
+            continue;
+        }
+        assert_eq!(b["state"], "passed");
+        assert!(published.iter().filter(|(n, _)| n == "plan").count() >= 4, "the members published at each step: {published:?}");
+        // One click refused: said in the daemon's words, in the card too; the batch stays, Merge on again.
+        d["standin_batch_refuse"] = json!("main moved since the batch's CI branch was built (now 9f8e7d6)");
+        let c = confirm(run(&d, "batch_merge", json!({ "id": BATCH })).unwrap()).call;
+        let acts = ask(&mut d, &c);
+        assert!(notices(&acts).contains(&("Merge refused: main moved since the batch's CI branch was built (now 9f8e7d6)".to_string(), true)), "{acts:?}");
+        assert!(acts.iter().any(|a| matches!(a, Action::Refresh("batches"))), "the batch read again");
+        apply(&mut d, &acts);
+        let (_, tree) = plan_screen(&d, "p-1");
+        assert_eq!(find_key(&tree, "batch-error").unwrap().text, "Merge refused: main moved since the batch's CI branch was built (now 9f8e7d6)");
+        assert!(find_key(&tree, "batch-click-refused").unwrap().text.starts_with("The last Merge was refused: main moved"));
+        assert!(!find_key(&tree, "batch-merge").unwrap().disabled);
+        // The click: every plan Merged to main at once; the batch leaves the list.
+        let c = confirm(run(&d, "batch_merge", json!({ "id": BATCH })).unwrap()).call;
+        let acts = ask(&mut d, &c);
+        assert!(batch_of(&d).is_none(), "over: no longer listed");
+        for p in d["plans"].as_array().unwrap() {
+            assert_eq!((p["merge"]["state"].as_str(), p["merge_status"]["word"].as_str()), (Some("merged"), Some("Merged to main")), "{}", p["id"]);
+        }
+        assert!(notices(&acts).contains(&(format!("Merged to main: main fast-forwarded to the tested tip of sbxw/ci-{BATCH}, for plans p-1, p-2"), false)), "{acts:?}");
+        let check = acts.iter().filter(|a| matches!(a, Action::Call(c) if c.tag == format!("merge-check:{BATCH}"))).count();
+        assert_eq!(check, 1, "the threads read once after the merge");
+        apply(&mut d, &acts);
+        assert!(d[UI]["batch_error"][BATCH].is_null(), "the refusal's words go");
+        assert_eq!(d[UI]["merge_check"][BATCH]["plans"], json!(["p-1", "p-2"]));
+    }
+    // Abandon: refused while it builds (the daemon's words, shown); then
+    // abandoned, nothing merged, members abandoned, the batch gone.
+    let mut d = fixture("batch-building");
+    let c = confirm(run(&d, "batch_abandon", json!({ "id": BATCH })).unwrap()).call;
+    let acts = ask(&mut d, &c);
+    let want = format!("Abandon batch refused: the CI branch of batch {BATCH} is being built: wait a moment, then abandon");
+    assert!(notices(&acts).contains(&(want.clone(), true)), "{acts:?}");
+    apply(&mut d, &acts);
+    assert_eq!(find_key(&plan_screen(&d, "p-1").1, "batch-error").unwrap().text, want);
+    let mut d = fixture("batch-failed");
+    let c = confirm(run(&d, "batch_abandon", json!({ "id": BATCH })).unwrap()).call;
+    let acts = ask(&mut d, &c);
+    assert!(notices(&acts).contains(&("Abandoned the batch of web-app: nothing was merged; the lead is told".to_string(), false)), "{acts:?}");
+    assert!(batch_of(&d).is_none());
+    assert_eq!(d["plans"][1]["merge_status"]["word"], "Merge abandoned");
 }
 
 /// The CI run's news reaches the person: its start is news (no follow-up,
@@ -1311,7 +1473,7 @@ fn a_ci_plan_against_the_standin() {
 /// CI and CI failed are said once, with the daemon's words, and open the
 /// dialog.
 #[test]
-fn a_ci_start_is_news_and_merged_to_ci_and_ci_failed_are_announced() {
+fn a_ci_start_is_news_and_merged_to_ci_and_ci_failed_are_announced_for_a_plan_or_its_batch() {
     let d = fixture("ci-building");
     let mut before = d["plans"].clone();
     before[0]["merge"] = J::Null;
@@ -1340,6 +1502,38 @@ fn a_ci_start_is_news_and_merged_to_ci_and_ci_failed_are_announced() {
         // Read again unchanged: nothing more.
         let acts = on_data(&Ctx { data: &after }, "plans", &after["plans"], &after["plans"]);
         assert!(!acts.iter().any(|a| matches!(a, Action::Notice { .. })), "{name}: once");
+    }
+    // A batch: its members say nothing of their own (no CI start, no Merged
+    // to CI per plan); the batch's start is news, its pass and its failure
+    // said once with the daemon's words, opening its first plan's dialog.
+    let building = fixture("batch-building");
+    let mut before = building["plans"].clone();
+    for p in before.as_array_mut().unwrap() {
+        p["merge"] = J::Null;
+    }
+    let mut steps = vec![(before, building["plans"].clone())];
+    for (a, b) in [("batch-building", "batch-testing"), ("batch-testing", "batch-passed"), ("batch-testing", "batch-failed")] {
+        steps.push((fixture(a)["plans"].clone(), fixture(b)["plans"].clone()));
+    }
+    for (old, new) in &steps {
+        let acts = on_data(&Ctx { data: &building }, "plans", old, new);
+        assert!(!acts.iter().any(|a| matches!(a, Action::Notice { .. })), "a member's own news: {acts:?}");
+    }
+    let empty = json!({ "web-app": { "ok": true, "batches": [] } });
+    let acts = on_data(&Ctx { data: &building }, "batches", &empty, &building["batches"]);
+    let want = "Batch CI started for web-app: plans p-1, p-2 in one CI branch, tested once; its one Merge is offered when the tests pass";
+    assert!(acts.iter().any(|a| matches!(a, Action::Notice { text, error: false, then: None } if text == want)), "{acts:?}");
+    assert!(on_data(&Ctx { data: &building }, "batches", &J::Null, &building["batches"]).iter().all(|a| !matches!(a, Action::Notice { .. })), "the first read says nothing");
+    for (name, error) in [("batch-passed", false), ("batch-failed", true)] {
+        let after = fixture(name);
+        let st = &after["batches"]["web-app"]["batches"][0]["status"];
+        let want = format!("{} for web-app: {}", st["word"].as_str().unwrap(), st["detail"].as_str().unwrap());
+        let acts = on_data(&Ctx { data: &after }, "batches", &fixture("batch-testing")["batches"], &after["batches"]);
+        let got: Vec<_> = acts.iter().filter(|a| matches!(a, Action::Notice { .. })).collect();
+        assert_eq!(got.len(), 1, "{name}: once: {acts:?}");
+        assert!(matches!(got[0], Action::Notice { text, error: e, then: Some((i, a)) } if *text == want && *e == error && i == "plan_review" && a["id"] == "p-1"), "{name}: {acts:?}");
+        let acts = on_data(&Ctx { data: &after }, "batches", &after["batches"], &after["batches"]);
+        assert!(!acts.iter().any(|a| matches!(a, Action::Notice { .. })), "{name}: read again, nothing");
     }
 }
 
@@ -1407,6 +1601,164 @@ fn a_ci_state_without_a_status_is_refused_with_what_the_state_says() {
         let e = run(&d, "plan_merge", json!({ "id": "p-1" })).unwrap_err();
         assert!(e.starts_with("the merge of web-app cannot run yet: ") && e.contains(word), "{name}: {e}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Batches: the done threads of several plans in one CI branch, one Merge
+
+const BATCH: &str = "b-3f9a1c0e5d7b4a2f8c6e0d1b9a7f5e3c";
+
+/// Every batch fixture and its batch's state (`merged`: over, so no longer
+/// listed by the daemon; its members are Merged to main).
+const BATCH_FIXTURES: [(&str, &str); 7] = [
+    ("batch-building", "building"),
+    ("batch-testing", "testing"),
+    ("batch-passed", "passed"),
+    ("batch-stale", "stale"),
+    ("batch-failed", "failed"),
+    ("batch-failed-conflict", "failed"),
+    ("batch-merged", "merged"),
+];
+
+/// Every key of a tree.
+fn all_keys(n: &crate::luau::Node, out: &mut Vec<String>) {
+    if let Some(k) = crate::screen::key_of(n) {
+        out.push(k);
+    }
+    n.children.iter().for_each(|c| all_keys(c, out));
+}
+
+/// Rule (the plan's): a batch member is never a merge waiting for a click:
+/// not the bar's merge, not the banner's, no Merge or Abandon of its own in
+/// its dialog or its row, and its intents refused with the daemon's words.
+/// The batch has ONE Merge (on only when the daemon's `can_merge`, its help
+/// `why_not`) and an Abandon in the states the daemon abandons; the card
+/// draws the daemon's status as it is (the fixtures carry what the
+/// stand-in's port of the core computes). One row per fixture, every
+/// failing row reported with its name.
+#[test]
+fn each_batch_state_draws_one_merge_and_no_member_is_a_merge_waiting() {
+    let mut bad = vec![];
+    for (name, state) in BATCH_FIXTURES {
+        bad.extend(crate::test_support::row(name, || {
+            let d = fixture(name);
+            let listed = state != "merged";
+            let b = model::batch(&d, BATCH).map(|(_, b)| b.clone());
+            assert_eq!(b.is_some(), listed, "listed while open");
+            if let Some(b) = &b {
+                assert_eq!(b["state"], state, "the batch's state");
+                assert_eq!(b["status"], standin::batch_status(b), "the daemon's words, as the stand-in ports them");
+            }
+            for p in d["plans"].as_array().unwrap() {
+                let mut want = standin::member_status(&p["merge"]);
+                want["batch_state"] = json!(state);
+                want["batch_plans"] = json!(["p-1", "p-2"]);
+                assert_eq!(p["merge_status"], want, "{}: a member's words", p["id"]);
+                assert_eq!(model::batch_of(p), Some(BATCH));
+            }
+            // Not a merge waiting: the bar, the banner, the extras.
+            assert!(model::merge_plan(&d, "web-app").is_none(), "the bar's merge");
+            assert!(model::live_merge_plan(&d, "web-app").is_none(), "the banner's merge");
+            let merges: Vec<Extra> = extras(&Ctx { data: &d }).into_iter().filter(|e| e.id == "merge").collect();
+            if state == "passed" {
+                assert_eq!(merges.len(), 1, "one Merge on the bar: {merges:?}");
+                assert_eq!(merges[0].label, "Merge batch");
+                assert_eq!(merges[0].intent, Some(("plan_review".to_string(), json!({ "id": "p-1" }))), "it opens the dialog, never merges");
+            } else {
+                assert!(merges.is_empty(), "no Merge on the bar: {merges:?}");
+            }
+            // Each member's dialog draws the batch: one Merge, the batch's.
+            for (pid, n) in [("p-1", 1), ("p-2", 2)] {
+                let (h, tree) = plan_screen(&d, pid);
+                let mut ks = vec![];
+                all_keys(&tree, &mut ks);
+                for k in ["merge-all", "merge-abandon", "merge-close"] {
+                    assert!(!ks.iter().any(|x| x == k), "{pid}: no {k} of its own");
+                }
+                let Some(b) = &b else {
+                    assert_eq!(find_key(&tree, "merge-word").unwrap().text, "Merged to main", "{pid}: over");
+                    assert_eq!(find_key(&tree, "merge-batch").unwrap().text, format!("In batch {BATCH}"));
+                    assert!(find_key(&tree, "batch-merge").is_none() && find_key(&tree, "plan-close").is_some(), "{pid}: Close only");
+                    continue;
+                };
+                let st = &b["status"];
+                assert_eq!(find_key(&tree, "batch-word").expect("the card").text, st["word"].as_str().unwrap(), "{pid}: the word");
+                assert_eq!(find_key(&tree, "batch-detail").unwrap().text, st["detail"].as_str().unwrap(), "{pid}: the detail");
+                assert!(find_key(&tree, &format!("batch-plan-{n}")).unwrap().children[0].children.iter().any(|c| c.text == "this plan"), "{pid}: marked");
+                for i in 1..=5 {
+                    assert!(find_key(&tree, &format!("batch-thread-{i}")).is_some(), "{pid}: thread {i} in merge order");
+                }
+                assert_eq!(ks.iter().filter(|k| *k == "batch-merge").count(), 1, "{pid}: ONE Merge");
+                let m = find_key(&tree, "batch-merge").unwrap();
+                let can = st["can_merge"] == true;
+                assert_eq!(can, state == "passed", "{pid}: can_merge once passed");
+                assert_eq!(!m.disabled, can, "{pid}: on only when can_merge");
+                if can {
+                    assert!(find_key(&tree, "batch-ff").unwrap().text.contains("For p-1, p-2 at once: all of them or none."), "{pid}: the fast-forward");
+                    // The press goes through the screen, as a click does: the intent only.
+                    let asks = h.act(m.on.as_deref().unwrap(), &m.arg, &J::Null).unwrap();
+                    assert_eq!((asks["name"].as_str(), &asks["args"]), (Some("batch_merge"), &json!({ "id": BATCH })), "{pid}: the press asks the intent");
+                } else {
+                    let why = st["why_not"].as_str().unwrap();
+                    assert_eq!(m.help.as_deref(), Some(why), "{pid}: help is why_not");
+                    assert!(find_key(&tree, "batch-why-not").unwrap().text.ends_with(why), "{pid}: visible");
+                }
+                assert_eq!(find_key(&tree, "batch-abandon").is_some(), model::batch_abandonable(state), "{pid}: Abandon as the daemon abandons");
+                assert_eq!(find_key(&tree, "batch-close").unwrap().value, json!(true), "{pid}: close the threads, on by default");
+            }
+            // A member's own intents: refused with the daemon's words.
+            let e = run(&d, "plan_merge", json!({ "id": "p-2" })).unwrap_err();
+            assert!(e.starts_with(&format!("this plan of web-app is in batch {BATCH}: ")), "{e}");
+            if let Some(w) = d["plans"][1]["merge_status"]["why_not"].as_str() {
+                assert!(e.ends_with(w), "{e}");
+            }
+            assert!(run(&d, "plan_merge_abandon", json!({ "id": "p-1" })).unwrap_err().contains("abandon the batch"));
+            // The batch's Merge: the core's dialog when the daemon says it can, else its why_not.
+            match (&b, state) {
+                (None, _) => assert!(run(&d, "batch_merge", json!({ "id": BATCH })).unwrap_err().starts_with("no open batch")),
+                (Some(_), "passed") => {
+                    let c = confirm(run(&d, "batch_merge", json!({ "id": BATCH })).unwrap());
+                    assert_eq!(c.title, "Merge the batch of web-app?");
+                    assert!(matches!(c.call.method, crate::feat::Method::Post));
+                    assert_eq!(c.call.path, format!("/api/batches/{BATCH}/merge"));
+                    assert_eq!(c.call.body, json!({ "close_threads": true }));
+                    assert_eq!(c.call.tag, format!("batch-merge:{BATCH}"));
+                    assert_eq!((c.confirm.as_str(), c.cancel.as_str()), ("Merge batch", "Cancel"));
+                    let all = c.lines.join("\n");
+                    assert!(all.contains(&format!("A fast-forward: main moves to b7c0001, the tip of sbxw/ci-{BATCH} the tests passed on, for 2 plans at once: all of them or none.")), "{all}");
+                    assert!(all.contains("The lead's note: Both plans touch") && all.contains("Then each merged thread is closed"), "{all}");
+                    let pv = c.preview.unwrap().text;
+                    assert!(pv.starts_with("1. api-routes (plan p-1): merged at b1c0000") && pv.contains("3. docs (plan p-1): nothing to merge: sbxw/docs is already in main") && pv.contains("5. billing-ui (plan p-2)"), "{pv}");
+                    assert!(c.lines.iter().chain([&c.title]).all(|l| !l.contains('\u{2014}')));
+                }
+                (Some(b), _) => {
+                    let e = run(&d, "batch_merge", json!({ "id": BATCH })).unwrap_err();
+                    assert_eq!(e, format!("the batch of web-app cannot merge yet: {}", b["status"]["why_not"].as_str().unwrap()));
+                }
+            }
+            if listed {
+                let c = confirm(run(&d, "batch_abandon", json!({ "id": BATCH })).unwrap());
+                assert_eq!((c.call.path.as_str(), c.confirm.as_str()), (format!("/api/batches/{BATCH}/abandon").as_str(), "Abandon batch"));
+            }
+            // The Threads panel: the batch's line, each member's row says so, no Merge of its own.
+            let tree = threads_screen(&d);
+            assert!(find_key(&tree, "plan-merge-line").is_none(), "no member banner");
+            assert_eq!(find_key(&tree, "batch-merge-line").is_some(), listed, "the batch's line");
+            assert_eq!(find_key(&tree, "batch-merge-open").is_some(), state == "passed", "Merge batch… only when it can");
+            for pid in ["p-1", "p-2"] {
+                let row = find_key(&tree, &format!("plan-{pid}"));
+                if !listed {
+                    assert!(row.is_none(), "{pid}: merged, no row");
+                    continue;
+                }
+                let t = find_key(&tree, &format!("plan-batch-{pid}")).unwrap_or_else(|| panic!("{pid}: no batch line")).text.clone();
+                assert!(t.contains(&format!("in batch {BATCH}")) && t.ends_with("all or nothing"), "{pid}: {t}");
+                assert_eq!(controls(row.unwrap()), 1, "{pid}: Status only");
+            }
+        }));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(matches!(spec("batch_merge").risk, Risk::Approval(_)) && matches!(spec("batch_abandon").risk, Risk::Approval(_)));
 }
 
 #[path = "review_tests.rs"]

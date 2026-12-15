@@ -1129,10 +1129,8 @@ fn batch_settle(st: &mut Standin, sb: &str, i: usize) -> Vec<J> {
         p["merge"]["state"] = json!(member_state(&state));
         p["merge"]["batch"] = b["id"].clone();
         p["merge_status"] = member_status(&p["merge"]);
-        if b["state"] != "merged" && b["state"] != "abandoned" {
-            p["merge_status"]["batch_state"] = json!(state);
-            p["merge_status"]["batch_plans"] = json!(plans_of);
-        }
+        p["merge_status"]["batch_state"] = json!(state);
+        p["merge_status"]["batch_plans"] = json!(plans_of);
         p["updated_ms"] = json!(now_ms());
         members.push(p.clone());
     }
