@@ -515,7 +515,8 @@ impl App {
         let mut out: BTreeMap<String, Waiting> = BTreeMap::new();
         for p in self.plans_list().iter() {
             let plan = p.state == PlanState::Pending && !p.closed;
-            let merge = p.merge.as_ref().is_some_and(|m| matches!(m.state, MergeState::Proposed | MergeState::MergedCi));
+            // A batch's member: its click is the batch's, never pushed.
+            let merge = p.merge.as_ref().is_some_and(|m| matches!(m.state, MergeState::Proposed | MergeState::MergedCi) && sbxw_core::plans::merge_status(m).can_merge);
             if plan || merge {
                 let w = out.entry(p.sandbox.clone()).or_default();
                 // A plan still pending counts as a plan, else its merge.

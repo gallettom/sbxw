@@ -10,7 +10,7 @@ use crate::svc::plans::MergePins;
 use crate::svc::testq::TestAsk;
 use sbxw_core::inbox::Kind;
 use sbxw_core::messages;
-use sbxw_core::plans::{merge_status, Built, CiFailKind, CiFailure, CiSkip, CiStep, CiTests, Merge, MergeResult, MergeState, Plan, PlanState, Variant};
+use sbxw_core::plans::{merge_status, Batch, BatchState, Built, Rebuild, CiFailKind, CiFailure, CiSkip, CiStep, CiTests, Merge, MergeResult, MergeState, Plan, PlanState, Variant};
 use sbxw_core::session::SessionKind;
 use sbxw_core::testq::{JobState, Took};
 use sbxw_core::{SandboxRef, ThreadName};
@@ -21,7 +21,13 @@ use std::time::Duration;
 /// How often main is looked at while a plan of the sandbox has a CI run.
 const CI_WATCH_EVERY: Duration = Duration::from_secs(30);
 /// One wait on the test queue; the run waits again until the job is done.
-const CI_WAIT: Duration = Duration::from_secs(600);
+pub(super) const CI_WAIT: Duration = Duration::from_secs(600);
+
+/// The rebuild [`App::ci_schedule`] picked and recorded.
+enum Next {
+    Plan((Plan, u32)),
+    Batch(sbxw_core::plans::BatchChange, u32),
+}
 
 /// The Apps whose watch on main runs (by address: one per App).
 fn watching() -> &'static Mutex<HashSet<usize>> {
@@ -29,7 +35,7 @@ fn watching() -> &'static Mutex<HashSet<usize>> {
     W.get_or_init(Default::default)
 }
 
-fn short(c: &str) -> &str {
+pub(super) fn short(c: &str) -> &str {
     &c[..c.len().min(7)]
 }
 
@@ -221,6 +227,13 @@ impl App {
     /// cannot be read.
     async fn ci_repo(&self, plan: &Plan) -> Result<(crate::host::Host, std::path::PathBuf), String> {
         let sandbox = SandboxRef::parse(&plan.sandbox).map_err(|e| e.to_string())?;
+        self.ci_repo_at(&sandbox).await
+    }
+
+    /// The host and the root of `sandbox`'s workspace repository, or why
+    /// they cannot be read.
+    pub(super) async fn ci_repo_at(&self, sandbox: &SandboxRef) -> Result<(crate::host::Host, std::path::PathBuf), String> {
+        let sandbox = sandbox.clone();
         let ws = self.store.workspace(&sandbox).ok_or_else(|| format!("sbxw has no workspace recorded for '{sandbox}'"))?;
         let host = self.host_for(&sandbox).await.map_err(|e| format!("the host of '{sandbox}' cannot be reached: {e:#}"))?;
         let root = git::repo_root(&host, &ws, "").await.ok_or_else(|| format!("{} is not a git repository git can read", ws.display()))?;
@@ -249,7 +262,7 @@ impl App {
     }
 
     /// Main's tip in `sandbox`'s workspace repository, read on the host.
-    async fn ci_main_tip(&self, sandbox: &SandboxRef) -> Option<String> {
+    pub(super) async fn ci_main_tip(&self, sandbox: &SandboxRef) -> Option<String> {
         let ws = self.store.workspace(sandbox)?;
         let host = self.host_for(sandbox).await.ok()?;
         let root = git::repo_root(&host, &ws, "").await?;
@@ -263,7 +276,9 @@ impl App {
     pub(crate) async fn ci_schedule(self: &Arc<Self>, sandbox: &SandboxRef) {
         let s = sandbox.to_string();
         let ci_plans: Vec<Plan> = self.plans.lock().unwrap().of(&s).into_iter().filter(|p| p.state == PlanState::Approved && p.ci().is_some()).collect();
-        if !ci_plans.iter().any(|p| p.merge.as_ref().is_some_and(|m| m.state.ci_busy() || m.state == MergeState::MergedCi)) {
+        let batches: Vec<Batch> = self.plans.lock().unwrap().batches_of(&s).into_iter().filter(|b| b.state.is_open()).collect();
+        let batch_busy = batches.iter().any(|b| matches!(b.state, BatchState::Building | BatchState::Testing | BatchState::Passed | BatchState::Stale));
+        if !batch_busy && !ci_plans.iter().any(|p| p.merge.as_ref().is_some_and(|m| m.state.ci_busy() || m.state == MergeState::MergedCi)) {
             return;
         }
         let Some(main) = self.ci_main_tip(sandbox).await else { return };
@@ -300,14 +315,22 @@ impl App {
                 _ => {}
             }
         }
+        self.batch_schedule(sandbox, &batches, &main).await;
         // Picked and started under one lock: two looks at main at once never
-        // start two rebuilds.
+        // start two rebuilds. Plans' own runs and batches take turns: one
+        // rebuild at a time, the oldest pass first.
         let next = {
             let mut b = self.plans.lock().unwrap();
-            b.ci_next_rebuild(&s).and_then(|id| b.ci_rebuild(&id, &main, now_ms()).ok())
+            match b.next_rebuild(&s) {
+                Some(Rebuild::Plan(id)) => b.ci_rebuild(&id, &main, now_ms()).ok().map(Next::Plan),
+                Some(Rebuild::Batch(id)) => b.batch_rebuild(&id, &main, now_ms()).ok().map(|(c, run)| Next::Batch(c, run)),
+                None => None,
+            }
         };
-        if let Some((p, run)) = next {
-            self.ci_rebuilt(p, run);
+        match next {
+            Some(Next::Plan((p, run))) => self.ci_rebuilt(p, run),
+            Some(Next::Batch(c, run)) => self.batch_rebuilt(c, run),
+            None => {}
         }
     }
 
@@ -358,6 +381,7 @@ impl App {
                 }
             });
         }
+        self.batch_resume();
         let me = Arc::as_ptr(self) as usize;
         if !watching().lock().unwrap().insert(me) {
             return;
@@ -401,6 +425,8 @@ impl App {
             .filter(|p| p.state == PlanState::Approved && p.ci().is_some() && sandboxes.is_none_or(|s| s.contains(&p.sandbox)))
             .map(|p| p.sandbox)
             .collect();
+        // And those with an open batch, found through its member plans.
+        seen.extend(self.batch_sandboxes().into_iter().filter(|s| sandboxes.is_none_or(|n| n.contains(s))));
         seen.sort();
         seen.dedup();
         for s in seen {
@@ -414,20 +440,26 @@ impl App {
     /// abandoned or closed.
     pub(crate) async fn ci_remove(&self, plan: &Plan) {
         let Ok(sandbox) = SandboxRef::parse(&plan.sandbox) else { return };
-        let Some(ws) = self.store.workspace(&sandbox) else { return };
-        let res = match self.sbx_of(&sandbox).await {
-            Ok(sbx) => sbx.ci_remove(&sandbox.name, &ws.to_string_lossy(), &plan.id).await.map_err(|e| format!("{e:#}")),
+        self.ci_remove_id(&sandbox, &plan.id).await;
+    }
+
+    /// Remove the CI worktree and branch of `id` (a plan or a batch).
+    pub(crate) async fn ci_remove_id(&self, sandbox: &SandboxRef, id: &str) {
+        let Some(ws) = self.store.workspace(sandbox) else { return };
+        let res = match self.sbx_of(sandbox).await {
+            Ok(sbx) => sbx.ci_remove(&sandbox.name, &ws.to_string_lossy(), id).await.map_err(|e| format!("{e:#}")),
             Err(e) => Err(e),
         };
         match res {
-            Ok(()) => tracing::info!("plans: {}: CI branch and worktree removed", plan.id),
-            Err(e) => tracing::warn!("plans: {}: could not remove the CI branch: {e}", plan.id),
+            Ok(()) => tracing::info!("plans: {id}: CI branch and worktree removed"),
+            Err(e) => tracing::warn!("plans: {id}: could not remove the CI branch: {e}"),
         }
     }
 
     /// The plan was closed (lead mode ended, closed from the Kanban): a CI
     /// run not merged is over and its branch removed.
     pub(crate) async fn ci_close(self: &Arc<Self>, id: &str) {
+        self.batch_member_closed(id).await;
         let job = self.plan(id).and_then(|p| p.ci().and_then(|c| c.job.clone()));
         let closed = self.plans.lock().unwrap().ci_closed(id, now_ms());
         if let Some(p) = closed {

@@ -495,7 +495,9 @@ impl App {
     }
 
     fn l2_proposed_merges(&self) -> Vec<Plan> {
-        self.plans_list().into_iter().filter(|p| p.merge.as_ref().is_some_and(|m| matches!(m.state, MergeState::Proposed | MergeState::MergedCi))).collect()
+        // A batch's member is Merged to CI too, but its click is the
+        // batch's (`can_merge` false): never offered as a merge of its own.
+        self.plans_list().into_iter().filter(|p| p.merge.as_ref().is_some_and(|m| matches!(m.state, MergeState::Proposed | MergeState::MergedCi) && sbxw_core::plans::merge_status(m).can_merge)).collect()
     }
 
     fn mask(&self) -> impl Fn(&str) -> String {

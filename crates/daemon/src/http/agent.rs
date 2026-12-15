@@ -14,7 +14,7 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use sbxw_core::agents::{CostReport, ModelReport};
-use sbxw_core::plans::{DistillItem, PlanThread, ThreadState, Variant};
+use sbxw_core::plans::{BatchThread, DistillItem, PlanThread, ThreadState, Variant};
 use sbxw_core::relay::{agent_view, agent_view_part, RelayKind};
 use sbxw_core::usage::Reading;
 use sbxw_core::{SandboxRef, ThreadName};
@@ -47,6 +47,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/plans/remarks", post(plan_remarks))
         .route("/api/plans/revise", post(plan_revise))
         .route("/api/plans/propose_merge", post(propose_merge))
+        .route("/api/plans/propose_batch", post(propose_batch))
         .route("/api/plans/report", post(report))
         .route("/api/plans/mark_done", post(mark_done))
         .route("/api/lead/ack", post(lead_ack))
@@ -553,6 +554,47 @@ async fn propose_merge(State(app): S, Agent(me): Agent, Json(b): Json<MergePropo
     app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
     let plan = app.plan_propose_merge_checked(&b.id, &me, b.order, &b.note, b.distillate).await?;
     Ok(ok_with(json!({ "plan": app.plan_view(&plan) })))
+}
+
+#[derive(Deserialize)]
+struct BatchProposeBody {
+    /// The calling session's agent process and name, from its relay server
+    /// (svc::lead: only the lead's process may act as lead).
+    #[serde(default)]
+    agent_proc: Option<String>,
+    #[serde(default)]
+    session_name: Option<String>,
+    /// The merge order across plans: each thread with its plan.
+    order: Vec<BatchThread>,
+    #[serde(default)]
+    note: String,
+    /// The plans the lead flags risky: such a plan goes in a batch alone.
+    #[serde(default)]
+    risky: Vec<String>,
+}
+
+/// The lead proposes one CI branch and one Merge for done threads of
+/// several of its plans. Behind propose_merge's checks, for EVERY plan
+/// named: the caller leads it (its process, its sandbox), and the plan is
+/// one it leads. Refusals come back in the core's words.
+async fn propose_batch(State(app): S, Agent(me): Agent, Json(b): Json<BatchProposeBody>) -> ApiResult {
+    let caller = Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref());
+    let mut plans: Vec<String> = Vec::new();
+    for t in &b.order {
+        let p = t.plan.trim().to_string();
+        if !plans.contains(&p) {
+            plans.push(p);
+        }
+    }
+    if plans.is_empty() {
+        app.require_leading_from(&me, None, caller)?;
+    }
+    for p in &plans {
+        app.require_leading_from(&me, Some(p), caller)?;
+        app.plan_led(p, &me)?;
+    }
+    let batch = app.batch_propose(&me, b.order, &b.note, &b.risky).await?;
+    Ok(ok_with(json!({ "batch": batch, "status": sbxw_core::plans::batch_status(&batch) })))
 }
 
 #[derive(Deserialize)]
