@@ -16,7 +16,10 @@
 // `check` it fails, naming each file and how many tests are missing, when a
 // file has no line, no summary, or a summary that counts more tests than
 // were reported. With SBXW_TEST_FAILURES set, the reporter also appends
-// each failing test to that file (scripts/test-failures.mjs). The number of tests needs no list kept by hand: a file
+// each failing test to that file (scripts/test-failures.mjs); with
+// SBXW_TEST_ALONE_EVENTS set (a run alone, run-suite.sh), every test that
+// ran, `{"name", "outcome": pass|fail|skip}`, suites left out, for
+// test-failures.mjs to tell whether that one test ran alone. The number of tests needs no list kept by hand: a file
 // that was cut short is run once more alone, and its own summary says it.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -33,7 +36,13 @@ export default async function* ledger(source) {
   // Which tests failed, for the test queue (scripts/test-failures.mjs).
   const failures = process.env.SBXW_TEST_FAILURES;
   const failed = [];
+  const eventsFile = process.env.SBXW_TEST_ALONE_EVENTS;
+  const events = [];
   for await (const { type, data } of source) {
+    if (eventsFile && (type === 'test:pass' || type === 'test:fail') && data.details?.type !== 'suite' && events.length < MAX_TESTS) {
+      const outcome = data.skip || data.todo ? 'skip' : type === 'test:pass' ? 'pass' : 'fail';
+      events.push(`${JSON.stringify({ name: String(data.name), outcome })}\n`);
+    }
     if (failures && type === 'test:fail' && failed.length < MAX_TESTS) {
       const f = fromNodeFail(data);
       if (f) failed.push(`${JSON.stringify(f)}\n`);
@@ -49,6 +58,13 @@ export default async function* ledger(source) {
       appendFileSync(failures, failed.join(''));
     } catch {
       // The queue reads no list: as with a command that writes none.
+    }
+  }
+  if (eventsFile) {
+    try {
+      appendFileSync(eventsFile, events.join(''));
+    } catch {
+      // No events: the test is judged not run.
     }
   }
   for (const file of new Set([...reported.keys(), ...declared.keys()])) {

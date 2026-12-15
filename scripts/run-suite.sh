@@ -90,7 +90,21 @@
 # crates and desktop each test cargo reported as FAILED, with the file its
 # panic line names; for js each failing test, with its test file.
 # Quarantined tests are never listed. Unset, nothing is written and the
-# output is the same.
+# output is the same. Each line says "runs_alone": true when this script
+# can run that test alone (below).
+#
+# SBXW_TEST_ONLY (set by the test queue, after a batch's battery failed): a
+# file of such lines. The run then runs only those tests of the suites
+# asked, each alone, one process each, no retry: crates and desktop as
+# above with `-- --exact <name>`; js with node's --test-name-pattern (the
+# name, every regex character escaped) on the test's own file, which must
+# be one of tests/js. It writes one line per test to SBXW_TEST_ALONE,
+# {"suite", "name", "outcome"}: passed or failed only when exactly that
+# one test ran; timed_out at its bound (RUN_SUITE_ALONE_LIMIT seconds,
+# default 300); else not_run (another suite, a name it cannot pass, a
+# name two tests share, a js subtest, a build that failed). The whole
+# rerun ends within SBXW_TEST_ALONE_LIMIT seconds when set: a test it has
+# no time left for is not_run. Exits 0 when every test asked passed alone.
 #
 # tests/quarantine.txt lists tests to skip in this blocking run (see there for
 # the format). They are printed as skipped; a bad line stops the run before
@@ -240,6 +254,19 @@ count() {
   esac
 }
 
+# A suite's cargo test, with the arguments given (`-- <filters>`); prefixed
+# by `bound` (timeout and its arguments) when that array is set.
+bound=()
+cargo_test() {
+  local suite="$1"
+  shift
+  if [ "$suite" = crates ]; then
+    (cd "$root" && CARGO_TARGET_DIR="$target/crates" CARGO_PROFILE_DEV_DEBUG=0 ${bound[@]+"${bound[@]}"} cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw "$@")
+  else
+    (cd "$root/desktop" && CARGO_TARGET_DIR="$target/desktop" CARGO_PROFILE_DEV_DEBUG=0 ${bound[@]+"${bound[@]}"} cargo test -j4 --no-fail-fast "$@")
+  fi
+}
+
 run_one() {
   local suite="$1" out name
   names=()
@@ -259,11 +286,7 @@ run_one() {
     crates | desktop)
       local skip=()
       for name in ${names[@]+"${names[@]}"}; do skip+=(--skip "$name"); done
-      if [ "$suite" = crates ]; then
-        (cd "$root" && CARGO_TARGET_DIR="$target/crates" CARGO_PROFILE_DEV_DEBUG=0 cargo test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw -- ${filters[@]+"${filters[@]}"} ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
-      else
-        (cd "$root/desktop" && CARGO_TARGET_DIR="$target/desktop" CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --no-fail-fast -- ${filters[@]+"${filters[@]}"} ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
-      fi
+      cargo_test "$suite" -- ${filters[@]+"${filters[@]}"} ${skip[@]+"${skip[@]}"} 2>&1 | tee "$log"
       local status=$?
       # Which tests failed, for the test queue (see the header).
       if [ -n "${SBXW_TEST_FAILURES:-}" ] && [ "$status" -ne 0 ]; then
@@ -323,6 +346,71 @@ run_one() {
       ;;
   esac
 }
+
+# SBXW_TEST_ONLY (the test queue's rerun, see the header): each test named
+# there, of the suites asked, run alone, one process each, no retry; one
+# result line each to SBXW_TEST_ALONE.
+run_alone() {
+  local results="${SBXW_TEST_ALONE:-/dev/null}" each="${RUN_SUITE_ALONE_LIMIT:-300}" whole="${SBXW_TEST_ALONE_LIMIT:-}"
+  local start=$SECONDS suite name file pattern left status events line passed=0 failed=0 other=0
+  echo "== the failing tests, each run alone (SBXW_TEST_ONLY) =="
+  suite_tmp="$(mktemp -d "$tmp_root/run-suite-tmp.XXXXXX")" || { echo "run-suite: cannot make a temp dir in $tmp_root" >&2; return 2; }
+  events="$suite_tmp/alone-events"
+  while IFS= read -r -d '' suite && IFS= read -r -d '' name && IFS= read -r -d '' file && IFS= read -r -d '' pattern; do
+    bound=()
+    # A test it cannot run alone: `only` says why in place of a pattern.
+    if [ "${pattern#!}" != "$pattern" ]; then
+      line="$(node "$here/test-failures.mjs" notrun "$suite" "$name" "${pattern#!}")"
+      printf '%s\n' "$line" >> "$results"
+      other=$((other + 1))
+      continue
+    fi
+    if command -v timeout >/dev/null; then
+      left=$each
+      # The whole rerun ends in its limit: 20 s kept for what follows.
+      if [ -n "$whole" ]; then
+        left=$((whole - (SECONDS - start) - 20))
+        [ "$left" -gt "$each" ] && left=$each
+      fi
+      if [ "$left" -lt 5 ]; then
+        line="$(node "$here/test-failures.mjs" notrun "$suite" "$name" "the rerun's ${whole} s were used up before it")"
+        printf '%s\n' "$line" >> "$results"
+        other=$((other + 1))
+        continue
+      fi
+      bound=(timeout --kill-after=10 "$left")
+    fi
+    echo "-- $suite, alone: $name"
+    : > "$events"
+    case "$suite" in
+      crates | desktop) TMPDIR="$suite_tmp" cargo_test "$suite" -- --exact "$name" < /dev/null > "$log" 2>&1 ;;
+      js)
+        (cd "$root" && TMPDIR="$suite_tmp" SBXW_TEST_ALONE_EVENTS="$events" ${bound[@]+"${bound[@]}"} node --test --test-timeout=60000 \
+          --test-reporter=spec --test-reporter-destination=stdout \
+          --test-reporter="$here/js-ledger.mjs" --test-reporter-destination=/dev/null \
+          --test-name-pattern="$pattern" -- "$file") < /dev/null > "$log" 2>&1
+        ;;
+    esac
+    status=$?
+    cat "$log"
+    line="$(node "$here/test-failures.mjs" verdict "$suite" "$name" "$status" "$log" "$events")"
+    printf '%s\n' "$line" >> "$results"
+    case "$line" in
+      *'"outcome":"passed"'*) passed=$((passed + 1)) ;;
+      *'"outcome":"failed"'*) failed=$((failed + 1)) ;;
+      *) other=$((other + 1)) ;;
+    esac
+  done < <(node "$here/test-failures.mjs" only "$SBXW_TEST_ONLY" "${suites[@]}")
+  bound=()
+  echo
+  echo "alone: $passed passed, $failed failed, $other not run or timed out $((SECONDS - start))s"
+  [ "$failed" -eq 0 ] && [ "$other" -eq 0 ] && [ "$passed" -gt 0 ]
+}
+
+if [ -n "${SBXW_TEST_ONLY:-}" ]; then
+  run_alone
+  exit $?
+fi
 
 overall=0
 summary=()

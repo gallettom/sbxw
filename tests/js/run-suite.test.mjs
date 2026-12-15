@@ -33,11 +33,22 @@ function checkout({ quarantine = '', failing = false, js = '' } = {}) {
   // the fake cargo: log "<cwd>|<target dir>|<debug>|<incremental>|<args>", print a libtest
   // summary (none run on CARGO_NONE, as a filter that matched nothing), fail on
   // CARGO_FAIL, leave a temp folder on CARGO_LEAK; on CARGO_SLEEP, write
-  // "start <ms>" and "end <ms>" to CARGO_TIMES around a sleep of that many seconds
+  // "start <ms>" and "end <ms>" to CARGO_TIMES around a sleep of that many seconds.
+  // With `--exact <name>` (a test run alone): that one test, failing when
+  // CARGO_ALONE_FAIL is its name, run twice when CARGO_ALONE_TWICE is (two
+  // binaries with a test of that name), not at all when CARGO_ALONE_GONE is.
   fs.writeFileSync(
     path.join(dir, 'bin/cargo'),
-    `#!/bin/sh
+    `#!/bin/bash
 echo "$PWD|$CARGO_TARGET_DIR|$CARGO_PROFILE_DEV_DEBUG|$CARGO_INCREMENTAL|$*" >> "$CARGO_LOG"
+if [ "\${@: -2:1}" = --exact ]; then
+  name="\${@: -1}"
+  [ -z "$CARGO_SLEEP" ] || sleep "$CARGO_SLEEP"
+  [ "$name" = "$CARGO_ALONE_GONE" ] && { echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out"; exit 0; }
+  [ "$name" = "$CARGO_ALONE_TWICE" ] && echo "test $name ... ok"
+  if [ "$name" = "$CARGO_ALONE_FAIL" ]; then echo "test $name ... FAILED"; echo "test result: FAILED. 0 passed; 1 failed"; exit 101; fi
+  echo "test $name ... ok"; echo "test result: ok. 1 passed; 0 failed"; exit 0
+fi
 if [ -n "$CARGO_SLEEP" ]; then echo "start $(date +%s%3N)" >> "$CARGO_TIMES"; sleep "$CARGO_SLEEP"; echo "end $(date +%s%3N)" >> "$CARGO_TIMES"; fi
 if [ -n "$CARGO_NONE" ]; then echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out"; else echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"; fi
 [ -z "$CARGO_LEAK" ] || mkdir "$TMPDIR/sbxw-left-behind-1"
@@ -261,17 +272,18 @@ test('a failing cargo run fails the suite, and all runs every suite anyway', wit
     assert.equal(w.status, 1);
     assert.equal(seconds(w.stdout), seconds(r.stdout), 'the same output with the variable as without');
     const got = fs.readFileSync(failures, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    const crate = (name, files) => ({ suite: 'crates', name, files });
+    // Each says this script can run it alone (SBXW_TEST_ONLY).
+    const crate = (name, files) => ({ suite: 'crates', name, files, runs_alone: true });
     assert.deepEqual(got, [
       crate('core::x::bad', ['crates/core/src/x.rs']),
       crate('core::a::b', ['crates/core/src/x.rs']),
       crate('layout_case', []),
       crate('escapes', []),
-      { suite: 'js', name: 'flaky (sometimes) one', files: ['tests/js/a.test.mjs'] },
-      { suite: 'desktop', name: 'core::x::bad', files: ['crates/core/src/x.rs'] },
-      { suite: 'desktop', name: 'core::a::b', files: ['crates/core/src/x.rs'] },
-      { suite: 'desktop', name: 'layout_case', files: ['desktop/src/shell/layout_tests.rs'] },
-      { suite: 'desktop', name: 'escapes', files: [] },
+      { suite: 'js', name: 'flaky (sometimes) one', files: ['tests/js/a.test.mjs'], runs_alone: true },
+      { suite: 'desktop', name: 'core::x::bad', files: ['crates/core/src/x.rs'], runs_alone: true },
+      { suite: 'desktop', name: 'core::a::b', files: ['crates/core/src/x.rs'], runs_alone: true },
+      { suite: 'desktop', name: 'layout_case', files: ['desktop/src/shell/layout_tests.rs'], runs_alone: true },
+      { suite: 'desktop', name: 'escapes', files: [], runs_alone: true },
     ]);
     // Without the variable nothing is written anywhere.
     assert.deepEqual(fs.readdirSync(path.join(c.dir, 'tmp')), ['job-1.failures.jsonl']);
@@ -279,6 +291,86 @@ test('a failing cargo run fails the suite, and all runs every suite anyway', wit
     fs.rmSync(path.join(path.dirname(c.dir), 'outside.rs'));
   }
 }));
+
+// The test queue's rerun after a failed battery: SBXW_TEST_ONLY names the
+// failing tests, each is run alone (one process, no retry) and judged, and
+// SBXW_TEST_ALONE gets one line each. Names and files are the suite's data:
+// passed as arguments, matched literally, and a file outside tests/js is
+// never run.
+test('the failing tests are each run alone and reported; one it cannot run alone is not run, never passed', withCheckout(
+  {
+    js: `import { test, describe } from 'node:test';
+test('passes alone', () => { if (!process.env.SBXW_TEST_ONLY) throw new Error('only beside the others'); });
+test('good one', () => {});
+describe('group', () => { test('good one', () => {}); });
+test('parent', async (t) => { await t.test('child', () => { throw new Error('c'); }); });`,
+  },
+  (c) => {
+    const only = path.join(c.dir, 'tmp', 'job-alone.only.jsonl');
+    const results = path.join(c.dir, 'tmp', 'job-alone.alone.jsonl');
+    const lines = [
+      { suite: 'crates', name: 'core::x::bad', files: ['crates/core/src/x.rs'], runs_alone: true },
+      { suite: 'crates', name: 'core::a::b', files: [] },
+      { suite: 'crates', name: 'twice::named' },
+      { suite: 'crates', name: 'gone::now' },
+      { suite: 'js', name: 'flaky (sometimes) one', files: ['tests/js/a.test.mjs'] },
+      { suite: 'js', name: 'passes alone', files: ['./tests/js/b.test.mjs'] },
+      // Two tests share the name; a subtest under a test that does not match.
+      { suite: 'js', name: 'good one', files: ['tests/js/b.test.mjs'] },
+      { suite: 'js', name: 'child', files: ['tests/js/b.test.mjs'] },
+      { suite: 'desktop', name: 'layout_case', files: [] },
+      // Hostile: a shell in the name, a regex, a file outside, a name of two lines, a flag, an unknown suite.
+      { suite: 'crates', name: 'q::"$(touch pwned)"`touch pwned2`\'' },
+      { suite: 'js', name: 'good.one', files: ['tests/js/b.test.mjs'] },
+      { suite: 'js', name: '.*', files: ['tests/js/b.test.mjs'] },
+      { suite: 'js', name: 'outside one', files: ['../../etc/x'] },
+      { suite: 'js', name: 'outside two', files: ['tests/js/../../../etc/passwd'] },
+      { suite: 'crates', name: 'two\nlines' },
+      { suite: 'crates', name: '--list' },
+      { suite: 'web', name: 'w' },
+    ];
+    fs.writeFileSync(only, `${lines.map((l) => JSON.stringify(l)).join('\n')}\nnot json\n`);
+    fs.writeFileSync(results, '');
+    const r = c.run('all', { SBXW_TEST_ONLY: only, SBXW_TEST_ALONE: results, CARGO_ALONE_FAIL: 'core::x::bad', CARGO_ALONE_TWICE: 'twice::named', CARGO_ALONE_GONE: 'gone::now' });
+    assert.equal(r.status, 1, 'not every test passed alone');
+    const got = fs.readFileSync(results, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const outcome = Object.fromEntries(got.map((g) => [`${g.suite} ${g.name}`, g.outcome]));
+    assert.equal(got.length, lines.length, `one line per test asked: ${JSON.stringify(got)}`);
+    assert.deepEqual(
+      lines.map((l) => outcome[`${l.suite} ${l.name}`]),
+      ['failed', 'passed', 'not_run', 'not_run', 'failed', 'passed', 'not_run', 'not_run', 'passed', 'passed', 'not_run', 'not_run', 'not_run', 'not_run', 'not_run', 'not_run', 'not_run'],
+    );
+    // One process per test, the suite's own cargo, the name one argument.
+    const crates = 'test -p sbxw-core -p sbxw-daemon -p sbxw-sbx -p sbxw -- --exact';
+    assert.deepEqual(r.cargo.map((l) => l.split('|').pop()), [
+      `${crates} core::x::bad`,
+      `${crates} core::a::b`,
+      `${crates} twice::named`,
+      `${crates} gone::now`,
+      'test -j4 --no-fail-fast -- --exact layout_case',
+      `${crates} q::"$(touch pwned)"\`touch pwned2\`'`,
+    ]);
+    assert.ok(r.cargo[4].startsWith(`${path.join(c.dir, 'desktop')}|`), r.cargo[4]);
+    assert.ok(!fs.existsSync(path.join(c.dir, 'pwned')) && !fs.existsSync(path.join(c.dir, 'pwned2')), 'a name is never run as a command');
+    assert.match(r.stderr, /run-suite: alone, crates twice::named: not run \(2 tests ran for that name, so not it alone\)/);
+    assert.match(r.stderr, /run-suite: alone, crates two lines: not run \(a name it cannot pass as one test name\)/, 'one line in the log');
+    assert.match(r.stdout, /^alone: 4 passed, 2 failed, 11 not run or timed out \d+s$/m);
+    assert.deepEqual(fs.readdirSync(path.join(c.dir, 'tmp')).sort(), ['job-alone.alone.jsonl', 'job-alone.only.jsonl'], 'no failures file, no temp dir left');
+    // Each at most RUN_SUITE_ALONE_LIMIT seconds; the whole within
+    // SBXW_TEST_ALONE_LIMIT, 20 s kept for the end: here 5 s for the first
+    // test, which times out, and none left for the second.
+    if (spawnSync('timeout', ['--version']).status === 0) {
+      fs.writeFileSync(only, `${JSON.stringify({ suite: 'crates', name: 'slow::one' })}\n${JSON.stringify({ suite: 'crates', name: 'slow::two' })}\n`);
+      fs.writeFileSync(results, '');
+      fs.rmSync(path.join(c.dir, 'cargo.log'));
+      const t = c.run('crates', { SBXW_TEST_ONLY: only, SBXW_TEST_ALONE: results, CARGO_SLEEP: '30', SBXW_TEST_ALONE_LIMIT: '25' });
+      assert.equal(t.status, 1);
+      assert.deepEqual(fs.readFileSync(results, 'utf8').trim().split('\n').map((l) => JSON.parse(l).outcome), ['timed_out', 'not_run'], t.stderr);
+      assert.match(t.stderr, /slow::two: not run \(the rerun's 25 s were used up before it\)/);
+      assert.equal(t.cargo.filter((l) => l.includes('--exact')).length, 1, 'the second never started');
+    }
+  },
+));
 
 // A js test that never ends (a full disk once left a server open after a
 // failed test, and node waited for it for 20 minutes): the suite is stopped
