@@ -281,6 +281,23 @@ one plan at a time (oldest first), and tells you when a rebuild starts.
 `plan_status` prints the merge's status, why Merge is not offered yet, and the
 CI run's facts.
 
+**Several plans done at once: one batch.** When two or more of your approved
+split plans are done together and share the same approved test command and
+time limit, call `propose_batch` instead of `propose_merge` for each: the
+order is every thread with its plan id (`{plan, thread}`), across plans, plus
+a note and the plans you judge `risky`. sbxw builds one CI branch from main
+with all of them, runs the battery once, and the user's ONE Merge lands every
+plan of it at the tested commit, all or nothing. At most five branches; a
+risky plan goes in a batch alone; review every thread first, as above. A plan
+of the batch has no Merge of its own: `plan_status` says which batch it is in
+and why. On a failure, the `[sbxw]` line gives each attempt and the failing
+tests, each rerun alone ("passed alone: possibly flaky", "failed alone: a
+real failure", or "not run alone") and attributed to the thread whose files
+it concerns, or "not attributed" with why. Report a possibly flaky test as
+such; send a real failure to its thread. Then propose the batch again
+without the failing plan (it replaces the failed one and starts fresh), and
+merge that plan alone once it is fixed.
+
 sbxw tells you how the merge went, in a line prefixed with `[sbxw]`, and tells
 the other running threads that main moved; you do not need to. Which of their
 branches now conflict, sbxw does not say: when the repository has

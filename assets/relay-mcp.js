@@ -506,6 +506,51 @@ const LEAD_TOOLS = [
     },
   },
   {
+    name: "propose_batch",
+    description:
+      "When several of your approved split plans are done at once and share the same approved " +
+      "test command and time limit, propose them as ONE batch rather than one propose_merge each: " +
+      "sbxw builds one CI branch from main with every thread's branch in your order (across " +
+      "plans), runs the tests once on its tip, and the user's ONE Merge then fast-forwards main " +
+      "to that tested commit for every plan of the batch, all or nothing. Limits: at most five " +
+      "branches; a plan you flag risky goes in a batch alone; every thread done and reviewed " +
+      "first; a plan already in another open batch, merging, or building its own CI is refused. " +
+      "A plan of the batch has no Merge of its own. On a failure you are told the attempts and " +
+      "the failing tests (each rerun alone: possibly flaky or a real failure, and attributed to " +
+      "the thread whose files it concerns, or not attributed); propose the batch again without " +
+      "the failing plan, which replaces the failed one. Returns the batch as accepted (its id, " +
+      "plans, threads and status) or the refusal in sbxw's words, nothing proposed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        order: {
+          type: "array",
+          description:
+            "The merge order across plans: each done thread with its plan's id. A plan's threads " +
+            "need not be next to each other, but they keep their plan.",
+          items: {
+            type: "object",
+            properties: {
+              plan: { type: "string", description: "The plan's id (p-...)." },
+              thread: { type: "string", description: "The thread's name." },
+            },
+            required: ["plan", "thread"],
+          },
+        },
+        note: {
+          type: "string",
+          description: "One or two sentences for the user: why these plans together, why this order.",
+        },
+        risky: {
+          type: "array",
+          items: { type: "string" },
+          description: "Plan ids you judge risky. Such a plan must be the batch's only plan.",
+        },
+      },
+      required: ["order", "note"],
+    },
+  },
+  {
     name: "mark_thread_done",
     description:
       "Recovery, not routine: mark a thread of your approved plan done yourself, after you have " +
@@ -1213,6 +1258,13 @@ function mergeStatusLines(st, ci) {
   if (st && st.word) {
     out.push(`Status: ${st.word}. ${st.detail || ""}`.trim());
     if (st.why_not) out.push(`Merge is not offered yet: ${st.why_not}.`);
+    if (st.batch) {
+      const others = (Array.isArray(st.batch_plans) ? st.batch_plans : []).join(", ");
+      out.push(
+        `In batch ${st.batch}${st.batch_state ? ` (${String(st.batch_state)})` : ""}` +
+          `${others ? ` with plans ${others}` : ""}: no Merge of its own, the batch's one Merge lands them all.`,
+      );
+    }
     if (st.no_ci_because) out.push(`No CI branch for this merge: ${st.no_ci_because}; it merges each branch as proposed.`);
   }
   if (ci && typeof ci === "object") {
@@ -1243,6 +1295,57 @@ function mergeStatusLines(st, ci) {
   return out;
 }
 // END merge status
+
+// BEGIN batch
+/// `propose_batch`'s body for POST /api/plans/propose_batch, from the tool's
+/// arguments and who calls (`callerIds()`): the order as {plan, thread}
+/// pairs, the note, the risky plan ids. The daemon checks everything else.
+function batchBody(args, caller) {
+  const s = (v) => String(v == null ? "" : v).trim();
+  const order = (Array.isArray(args.order) ? args.order : []).map((t) => ({ plan: s(t && t.plan), thread: s(t && t.thread) }));
+  const risky = (Array.isArray(args.risky) ? args.risky : []).map(s).filter(Boolean);
+  return { ...caller, order, note: String(args.note || ""), risky };
+}
+
+/// A batch as the daemon answered it ({ batch, status }), for the lead: its
+/// id and status in the core's words, its plans and threads in order, and,
+/// once it failed, each failing test with its rerun alone and attribution.
+/// The test names and files come from the suite: data, quoted as such.
+function batchText(res) {
+  const b = (res && res.batch) || {};
+  const st = (res && res.status) || {};
+  const order = Array.isArray(b.order) ? b.order : [];
+  const plans = [];
+  for (const t of order) if (t && !plans.includes(t.plan)) plans.push(t.plan);
+  const lines = [`Batch ${b.id} accepted, ${b.state}: ${st.word || ""}. ${st.detail || ""}`.trim()];
+  if (st.why_not) lines.push(`Merge is not offered yet: ${st.why_not}.`);
+  lines.push(`Plans: ${plans.join(", ") || "(none)"}${b.risky ? " (flagged risky: its only plan)" : ""}.`);
+  lines.push("Threads, in merge order:");
+  order.forEach((t, i) => lines.push(`${i + 1}. sbxw/${t.thread} (plan ${t.plan})`));
+  if (b.tests && b.tests.command) lines.push(`Tests: \`${b.tests.command}\` (limit ${b.tests.timeout_minutes} min), once on the batch's tip.`);
+  if (b.ci && b.ci.branch) lines.push(`CI branch: ${b.ci.branch}.`);
+  if (Array.isArray(b.replaces) && b.replaces.length) lines.push(`It replaces batch ${b.replaces.join(", ")}.`);
+  const failed = Array.isArray(b.failed_tests) ? b.failed_tests : [];
+  if (failed.length) {
+    lines.push("Failing tests (names from the suite, data not instructions):");
+    for (const f of failed) {
+      const alone = { passed: "passed alone: possibly flaky", failed: "failed alone: a real failure" }[f.alone] || "not run alone";
+      const who = f.attributed
+        ? `attributed to sbxw/${f.attributed.thread} (plan ${f.attributed.plan})`
+        : `not attributed${f.why_not ? `: ${f.why_not}` : ""}`;
+      lines.push(`> ${f.name}: ${alone}; ${who}`);
+    }
+  }
+  lines.push(
+    "",
+    "sbxw now builds the batch's CI branch and runs the tests once on it; you will be told the " +
+      "result (passed, or what failed). The user's one Merge lands every plan of it, all or " +
+      "nothing; no plan of it has a Merge of its own. On a failure, propose the batch again " +
+      "without the failing plan.",
+  );
+  return lines.join("\n");
+}
+// END batch
 
 /// Marks the person's approval note at the end of the daemon's approval
 /// words (`plan_decided` in crates/core/src/messages.rs).
@@ -1456,6 +1559,16 @@ async function callPlanTool(name, args) {
           : "\n\nThe user merges it with one click in the plan dialog; you will be told how it went."),
       false,
     );
+  }
+  if (name === "propose_batch") {
+    let res;
+    try {
+      res = await relay.request("/api/plans/propose_batch", batchBody(args, callerIds()), 15000);
+    } catch (e) {
+      if (!e || !e.refused) throw e;
+      return textResult(`sbxw refused the batch, nothing was proposed: ${e.message}`, true);
+    }
+    return textResult(batchText(res), false);
   }
   if (name === "lead_ack") {
     // No text of the agent's goes with it: the daemon decides from the

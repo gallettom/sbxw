@@ -13,9 +13,13 @@ const src = read('assets/js/plans.js');
 const pure = src.slice(src.indexOf('// BEGIN plans merge pure'), src.indexOf('// END plans merge pure'));
 const html = read('assets/index.html');
 
+const batchPure = src.slice(src.indexOf('// BEGIN plans batch pure'), src.indexOf('// END plans batch pure'));
+const util = read('assets/js/util.js');
+const esc = util.slice(util.indexOf('function escHtml'), util.indexOf('\n}\n', util.indexOf('function escHtml')) + 2);
+
 const ctx = vm.createContext({});
-vm.runInContext(`${pure}\nglobalThis.api = { mergeToDo, mergeAbandonable, mergeAbandonedText, MERGE_ABANDON_ASK };`, ctx);
-const { mergeToDo, mergeAbandonable, mergeAbandonedText, MERGE_ABANDON_ASK } = ctx.api;
+vm.runInContext(`${esc}\n${pure}\n${batchPure}\nglobalThis.api = { mergeToDo, mergeAbandonable, mergeAbandonedText, MERGE_ABANDON_ASK, mergeBatchText, batchCall, batchHtml, BATCH_ABANDON_ASK };`, ctx);
+const { mergeToDo, mergeAbandonable, mergeAbandonedText, MERGE_ABANDON_ASK, mergeBatchText, batchCall, batchHtml, BATCH_ABANDON_ASK } = ctx.api;
 
 test('Abandon merge is offered while the merge is proposed or failed, never while it runs or after', () => {
   const by = Object.fromEntries(['proposed', 'failed', 'merging', 'merged', 'abandoned'].map(s => [s, mergeAbandonable({ state: s })]));
@@ -53,4 +57,61 @@ test('a CI merge: Merge and Abandon merge are offered once it is Merged to CI, n
   const todo = Object.fromEntries(states.map(s => [s, mergeToDo({ state: s })]));
   assert.deepEqual({ ...todo }, { merged_ci: true, ci_building: false, ci_testing: false, ci_stale: false, ci_failed: false });
   assert.equal(mergeAbandonable({ state: 'merged_ci' }), true);
+  // a plan in a batch: no Merge and no Abandon of its own, whatever its
+  // state, and the dialog says so in the daemon's words
+  for (const st of ['merged_ci', 'proposed', 'failed', 'merging']) {
+    assert.equal(mergeToDo({ state: st, batch: 'b-1' }), false, st);
+    assert.equal(mergeAbandonable({ state: st, batch: 'b-1' }), false, st);
+  }
+  const why = 'the Merge of batch b-1 merges this plan with the others in it, all or nothing';
+  assert.equal(mergeBatchText({ merge: { state: 'merged_ci', batch: 'b-1' }, merge_status: { why_not: why, can_merge: false } }),
+    `This plan is in batch b-1: ${why}.`);
+  assert.equal(mergeBatchText({ merge: { state: 'merged_ci' } }), '');
+  assert.match(src, /\} else if \(m\.batch\) \{\n\s*outcome\.textContent = mergeBatchText\(plan\);/);
+});
+
+test("a batch: one Merge and one Abandon, each calling the daemon's route from its own button", () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(batchCall('merge', 'b-1', true))), { url: '/api/batches/b-1/merge', body: { close_threads: true } });
+  assert.deepEqual(JSON.parse(JSON.stringify(batchCall('merge', 'b-1', false))), { url: '/api/batches/b-1/merge', body: { close_threads: false } });
+  assert.deepEqual(JSON.parse(JSON.stringify(batchCall('abandon', 'b/../x'))), { url: '/api/batches/b%2F..%2Fx/abandon', body: {} });
+  // Merge sends the close-the-threads choice; Abandon only after its confirm;
+  // each calls once, and a refusal is shown as the daemon's text.
+  const merge = src.slice(src.indexOf("batchMerge.addEventListener('click'"), src.indexOf("batchAbandon.addEventListener('click'"));
+  assert.match(merge, /batchCall\('merge', s\.id, batchClose\.checked\)/);
+  assert.match(merge, /showNote\(batchError, res\.error \|\| 'could not merge'\)/);
+  const yes = src.slice(src.indexOf("batchAbandonYes.addEventListener('click'"));
+  assert.match(yes, /batchCall\('abandon', s\.id\)/);
+  assert.match(yes, /Abandon batch refused: \$\{res\.error/);
+  assert.equal((src.match(/batchCall\('/g) || []).length, 2, 'two calls, from the two buttons');
+  assert.ok(!src.includes('/api/batches/') || src.indexOf('/api/batches/') > src.indexOf('// BEGIN plans batch pure'), 'the routes only in batchCall');
+  // Merge is shown only when the daemon offers it; no rule of the page's own.
+  assert.match(src, /batchMerge\.hidden = !!s\.over \|\| !b\.status\?\.can_merge;/);
+  for (const id of ['batch-overlay', 'batch-merge', 'batch-abandon', 'batch-abandon-yes', 'batch-close', 'batch-error']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(html, /id="batch-close" checked>\s*<span>Close the threads after merging<\/span>/);
+  assert.ok(!BATCH_ABANDON_ASK.includes('—'), 'no em dash');
+});
+
+test('a batch card shows its plans, threads in order, tests and failure, every text escaped', () => {
+  const evil = '<img src=x onerror=alert(1)>"\'&';
+  const h = batchHtml({
+    id: 'b-1', state: 'failed', note: evil,
+    status: { word: 'CI failed', detail: evil, why_not: evil, can_merge: false },
+    plans: [{ id: 'p-1', summary: evil, threads: ['web'] }, { id: 'p-2', summary: 'two', threads: ['core'] }],
+    order: [{ plan: 'p-2', thread: 'core' }, { plan: 'p-1', thread: evil }],
+    tests: { ran: 2, reused: 1 },
+    ci: { failure: { kind: 'tests', text: evil }, tests: { outcome: 'failed', attempts: [{ outcome: 'failed', log: evil, tail: `</pre>${evil}` }] } },
+    failed_tests: [
+      { name: evil, alone: 'passed', why_not: evil },
+      { name: 'b::real', alone: 'failed', attributed: { plan: 'p-1', thread: evil } },
+    ],
+  });
+  assert.ok(!h.includes('<img'), 'no tag from the data');
+  assert.match(h, /<pre class="batch-tail">&lt;\/pre&gt;&lt;img/, 'the tail cannot close its block');
+  assert.ok(!/href=|javascript:/.test(h), 'nothing is a link');
+  assert.match(h, /<strong>CI failed<\/strong>/);
+  assert.match(h, /Test jobs for this batch: 2 run, 1 answered from a stored result\./);
+  assert.ok(h.indexOf('>core<') < h.indexOf('&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;</span>'), 'threads in merge order');
+  assert.match(h, /passed alone: possibly flaky; not attributed: &lt;img/);
+  assert.match(h, /failed alone: a real failure; attributed to <code>sbxw\/&lt;img/);
+  assert.match(h, /Attempt 1 of 1: failed, log <code>&lt;img/);
 });

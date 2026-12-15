@@ -701,6 +701,37 @@
       </div>
   </dialog>
 
+  <!-- ── A batch ──
+       The done threads of several plans, proposed together by the lead: one
+       CI branch, one battery, one Merge for every plan of it, all or nothing.
+       Filled by showBatch() in /js/plans.js from the daemon's batch view. -->
+  <dialog class="modal plan-modal" id="batch-overlay" aria-labelledby="batch-title" closedby="any">
+      <div class="modal-head">
+        <h2 class="modal-title" id="batch-title">Batch</h2>
+        <button class="modal-close" id="batch-x" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="batch-body" id="batch-body" aria-live="polite"></div>
+        <p class="merge-outcome ok" id="batch-outcome" role="status" hidden></p>
+        <!-- Abandon batch, asked here before the daemon is called. -->
+        <div class="merge-abandon-ask" id="batch-abandon-ask" hidden>
+          <p id="batch-abandon-text"></p>
+          <button class="btn-cancel" id="batch-abandon-no">Keep it</button>
+          <button class="btn-cancel" id="batch-abandon-yes">Abandon batch</button>
+        </div>
+        <label class="thread-check" id="batch-close-row">
+          <input type="checkbox" id="batch-close" checked>
+          <span>Close the threads after merging</span>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <span class="create-error hidden" id="batch-error"></span>
+        <button class="btn-cancel" id="batch-abandon" hidden>Abandon batch</button>
+        <button class="btn-cancel" id="batch-later">Not now</button>
+        <button class="btn-create" id="batch-merge" hidden>Merge all</button>
+      </div>
+  </dialog>
+
   <!-- ── SSH connection details ──
        What to type into an SSH client's "add a connection" form (Claude
        Desktop's is the one this is shaped after), plus the one-liner for a

@@ -96,6 +96,14 @@ fn a_thread_s_column_and_marks_follow_its_plan_merge_and_git() {
             assert_eq!(one(MergeState::Merging), (Column::Ready, vec![Mark::Merging]));
             assert_eq!(one(MergeState::Merged), (Column::Merged, vec![]));
             assert_eq!((Mark::MergedCi.label(), Column::Merged.title()), ("Merged to CI", "Merged to main"));
+            // A batch member: Merged to CI, its text about the batch's branch,
+            // not its plan's.
+            let mut p = plan("p", PlanState::Approved, vec![th("a", ThreadState::Done, None)]);
+            p.merge = merge(MergeState::MergedCi, &["a"], vec![]);
+            p.merge.as_mut().unwrap().batch = Some("b-1".into());
+            assert_eq!(column_of(&p, &p.threads[0]), (Column::Ready, vec![Mark::MergedBatch]));
+            assert_eq!((Mark::MergedBatch.label(), Mark::MergedBatch.tone()), ("Merged to CI", "green"));
+            assert!(Mark::MergedBatch.help().contains("the batch's CI branch") && !Mark::MergedBatch.help().contains("its plan's CI branch"), "{}", Mark::MergedBatch.help());
         }),
         ("an_abandoned_merge_leaves_its_threads_in_test_marked", &|| {
         // An abandoned merge is no merge to do: a done thread goes back to Test,
