@@ -303,6 +303,24 @@ makes node warn, which changes the output). Quarantined tests are not
 listed. Unset, nothing is written and the output is the same. Any project's
 test command may follow the same convention.
 
+**Run alone.** Each of those lines says `"runs_alone": true`: the script can
+run that test alone (a cargo test always; a js test when its file is known).
+After a batch's battery fails, the queue may run the same command once more
+with `SBXW_TEST_ONLY`, a file of such lines (docs/threads-and-lead.md, "Run
+alone, for a batch"). The script then runs only those tests, each alone, one
+process each, no retry: `crates` and `desktop` with the suite's own cargo
+command and `-- --exact <name>`; `js` with node's `--test-name-pattern` (the
+name, every regex character escaped) on the test's own file, which must be a
+file of `tests/js`. Names are passed as arguments, never through a shell. It
+writes one line per test to `SBXW_TEST_ALONE`, `{"suite", "name",
+"outcome"}`: `passed` or `failed` only when exactly that one test ran (a name
+two test binaries share, or a js subtest whose parent does not match, runs
+none or two: `not_run`); `timed_out` past `RUN_SUITE_ALONE_LIMIT` seconds
+(default 300); `not_run` for anything it cannot run alone. The whole rerun
+ends within `SBXW_TEST_ALONE_LIMIT` seconds: a test it has no time left for
+is `not_run`. A test that passes alone is possibly flaky, or fails only
+beside another change: say so, never hide it.
+
 **Quarantine.** `tests/quarantine.txt` lists tests the blocking run skips
 (`suite | full test name | ticket | date`; the file explains the format). The
 script prints each one it skips. A line without a ticket reference is an

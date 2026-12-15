@@ -44,8 +44,9 @@ fn local_exec_in(homes: Vec<(String, PathBuf)>) -> impl Fn(&[String]) -> Output 
         Some("exec") if a.get(3).is_some_and(|x| x == "bash") && a.get(6).is_some_and(|x| x.starts_with("sbxw-tests-")) => {
             let home = &homes.iter().find(|(n, _)| Some(n) == a.get(1)).expect("a sandbox of the rig").1;
             let mut rest: Vec<String> = a[7..].to_vec();
-            if a[6] == "sbxw-tests-run" {
-                assert_eq!(rest.len(), 9, "ws suite commit cmd run keep space limit maxfail: {rest:?}");
+            if a[6] == "sbxw-tests-run" || a[6] == "sbxw-tests-alone" {
+                let n = if a[6] == "sbxw-tests-run" { 9 } else { 10 };
+                assert_eq!(rest.len(), n, "ws suite commit cmd run keep space limit maxfail [only]: {rest:?}");
                 assert_eq!(rest[6], format!("={}:0:0", u64::MAX / 2), "a test build never bounds the cache by the machine's disk");
                 if rest[3].contains("sleep 30") {
                     rest[7] = "=1".into();
@@ -327,7 +328,8 @@ async fn a_failure_is_retried_once_and_the_retry_recorded_but_a_full_disk_is_not
     let flag = r.scratch("flag");
     // The first attempt names its failing test (SBXW_TEST_FAILURES), the
     // second passes: kept on the first attempt only.
-    let named = r#"printf '{"suite":"crates","name":"a::flaky","files":["crates/a/x"]}\n' > "$SBXW_TEST_FAILURES""#;
+    // It says it can run the test alone: a plan's own job is never rerun.
+    let named = r#"printf '{"suite":"crates","name":"a::flaky","files":["crates/a/x"],"runs_alone":true}\n' > "$SBXW_TEST_FAILURES""#;
     r.plan("flaky", Some(&format!("if [ -e {flag} ]; then echo second; else touch {flag}; echo first; {named}; exit 1; fi")), TestsChoice::Approve);
     // A hostile failures file: 60 tests, a line that is not JSON, control
     // characters, a path outside the repository; and a marked line in the
@@ -354,6 +356,7 @@ async fn a_failure_is_retried_once_and_the_retry_recorded_but_a_full_disk_is_not
     assert_eq!(first.failing.len(), 1, "{first:?}");
     assert_eq!((first.failing[0].name.as_str(), first.failing[0].files.as_slice()), ("a::flaky", ["crates/a/x".to_string()].as_slice()));
     assert!(res.failing.is_empty(), "the second attempt named none");
+    assert!(first.failing[0].runs_alone && first.failing[0].alone.is_none());
     // Counted once it has run, as one job; the Board's line names the first log.
     let view = r.app.plan_view(&r.app.plan(&flaky).unwrap());
     assert_eq!((view["tests"]["ran"].as_u64(), view["numbers"]["tests"]["run"].as_u64()), (Some(1), Some(1)));
@@ -388,6 +391,112 @@ async fn a_failure_is_retried_once_and_the_retry_recorded_but_a_full_disk_is_not
     assert!(res.tail.contains("os error 28") && res.tail.contains("compiling"), "the run's own tail follows: {}", res.tail);
     let (_, t) = run(&r.app, &r.sb, r.ask(&name("disk"), "HEAD")).await;
     assert_eq!(t, Took::Queued, "a full disk is never a stored result");
+    assert_eq!(alone_runs(&r.fake), 0, "a plan's own job is never rerun alone");
+}
+
+fn alone_runs(fake: &Fake) -> usize {
+    fake.log().iter().filter(|c| c.contains("sbxw-tests-alone")).count()
+}
+
+/// A batch's job running `script` (a bash script, run as `bash <file>`, so
+/// no quoting): queued under batch `batch`, as its CI run queues it, and
+/// waited for. `slow` puts `sleep 30` in the command: the rig's run then
+/// has a limit of 1 s, the rerun's included.
+async fn run_batch(r: &Rig, batch: &str, script: &str, slow: bool) -> sbxw_core::testq::Job {
+    let file = r.scratch(&format!("{batch}.sh"));
+    std::fs::write(&file, script).unwrap();
+    let tests = PlanTests { command: format!("bash {file}{}", if slow { " # sleep 30" } else { "" }), timeout_minutes: 5 };
+    let head = git(r.ws.path(), &["rev-parse", "HEAD"]);
+    let key = format!("key-{batch}");
+    let ask = sbxw_core::testq::Ask { sandbox: "myapp", tests: &tests, key: &key, commit: &head, plan: None, by: "sbxw", rerun: false };
+    let (job, _) = r.app.tests.lock().unwrap().request_batch(sbxw_core::testq::job_id(), &ask, batch, 1);
+    r.app.tests_kick("myapp");
+    r.app.tests_wait(&job.id, &r.sb, Duration::from_secs(60)).await.unwrap()
+}
+
+/// The convention's command: the failures lines `failures` on a run, and
+/// on a rerun alone (SBXW_TEST_ONLY) the tests it was asked copied to
+/// `asked`, then `results` written to SBXW_TEST_ALONE. Both runs fail.
+fn convention(failures: &str, asked: &str, results: &str) -> String {
+    format!(
+        "if [ -n \"$SBXW_TEST_ONLY\" ]; then\n  test -z \"$SBXW_TEST_FAILURES\" || exit 9\n  cp \"$SBXW_TEST_ONLY\" '{asked}'\n  {results}\n  exit 1\nfi\ncat > \"$SBXW_TEST_FAILURES\" <<'EOF'\n{failures}\nEOF\nexit 1\n"
+    )
+}
+
+/// New test: a batch's failing tests are run again alone by the worker
+/// (the rerun is the queue's, and only for batches), each with what it came
+/// to; covers a pass and a failure alone, the first ten only, a command
+/// that did not say it can, a result not asked, a hostile results file, a
+/// rerun that times out, and the stored result without the rerun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batchs_failing_tests_are_rerun_alone_and_the_battery_still_fails() {
+    if !has_tools() {
+        return;
+    }
+    let r = rig();
+    let asked = r.scratch("asked");
+    let asked_lines = || std::fs::read_to_string(&asked).unwrap_or_default().lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).collect::<Vec<_>>();
+    // One passes alone (possibly flaky), one fails alone (a real failure),
+    // one the command cannot run alone; the results also name a test not
+    // asked, and hold a line that is not JSON.
+    let failures = [
+        r#"{"suite":"crates","name":"a::flaky","files":["crates/a/x"],"runs_alone":true}"#,
+        r#"{"suite":"js","name":"b \"real\" one","files":["tests/js/b.test.mjs"],"runs_alone":true}"#,
+        r#"{"suite":"crates","name":"c::opaque","files":[]}"#,
+    ]
+    .join("\n");
+    let results = r#"printf '%s\n' '{"suite":"crates","name":"a::flaky","outcome":"passed"}' '{"suite":"js","name":"b \"real\" one","outcome":"failed"}' '{"suite":"crates","name":"c::opaque","outcome":"passed"}' 'not json' > "$SBXW_TEST_ALONE""#;
+    let j = run_batch(&r, "b-one", &convention(&failures, &asked, results), false).await;
+    let res = j.result.clone().unwrap();
+    assert_eq!((res.outcome, res.attempts), (Outcome::Failed, 2), "the battery's outcome, whatever the rerun says: {}", res.tail);
+    let alone: Vec<(&str, bool, Option<Outcome>)> = res.failing.iter().map(|t| (t.name.as_str(), t.runs_alone, t.alone)).collect();
+    assert_eq!(alone, [("a::flaky", true, Some(Outcome::Passed)), ("b \"real\" one", true, Some(Outcome::Failed)), ("c::opaque", false, None)]);
+    assert_eq!(asked_lines().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ["a::flaky", "b \"real\" one"], "only what it can run alone");
+    assert_eq!(asked_lines()[0], serde_json::json!({ "suite": "crates", "name": "a::flaky", "files": ["crates/a/x"] }));
+    assert_eq!(alone_runs(&r.fake), 1);
+    // Its log is beside the job's attempts'.
+    let alone_log = res.log.replace("-2.log", "-alone.log");
+    assert!(alone_log.ends_with(&format!("/logs/b-one/{}-alone.log", j.id)) && Path::new(&alone_log).is_file(), "{alone_log}");
+    // The batch's view of it, through failed_tests_of.
+    let fin = crate::svc::plans_batch::failed_tests_of(&res);
+    assert_eq!(fin.iter().map(|t| t.alone).collect::<Vec<_>>(), [Some(Outcome::Passed), Some(Outcome::Failed), None]);
+    // The stored result is the battery's only: a later request reuses it
+    // with no rerun's outcome, and runs nothing alone.
+    let stored = r.app.tests.lock().unwrap().results.values().next().cloned().unwrap();
+    assert!(stored.failing.iter().all(|t| t.alone.is_none()) && stored.failing.len() == 3, "{stored:?}");
+    let again = run_batch(&r, "b-one", &convention(&failures, &asked, results), false).await;
+    assert!(again.reused && again.result.unwrap().failing.iter().all(|t| t.alone.is_none()));
+    assert_eq!(alone_runs(&r.fake), 1, "a reused result is not rerun");
+
+    // A command that did not say it can: nothing is rerun.
+    std::fs::remove_file(&asked).unwrap();
+    let j = run_batch(&r, "b-none", &convention(r#"{"suite":"crates","name":"a::x"}"#, &asked, "exit 1"), false).await;
+    assert_eq!((j.result.as_ref().unwrap().outcome, alone_runs(&r.fake)), (Outcome::Failed, 1));
+    assert!(!Path::new(&asked).exists());
+
+    // Twelve: the first ten are run alone, the last two are not.
+    let twelve: Vec<String> = (1..=12).map(|i| format!(r#"{{"suite":"crates","name":"t::n{i}","runs_alone":true}}"#)).collect();
+    let all_passed = r#"sed 's/"files":\[[^]]*\]/"outcome":"passed"/' "$SBXW_TEST_ONLY" > "$SBXW_TEST_ALONE""#;
+    let j = run_batch(&r, "b-twelve", &convention(&twelve.join("\n"), &asked, all_passed), false).await;
+    let got: Vec<Option<Outcome>> = j.result.unwrap().failing.iter().map(|t| t.alone).collect();
+    assert_eq!(got, [vec![Some(Outcome::Passed); 10], vec![None; 2]].concat());
+    assert_eq!(asked_lines().len(), sbxw_core::testq::MAX_ALONE);
+
+    // A results file over the bound is ignored: not run alone.
+    let huge = r#"head -c 300000 /dev/zero | tr '\0' x > "$SBXW_TEST_ALONE""#;
+    let j = run_batch(&r, "b-huge", &convention(&failures, &asked, huge), false).await;
+    let res = j.result.unwrap();
+    assert_eq!(res.outcome, Outcome::Failed);
+    assert!(res.failing.iter().all(|t| t.alone.is_none()), "{:?}", res.failing);
+
+    // The rerun over its limit: stopped, every test not run alone, the
+    // battery still failed. (The rig gives a `sleep 30` command 1 s.)
+    let hangs = r#"printf '{"suite":"crates","name":"a::flaky","outcome":"passed"}\n' > "$SBXW_TEST_ALONE"; sleep 30"#;
+    let j = run_batch(&r, "b-slow", &convention(&failures, &asked, hangs), true).await;
+    let res = j.result.unwrap();
+    assert_eq!((res.outcome, res.attempts), (Outcome::Failed, 2));
+    assert!(res.failing.iter().all(|t| t.alone.is_none()), "{:?}", res.failing);
+    assert_eq!(alone_runs(&r.fake), 4);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -127,7 +127,7 @@ fn a_failed_ci_names_the_conflict_or_each_attempt_and_a_re_proposal_needs_the_th
     // With the failing tests each attempt named: ten each at most, a test
     // that failed first and passed on retry said possibly flaky, a control
     // character gone.
-    let ft = |n: &str| crate::testq::FailingTest { suite: "crates".into(), name: n.into(), files: vec!["crates/a.rs".into()] };
+    let ft = |n: &str| crate::testq::FailingTest { suite: "crates".into(), name: n.into(), files: vec!["crates/a.rs".into()], ..Default::default() };
     let mut q = p.clone();
     let at = &mut q.merge.as_mut().unwrap().ci.as_mut().unwrap().tests.as_mut().unwrap().attempts;
     at[0].failing = std::iter::once(ft("a::flaky")).chain((0..11).map(|i| ft(&format!("t{i}")))).collect();

@@ -18,6 +18,26 @@
 // The repository is the parent of this script's directory. Quarantined
 // tests are never listed (they are skipped anyway). Bounded: at most
 // MAX_TESTS tests, MAX_FILES files each, names and paths clipped.
+//
+// Each line says `"runs_alone": true`: run-suite.sh can run that test alone
+// (a cargo test always; a js test when its file is known). After a failed
+// battery the queue may then run the same command once more with
+// SBXW_TEST_ONLY, a file of such lines, and SBXW_TEST_ALONE, where the
+// command writes one line per test it was asked:
+//
+//   {"suite": "crates", "name": "svc::testq::tests::x", "outcome": "passed"}
+//
+// `outcome`: passed, failed, timed_out, or not_run (never passed when it
+// did not run alone). run-suite.sh's side, three more ways in:
+//
+//   node scripts/test-failures.mjs only <only file> <suite...>
+//     the tests to run, NUL-separated `suite name file pattern` on stdout
+//     (file and pattern for js only); a test it cannot run alone (another
+//     suite, a name with a newline, a js file outside tests/js) comes with
+//     `!<why>` in place of the pattern
+//   node scripts/test-failures.mjs verdict <suite> <name> <status> <log> [events]
+//     the outcome of one run alone, from cargo's log or the ledger's events
+//   node scripts/test-failures.mjs notrun <suite> <name> <why>
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,7 +105,7 @@ export function fromCargo(text, suite, base, quarantined = [], repo = root) {
     .slice(0, MAX_TESTS)
     .map((name) => {
       const file = inRepo(panics.get(name), base, repo);
-      return { suite, name: clip(name), files: file ? [clip(file)] : [] };
+      return { suite, name: clip(name), files: file ? [clip(file)] : [], runs_alone: true };
     });
 }
 
@@ -96,7 +116,126 @@ export function fromCargo(text, suite, base, quarantined = [], repo = root) {
 export function fromNodeFail(data, cwd = process.cwd()) {
   if (data.details?.type === 'suite' || data.todo || data.skip) return null;
   const file = inRepo(data.file, cwd);
-  return { suite: 'js', name: clip(String(data.name)), files: file ? [clip(file)] : [] };
+  return { suite: 'js', name: clip(String(data.name)), files: file ? [clip(file)] : [], ...(file ? { runs_alone: true } : {}) };
+}
+
+// A js test file run-suite.sh runs: tests/js/<name>.test.mjs, really there.
+const JS_FILE = /^tests\/js\/[^/]+\.test\.mjs$/;
+
+// node's --test-name-pattern for exactly this name (every regular
+// expression character escaped).
+export function namePattern(name) {
+  return `^${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`;
+}
+
+// The tests of SBXW_TEST_ONLY's lines: `run`, those to run alone, and
+// `notRun`, with why. Data from the queue (the suite's own lines, sent
+// back): bounded, a test listed twice kept once.
+export function parseOnly(text, suites, repo = root) {
+  const run = [];
+  const notRun = [];
+  const seen = new Set();
+  for (const line of String(text).split('\n').slice(0, MAX_TESTS * 2)) {
+    if (!line.trim()) continue;
+    let t;
+    try {
+      t = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!t || typeof t.name !== 'string' || typeof (t.suite ?? '') !== 'string') continue;
+    const suite = String(t.suite ?? '');
+    const name = t.name;
+    const key = `${suite}\0${name}`;
+    if (seen.has(key) || run.length + notRun.length >= MAX_TESTS) continue;
+    seen.add(key);
+    const no = (why) => notRun.push({ suite, name: clip(name), why });
+    if (!name || /[\n\r\0]/.test(name) || name.startsWith('-') || name.length > MAX_CHARS) {
+      no('a name it cannot pass as one test name');
+    } else if (!suites.includes(suite)) {
+      no(`suite ${JSON.stringify(clip(suite))} is not one this command runs (${suites.join(', ')})`);
+    } else if (suite === 'js') {
+      const given = Array.isArray(t.files) && typeof t.files[0] === 'string' ? t.files[0] : '';
+      const file = inRepo(given, repo, repo);
+      if (!file || file !== given.replace(/^\.\//, '') || !JS_FILE.test(file)) no('its test file is not one of tests/js');
+      else run.push({ suite, name, file, pattern: namePattern(name) });
+    } else {
+      run.push({ suite, name, file: '', pattern: '' });
+    }
+  }
+  return { run, notRun };
+}
+
+const line = (suite, name, outcome) => `${JSON.stringify({ suite, name, outcome })}\n`;
+
+// One run alone, judged: {outcome, why}. Only a run where exactly one test
+// of that name ran counts (a name in two test binaries, or a js subtest
+// whose parent did not match, is not alone). `timedOut`: stopped at its
+// bound. cargo: libtest's `test <name> ... ok|FAILED|ignored` lines; js:
+// the ledger's events, one `{"name", "outcome": pass|fail|skip}` per test.
+export function judge(suite, name, timedOut, log, events = '') {
+  if (timedOut) return { outcome: 'timed_out', why: 'stopped at its time limit' };
+  let ran;
+  if (suite === 'js') {
+    ran = String(events)
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => {
+        try {
+          return JSON.parse(l);
+        } catch {
+          return null;
+        }
+      })
+      .filter((e) => e && e.outcome !== 'skip')
+      .map((e) => ({ name: String(e.name), ok: e.outcome === 'pass' }));
+  } else {
+    ran = [];
+    for (const l of String(log).split('\n')) {
+      const m = /^test (.+) \.\.\. (ok|FAILED)\s*$/.exec(l);
+      if (m) ran.push({ name: m[1], ok: m[2] === 'ok' });
+    }
+  }
+  if (ran.length === 0) return { outcome: 'not_run', why: 'no test of that name ran (see the log above)' };
+  if (ran.length > 1 || ran[0].name !== name) return { outcome: 'not_run', why: `${ran.length} tests ran for that name, so not it alone` };
+  return { outcome: ran[0].ok ? 'passed' : 'failed', why: '' };
+}
+
+// A line for the log: the name is the suite's data, so one line, no control
+// character.
+const say = (suite, name, outcome, why) => {
+  const flat = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, ' ');
+  process.stderr.write(`run-suite: alone, ${flat(suite)} ${flat(name)}: ${outcome.replace('_', ' ')}${why ? ` (${flat(why)})` : ''}\n`);
+};
+
+const read = (f) => {
+  try {
+    return f ? fs.readFileSync(f, 'utf8') : '';
+  } catch {
+    return '';
+  }
+};
+
+if (process.argv[1] === here && process.argv[2] === 'only') {
+  const [only, ...suites] = process.argv.slice(3);
+  const { run, notRun } = parseOnly(read(only), suites);
+  // A NUL cannot be in a name or a reason: both are cleaned of it.
+  const nul = (s) => String(s).replace(/\0/g, '');
+  for (const t of notRun) process.stdout.write(`${nul(t.suite)}\0${nul(t.name)}\0\0!${nul(t.why)}\0`);
+  for (const t of run) process.stdout.write(`${t.suite}\0${t.name}\0${t.file}\0${t.pattern}\0`);
+}
+
+if (process.argv[1] === here && process.argv[2] === 'verdict') {
+  const [suite, name, status, log, events] = process.argv.slice(3);
+  const { outcome, why } = judge(suite, name, status === '124' || status === '137', read(log), read(events));
+  say(suite, name, outcome, why);
+  process.stdout.write(line(suite, name, outcome));
+}
+
+if (process.argv[1] === here && process.argv[2] === 'notrun') {
+  const [suite, name, why] = process.argv.slice(3);
+  say(suite, name, 'not_run', why);
+  process.stdout.write(line(suite, name, 'not_run'));
 }
 
 if (process.argv[1] === here && process.argv[2] === 'cargo') {

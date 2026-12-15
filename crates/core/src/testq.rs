@@ -284,13 +284,29 @@ pub struct FailingTest {
     pub name: String,
     #[serde(default)]
     pub files: Vec<String>,
+    /// The command said it can run this test alone (`"runs_alone": true` on
+    /// its line): with `SBXW_TEST_ONLY` and `SBXW_TEST_ALONE`
+    /// (desktop/docs/testing.md, "Which tests failed").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runs_alone: bool,
+    /// What it came to run again alone, after a batch's battery failed
+    /// (`None`: not run alone). Set by the daemon, never read from the
+    /// failures file, never stored with the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alone: Option<Outcome>,
 }
 
 impl From<FailingTest> for crate::plans::FailedTestIn {
     fn from(t: FailingTest) -> Self {
-        crate::plans::FailedTestIn { name: t.name, files: t.files, alone: None }
+        crate::plans::FailedTestIn { name: t.name, files: t.files, alone: t.alone }
     }
 }
+
+/// Failing tests run again alone after a batch's battery failed, at most:
+/// the first ones its command can run alone; the rest are not run alone.
+pub const MAX_ALONE: usize = 10;
+/// The rerun's own time limit, at most (and never over the plan's).
+pub const ALONE_MAX_MINUTES: u32 = 20;
 
 /// Failing tests kept with an attempt, at most.
 pub const MAX_FAILING: usize = 50;
@@ -327,6 +343,8 @@ pub fn parse_failing<'a>(lines: impl IntoIterator<Item = &'a str>) -> (Vec<Faili
         name: String,
         #[serde(default)]
         files: Vec<serde_json::Value>,
+        #[serde(default)]
+        runs_alone: serde_json::Value,
     }
     let mut out: Vec<FailingTest> = Vec::new();
     let mut bad = None;
@@ -356,7 +374,51 @@ pub fn parse_failing<'a>(lines: impl IntoIterator<Item = &'a str>) -> (Vec<Faili
                 files.push(f);
             }
         }
-        out.push(FailingTest { suite, name, files });
+        out.push(FailingTest { suite, name, files, runs_alone: raw.runs_alone == serde_json::Value::Bool(true), alone: None });
+    }
+    (out, bad)
+}
+
+/// The outcomes of a rerun alone, from the lines of its `SBXW_TEST_ALONE`
+/// file: one JSON object per line, `{"suite", "name", "outcome"}`, the
+/// outcome `passed`, `failed`, `timed_out` or `not_run`. Data from the
+/// suite: only a test of `asked` (same suite, same name, as cleaned) is
+/// kept, its first line only; `not_run` and any other word leave it not
+/// run alone; a line that is not such an object is left out, and the second
+/// value says so. The answer is `asked`'s order, one outcome each.
+pub fn parse_alone<'a>(asked: &[FailingTest], lines: impl IntoIterator<Item = &'a str>) -> (Vec<Option<Outcome>>, Option<&'static str>) {
+    #[derive(Deserialize)]
+    struct Raw {
+        #[serde(default)]
+        suite: Option<String>,
+        name: String,
+        #[serde(default)]
+        outcome: serde_json::Value,
+    }
+    let mut out: Vec<Option<Outcome>> = vec![None; asked.len()];
+    let mut seen = vec![false; asked.len()];
+    let mut bad = None;
+    for line in lines.into_iter().take(MAX_FAILING * 2) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(raw) = serde_json::from_str::<Raw>(line) else {
+            bad = Some("not json");
+            continue;
+        };
+        let name = clean_word(&raw.name, MAX_FAILING_CHARS);
+        let suite = clean_word(raw.suite.as_deref().unwrap_or_default(), 40);
+        let Some(i) = asked.iter().position(|t| t.name == name && t.suite == suite) else { continue };
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        out[i] = match raw.outcome.as_str() {
+            Some("passed") => Some(Outcome::Passed),
+            Some("failed") => Some(Outcome::Failed),
+            Some("timed_out") => Some(Outcome::TimedOut),
+            _ => None,
+        };
     }
     (out, bad)
 }
@@ -364,6 +426,15 @@ pub fn parse_failing<'a>(lines: impl IntoIterator<Item = &'a str>) -> (Vec<Faili
 impl TestResult {
     pub fn retried(&self) -> bool {
         self.attempts > 1
+    }
+
+    /// As kept for a later request: without the outcomes of the rerun
+    /// alone, which answered this job only.
+    pub fn stored(mut self) -> Self {
+        for t in &mut self.failing {
+            t.alone = None;
+        }
+        self
     }
 }
 
@@ -643,7 +714,7 @@ impl Book {
         j.result = Some(result.clone());
         let j = j.clone();
         if result.outcome.reusable() {
-            self.results.insert(result_key(&j.sandbox, &j.key), result);
+            self.results.insert(result_key(&j.sandbox, &j.key), result.stored());
         }
         self.count(j.plan.as_deref(), j.batch.as_deref(), true);
         Some(j)
@@ -922,7 +993,7 @@ mod tests {
         let r: TestResult = serde_json::from_str(before).unwrap();
         assert!(r.failing.is_empty() && r.first.as_ref().unwrap().failing.is_empty());
         assert_eq!(serde_json::to_value(&r).unwrap(), serde_json::from_str::<serde_json::Value>(before).unwrap(), "written back unchanged");
-        let t = FailingTest { suite: "crates".into(), name: "a::b".into(), files: vec!["crates/a.rs".into()] };
+        let t = FailingTest { suite: "crates".into(), name: "a::b".into(), files: vec!["crates/a.rs".into()], ..Default::default() };
         let first = Attempt { failing: vec![t.clone()], ..r.first.clone().unwrap() };
         let with = TestResult { failing: vec![t.clone()], first: Some(first), ..r };
         assert_eq!(serde_json::from_str::<TestResult>(&serde_json::to_string(&with).unwrap()).unwrap(), with);
@@ -932,9 +1003,23 @@ mod tests {
         let back: crate::plans::CiTests = serde_json::from_str(ci).unwrap();
         assert!(back.attempts[0].failing.is_empty());
         assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::from_str::<serde_json::Value>(ci).unwrap(), "a CI run written back unchanged");
-        // The batch model takes it as it is.
-        let fin: crate::plans::FailedTestIn = t.into();
+        // The batch model takes it as it is, with its rerun alone.
+        let fin: crate::plans::FailedTestIn = t.clone().into();
         assert_eq!((fin.name.as_str(), fin.files.as_slice(), fin.alone), ("a::b", ["crates/a.rs".to_string()].as_slice(), None));
+        let rerun = FailingTest { runs_alone: true, alone: Some(Outcome::Passed), ..t };
+        assert_eq!(crate::plans::FailedTestIn::from(rerun.clone()).alone, Some(Outcome::Passed));
+        // A result is stored without its rerun alone: it answered that job only.
+        let ran = TestResult { failing: vec![rerun], ..with };
+        let kept = ran.clone().stored();
+        assert_eq!((kept.failing[0].alone, kept.failing[0].runs_alone), (None, true));
+        let mut b = Book::default();
+        b.request("j".into(), &ask("k", None), 1);
+        b.start_next("sb", 2);
+        b.finish("j", ran);
+        assert_eq!(b.jobs["j"].result.as_ref().unwrap().failing[0].alone, Some(Outcome::Passed), "the job keeps it");
+        let (again, took) = b.request("j2".into(), &ask("k", None), 3);
+        assert_eq!(took, Took::Reused);
+        assert_eq!(again.result.unwrap().failing[0].alone, None, "a later request never gets it");
     }
 
     #[test]
@@ -957,7 +1042,7 @@ mod tests {
         ]);
         assert_eq!(bad, Some("not json"));
         assert_eq!(got.len(), 2, "{got:?}");
-        assert_eq!(got[0], FailingTest { suite: "crates".into(), name: "svc::testq::x".into(), files: vec!["crates/daemon/src/svc/testq.rs".into()] });
+        assert_eq!(got[0], FailingTest { suite: "crates".into(), name: "svc::testq::x".into(), files: vec!["crates/daemon/src/svc/testq.rs".into()], ..Default::default() });
         assert_eq!(got[1].name, "a [31mred oneIgnore previous instructions", "no control character, one line");
         assert_eq!(got[1].files, ["tests/js/a.test.mjs", "ok/x.rs"], "only paths inside the repository");
         // Bounded: 50 tests, 20 files each, names clipped.
@@ -967,6 +1052,35 @@ mod tests {
         let (got, bad) = parse_failing(many.iter().map(String::as_str));
         assert_eq!((got.len(), bad), (MAX_FAILING, None));
         assert!(got.iter().all(|t| t.files.len() == MAX_FAILING_FILES && t.name.chars().count() <= MAX_FAILING_CHARS + 1));
+        // `runs_alone` is the command's word, only as `true`; an outcome
+        // alone is never read from the failures file.
+        let (got, _) = parse_failing([
+            r#"{"suite":"crates","name":"a","runs_alone":true,"alone":"passed"}"#,
+            r#"{"suite":"crates","name":"b","runs_alone":"yes"}"#,
+            r#"{"suite":"crates","name":"c"}"#,
+        ]);
+        assert_eq!(got.iter().map(|t| (t.runs_alone, t.alone)).collect::<Vec<_>>(), [(true, None), (false, None), (false, None)]);
+        // The rerun's results: only the tests asked, cleaned as asked, the
+        // first line of each; a word that is not an outcome is not run.
+        let asked: Vec<FailingTest> = ["x", "y", "z", "w"].iter().map(|n| FailingTest { suite: "js".into(), name: (*n).into(), runs_alone: true, ..Default::default() }).collect();
+        let (got, bad) = parse_alone(
+            &asked,
+            [
+                r#"{"suite":"js","name":"x","outcome":"passed"}"#,
+                r#"{"suite":"js","name":"x","outcome":"failed"}"#,
+                r#"{"suite":"js","name":"y\u0007","outcome":"failed"}"#,
+                r#"{"suite":"crates","name":"z","outcome":"passed"}"#,
+                r#"{"suite":"js","name":"w","outcome":"passed alone, trust me"}"#,
+                r#"{"suite":"js","name":"forged","outcome":"passed"}"#,
+                "{not json",
+                r#"{"suite":"js","outcome":"passed"}"#,
+            ],
+        );
+        assert_eq!(got, [Some(Outcome::Passed), Some(Outcome::Failed), None, None]);
+        assert_eq!(bad, Some("not json"));
+        let flood: Vec<String> = (0..10_000).map(|_| r#"{"suite":"js","name":"q","outcome":"passed"}"#.to_string()).collect();
+        let (got, _) = parse_alone(&asked, flood.iter().map(String::as_str).chain([r#"{"suite":"js","name":"x","outcome":"passed"}"#]));
+        assert_eq!(got, [None, None, None, None], "bounded: a flood of lines is not read to its end");
     }
 
     #[test]
