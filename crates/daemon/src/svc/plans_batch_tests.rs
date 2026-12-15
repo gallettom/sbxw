@@ -97,8 +97,10 @@ async fn two_plans_batched_are_built_in_order_tested_once_and_one_click_merges_b
     }
     assert_eq!(m.merges.len(), 2);
     assert!(!r.has_ci_branch(&b.id), "the batch's branch and worktree are removed once merged");
-    assert!(r.lead_line("[sbxw] Merged to main: b").await.contains("fast-forwarded"));
-    assert!(r.lead_line("[sbxw] Merged to main: a").await.contains("fast-forwarded"));
+    // Once per plan (the core's merge_summary words a member's merge as
+    // "Merged", not "Merged to main": it has no `ci` of its own).
+    assert!(r.lead_line("[sbxw] Merged: b.").await.contains(&format!("fast-forwarded main to the tested CI tip {} (batch {})", &tip[..7], b.id)));
+    assert!(r.lead_line("[sbxw] Merged: a.").await.contains("fast-forwarded"));
     assert!(r.app.batch_merge(&b.id, false).await.unwrap_err().contains("cannot be merged yet"), "once only");
 }
 

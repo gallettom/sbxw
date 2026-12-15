@@ -14,7 +14,7 @@ use crate::git;
 use sbxw_core::inbox::Kind;
 use sbxw_core::messages;
 use sbxw_core::plans::{
-    batch_id, batch_status, Batch, BatchChange, BatchState, BatchThread, Built, CiFailKind, CiFailure, CiSkip, CiStep, CiTests, FailedTestIn, Merge, MergeState, Plan, StepFiles,
+    batch_id, batch_status, Batch, BatchChange, BatchState, BatchThread, Built, CiFailKind, CiFailure, CiSkip, CiStep, CiTests, FailedTestIn, Merge, Plan, StepFiles,
 };
 use sbxw_core::session::SessionKind;
 use sbxw_core::testq::{JobState, TestResult, Took};
@@ -34,6 +34,7 @@ pub(crate) fn failed_tests_of(result: &TestResult) -> Vec<FailedTestIn> {
 }
 
 /// What the click did: the batch, and each member plan's merge.
+#[derive(Debug)]
 pub struct BatchMerged {
     pub batch: Batch,
     pub merges: Vec<(String, Merge)>,
@@ -81,7 +82,8 @@ impl App {
     pub async fn batch_propose(self: &Arc<Self>, sandbox: &SandboxRef, order: Vec<BatchThread>, note: &str, risky: &[String]) -> Result<Batch, String> {
         let order: Vec<BatchThread> = order.into_iter().map(|t| BatchThread::new(t.plan.trim(), t.thread.trim())).collect();
         let note = messages::clip_text(note, sbxw_core::plans::MAX_TEXT);
-        let applies = |p: &Plan, o: &[String]| self.ci_applies(p, o);
+        let app = self.clone();
+        let applies = move |p: &Plan, o: &[String]| app.ci_applies(p, o);
         let r = self.plans.lock().unwrap().propose_batch(batch_id(), &sandbox.to_string(), order, &note, risky, &applies, now_ms())?;
         let id = r.batch.id.clone();
         tracing::info!("plans: '{sandbox}' proposed batch {id} of {}", r.batch.plans().join(", "));
@@ -466,10 +468,13 @@ impl App {
         let members = c.plans.clone();
         let batch = self.batch_changed(c);
         self.ci_remove_id(&sandbox, id).await;
+        // Every thread the batch merged, whichever its plan: none of them
+        // is told that main moved under it.
+        let landed_threads: Vec<String> = batch.order.iter().map(|t| t.thread.clone()).collect();
         let mut merges = Vec::new();
         for p in members {
             let Some(merge) = p.merge.clone() else { continue };
-            let merge = self.merge_wrap_up(&sandbox, &p.id, &p, merge, &[], close_threads).await;
+            let merge = self.merge_wrap_up_with(&sandbox, &p.id, &p, merge, &[], close_threads, &landed_threads).await;
             merges.push((p.id.clone(), merge));
         }
         // Main moved: the other CI runs wait their turn.

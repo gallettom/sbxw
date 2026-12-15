@@ -745,12 +745,29 @@ impl App {
     /// Once a split merge ended: the other threads told that main moved,
     /// the merged ones closed (`close_threads`), the lead told in one line.
     pub(crate) async fn merge_wrap_up(self: &Arc<Self>, sandbox: &SandboxRef, id: &str, plan: &Plan, merge: sbxw_core::plans::Merge, done_before: &[String], close_threads: bool) -> sbxw_core::plans::Merge {
+        self.merge_wrap_up_with(sandbox, id, plan, merge, done_before, close_threads, &[]).await
+    }
+
+    /// [`App::merge_wrap_up`]; `also_merged`: threads another plan's
+    /// merge landed at the same time (a batch), not told that main moved.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn merge_wrap_up_with(
+        self: &Arc<Self>,
+        sandbox: &SandboxRef,
+        id: &str,
+        plan: &Plan,
+        merge: sbxw_core::plans::Merge,
+        done_before: &[String],
+        close_threads: bool,
+        also_merged: &[String],
+    ) -> sbxw_core::plans::Merge {
         let sandbox = sandbox.clone();
         let mut summary = messages::merge_summary(&merge);
         // The other threads of the sandbox hear that their base moved.
         let merged_now: Vec<String> = merge.results.iter().filter(|r| r.ok && !done_before.contains(&r.thread)).map(|r| r.thread.clone()).collect();
         // Threads merged by this merge or an earlier one are not told.
-        let all_merged: Vec<String> = plan.merged_threads().into_iter().map(str::to_string).collect();
+        let mut all_merged: Vec<String> = plan.merged_threads().into_iter().map(str::to_string).collect();
+        all_merged.extend(also_merged.iter().cloned());
         let told = self.tell_main_moved(&sandbox, &merged_now, &all_merged, merge.base.as_deref());
         if !told.is_empty() {
             summary.push_str(&format!(" Told that {} moved: {}.", merge.base.as_deref().unwrap_or("main"), told.join(", ")));
