@@ -63,6 +63,27 @@
 # the temp folders it makes (tests/js/temp.mjs; in Rust tempfile, or
 # desktop/src/test_support.rs's TempPath).
 #
+# The heavy-job lock: one heavy job at a time in a sandbox (a test battery
+# of the queue, or a run of this script), so tests that depend on timing do
+# not fail falsely beside another build. A run takes $HOME/.sbxw/tests/
+# queue.lock, the test queue's own lock, for its whole length, and writes
+# who it is beside it (queue.lock.holder). It never waits for its own
+# parent: not when SBXW_HEAVY_LOCK_HELD names that lock (the queue's script
+# sets it for the command it runs), nor when the lock's file is open in
+# this process, inherited from the queue's script (of any version, which
+# keeps it open on fd 9): it locks that same open file, at once when the
+# parent holds it. Under the queue (SBXW_TEST_SUITE set) it never gives up
+# with 75, which the queue would read as a failed test and retry: it runs
+# without the lock, as the queue's script does after its own 15 minutes,
+# and says so. A run that finds the lock
+# taken says so on stderr, with who holds it, then again every minute
+# (RUN_SUITE_LOCK_EVERY seconds), and gives up after RUN_SUITE_LOCK_WAIT
+# seconds (default 1800) with exit code 75, which is neither a test failure
+# (1) nor a usage error (2): nothing ran. RUN_SUITE_NO_LOCK=1 runs without
+# the lock, for a person who knows nothing else runs; so does a machine with
+# no flock (macOS), and says so. A bare `cargo build` or `cargo test` takes
+# no lock and is seen by nobody.
+#
 # tests/quarantine.txt lists tests to skip in this blocking run (see there for
 # the format). They are printed as skipped; a bad line stops the run before
 # anything starts. Exits non-zero when any suite fails; ends with one summary
@@ -92,6 +113,100 @@ for f in ${filters[@]+"${filters[@]}"}; do
     "" | -*) echo "run-suite: a filter is a test name or file name part, not \"$f\"" >&2; usage ;;
   esac
 done
+
+# The heavy-job lock (see the header). Who holds it: the holder file's text,
+# when the process it names still runs. A holder writes it just after it
+# takes the lock, so a run that finds the lock taken in between would read
+# the last holder's (gone) or none: with `patient`, it reads again for up
+# to 2 s before saying it does not know (a queue script of an older daemon
+# never writes it).
+lock="${HOME:-/tmp}/.sbxw/tests/queue.lock"
+lock_holder() {
+  local pid rest tries=1
+  [ "${1:-}" = patient ] && tries=20
+  while :; do
+    if [ -s "$lock.holder" ] && read -r pid rest < "$lock.holder" && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "$rest (pid $pid)"
+      return
+    fi
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || break
+    sleep 0.1
+  done
+  echo "a job that did not say who it is"
+}
+take_lock() {
+  local wait="${RUN_SUITE_LOCK_WAIT:-1800}" every="${RUN_SUITE_LOCK_EVERY:-60}" start=$SECONDS step left next fd="" f real queue=""
+  if [ -n "${RUN_SUITE_NO_LOCK:-}" ]; then
+    echo "run-suite: RUN_SUITE_NO_LOCK is set: running without the heavy-job lock" >&2
+    return 0
+  fi
+  # The queue's command, under its lock: waiting would wait for ourselves.
+  [ "${SBXW_HEAVY_LOCK_HELD:-}" = "$lock" ] && return 0
+  if ! command -v flock >/dev/null; then
+    echo "run-suite: no flock on this machine: running without the heavy-job lock" >&2
+    return 0
+  fi
+  # Under the test queue (its script of every version exports it).
+  [ -n "${SBXW_TEST_SUITE:-}" ] && queue=1
+  # The lock's file open in this process: inherited from the queue's script,
+  # which keeps it open on fd 9 for its command (a script of any version,
+  # with or without SBXW_HEAVY_LOCK_HELD). A flock on that same open file
+  # succeeds at once when the parent holds it.
+  real="$(readlink -f "$lock" 2>/dev/null || echo "$lock")"
+  if [ -d "/proc/$$/fd" ]; then
+    for f in /proc/$$/fd/*; do
+      if [ "$(readlink "$f" 2>/dev/null)" = "$real" ]; then fd="${f##*/}"; break; fi
+    done
+  fi
+  if [ -n "$fd" ]; then
+    if flock -n "$fd"; then
+      export SBXW_HEAVY_LOCK_HELD="$lock"
+      return 0
+    fi
+    # The queue's script waited for it (15 minutes) and ran without it.
+    if [ -n "$queue" ]; then
+      echo "run-suite: the heavy-job lock is held by $(lock_holder patient) and the test queue already waited for it: running without it" >&2
+      return 0
+    fi
+  else
+    if ! mkdir -p "$(dirname "$lock")" 2>/dev/null || ! exec 8>>"$lock"; then
+      echo "run-suite: cannot open $lock: running without the heavy-job lock" >&2
+      return 0
+    fi
+    fd=8
+  fi
+  if ! flock -n "$fd"; then
+    echo "run-suite: waiting for the heavy-job lock, held by $(lock_holder patient); giving up after ${wait} s" >&2
+    next=$every
+    while :; do
+      left=$((wait - (SECONDS - start)))
+      if [ "$left" -le 0 ]; then
+        # A queue job that ended here would be read as a failed test and
+        # retried: under the queue, run as its script does after its wait.
+        if [ -n "$queue" ]; then
+          echo "run-suite: waited ${wait} s for the heavy-job lock, held by $(lock_holder): running without it, as the test queue does" >&2
+          return 0
+        fi
+        echo "run-suite: gave up after ${wait} s waiting for the heavy-job lock ($lock), held by $(lock_holder): nothing ran. Run again later; RUN_SUITE_NO_LOCK=1 runs without it" >&2
+        exit 75
+      fi
+      step=$((next - (SECONDS - start)))
+      [ "$step" -gt "$left" ] && step=$left
+      [ "$step" -lt 1 ] && step=1
+      flock -w "$step" "$fd" && break
+      if [ $((SECONDS - start)) -ge "$next" ] && [ $((SECONDS - start)) -lt "$wait" ]; then
+        echo "run-suite: still waiting for the heavy-job lock after $((SECONDS - start)) s, held by $(lock_holder)" >&2
+        next=$((next + every))
+      fi
+    done
+    echo "run-suite: got the heavy-job lock after $((SECONDS - start)) s" >&2
+  fi
+  printf '%s run-suite.sh %s in %s%s, since %s\n' "$$" "$*" "$root" "${SBXW_THREAD:+ (thread $SBXW_THREAD)}" "$(date '+%H:%M:%S')" > "$lock.holder" 2>/dev/null
+  # A run-suite.sh started by this one's commands does not wait for it.
+  export SBXW_HEAVY_LOCK_HELD="$lock"
+}
+take_lock "${suites[@]}" ${filters[@]+"${filters[@]}"}
 
 log="$(mktemp)"
 tmp_root="${TMPDIR:-/tmp}"

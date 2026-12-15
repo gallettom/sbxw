@@ -32,6 +32,7 @@ lists every key with its default.
 | `terminal_bar_color` | `""` | The bar above each terminal, `#rrggbb`. Empty is the built-in `darkslategrey`. Same picker, same override |
 | `terminal_text_color` | `""` | Terminal text: the default foreground and ANSI white / bright white, `#rrggbb` or `auto`. Empty is `auto` (light or dark, following the background). Same picker, same override. Text printed in an explicit 24-bit colour is not affected |
 | `max_agent_sessions` | `4` | Agent + [threads](threads-and-lead.md) one sandbox may hold open |
+| `test_queue` | `per_sandbox` | The test queue (CI batteries, `run_tests`): `per_sandbox` runs one job at a time in each sandbox, `per_machine` one at a time on the whole machine, the oldest queued first, so two projects' batteries never overlap. A job waiting for the machine stays queued and says why |
 | `keep_awake` | `remote` | macOS: hold the Mac awake with `caffeinate` — `remote` while Remote Control is on in some session, `always`, or `off`. [Remote access](security.md#remote-access), while on, also holds it on mains power, whatever this says |
 | `keep_awake_min_battery` | `5` | On battery at or below this percentage, the Mac is let go to sleep anyway |
 | `battery_warn_below` | `20` | On battery at or below this percentage, Remote Control agents are told on their next prompt (again every 5 % lost) |

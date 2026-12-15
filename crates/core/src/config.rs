@@ -93,6 +93,9 @@ pub struct Config {
     pub chrome: bool,
     /// Agent + threads one sandbox may hold open.
     pub max_agent_sessions: usize,
+    /// How many test queue jobs run at once: one per sandbox (the default),
+    /// or one on the whole machine. Read from the daemon's config.
+    pub test_queue: TestQueue,
     /// macOS: hold the host awake with `caffeinate` — `remote` while Remote
     /// Control is on somewhere, `always`, or `off`.
     pub keep_awake: crate::power::KeepAwake,
@@ -130,6 +133,19 @@ pub struct Config {
     /// it exists: where a setting is written when there is no file yet.
     #[serde(skip)]
     pub asked: Option<PathBuf>,
+}
+
+/// `test_queue` in `sbxw.toml`: the test queue's jobs (CI batteries and
+/// `run_tests`) run one at a time per sandbox, or one at a time on the
+/// machine, oldest first. Per sandbox is the default: a machine with one
+/// sandbox sees no difference, and with several, one project's battery
+/// does not wait behind another's unless the person asks for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestQueue {
+    #[default]
+    PerSandbox,
+    PerMachine,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
@@ -223,6 +239,7 @@ impl Default for Config {
             keep_running: false,
             chrome: false,
             max_agent_sessions: 4,
+            test_queue: TestQueue::PerSandbox,
             keep_awake: crate::power::KeepAwake::Remote,
             keep_awake_min_battery: 5,
             battery_warn_below: 20,
@@ -1001,6 +1018,10 @@ mod tests {
         assert!(toml::from_str::<Config>("keep_awake = \"sometimes\"").is_err());
         let bad: Config = toml::from_str("battery_warn_below = 120").unwrap();
         assert!(bad.validate().is_err());
+        // The test queue's reach is a mode too: per sandbox unless asked.
+        assert_eq!(Config::default().test_queue, TestQueue::PerSandbox);
+        assert_eq!(toml::from_str::<Config>("test_queue = \"per_machine\"").unwrap().test_queue, TestQueue::PerMachine);
+        assert!(toml::from_str::<Config>("test_queue = \"machine\"").is_err());
     }
 
     #[test]

@@ -16,7 +16,10 @@ not bound by them, except the writing rules at the end. A thread the person open
   to the nearest existing test. A new test needs a `New test <name>: <why>` line in its commit
   and in your report (procedure: `desktop/docs/testing.md`, "Writing one").
 - One heavy job (build, test run, clippy) at a time, and none while the lead says the CI is
-  running. Delete your target dirs and scratch worktrees when you are done.
+  running. `scripts/run-suite.sh` waits for the sandbox's heavy-job lock, the test queue's
+  own, so a run through it never overlaps a battery; a bare cargo command takes no lock and
+  is yours to keep apart. Exit 75 means it waited too long and nothing ran. Delete your
+  target dirs and scratch worktrees when you are done.
 - Never write to `/etc/sandbox-persistent.sh`.
 - Tests never write the real state file `~/.sbxw/desktop/state.json`.
 - Never rebuild, restart or stop the running sbxw daemon.

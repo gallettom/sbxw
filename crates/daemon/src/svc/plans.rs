@@ -142,6 +142,13 @@ impl App {
     pub fn merge_status_of(&self, plan: &Plan) -> Option<serde_json::Value> {
         let m = plan.merge.as_ref()?;
         let mut v = serde_json::to_value(sbxw_core::plans::merge_status(m)).unwrap_or_default();
+        // The CI's tests queued behind another sandbox's (test_queue =
+        // "per_machine"): the detail says so, and why.
+        if m.state == sbxw_core::plans::MergeState::CiTesting {
+            if let Some(why) = self.tests_machine_wait(&plan.sandbox) {
+                v["detail"] = format!("The plan's tests are {why}").into();
+            }
+        }
         if m.ci.is_none() && plan.variant.is_split() && plan.approved_tests.is_some() {
             if let Err(why) = self.ci_applies(plan, &m.order) {
                 v["no_ci_because"] = why.into();

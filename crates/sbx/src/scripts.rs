@@ -1117,7 +1117,11 @@ pub struct SpaceBounds {
 ///   command that fails prints `sbxw-error=` and exits 3.
 /// * `timeout` bounds the command inside the sandbox (exit 124), so it does not
 ///   outlive the daemon's own bound; a lock in the home keeps two runs apart
-///   should a restarted daemon start one while the last still runs.
+///   should a restarted daemon start one while the last still runs. It is
+///   also the sandbox's heavy-job lock: `scripts/run-suite.sh` takes it for
+///   a thread's run. Held, the command gets `SBXW_HEAVY_LOCK_HELD` (the
+///   lock's path), so a run-suite.sh it starts does not wait for its own
+///   parent, and `queue.lock.holder` says who holds it to a run that waits.
 /// * The build directory is bounded before the run, under the lock (so never
 ///   while another run uses it; a run that could not take the lock in 15
 ///   minutes cleans nothing). When it is over `space.cap_kb` or its
@@ -1162,6 +1166,11 @@ pub fn tests_run_args(
         exec 9>"$home/queue.lock"
         locked=1
         if command -v flock >/dev/null; then flock -w 900 9 || locked=0; fi
+        if [ "$locked" = 1 ]; then
+            # scripts/run-suite.sh under this lock does not wait for it.
+            export SBXW_HEAVY_LOCK_HELD="$home/queue.lock"
+            printf '%s the test queue, run %s of %s at %.10s\n' "$$" "$run" "$suite" "$commit" >"$home/queue.lock.holder" 2>/dev/null
+        fi
         tgt="$home/target"
         cap="${space%%:*}" need="${space##*:}" low="${space#*:}" low="${low%%:*}"
         # Unreadable sizes count as fine: a run is never refused on a guess.
@@ -1932,6 +1941,14 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         assert_eq!(code, Some(0), "{out}");
         assert!(out.contains(TESTS_LOG_MARK) && out.contains(&format!("commit={head}")) && out.contains("/.sbxw/tests/target"), "{out}");
         assert!(r.join(".sbxw-worktrees/.tests/crates/a/x").is_file());
+        // The heavy-job lock: the command is told it holds it (a
+        // scripts/run-suite.sh it starts does not wait for its parent), and
+        // the holder file says who holds it, for a run that waits.
+        let lock = d.join(".sbxw/tests/queue.lock");
+        let (code, out) = run(&tests_run_args(&sb(), ws, "a", &head, "echo \"held=$SBXW_HEAVY_LOCK_HELD\"; cat \"$HOME/.sbxw/tests/queue.lock.holder\"", "t-1-2", 5, roomy, 60));
+        assert_eq!(code, Some(0), "{out}");
+        assert!(out.contains(&format!("held={}\n", lock.display())), "{out}");
+        assert!(out.contains(&format!(" the test queue, run t-1-2 of a at {}\n", &head[..10])), "{out}");
         // Again on the same checkout, failing; then over its limit.
         let (code, _) = run(&tests_run_args(&sb(), ws, "a", &head, "exit 7", "t-2-1", 5, roomy, 60));
         assert_eq!(code, Some(7));

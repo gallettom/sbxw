@@ -33,9 +33,16 @@ fn commit_file(ws: &Path, file: &str, text: &str) -> String {
 /// time-out takes a second. The space bounds are the test build's, which no
 /// disk reaches (`super::space_bounds`): checked on every run here.
 fn local_exec(home: PathBuf) -> impl Fn(&[String]) -> Output + Send + Sync + 'static {
+    local_exec_in(vec![("myapp".into(), home)])
+}
+
+/// [`local_exec`] for several sandboxes, each with its own `HOME` (so its
+/// own queue lock, as in a real sandbox).
+fn local_exec_in(homes: Vec<(String, PathBuf)>) -> impl Fn(&[String]) -> Output + Send + Sync + 'static {
     move |a: &[String]| match a.first().map(String::as_str) {
-        Some("ls") => ls(&[("myapp", "running")]),
+        Some("ls") => ls(&homes.iter().map(|(n, _)| (n.as_str(), "running")).collect::<Vec<_>>()),
         Some("exec") if a.get(3).is_some_and(|x| x == "bash") && a.get(6).is_some_and(|x| x.starts_with("sbxw-tests-")) => {
+            let home = &homes.iter().find(|(n, _)| Some(n) == a.get(1)).expect("a sandbox of the rig").1;
             let mut rest: Vec<String> = a[7..].to_vec();
             if a[6] == "sbxw-tests-run" {
                 assert_eq!(rest.len(), 8, "ws suite commit cmd run keep space limit: {rest:?}");
@@ -44,7 +51,7 @@ fn local_exec(home: PathBuf) -> impl Fn(&[String]) -> Output + Send + Sync + 'st
                     rest[7] = "=1".into();
                 }
             }
-            let out = std::process::Command::new("bash").env("HOME", &home).args(["-c", &a[5], &a[6]]).args(&rest).output().unwrap();
+            let out = std::process::Command::new("bash").env("HOME", home).args(["-c", &a[5], &a[6]]).args(&rest).output().unwrap();
             Output { code: out.status.code(), stdout: out.stdout, stderr: out.stderr }
         }
         _ => sbx_answer(a),
@@ -705,4 +712,98 @@ async fn a_session_that_did_not_ask_reads_the_result() {
     assert_eq!(r.app.tests_plans_of(&r.sb, None, None, Some("someone-else")).len(), 2);
     let own = r.app.tests_plans_of(&r.sb, Some(&name("web")), None, None);
     assert_eq!(own.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [b.as_str()]);
+}
+
+/// Two sandboxes on two repositories, each with its own sandbox `HOME`, under
+/// a daemon whose `test_queue` is `mode`; a plan per thread in either.
+fn two_sandboxes(mode: sbxw_core::config::TestQueue) -> (tempfile::TempDir, Vec<tempfile::TempDir>, Arc<App>) {
+    let state = tempfile::tempdir().unwrap();
+    let names = ["myapp", "other"];
+    let mut homes = vec![];
+    let mut wss = vec![];
+    for n in names {
+        let ws = tempfile::tempdir().unwrap();
+        git(ws.path(), &["init", "-q"]);
+        commit_file(ws.path(), "crates/a/x", n);
+        let home = state.path().join(format!("home-{n}"));
+        std::fs::create_dir_all(&home).unwrap();
+        homes.push((n.to_string(), home));
+        wss.push(ws);
+    }
+    let cfg = sbxw_core::config::Config { test_queue: mode, ..Default::default() };
+    let (app, _) = crate::testing::app_in_with_config(state.path(), cfg, local_exec_in(homes));
+    for (n, ws) in names.iter().zip(&wss) {
+        configure(&app, &SandboxRef::parse(n).unwrap(), ws.path());
+    }
+    (state, wss, app)
+}
+
+fn plan_in(app: &Arc<App>, sb: &str, thread: &str, command: &str) {
+    let mut b = app.plans.lock().unwrap();
+    let id = format!("p-{thread}");
+    b.propose(id.clone(), sb, "s", vec![t(thread)], Variant::Split, "one", Some("lead"), 1).unwrap();
+    b.note_proposed_tests(&id, PlanTests::proposed(Some(command), Some(5)).unwrap());
+    b.approve_with(&id, vec![t(thread)], None, None, TestsChoice::Approve, 2).unwrap();
+}
+
+/// `test_queue = "per_machine"`: two sandboxes' jobs run one after the
+/// other, the oldest queued job first (not each sandbox in turn), and the
+/// one waiting says why in what list_tests shows; `per_sandbox` (the
+/// default) runs them together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn per_machine_runs_one_job_at_a_time_on_the_machine_oldest_first() {
+    if !has_tools() {
+        return;
+    }
+    use sbxw_core::config::TestQueue;
+    assert_eq!(sbxw_core::config::Config::default().test_queue, TestQueue::PerSandbox, "today's behaviour by default");
+    for mode in [TestQueue::PerMachine, TestQueue::PerSandbox] {
+        let (state, _wss, app) = two_sandboxes(mode);
+        let scratch = |f: &str| state.path().join(f).to_string_lossy().into_owned();
+        let (gate, a_started, b_started) = (scratch("gate"), scratch("a-started"), scratch("b-started"));
+        plan_in(&app, "myapp", "a1", &format!("touch {a_started}; while [ ! -e {gate} ]; do sleep 0.05; done"));
+        plan_in(&app, "other", "b1", &format!("touch {b_started}; while [ ! -e {gate} ]; do sleep 0.05; done"));
+        plan_in(&app, "myapp", "a2", "echo a2");
+        let (a, b) = (SandboxRef::parse("myapp").unwrap(), SandboxRef::parse("other").unwrap());
+        let ask = |n: &'static str| TestAsk { thread: None, git_ref: Some("HEAD"), plan: Some(n), ..Default::default() };
+        let (a1, _) = app.tests_request(&a, ask("p-a1")).await.unwrap();
+        until("a1 to start", || Path::new(&a_started).exists()).await;
+        let (b1, _) = app.tests_request(&b, ask("p-b1")).await.unwrap();
+        // Queued after b1, in the sandbox that holds the machine.
+        let (a2, _) = app.tests_request(&a, ask("p-a2")).await.unwrap();
+        if mode == TestQueue::PerMachine {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!Path::new(&b_started).exists(), "the other sandbox's job waits for the machine");
+            let queued = app.tests.lock().unwrap().get(&b1.id, "other").unwrap().clone();
+            assert_eq!(queued.state, JobState::Queued, "still the queue's own state");
+            let view = app.tests_job_view(&queued);
+            assert_eq!(view["waiting"], crate::svc::testq::machine_wait_words(Some("myapp")), "{view}");
+            assert!(view["waiting"].as_str().unwrap().starts_with("queued: waiting for the machine, where the tests of 'myapp' run"));
+            let plans = app.tests_plans_of(&b, None, Some("p-b1"), None);
+            assert_eq!(app.tests_list(&b, &plans)[0]["active"][0]["waiting"], view["waiting"], "list_tests says it");
+            assert!(app.tests_job_view(&app.tests.lock().unwrap().jobs[&a1.id].clone()).get("waiting").is_none(), "the running job does not wait");
+        } else {
+            until("b1 to run beside a1", || Path::new(&b_started).exists()).await;
+            let queued = app.tests.lock().unwrap().jobs[&a2.id].clone();
+            assert!(app.tests_job_view(&queued).get("waiting").is_none(), "queued behind its own sandbox's job only");
+        }
+        std::fs::write(&gate, "").unwrap();
+        let done = |id: &str, sb: &SandboxRef| {
+            let (app, id, sb) = (app.clone(), id.to_string(), sb.clone());
+            async move { app.tests_wait(&id, &sb, Duration::from_secs(30)).await.unwrap() }
+        };
+        let (a1, b1, a2) = (done(&a1.id, &a).await, done(&b1.id, &b).await, done(&a2.id, &a).await);
+        for j in [&a1, &b1, &a2] {
+            assert_eq!(j.result.as_ref().unwrap().outcome, Outcome::Passed, "{j:?}");
+        }
+        let (a1_end, b1_start, b1_end, a2_start) =
+            (a1.result.unwrap().finished_ms, b1.started_ms.unwrap(), b1.result.unwrap().finished_ms, a2.started_ms.unwrap());
+        if mode == TestQueue::PerMachine {
+            assert!(b1_start >= a1_end, "one after the other");
+            assert!(a2_start >= b1_end, "the oldest first: b1 was queued before a2");
+            assert!(app.tests_machine_wait("other").is_none() && app.tests_machine.lock().unwrap().running.is_none(), "the machine is let go");
+        } else {
+            assert!(b1_start < a1_end, "together");
+        }
+    }
 }
