@@ -571,6 +571,31 @@ command and time limit.
   member plan's `merge_status` says it is in the batch (`batch`,
   `batch_state`, `batch_plans`), `can_merge` false and why: its own Merge
   (and the phone's) is refused, the batch's merges it with the others.
+- **The lead's tool**: `propose_batch` (relay MCP server) takes `order`
+  (`[{plan, thread}]`), `note` and `risky` (plan ids), sends them with the
+  lead's process and session name, and prints the batch as accepted (`Batch
+  b-… accepted, building: …`, its plans, its threads in merge order, the test
+  command, the batch it replaces) or `sbxw refused the batch, nothing was
+  proposed: <the daemon's words>`. For a member plan, `plan_status` and
+  `check_plan` add `In batch b-… (<state>) with plans …: no Merge of its own`
+  beside the core's why_not. After the click, the lead's line for each member
+  is `[sbxw] Merged to main: <threads>.` with each thread's note.
+- **The web page**: a member plan's merge has no Merge and no Abandon merge of
+  its own, and its dialog says `This plan is in batch b-…: <why_not>.` The
+  pane's Merge button reads **Batch** and opens the batch dialog when the
+  sandbox has an open batch (one whose Merge is offered first, then a plan's
+  own merge, then any open batch). The dialog shows the batch's status and
+  detail, why Merge is not offered yet, the lead's note, its plans, its
+  threads in merge order with their plan, the test jobs' counts, a conflict or
+  failure, each attempt with its log (and its tail on a failure) and the
+  failing tests with their rerun alone and attribution. **Merge all** is shown
+  only when the daemon's status offers it, with the same Close the threads
+  choice as a plan's Merge; **Abandon batch** asks first. Each calls its UI
+  route; a refusal is shown in the daemon's words. The page reads the batches
+  again on every member plan event, every 15 s while one is open, and every
+  4 s while the dialog is up. Every text in it is escaped, never a link.
+- **The Kanban**: a member's thread Merged to CI is marked `Merged to CI`
+  with the batch's words (mark `merged_batch`), not its plan's CI branch.
 - **Stored** in `state/batches/<sandbox>.json`, written with the plans. An
   entry this sbxw cannot read is skipped alone (logged by file, batch id and
   error kind); a member plan whose batch did not come back is set back to
