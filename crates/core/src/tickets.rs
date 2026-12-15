@@ -162,6 +162,10 @@ pub enum Mark {
     /// "Merged to CI": the tests passed on its plan's CI branch; the
     /// person's Merge takes main to it (Ready to merge).
     MergedCi,
+    /// "Merged to CI" in a batch: the tests passed on its batch's CI branch
+    /// with the other plans of the batch; the batch's one Merge takes main
+    /// to it (Ready to merge).
+    MergedBatch,
     /// Back in Backlog: the lead's question was published on its issue and
     /// waits for an answer there.
     NeedsClarification,
@@ -190,7 +194,7 @@ impl Mark {
             Mark::CiTesting => "CI testing",
             Mark::CiStale => "CI rebuild waits",
             Mark::CiFailed => "CI failed",
-            Mark::MergedCi => "Merged to CI",
+            Mark::MergedCi | Mark::MergedBatch => "Merged to CI",
             Mark::NeedsClarification => "needs clarification",
             Mark::WaitingForPlan => "waiting for plan",
             Mark::Sent => "sent to the lead",
@@ -201,7 +205,7 @@ impl Mark {
             Mark::Proposed | Mark::Merging | Mark::CiTesting => "blue",
             Mark::CiStale => "amber",
             Mark::CiFailed => "red",
-            Mark::MergedCi => "green",
+            Mark::MergedCi | Mark::MergedBatch => "green",
             Mark::NeedsClarification => "amber",
             Mark::WaitingForPlan | Mark::Sent => "blue",
             Mark::Blocked => "amber",
@@ -227,6 +231,7 @@ impl Mark {
             Mark::CiStale => "Main or a thread's branch moved since its plan's CI branch passed: sbxw rebuilds it and tests it again before Merge is offered",
             Mark::CiFailed => "Its plan's CI branch conflicted or failed its tests: nothing reached main, and the lead has the threads fix it",
             Mark::MergedCi => "Merged to CI: the tests passed on its plan's CI branch, and Merge fast-forwards main to exactly that tested commit",
+            Mark::MergedBatch => "Merged to CI in a batch: the tests passed on the batch's CI branch, with the other plans of the batch, and the batch's one Merge fast-forwards main to exactly that tested commit, for all of them",
             Mark::NeedsClarification => "You published the lead's question on its issue: it waits in Backlog, where no agent sees it, for an answer there",
             Mark::WaitingForPlan => "Someone answered on its issue: check the answers here, then move it to Planned; the lead reads them with the ticket",
             Mark::Sent => "You sent it to the sandbox's lead: it stays in Planned until a thread takes it",
@@ -285,7 +290,7 @@ pub fn column_of(plan: &Plan, t: &PlanThread) -> (Column, Vec<Mark>) {
                 Column::Test
             }
             (None, MergeState::MergedCi) => {
-                marks.push(Mark::MergedCi);
+                marks.push(if m.batch.is_some() { Mark::MergedBatch } else { Mark::MergedCi });
                 Column::Ready
             }
             // Left out above; never reached.

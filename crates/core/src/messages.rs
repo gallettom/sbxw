@@ -789,8 +789,11 @@ pub fn merge_summary(merge: &Merge) -> String {
         );
     }
     let merged: Vec<&str> = merge.results.iter().filter(|r| r.ok).map(|r| r.thread.as_str()).collect();
+    // A batch's member merged with its batch: main fast-forwarded to the
+    // batch's tested tip, said by each thread's note below.
+    let head = if merge.batch.is_some() && merge.state == crate::plans::MergeState::Merged { plans::MERGED_TO_MAIN } else { "Merged" };
     let mut line = format!(
-        "[sbxw] Merged: {}.",
+        "[sbxw] {head}: {}.",
         if merged.is_empty() { "none".to_string() } else { merged.join(", ") }
     );
     let failed: Vec<String> = merge
@@ -1157,6 +1160,16 @@ mod tests {
             batch: None,
         };
         assert_eq!(merge_summary(&m), "[sbxw] Merged: a. Failed: b (conflict in x y). Not tried: c.");
+        // A batch's member merged with its batch: Merged to main, as a CI
+        // merge, with each thread's note.
+        let b = Merge {
+            state: MergeState::Merged,
+            results: vec![MergeResult { thread: "a".into(), ok: true, commit: Some("abc1234".into()), error: None, note: Some("fast-forwarded main to the tested CI tip abc1234 (batch b-1)".into()) }],
+            order: vec!["a".into()],
+            batch: Some("b-1".into()),
+            ..m
+        };
+        assert_eq!(merge_summary(&b), "[sbxw] Merged to main: a. a: fast-forwarded main to the tested CI tip abc1234 (batch b-1).");
     }
 
     #[test]
