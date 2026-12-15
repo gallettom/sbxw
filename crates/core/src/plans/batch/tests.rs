@@ -61,7 +61,7 @@ fn steps(v: &[(&str, &[&str])]) -> Vec<StepFiles> {
 }
 
 fn tests(outcome: Outcome) -> CiTests {
-    let a = |o| Attempt { outcome: o, duration_ms: 1000, log: format!("/l/{o:?}.log"), tail: format!("tail {o:?}") };
+    let a = |o| Attempt { outcome: o, duration_ms: 1000, log: format!("/l/{o:?}.log"), tail: format!("tail {o:?}"), failing: vec![] };
     let attempts = if outcome == Outcome::Passed { vec![a(outcome)] } else { vec![a(Outcome::Failed), a(outcome)] };
     CiTests { job: "j1".into(), outcome, reused: false, commit: "tip1".into(), attempts }
 }

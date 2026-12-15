@@ -15,24 +15,40 @@
 // `<file>\t<tests reported>\t<tests in the file's summary, or ->`. As
 // `check` it fails, naming each file and how many tests are missing, when a
 // file has no line, no summary, or a summary that counts more tests than
-// were reported. The number of tests needs no list kept by hand: a file
+// were reported. With SBXW_TEST_FAILURES set, the reporter also appends
+// each failing test to that file (scripts/test-failures.mjs). The number of tests needs no list kept by hand: a file
 // that was cut short is run once more alone, and its own summary says it.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fromNodeFail, MAX_TESTS } from './test-failures.mjs';
 
 const here = fileURLToPath(import.meta.url);
 
 export default async function* ledger(source) {
   const reported = new Map();
   const declared = new Map();
+  // Which tests failed, for the test queue (scripts/test-failures.mjs).
+  const failures = process.env.SBXW_TEST_FAILURES;
+  const failed = [];
   for await (const { type, data } of source) {
+    if (failures && type === 'test:fail' && failed.length < MAX_TESTS) {
+      const f = fromNodeFail(data);
+      if (f) failed.push(`${JSON.stringify(f)}\n`);
+    }
     if ((type === 'test:pass' || type === 'test:fail') && data.entryFile && data.details?.type !== 'suite') {
       reported.set(data.entryFile, (reported.get(data.entryFile) ?? 0) + 1);
     } else if (type === 'test:summary' && data.file) {
       declared.set(data.file, data.counts.tests);
+    }
+  }
+  if (failed.length > 0) {
+    try {
+      appendFileSync(failures, failed.join(''));
+    } catch {
+      // The queue reads no list: as with a command that writes none.
     }
   }
   for (const file of new Set([...reported.keys(), ...declared.keys()])) {

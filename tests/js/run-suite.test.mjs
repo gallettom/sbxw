@@ -19,7 +19,7 @@ function checkout({ quarantine = '', failing = false, js = '' } = {}) {
   fs.mkdirSync(path.join(dir, 'tests/js'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'desktop'));
   fs.mkdirSync(path.join(dir, 'bin'));
-  for (const f of ['run-suite.sh', 'quarantine.mjs', 'js-ledger.mjs']) fs.copyFileSync(path.join(root, 'scripts', f), path.join(dir, 'scripts', f));
+  for (const f of ['run-suite.sh', 'quarantine.mjs', 'js-ledger.mjs', 'test-failures.mjs']) fs.copyFileSync(path.join(root, 'scripts', f), path.join(dir, 'scripts', f));
   fs.chmodSync(path.join(dir, 'scripts/run-suite.sh'), 0o755);
   fs.writeFileSync(path.join(dir, 'tests/quarantine.txt'), quarantine);
   fs.writeFileSync(
@@ -41,7 +41,34 @@ echo "$PWD|$CARGO_TARGET_DIR|$CARGO_PROFILE_DEV_DEBUG|$CARGO_INCREMENTAL|$*" >> 
 if [ -n "$CARGO_SLEEP" ]; then echo "start $(date +%s%3N)" >> "$CARGO_TIMES"; sleep "$CARGO_SLEEP"; echo "end $(date +%s%3N)" >> "$CARGO_TIMES"; fi
 if [ -n "$CARGO_NONE" ]; then echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out"; else echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"; fi
 [ -z "$CARGO_LEAK" ] || mkdir "$TMPDIR/sbxw-left-behind-1"
-[ -z "$CARGO_FAIL" ] || { echo "test result: FAILED. 3 passed; 2 failed; 0 ignored"; exit 101; }
+[ -z "$CARGO_FAIL" ] || { cat <<'OUT'
+test core::x::fine ... ok
+test core::x::bad ... FAILED
+test core::a::b ... FAILED
+test layout_case ... FAILED
+test escapes ... FAILED
+
+failures:
+
+---- core::x::bad stdout ----
+thread 'core::x::bad' (4021) panicked at crates/core/src/x.rs:7:5:
+assertion failed: left == right
+---- core::a::b stdout ----
+thread 'core::a::b' panicked at crates/core/src/x.rs:9:5:
+---- layout_case stdout ----
+thread 'layout_case' panicked at src/shell/layout_tests.rs:778:5:
+---- escapes stdout ----
+thread 'escapes' panicked at ../../outside.rs:1:1:
+
+failures:
+    core::x::bad
+    core::a::b
+    layout_case
+    escapes
+
+test result: FAILED. 3 passed; 2 failed; 0 ignored
+OUT
+exit 101; }
 `,
   );
   fs.chmodSync(path.join(dir, 'bin/cargo'), 0o755);
@@ -217,6 +244,40 @@ test('a failing cargo run fails the suite, and all runs every suite anyway', wit
   assert.equal(r.status, 1);
   assert.equal(r.cargo.length, 2, 'desktop still ran after crates failed');
   assert.deepEqual(r.summary.map((l) => l.split(' ').slice(0, 3).join(' ')), ['suite crates: FAIL', 'suite js: FAIL', 'suite desktop: FAIL']);
+  // SBXW_TEST_FAILURES (the test queue's): each failing test, one JSON
+  // line, with the repository file its panic line or its test file names;
+  // a path outside the repository or a file it does not hold is dropped.
+  // What is printed does not change (but for the seconds each suite took).
+  for (const f of ['crates/core/src/x.rs', 'desktop/src/shell/layout_tests.rs']) {
+    fs.mkdirSync(path.dirname(path.join(c.dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(c.dir, f), '');
+  }
+  fs.writeFileSync(path.join(path.dirname(c.dir), 'outside.rs'), '');
+  const failures = path.join(c.dir, 'tmp', 'job-1.failures.jsonl');
+  fs.writeFileSync(failures, '');
+  const seconds = (out) => out.replace(/\) \d+s$/gm, ') Ns').replace(/[\d.]+ms\b/g, 'Nms').replace(/duration_ms [\d.]+/g, 'duration_ms N');
+  const w = c.run('all', { CARGO_FAIL: '1', SBXW_TEST_FAILURES: failures });
+  try {
+    assert.equal(w.status, 1);
+    assert.equal(seconds(w.stdout), seconds(r.stdout), 'the same output with the variable as without');
+    const got = fs.readFileSync(failures, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const crate = (name, files) => ({ suite: 'crates', name, files });
+    assert.deepEqual(got, [
+      crate('core::x::bad', ['crates/core/src/x.rs']),
+      crate('core::a::b', ['crates/core/src/x.rs']),
+      crate('layout_case', []),
+      crate('escapes', []),
+      { suite: 'js', name: 'flaky (sometimes) one', files: ['tests/js/a.test.mjs'] },
+      { suite: 'desktop', name: 'core::x::bad', files: ['crates/core/src/x.rs'] },
+      { suite: 'desktop', name: 'core::a::b', files: ['crates/core/src/x.rs'] },
+      { suite: 'desktop', name: 'layout_case', files: ['desktop/src/shell/layout_tests.rs'] },
+      { suite: 'desktop', name: 'escapes', files: [] },
+    ]);
+    // Without the variable nothing is written anywhere.
+    assert.deepEqual(fs.readdirSync(path.join(c.dir, 'tmp')), ['job-1.failures.jsonl']);
+  } finally {
+    fs.rmSync(path.join(path.dirname(c.dir), 'outside.rs'));
+  }
 }));
 
 // A js test that never ends (a full disk once left a server open after a
@@ -243,6 +304,12 @@ test('quarantined tests are skipped and named; the rest still blocks', withCheck
     const crates = c.run('crates');
     assert.match(crates.stdout, /quarantined, skipped: core::a::b/);
     assert.match(crates.cargo[0], /-- --skip core::a::b$/);
+    // A quarantined test is never listed as failing, should it run anyway.
+    const failures = path.join(c.dir, 'failures.jsonl');
+    fs.writeFileSync(failures, '');
+    c.run('crates', { CARGO_FAIL: '1', SBXW_TEST_FAILURES: failures });
+    const names = fs.readFileSync(failures, 'utf8').trim().split('\n').map((l) => JSON.parse(l).name);
+    assert.deepEqual(names, ['core::x::bad', 'layout_case', 'escapes']);
   },
 ));
 

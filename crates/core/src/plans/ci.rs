@@ -99,7 +99,7 @@ pub struct CiTests {
 
 impl CiTests {
     pub fn of(job: &str, result: &TestResult, reused: bool) -> CiTests {
-        let last = Attempt { outcome: result.outcome, duration_ms: result.duration_ms.saturating_sub(result.first.as_ref().map_or(0, |f| f.duration_ms)), log: result.log.clone(), tail: result.tail.clone() };
+        let last = Attempt { outcome: result.outcome, duration_ms: result.duration_ms.saturating_sub(result.first.as_ref().map_or(0, |f| f.duration_ms)), log: result.log.clone(), tail: result.tail.clone(), failing: result.failing.clone() };
         let attempts = result.first.iter().cloned().chain(std::iter::once(last)).collect();
         CiTests { job: job.to_string(), outcome: result.outcome, reused, commit: result.commit.clone(), attempts }
     }

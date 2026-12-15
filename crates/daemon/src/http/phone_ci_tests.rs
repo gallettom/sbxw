@@ -47,7 +47,7 @@ fn ci_plan(w: &World, state: MergeState) -> Ci {
         let built = Built { base_branch: "main".into(), base: base.clone(), tip: tip.clone(), merged: vec![CiStep { thread: "alpha".into(), tip: alpha, commit: tip.clone() }], skipped: vec![] };
         book.ci_built(&id, 1, built, 5).unwrap();
     }
-    let attempt = |o| Attempt { outcome: o, duration_ms: 1, log: String::new(), tail: String::new() };
+    let attempt = |o| Attempt { outcome: o, duration_ms: 1, log: String::new(), tail: String::new(), failing: vec![] };
     match state {
         MergeState::MergedCi => {
             book.ci_tested(&id, 1, CiTests { job: "j".into(), outcome: Outcome::Passed, reused: false, commit: tip.clone(), attempts: vec![attempt(Outcome::Passed)] }, 6).unwrap();

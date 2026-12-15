@@ -84,6 +84,14 @@
 # no flock (macOS), and says so. A bare `cargo build` or `cargo test` takes
 # no lock and is seen by nobody.
 #
+# SBXW_TEST_FAILURES (set by the test queue): a file to which a run writes
+# one JSON object per failing test, {"suite", "name", "files"} (files:
+# repository-relative, may be empty), by scripts/test-failures.mjs: for
+# crates and desktop each test cargo reported as FAILED, with the file its
+# panic line names; for js each failing test, with its test file.
+# Quarantined tests are never listed. Unset, nothing is written and the
+# output is the same.
+#
 # tests/quarantine.txt lists tests to skip in this blocking run (see there for
 # the format). They are printed as skipped; a bad line stops the run before
 # anything starts. Exits non-zero when any suite fails; ends with one summary
@@ -256,6 +264,14 @@ run_one() {
       else
         (cd "$root/desktop" && CARGO_TARGET_DIR="$target/desktop" CARGO_PROFILE_DEV_DEBUG=0 cargo test -j4 --no-fail-fast -- ${filters[@]+"${filters[@]}"} ${skip[@]+"${skip[@]}"}) 2>&1 | tee "$log"
       fi
+      local status=$?
+      # Which tests failed, for the test queue (see the header).
+      if [ -n "${SBXW_TEST_FAILURES:-}" ] && [ "$status" -ne 0 ]; then
+        local base="$root"
+        [ "$suite" = desktop ] && base="$root/desktop"
+        node "$here/test-failures.mjs" cargo "$suite" "$base" "$log" ${names[@]+"${names[@]}"} >> "$SBXW_TEST_FAILURES" 2>/dev/null
+      fi
+      return "$status"
       ;;
     js)
       local flags=() pattern files=() f
@@ -283,6 +299,8 @@ run_one() {
       # The spec reporter, named: node before 23 picks TAP when its output is
       # not a terminal (it is piped to tee here), and count reads spec's lines.
       # --test first: an old node is recognised by it (see the counts below).
+      # The ledger also writes which tests failed to SBXW_TEST_FAILURES,
+      # when it is set (see the header).
       local bound=() ledger="$TMPDIR/js-ledger"
       command -v timeout >/dev/null && bound=(timeout --kill-after=10 "$js_limit")
       (cd "$root" && ${bound[@]+"${bound[@]}"} node --test --test-timeout=60000 \
