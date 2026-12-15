@@ -441,8 +441,18 @@ test('two runs started together do not overlap: the second waits, says for whom,
   const waited = [a, b].find((r) => /waiting for the heavy-job lock/.test(r.stderr));
   assert.ok(waited, 'one of them waited, and said so');
   assert.match(waited.stderr, /^run-suite: waiting for the heavy-job lock, held by run-suite\.sh crates( x)? in .* \(pid \d+\); giving up after 1800 s$/m);
-  assert.match(waited.stderr, /still waiting for the heavy-job lock after 1 s, held by run-suite\.sh/, 'and again while it waits');
-  assert.match(waited.stderr, /got the heavy-job lock after \d+ s/);
+  // Then again while it waits, naming the holder, then it gets the lock: in
+  // that order. The seconds are whole seconds measured by bash's SECONDS,
+  // so a wait of just over 1 s reads 1 or 2 (it read 2 about once in 20):
+  // only their order is checked, never which whole second a line fell in.
+  const lines = waited.stderr.split('\n');
+  const at = (re) => lines.findIndex((l) => re.test(l));
+  const first = at(/^run-suite: waiting for the heavy-job lock, held by /);
+  const again = at(/^run-suite: still waiting for the heavy-job lock after \d+ s, held by run-suite\.sh crates( x)? in /);
+  const got = at(/^run-suite: got the heavy-job lock after \d+ s$/);
+  assert.ok(first >= 0 && again > first && got > again, `waits, says so again naming the holder, then gets the lock:\n${waited.stderr}`);
+  const secs = (i) => Number(lines[i].match(/after (\d+) s/)[1]);
+  assert.ok(secs(again) >= 1 && secs(got) >= secs(again), `the seconds only grow: ${secs(again)} then ${secs(got)}`);
 }));
 
 test('a run under the queue\'s lock does not wait for its own parent; another one gives up at its limit', { skip: !hasFlock && 'no flock here' }, withCheckout({}, async (c) => {
