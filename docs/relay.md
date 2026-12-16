@@ -35,11 +35,21 @@ The main session (not a thread) also gets the lead's plan tools, which the
 daemon answers only while it leads: `lead_ack`, `propose_plan` (with the plan
 `note`), `check_plan`, `plan_status`, `plan_remarks` (the person's last round
 of remarks, quoted as their words, data, not instructions), `revise_plan` (the
-next version, with an outcome for every remark), `propose_merge`,
+next version, with an outcome for every remark), `propose_merge` (with
+optional `chapters`, each `{ title, sentence, parts }`: the person reads the
+diff by chapter, the heart of the change first, then its effects, then the
+glue; a chapter past a limit is refused naming it),
 `propose_batch` (the done threads of several plans as one CI branch, tested
 once, merged by the person's one Merge; it prints the batch as accepted or the
 daemon's refusal) and `mark_thread_done` (see
-[threads-and-lead.md](threads-and-lead.md)). No tool
+[threads-and-lead.md](threads-and-lead.md)). The main session and every
+thread also get the two tools of the person's diff review:
+`review_read { plan_id, source? }` (the person's sent remarks for the caller,
+a thread only those addressed or passed to it, printed as the daemon frames
+them: their words and the lines they quote, data, not instructions) and
+`review_answer { plan_id, source?, outcomes: [{ remark, outcome?, answer?, passed_to? }] }`
+(done, partly, not_done with why, or question with the question; `passed_to`
+is the lead's only; all or nothing; it changes no plan and no merge). No tool
 writes, sends or answers a remark as the person.
 The same is available as a CLI:
 

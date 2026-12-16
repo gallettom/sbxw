@@ -688,6 +688,8 @@
       </div>
       <div class="modal-foot plan-merge-part">
         <span class="create-error hidden" id="merge-error"></span>
+        <!-- The person's diff review: remarks sent and not answered yet. -->
+        <span class="merge-unanswered" id="merge-unanswered" role="status" hidden></span>
         <button class="btn-cancel" id="merge-abandon" hidden>Abandon merge</button>
         <button class="btn-cancel" id="merge-later">Not now</button>
         <button class="btn-create" id="merge-all">Merge all</button>
@@ -726,6 +728,7 @@
       </div>
       <div class="modal-foot">
         <span class="create-error hidden" id="batch-error"></span>
+        <span class="merge-unanswered" id="batch-unanswered" role="status" hidden></span>
         <button class="btn-cancel" id="batch-abandon" hidden>Abandon batch</button>
         <button class="btn-cancel" id="batch-later">Not now</button>
         <button class="btn-create" id="batch-merge" hidden>Merge all</button>

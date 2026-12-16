@@ -236,8 +236,9 @@ let mergeAsk = null;
 // the record. Abandon merge is offered while it is proposed or failed only.
 // A plan in a batch (`merge.batch`) has neither: the batch's one Merge and
 // Abandon take it with the others (the batch dialog below).
+const MERGE_TO_DO = ['proposed', 'merging', 'failed', 'merged_ci'];
 function mergeToDo(m) {
-  return !!m && !m.batch && ['proposed', 'merging', 'failed', 'merged_ci'].includes(m.state);
+  return !!m && !m.batch && MERGE_TO_DO.includes(m.state);
 }
 function mergeAbandonable(m) {
   return !!m && !m.batch && (m.state === 'proposed' || m.state === 'failed' || m.state === 'merged_ci');
@@ -256,6 +257,43 @@ function mergeAbandonedText(m) {
   return done.length
     ? `You abandoned this merge. Merged before that: ${done.join(', ')}. The rest was not merged; the lead may propose it again.`
     : 'You abandoned this merge: nothing was merged. The lead may propose it again.';
+}
+
+// The person's diff review at the Merge. A plan as GET /api/plans lists it
+// carries `reviews` (counts per review), `review_unanswered_line` and
+// `merge_label` while remarks were sent and not answered: the line is shown
+// by the Merge button, in the warning colour, and the button reads the
+// label. Both are the daemon's words, set as text. The click merges all the
+// same: nothing is disabled, and the call does not change.
+const REVIEW_FIELDS = ['reviews', 'review_unanswered_line', 'merge_label'];
+function mergeReviewText(plan) {
+  const s = v => (typeof v === 'string' ? v.trim() : '');
+  return { line: s(plan?.review_unanswered_line), label: s(plan?.merge_label) };
+}
+// A `plan` event carries the plan without those fields: the ones the page
+// holds stay until the list is read again.
+function keepReviewFields(prev, plan) {
+  if (!prev || REVIEW_FIELDS.some(k => k in plan)) return plan;
+  const kept = { ...plan };
+  for (const k of REVIEW_FIELDS) if (k in prev) kept[k] = prev[k];
+  return kept;
+}
+// The stored plan with the review fields of its entry in the list: none
+// there (no review, or every remark answered), none here.
+function withReviewFields(stored, listed) {
+  const out = { ...stored };
+  for (const k of REVIEW_FIELDS) {
+    if (k in listed) out[k] = listed[k]; else delete out[k];
+  }
+  return out;
+}
+// Whether a plan's change is worth reading the list again for: its merge
+// waits on a click, its own or its batch's.
+function reviewReadWanted(plan) {
+  const m = plan?.merge;
+  if (!m || plan.closed) return false;
+  if (m.batch) return !['merged', 'abandoned'].includes(m.state);
+  return m.state !== 'merging' && MERGE_TO_DO.includes(m.state);
 }
 // END plans merge pure
 
@@ -447,6 +485,7 @@ async function showMerge(plan) {
   paintMerge(plan);
   modalOpen(planOverlay);
   (mergeAll.hidden || mergeAll.disabled ? mergeLater : mergeAll).focus();
+  if (reviewReadWanted(plan)) refreshReviewsSoon();
   if (!planRepos) {
     const r = await fetchRepos(plan.sandbox);
     if (planShown !== plan.id) return;
@@ -530,7 +569,13 @@ function paintMerge(plan) {
   mergeAll.hidden = over;
   mergeAll.disabled = running || open !== 0;
   mergeAll.title = open ? `${wtPlural(open, 'file')} still claimed: release them first` : open === null ? 'Reading the board…' : '';
-  mergeAll.textContent = running ? 'Merging…' : failed ? 'Retry merge' : 'Merge all';
+  // The person's review: remarks sent and not answered, said by the button,
+  // which then reads the daemon's label. Never a reason to disable it.
+  const review = mergeReviewText(plan);
+  const unanswered = document.getElementById('merge-unanswered');
+  unanswered.textContent = over ? '' : review.line;
+  unanswered.hidden = !unanswered.textContent;
+  mergeAll.textContent = running ? 'Merging…' : review.label || (failed ? 'Retry merge' : 'Merge all');
   // Closing never stops a merge under way: the pane's Merging… button leads back.
   mergeLater.textContent = over ? 'Close' : running ? 'Hide' : failed ? 'Close' : 'Not now';
   // Quiet, beside Not now: shown while the merge is proposed or failed.
@@ -607,6 +652,24 @@ function batchCall(kind, id, closeThreads) {
   return kind === 'merge' ? { url, body: { close_threads: !!closeThreads } } : { url, body: {} };
 }
 const BATCH_ABANDON_ASK = 'Abandon this batch? Nothing is merged, and the threads, their branches and worktrees stay as they are. The lead is told, and may propose the plans again.';
+
+// The person's diff reviews at a batch's one Merge: the remarks sent and not
+// answered, summed over the batch's plans (each listed plan's `reviews`
+// counts), in the words the daemon uses for one plan, and the button's
+// label. `planOf` gives a plan by id. Empty strings when there is none.
+function batchReviewText(b, planOf) {
+  let n = 0, label = '';
+  for (const p of Array.isArray(b?.plans) ? b.plans : []) {
+    const plan = planOf(p.id);
+    for (const r of Array.isArray(plan?.reviews) ? plan.reviews : []) {
+      const u = Number(r?.unanswered);
+      if (Number.isFinite(u) && u > 0) n += Math.floor(u);
+    }
+    if (!label && typeof plan?.merge_label === 'string') label = plan.merge_label.trim();
+  }
+  if (!n) return { line: '', label: '' };
+  return { line: `${n} remark${n === 1 ? '' : 's'} sent, not answered yet`, label: label || 'Merge anyway' };
+}
 
 // The body of a batch's dialog, from its view.
 function batchHtml(b) {
@@ -704,6 +767,7 @@ function showBatch(sandbox, id) {
   paintBatch();
   modalOpen(batchOverlay);
   (batchMerge.hidden ? document.getElementById('batch-later') : batchMerge).focus();
+  refreshReviewsSoon();
   clearInterval(batchTimer);
   batchTimer = setInterval(() => { if (document.visibilityState === 'visible' && batchShown) refreshBatches(batchShown.sandbox); }, 4000);
 }
@@ -731,7 +795,12 @@ function paintBatch() {
   // when clicked.
   batchMerge.hidden = !!s.over || !b.status?.can_merge;
   batchMerge.disabled = running;
-  batchMerge.textContent = running ? 'Merging…' : 'Merge all';
+  // The plans' reviews: remarks sent and not answered, said by the button.
+  const review = batchReviewText(b, id => plans.get(id));
+  const unanswered = document.getElementById('batch-unanswered');
+  unanswered.textContent = batchMerge.hidden ? '' : review.line;
+  unanswered.hidden = !unanswered.textContent;
+  batchMerge.textContent = running ? 'Merging…' : review.label || 'Merge all';
   batchAbandon.hidden = !!s.over || running;
   if (batchAbandon.hidden) batchAbandonAsk.hidden = true;
   document.getElementById('batch-close-row').hidden = !!s.over;
@@ -787,6 +856,34 @@ batchAbandonYes.addEventListener('click', async () => {
 document.getElementById('batch-later').addEventListener('click', closeBatch);
 document.getElementById('batch-x').addEventListener('click', closeBatch);
 wireModal(batchOverlay, closeBatch);
+
+// ── The person's diff review, read again ──
+// A round sent or answered reaches the page as a `plan` event, which carries
+// no review field: for a plan whose merge waits on a click, the list is read
+// again, once for a burst of events, and only its review fields are taken.
+// A read that fails leaves them as they are; it never holds up a Merge.
+let reviewSoon = null;
+
+async function refreshReviews() {
+  let list = null;
+  try {
+    const r = await (await fetch('/api/plans')).json();
+    if (Array.isArray(r)) list = r;
+  } catch { /* kept as they were */ }
+  if (!list) return;
+  for (const listed of list) {
+    const stored = listed && plans.get(listed.id);
+    if (stored) plans.set(listed.id, withReviewFields(stored, listed));
+  }
+  const shown = plans.get(planShown);
+  if (shown?.merge && planView === 'merge') paintMerge(shown);
+  if (batchShown) paintBatch();
+}
+
+function refreshReviewsSoon() {
+  if (reviewSoon) return;
+  reviewSoon = setTimeout(() => { reviewSoon = null; refreshReviews(); }, 300);
+}
 
 // The group hues, in the order panes use them: a thread keeps its colour from
 // the card edge to every file it owns, so whose-is-what reads at a glance.
@@ -1145,7 +1242,9 @@ function openPlanPanes(plan) {
 function ingestPlan(plan, seed = false) {
   if (!plan || !plan.id) return;
   const prev = plans.get(plan.id);
+  plan = keepReviewFields(prev, plan);
   plans.set(plan.id, plan);
+  if (!seed && reviewReadWanted(plan)) refreshReviewsSoon();
   // A new proposal asks for attention at once; one found on reload too, unless
   // a dialog is already up; its pane's Review plan button leads back to it.
   if (plan.state === 'pending' && !prev && !planOverlay.open) showPlan(plan);
