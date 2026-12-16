@@ -97,10 +97,23 @@ In the browser, the create dialog has an **Agent** control; in `sbxw.toml`,
 Checked with sbx 0.55.0 only; on an older sbx, sbxw refuses before it creates
 anything (a sandbox that already exists is reused, not refused).
 
-- **It starts logged out.** Sign in on the host with sbx's own command,
-  `sbx secret set openai --oauth`. sbxw does not run it and does not see the
-  sign-in. sbx stores it for every sandbox, not for one. sbx also says that a
-  `codex login` typed inside a sandbox stays in that sandbox.
+- **It starts logged out until you sign in on the host.** Run sbx's own
+  command in a terminal on the Mac, `sbx secret set openai --oauth`. sbx
+  stores the sign-in for every sandbox, not for one. sbxw does not run the
+  command and never sees a token: it only reads the names in `sbx secret ls`.
+  Setup (in the browser, the Secrets page) shows whether sbx holds an OpenAI
+  entry for every sandbox, and the command when it does not. That list does
+  not say whether the entry is a sign-in or an API key.
+- **Created before signing in.** The sandbox is created all the same, with a
+  warning that names the command. If it stays logged out after you signed
+  in, recreate it. Checked with sbx 0.55.0: a Codex sandbox created after
+  the host sign-in holds a 40-byte sign-in file, the size of a placeholder
+  and not of tokens.
+- **Prefer the host sign-in to `codex login`.** A `codex login` typed inside
+  a sandbox writes its sign-in file in that sandbox (4260 bytes when checked
+  with sbx 0.55.0, against 40 after the host sign-in), so treat it as holding
+  the tokens themselves, readable by any process there. sbx says it stays in
+  that sandbox.
 - **It starts from sbx's image.** Templates are for Claude Code sandboxes,
   and no template can be saved from a Codex sandbox yet.
 - **What a Codex sandbox has:** its terminal, the Bash pane, ports, the

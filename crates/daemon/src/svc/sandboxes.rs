@@ -1701,7 +1701,9 @@ mod tests {
         assert_eq!(app.store.get(SandboxRef::parse("picked-cx").unwrap()).agent, AgentKind::Codex);
         // The daemon's standing API key (this app was built with one) is
         // Claude Code's: not stored for the Codex sandbox, and not refused.
-        assert!(fake.log().iter().all(|c| !c.starts_with("secret")), "{:?}", fake.log());
+        // sbx's list of secrets is read for the sign-in warning (`secret
+        // ls`, names only); nothing is set.
+        assert!(fake.log().iter().all(|c| !c.starts_with("secret") || c.starts_with("secret ls")), "{:?}", fake.log());
         // With the grant, the file's agent is used.
         app.create(SandboxRef::parse("granted").unwrap(), &path, form(None, vec![line]), None).await.unwrap();
         assert!(created("granted").unwrap().starts_with("create codex "));

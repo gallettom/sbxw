@@ -1018,10 +1018,37 @@ async fn approval_respond(State(app): S, Json(b): Json<ApprovalBody>) -> ApiResu
 
 /// sbx's stored secrets, never a value: names and scopes, a custom one's
 /// hosts, variable and placeholder, and how many of sbx's entries could not
-/// be read (shown as a count, never as invented rows).
+/// be read (shown as a count, never as invented rows). `sign_ins`: for each
+/// agent sbxw runs, whether that same list has an entry of its service for
+/// every sandbox, in the core's words. Always this machine's sbx.
 async fn secrets_list(State(app): S) -> ApiResult {
     let list = app.sbx.secrets().await?;
-    Ok(ok_with(json!({ "secrets": list.rows, "unreadable": list.unreadable })))
+    let sign_ins = sign_ins(&list);
+    Ok(ok_with(json!({ "secrets": list.rows, "unreadable": list.unreadable, "sign_ins": sign_ins })))
+}
+
+/// One row per agent, in the order of `AgentKind::ALL`: names sbx lists and
+/// the core's words ([`sbxw_core::agent_kind::AgentKind::sign_in_words`]),
+/// never a value, a placeholder or an account. No word is typed here.
+fn sign_ins(list: &sbxw_sbx::SecretList) -> Vec<Value> {
+    use sbxw_core::agent_kind::{AgentKind, SignIn};
+    AgentKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let service = kind.secret_service();
+            let state = SignIn::from_listed(list.has_global(service));
+            let (line, command) = kind.sign_in_words(state);
+            json!({
+                "agent": kind.as_str(),
+                "label": kind.label(),
+                "provider": kind.provider().label(),
+                "service": service,
+                "state": state.as_str(),
+                "line": line,
+                "command": command,
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -2674,6 +2701,61 @@ mod tests {
             json!({ "scope": "global", "kind": "custom", "name": "SBXW_PROBE", "hosts": ["probe.example.invalid"], "env": "SBXW_PROBE", "placeholder": "sbx-cs-Fx0Fx0Fx0Fx0Fx0F" })
         );
         assert!(!list.to_string().contains("***"), "no part of a value: {list}");
+
+        // The Codex plan, S2: `sign_ins` says, per agent sbxw runs, what that
+        // same list shows for its service. One read of sbx, no other call.
+        assert_eq!(fake.log().iter().filter(|c| c.starts_with("secret ls")).count(), 2, "this read and `secret_has`: {:?}", fake.log());
+        let absent = json!([
+            { "agent": "claude", "label": "Claude Code", "provider": "Anthropic", "service": "anthropic", "state": "absent",
+              "line": "sbx lists no Anthropic entry that covers every sandbox", "command": null },
+            { "agent": "codex", "label": "Codex", "provider": "OpenAI", "service": "openai", "state": "absent",
+              "line": "Not signed in for every sandbox: run this command in a terminal on this Mac", "command": "sbx secret set openai --oauth" },
+        ]);
+        assert_eq!(list["sign_ins"], absent, "github alone is listed");
+        assert_eq!(list.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "secrets", "sign_ins", "unreadable"], "nothing else is added");
+        // The list as sbx 0.55.0 printed it after the host sign-in, with
+        // made-up masks, a placeholder and a field sbxw does not know.
+        let signed = |rows: &'static str| {
+            crate::testing::app_with(move |a: &[String]| match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                ["secret", "ls", "--format", "json"] => sbxw_sbx::runner::Output::ok(rows),
+                ["secret", "ls"] => sbxw_sbx::runner::Output::ok(""),
+                _ => crate::testing::sbx_answer(a),
+            })
+        };
+        let states = |list: &Value| list["sign_ins"].as_array().unwrap().iter().map(|r| r["state"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let (_d, both, _f) = signed(
+            r#"{ "secrets": [ { "scope": "global", "type": "service", "name": "anthropic", "secret": "sk-ant-MASKED", "account": "person@example.invalid" },
+                 { "scope": "global", "type": "service", "name": "openai", "secret": "eyJ-MASKED" } ],
+               "custom_secrets": [ { "scope": "global", "targets": ["x.example.invalid"], "env": "X", "placeholder": "sbx-cs-PLACEHOLDER", "secret": "*****" } ] }"#,
+        );
+        let Json(list) = secrets_list(State(both)).await.unwrap();
+        assert_eq!(states(&list), ["present", "present"]);
+        assert_eq!(list["sign_ins"][1]["line"], "sbx holds an OpenAI entry for every sandbox");
+        assert_eq!(list["sign_ins"][1]["command"], Value::Null, "nothing to run once it is there");
+        assert_eq!(list["sign_ins"][0]["line"], "sbx holds an Anthropic entry for every sandbox");
+        let said = list["sign_ins"].to_string();
+        for never in ["MASKED", "PLACEHOLDER", "person@", "sbx-cs", "oauth", "***"] {
+            assert!(!said.contains(never), "only names and the core's words, never {never}: {said}");
+        }
+        // An entry scoped to one sandbox is not every sandbox's.
+        let (_d, scoped, _f) = signed(r#"{ "secrets": [ { "scope": "myapp", "type": "service", "name": "openai", "secret": "*****" } ] }"#);
+        let Json(list) = secrets_list(State(scoped)).await.unwrap();
+        assert_eq!(states(&list), ["absent", "absent"]);
+        assert_eq!(list["sign_ins"][1]["command"], "sbx secret set openai --oauth");
+        // No list sbxw can read (an older sbx's output it does not know):
+        // not known, and no command, since it may well be there.
+        let (_d, unread, _f) = signed("no such format\n");
+        let Json(list) = secrets_list(State(unread)).await.unwrap();
+        assert_eq!(states(&list), ["unknown", "unknown"]);
+        assert_eq!(list["secrets"], json!([]));
+        assert_eq!(list["sign_ins"][1]["line"], "sbx's list of secrets could not be read: whether it holds an OpenAI entry for every sandbox is not known");
+        assert!(list["sign_ins"].as_array().unwrap().iter().all(|r| r["command"].is_null()), "{list}");
+        // sbx failing is the route's error as before: no answer to put rows in.
+        let (_d, failing, _f) = crate::testing::app_with(|a: &[String]| match a.first().map(String::as_str) {
+            Some("secret") => sbxw_sbx::runner::Output::fail(1, "daemon not running"),
+            _ => crate::testing::sbx_answer(a),
+        });
+        assert!(secrets_list(State(failing)).await.is_err());
 
         let body = |hosts: &[&str], env: &str| Json(serde_json::from_value::<CustomSecretBody>(json!({ "hosts": hosts, "env": env, "value": "dummy" })).unwrap());
         let e = custom_secret_set(State(app.clone()), body(&["probe.example.invalid"], "SBXW_PROBE")).await.unwrap_err();

@@ -10,7 +10,8 @@
 //! * the name a person reads ([`AgentKind::label`]);
 //! * whose models it runs ([`AgentKind::provider`]);
 //! * which of sbx's secret services holds its sign-in
-//!   ([`AgentKind::secret_service`]);
+//!   ([`AgentKind::secret_service`]), and the words for what sbx's list
+//!   shows of it ([`AgentKind::sign_in_words`], [`SignIn`]);
 //! * which of sbxw's features it has ([`AgentKind::supports`], [`Feature`]).
 //!
 //! Adding an agent is one variant and its answers: every `match` here names
@@ -118,6 +119,54 @@ impl AgentKind {
         }
     }
 
+    /// The command a person runs on the machine that runs sbx to sign this
+    /// agent in for every sandbox, or `None` when sbxw names none. Codex:
+    /// sbx's own command, read in its help with sbx 0.55.0 ("Start OpenAI
+    /// OAuth flow and store global OAuth tokens"). Claude Code: none, its
+    /// sign-in paths are documented elsewhere. sbxw only shows the command:
+    /// it never runs it.
+    pub fn sign_in_command(self) -> Option<&'static str> {
+        match self {
+            AgentKind::Claude => None,
+            AgentKind::Codex => Some("sbx secret set openai --oauth"),
+        }
+    }
+
+    /// The sentence of this agent's row for what sbx's list of secrets
+    /// shows, with the command to show beside it, if any. Only what the list
+    /// says: an entry of the agent's service for every sandbox, none, or a
+    /// list that could not be read. Never "an OAuth sign-in": sbx's type word
+    /// is the same for a key. The command is given only where there is no
+    /// entry and the kind has one.
+    pub fn sign_in_words(self, state: SignIn) -> (String, Option<&'static str>) {
+        let provider = self.provider().label();
+        match (state, self.sign_in_command()) {
+            (SignIn::Present, _) => (format!("sbx holds an {provider} entry for every sandbox"), None),
+            (SignIn::Absent, Some(command)) => ("Not signed in for every sandbox: run this command in a terminal on this Mac".to_string(), Some(command)),
+            (SignIn::Absent, None) => (format!("sbx lists no {provider} entry that covers every sandbox"), None),
+            (SignIn::Unknown, _) => (format!("sbx's list of secrets could not be read: whether it holds an {provider} entry for every sandbox is not known"), None),
+        }
+    }
+
+    /// What to say when a sandbox `name` was just created with this agent
+    /// while sbx lists no entry of its service for every sandbox, or `None`
+    /// when the kind names no command. `host` is the remote host whose sbx
+    /// created it, `None` for this machine. That a sandbox created before
+    /// the sign-in must be recreated is not verified, so it is said as an
+    /// "if".
+    pub fn logged_out_warning(self, name: &str, host: Option<&str>) -> Option<String> {
+        let command = self.sign_in_command()?;
+        let place = match host {
+            Some(h) => format!("on host '{h}'"),
+            None => "on this Mac".to_string(),
+        };
+        Some(format!(
+            "'{name}' starts logged out: sbx holds no {} entry for every sandbox. Run `{command}` in a terminal {place}; \
+             if a sandbox created before signing in stays logged out, recreate it",
+            self.provider().label()
+        ))
+    }
+
     /// Whether a sandbox of this kind has `feature`. Claude Code has every
     /// one. Codex has none for now: none was built or checked for it. Each
     /// kind names every feature, so a new one is decided for both.
@@ -129,6 +178,40 @@ impl AgentKind {
             AgentKind::Codex => match feature {
                 Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template => false,
             },
+        }
+    }
+}
+
+/// What sbx's list of secrets shows for an agent's service
+/// ([`AgentKind::secret_service`]): a closed list, sent to a screen as its
+/// word.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SignIn {
+    /// A global entry of the service: it applies to every sandbox.
+    Present,
+    /// The list was read and has none. An entry scoped to one sandbox is
+    /// not one.
+    Absent,
+    /// The list could not be read.
+    Unknown,
+}
+
+impl SignIn {
+    /// From "is there a global entry", `None` when no list was read.
+    pub fn from_listed(global: Option<bool>) -> Self {
+        match global {
+            Some(true) => SignIn::Present,
+            Some(false) => SignIn::Absent,
+            None => SignIn::Unknown,
+        }
+    }
+
+    /// The state's word, for a listing sent to a screen.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SignIn::Present => "present",
+            SignIn::Absent => "absent",
+            SignIn::Unknown => "unknown",
         }
     }
 }
@@ -375,6 +458,40 @@ mod tests {
                 for (kind, label, provider, service) in table {
                     assert_eq!((kind.label(), kind.provider(), kind.secret_service()), (label, provider, service), "{kind}");
                 }
+            }),
+            ("each_kind_says_what_sbx_s_list_shows_for_its_sign_in", &|| {
+                // The Codex plan, S2. The words are fixed: two screens draw them.
+                assert_eq!((AgentKind::Claude.sign_in_command(), AgentKind::Codex.sign_in_command()), (None, Some("sbx secret set openai --oauth")));
+                assert_eq!([Some(true), Some(false), None].map(SignIn::from_listed).map(SignIn::as_str), ["present", "absent", "unknown"]);
+                let unread = |p: &str| format!("sbx's list of secrets could not be read: whether it holds an {p} entry for every sandbox is not known");
+                let table = [
+                    (AgentKind::Claude, SignIn::Present, "sbx holds an Anthropic entry for every sandbox".to_string(), None),
+                    (AgentKind::Claude, SignIn::Absent, "sbx lists no Anthropic entry that covers every sandbox".to_string(), None),
+                    (AgentKind::Claude, SignIn::Unknown, unread("Anthropic"), None),
+                    (AgentKind::Codex, SignIn::Present, "sbx holds an OpenAI entry for every sandbox".to_string(), None),
+                    (AgentKind::Codex, SignIn::Absent, "Not signed in for every sandbox: run this command in a terminal on this Mac".to_string(), Some("sbx secret set openai --oauth")),
+                    (AgentKind::Codex, SignIn::Unknown, unread("OpenAI"), None),
+                ];
+                for (kind, state, line, command) in table {
+                    let (said, cmd) = kind.sign_in_words(state);
+                    assert_eq!((said.as_str(), cmd), (line.as_str(), command), "{kind} {state:?}");
+                    assert!(!said.contains('\n') && !said.ends_with('.') && !said.contains('\u{2014}'), "one sentence, no full stop: {said}");
+                    // The type word does not say what the entry is: never
+                    // called an OAuth sign-in, and never "signed in".
+                    assert!(!said.to_lowercase().contains("oauth") && !said.contains("Signed in"), "{said}");
+                }
+                // A sandbox created while there is no entry: said for the
+                // kind that names a command, on the machine whose sbx it is.
+                assert_eq!(AgentKind::Claude.logged_out_warning("cl", None), None, "Claude Code names no command: nothing said");
+                assert_eq!(
+                    AgentKind::Codex.logged_out_warning("cx", None).as_deref(),
+                    Some(
+                        "'cx' starts logged out: sbx holds no OpenAI entry for every sandbox. Run `sbx secret set openai --oauth` in a terminal on this Mac; \
+                         if a sandbox created before signing in stays logged out, recreate it"
+                    )
+                );
+                let remote = AgentKind::Codex.logged_out_warning("cx", Some("box")).unwrap();
+                assert!(remote.contains("in a terminal on host 'box';") && !remote.contains("this Mac"), "{remote}");
             }),
             ("claude_code_has_every_feature_and_codex_none_yet", &|| {
                 assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template"]);
