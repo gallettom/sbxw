@@ -215,7 +215,9 @@ fn the_status_bar_fit_measures_what_is_drawn() {
     let a = App::new(Args { fixture: Some(format!("{}/fixtures/shell/usage-codex.json", env!("CARGO_MANIFEST_DIR")).into()), ..Args::default() });
     let mut rt = rune::Runtime::new(a, view, (1440.0, 816.0), rune::Env::new(true, 1.0));
     for _ in 0..12 {
-        rt.update(|s, _| s.statusbar_poll(Instant::now()));
+        rt.update(|s, _| {
+            s.statusbar_poll(Instant::now());
+        });
         rt.frame(0.016);
     }
     let cost = rt.state.status.cost.clone().unwrap();
