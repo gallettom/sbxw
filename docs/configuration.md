@@ -140,6 +140,45 @@ agent = "codex"
 Signing in, and what a Codex sandbox has and has not:
 [Getting started](getting-started.md#your-first-sandbox).
 
+## The cost of a Codex sandbox
+
+Codex reports tokens and the limits of its plan, and no cost. sbxw reads them
+from Codex's own files in each running Codex sandbox, every five minutes, and
+shows a cost only when you give it prices. sbxw ships no price.
+
+The prices are yours, in `~/.sbxw/prices.toml`: your own file, outside every
+workspace, read each time the sandboxes are listed, absent until you write it.
+US dollars per million tokens:
+
+```toml
+# Optional: every model that has no entry of its own.
+[default]
+input = 8.0
+output = 8.0
+
+# Optional, one per model, by the name Codex gives it. It wins over [default].
+[models."example-model"]
+input = 2.0
+cached_input = 0.5   # optional: the input price when absent
+output = 8.0
+```
+
+- **The figure is an estimate, not an invoice.** It is your prices times the
+  tokens Codex counted for the 50 newest conversations of the sandbox: the
+  input that was not cached at `input`, the cached input at `cached_input`,
+  the output at `output`. All the tokens of a conversation are priced at the
+  model it last used.
+- **Two assumptions**, not verified: the cached input tokens Codex reports are
+  a part of its input tokens, and its reasoning tokens are a part of its output
+  tokens.
+- **A model with no price** adds nothing to the figure and is named beside it.
+  With a `[default]`, none is left out.
+- **A file that does not parse** prices nothing: no cost is shown, and the
+  daemon's log names the file once.
+- The figures are kept in memory: a stopped sandbox keeps its last ones until
+  the daemon restarts. Nothing is written into the sandbox, and nothing is read
+  there but those two kinds of line (the counters and the model's name).
+
 ## The default model
 
 `claude_model` reaches the sandbox as `ANTHROPIC_DEFAULT_MODEL`, alongside
