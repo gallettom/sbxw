@@ -1,7 +1,8 @@
 //! The status bar's numbers, from the daemon's data: total CPU (GET
 //! /api/stats and the `stats` stream event, plus this app's own) and the
 //! sessions' cost (`cost_usd` on GET /api/sandboxes items and on each
-//! SessionInfo). Pure: the bar and its popovers read these.
+//! SessionInfo; for a Codex sandbox, sbxw's own estimate from its `tokens`,
+//! marked `cost_by: "sbxw"`). Pure: the bar and its popovers read these.
 
 use crate::client::Sandbox;
 use serde_json::Value as J;
@@ -160,6 +161,83 @@ pub struct CostSandbox {
     pub sessions: Vec<CostSession>,
     /// What the sandbox counts beyond its listed sessions (sessions that ended).
     pub ended: Option<f64>,
+    /// sbxw's own estimate from the agent's tokens (a Codex sandbox:
+    /// `cost_by: "sbxw"`), not a figure the agent reports. None: the
+    /// agent's own (Claude Code's).
+    pub est: Option<Estimate>,
+}
+
+/// What sbxw read of a sandbox whose agent reports tokens and no cost.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Estimate {
+    /// The tokens read so far (`tokens`), none when only a figure came.
+    pub tokens: Option<Tokens>,
+    /// The models with tokens and no price (`unpriced`), as the daemon
+    /// names them: text, never a key.
+    pub unpriced: Vec<String>,
+}
+
+/// A Codex sandbox's tokens, as GET /api/sandboxes gives them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tokens {
+    pub input: f64,
+    pub cached_input: f64,
+    pub output: f64,
+    pub reasoning_output: f64,
+}
+
+impl Tokens {
+    fn read(v: &J) -> Option<Tokens> {
+        if !v.is_object() {
+            return None;
+        }
+        let n = |k: &str| num(&v[k]).unwrap_or(0.0);
+        Some(Tokens { input: n("input"), cached_input: n("cached_input"), output: n("output"), reasoning_output: n("reasoning_output") })
+    }
+}
+
+/// Who estimates a sandbox's cost when it is not the agent itself.
+pub const BY_SBXW: &str = "sbxw";
+/// The mark after a figure sbxw estimated.
+pub const EST: &str = "est.";
+/// In place of a figure: tokens were read and no model of them has a price.
+pub const NO_PRICE: &str = "no price set";
+
+/// A count of tokens, compact: "14", "13.9k", "14k", "1.2M".
+pub fn compact(n: f64) -> String {
+    let short = |v: f64, unit: &str| {
+        let t = format!("{v:.1}");
+        format!("{}{unit}", t.strip_suffix(".0").unwrap_or(&t))
+    };
+    if n < 1000.0 {
+        format!("{n:.0}")
+    } else if n < 999_950.0 {
+        short(n / 1000.0, "k")
+    } else {
+        short(n / 1e6, "M")
+    }
+}
+
+/// "13.9k in, 14 out".
+pub fn tokens_text(t: &Tokens) -> String {
+    format!("{} in, {} out", compact(t.input), compact(t.output))
+}
+
+/// A sandbox line's figure: "$1.20", "$0.04 est.", "no price set", "–".
+pub fn figure(sb: &CostSandbox) -> String {
+    match (sb.cost, &sb.est) {
+        (Some(c), Some(_)) => format!("{} {EST}", usd(c)),
+        (Some(c), None) => usd(c),
+        (None, Some(_)) => NO_PRICE.into(),
+        (None, None) => "–".into(),
+    }
+}
+
+/// The models with no price, on one line: "no price for gpt-x, gpt-y".
+/// Control characters become spaces (a line of text, whatever the daemon sent).
+pub fn unpriced_text(models: &[String]) -> Option<String> {
+    let names: Vec<String> = models.iter().map(|m| m.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string()).filter(|m| !m.is_empty()).collect();
+    (!names.is_empty()).then(|| format!("no price for {}", names.join(", ")))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +248,10 @@ pub struct Cost {
     pub sandboxes: Vec<CostSandbox>,
     /// Listed sessions with no cost reported.
     pub unknown: usize,
+    /// The total holds a figure sbxw estimated (a priced Codex sandbox).
+    pub estimated: bool,
+    /// Sandboxes with tokens and no price: listed, left out of the total.
+    pub unpriced: usize,
 }
 
 /// "opus 5.5" from "Opus 5.5" or "claude-opus-5-5" (as the sandbox list
@@ -203,14 +285,35 @@ pub fn short_model(name: Option<&str>, id: Option<&str>) -> Option<String> {
 
 /// The cost entry: the sandboxes' `cost_usd` summed (a sandbox's figure
 /// already holds every session it ran, ended ones included), and the live
-/// sessions under each from GET /api/sessions.
+/// sessions under each from GET /api/sessions. A sandbox whose figure is
+/// sbxw's (`cost_by: "sbxw"`: Codex) is one line with its tokens: its
+/// estimate enters the total when it has one, tokens with no price are
+/// listed and left out, and one with nothing read yet is not a line (its
+/// sessions report no cost of their own, so none is listed or counted).
 pub fn cost(sandboxes: &[Sandbox], sessions: Option<&J>) -> Cost {
     let live: Vec<&J> = sessions.and_then(J::as_array).map(|a| a.iter().filter(|s| s["state"] != "exited").collect()).unwrap_or_default();
     let mut out = vec![];
     let mut unknown = 0;
     let mut total: Option<f64> = None;
+    let (mut estimated, mut unpriced) = (false, 0);
     for sb in sandboxes {
         let cost = sb.extra.get("cost_usd").and_then(num);
+        if sb.extra.get("cost_by").and_then(J::as_str) == Some(BY_SBXW) {
+            let tokens = sb.extra.get("tokens").and_then(Tokens::read);
+            if cost.is_none() && tokens.is_none() {
+                continue;
+            }
+            let models = sb.extra.get("unpriced").and_then(J::as_array).map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            match cost {
+                Some(c) => {
+                    total = Some(total.unwrap_or(0.0) + c);
+                    estimated = true;
+                }
+                None => unpriced += 1,
+            }
+            out.push(CostSandbox { name: sb.name.clone(), cost, sessions: vec![], ended: None, est: Some(Estimate { tokens, unpriced: models }) });
+            continue;
+        }
         let mut list: Vec<CostSession> = live
             .iter()
             .filter(|s| s["sandbox"] == sb.name.as_str())
@@ -230,10 +333,10 @@ pub fn cost(sandboxes: &[Sandbox], sessions: Option<&J>) -> Cost {
         if let Some(c) = cost {
             total = Some(total.unwrap_or(0.0) + c);
         }
-        out.push(CostSandbox { name: sb.name.clone(), cost, sessions: list, ended });
+        out.push(CostSandbox { name: sb.name.clone(), cost, sessions: list, ended, est: None });
     }
     out.sort_by(|a, b| b.cost.unwrap_or(-1.0).total_cmp(&a.cost.unwrap_or(-1.0)).then(a.name.cmp(&b.name)));
-    Cost { total, sandboxes: out, unknown }
+    Cost { total, sandboxes: out, unknown, estimated, unpriced }
 }
 
 /// Dollars: two decimals, whole dollars from 1000.
@@ -249,12 +352,30 @@ pub fn cost_text(c: &Cost) -> String {
     c.total.map_or_else(|| "$–".into(), usd)
 }
 
+/// What the figures are, in one sentence: Claude Code's own estimate, and
+/// sbxw's for Codex once the total holds one.
+pub fn cost_what(c: &Cost) -> &'static str {
+    if c.estimated {
+        "What these sessions cost, estimated (not an invoice): Claude Code's sessions as Claude Code estimates them, Codex's as sbxw estimates them from the tokens Codex reports."
+    } else {
+        "What these sessions cost, as Claude Code estimates it (not an invoice)."
+    }
+}
+
+/// "1 Codex sandbox has tokens and no price set: it is left out of the total."
+pub fn unpriced_note(c: &Cost) -> Option<String> {
+    (c.unpriced > 0).then(|| format!("{} Codex sandbox{} tokens and no price set: {} left out of the total.", c.unpriced, if c.unpriced == 1 { " has" } else { "es have" }, if c.unpriced == 1 { "it is" } else { "they are" }))
+}
+
 pub fn cost_help(c: &Cost) -> String {
-    let mut t = "What these sessions cost, as Claude Code estimates it (not an invoice).".to_string();
+    let mut t = cost_what(c).to_string();
     if c.total.is_none() {
         t.push_str("\nNo session has reported a cost yet.");
     } else if c.unknown > 0 {
         t.push_str(&format!("\n{} session{} not reported a cost yet and {} left out.", c.unknown, if c.unknown == 1 { " has" } else { "s have" }, if c.unknown == 1 { "is" } else { "are" }));
+    }
+    if let Some(n) = unpriced_note(c) {
+        t.push_str(&format!("\n{n}"));
     }
     t.push_str("\nClick for each sandbox and session.");
     t

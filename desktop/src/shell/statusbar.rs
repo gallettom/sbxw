@@ -676,18 +676,26 @@ fn cpu_pop(cpu: &Cpu, max: usize) -> Vec<El> {
 }
 
 /// Per sandbox, then its sessions with their model; what ended sessions
-/// cost as one line; one plain sentence on what the numbers are.
+/// cost as one line; one plain sentence on what the numbers are. A sandbox
+/// sbxw estimates (Codex) is its name, its tokens and its figure marked
+/// "est.", or "no price set" with the models that have none under it: the
+/// daemon's model names are drawn as text.
 fn cost_pop(cost: &Cost, max: usize) -> Vec<El> {
     let mut out = vec![heading("Cost of the sessions")];
     let mut used = 0;
     for (i, sb) in cost.sandboxes.iter().enumerate() {
-        let lines = 1 + sb.sessions.len() + sb.ended.is_some() as usize;
+        let models = sb.est.as_ref().and_then(|e| numbers::unpriced_text(&e.unpriced));
+        let lines = 1 + sb.sessions.len() + sb.ended.is_some() as usize + models.is_some() as usize;
         if used + lines > max && i > 0 {
             out.push(more_line("status-cost-more", cost.sandboxes.len() - i, "sandboxes, cheaper"));
             break;
         }
         used += lines;
-        out.push(line(format!("status-cost-sb-{i}"), sb.name.clone(), "text-bright", String::new(), sb.cost.map_or_else(|| "–".into(), numbers::usd), "text-bright", 0.0));
+        let tokens = sb.est.as_ref().and_then(|e| e.tokens.as_ref()).map(numbers::tokens_text).unwrap_or_default();
+        out.push(line(format!("status-cost-sb-{i}"), sb.name.clone(), "text-bright", tokens, numbers::figure(sb), if sb.cost.is_some() || sb.est.is_none() { "text-bright" } else { "text-muted" }, 0.0));
+        if let Some(m) = models {
+            out.push(line(format!("status-cost-sb-{i}-unpriced"), m, "text-muted", String::new(), String::new(), "text-muted", 14.0));
+        }
         for (k, se) in sb.sessions.iter().enumerate() {
             out.push(line(
                 format!("status-cost-sb-{i}-{k}"),
@@ -710,9 +718,16 @@ fn cost_pop(cost: &Cost, max: usize) -> Vec<El> {
     if let Some(t) = cost.total {
         out.push(note(format!("Total {}", numbers::usd(t))));
     }
-    out.push(note("Claude Code's estimate for these sessions, not an invoice.".into()));
+    out.push(note(if cost.estimated {
+        format!("Claude Code's estimate for its sessions; a figure marked \"{}\" is sbxw's estimate from the tokens Codex reports. Not an invoice.", numbers::EST)
+    } else {
+        "Claude Code's estimate for these sessions, not an invoice.".into()
+    }));
     if cost.unknown > 0 {
         out.push(note(format!("{} session{} no cost reported yet, left out of the total.", cost.unknown, if cost.unknown == 1 { " has" } else { "s have" })));
+    }
+    if let Some(n) = numbers::unpriced_note(cost) {
+        out.push(note(n));
     }
     out
 }
