@@ -26,7 +26,7 @@ fn the_bar_drops_its_parts_in_order_and_never_wraps() {
     let t = Instant::now();
     let jobs = vec![job("better-api", BarState::Running, Some("Pulling image 63%"), 0.4, t), job("web", BarState::Running, None, 0.0, t)];
     let cpu = numbers::cpu(Some(&serde_json::json!({ "daemon_cpu_pct": 0.8, "sandboxes": [{ "name": "a", "cpu_pct": 1141.5 }], "total_cpu_pct": 1142.3 })), None, Some(2.0));
-    let cost = numbers::Cost { total: Some(1240.5), sandboxes: vec![], unknown: 0 };
+    let cost = numbers::Cost { total: Some(1240.5), sandboxes: vec![], unknown: 0, estimated: false, unpriced: 0 };
     let all = Fit { versions: true, step: true, cpu_word: true, help_word: true };
     assert_eq!(fit(1284.0, 0.0, &jobs, &cpu, &cost), all);
     assert_eq!(fit(720.0, 0.0, &jobs, &cpu, &cost), all);
@@ -110,6 +110,64 @@ fn cost_sums_the_sandboxes_and_lists_sessions_and_what_ended() {
     assert_eq!((cost_text(&none), none.sandboxes.len()), ("$–".to_string(), 0));
     assert_eq!(usd(1240.5), "$1240");
     assert_eq!(short_model(None, Some("claude-sonnet-5-5-20261001")).as_deref(), Some("sonnet 5.5"));
+    // Claude Code alone: nothing of Codex in the entry, its help or its lines.
+    assert!(!c.estimated && c.unpriced == 0 && c.sandboxes.iter().all(|s| s.est.is_none()), "Claude Code alone");
+    assert!(cost_help(&c).starts_with("What these sessions cost, as Claude Code estimates it (not an invoice)."), "Claude Code alone: {}", cost_help(&c));
+    assert_eq!(c.sandboxes.iter().map(figure).collect::<Vec<_>>(), ["$10.40", "$2.00", "–"], "Claude Code alone: no mark on a figure");
+
+    // A Codex sandbox (`cost_by: "sbxw"`), as GET /api/sandboxes gives it.
+    let codex = |name: &str, tokens: J, cost: J, unpriced: J| {
+        let mut s = crate::client::Sandbox::new(name, "codex", "running");
+        for (k, v) in [("tokens", tokens), ("cost_usd", cost), ("cost_by", serde_json::json!("sbxw")), ("unpriced", unpriced)] {
+            s.extra.insert(k.into(), v);
+        }
+        s
+    };
+    use serde_json::{json, Value as J};
+    let tokens = json!({ "input": 13_912, "cached_input": 9_000, "output": 14, "reasoning_output": 0 });
+    // Its sessions report no cost of their own: never a line, never "unknown".
+    let live = json!([{ "sandbox": "cx", "state": "working" }, { "sandbox": "idle-cx", "state": "idle" }]);
+
+    // Tokens and no price: a line, out of the sum.
+    let un = cost(&[codex("cx", tokens.clone(), J::Null, json!(["gpt-5.2-codex"]))], Some(&live));
+    assert_eq!((un.total, un.estimated, un.unpriced, un.unknown), (None, false, 1, 0), "unpriced: out of the sum");
+    let line = &un.sandboxes[0];
+    assert_eq!((line.name.as_str(), figure(line).as_str(), line.sessions.len(), line.ended), ("cx", "no price set", 0, None), "unpriced");
+    let est = line.est.as_ref().unwrap();
+    assert_eq!((tokens_text(est.tokens.as_ref().unwrap()).as_str(), unpriced_text(&est.unpriced).as_deref()), ("13.9k in, 14 out", Some("no price for gpt-5.2-codex")), "unpriced");
+    assert_eq!(cost_text(&un), "$–", "unpriced: no figure in the bar");
+    assert!(cost_help(&un).contains("as Claude Code estimates it") && cost_help(&un).contains("1 Codex sandbox has tokens and no price set (prices: ~/.sbxw/prices.toml): it is left out of the total."), "unpriced: {}", cost_help(&un));
+
+    // Priced: the estimate is the total, and the help says whose it is.
+    let pr = cost(&[codex("cx", tokens.clone(), json!(0.04), json!([]))], Some(&live));
+    assert_eq!((cost_text(&pr).as_str(), pr.estimated, pr.unpriced, pr.unknown), ("$0.04", true, 0, 0), "priced");
+    assert_eq!((figure(&pr.sandboxes[0]).as_str(), unpriced_text(&pr.sandboxes[0].est.as_ref().unwrap().unpriced)), ("$0.04 est.", None), "priced");
+    assert!(cost_help(&pr).contains("Codex's as sbxw estimates them from the tokens Codex reports") && !cost_help(&pr).contains("as Claude Code estimates it (not an invoice)"), "priced: {}", cost_help(&pr));
+
+    // Mixed with Claude Code rows: the exact total, each line's own figure;
+    // a Codex sandbox with nothing read yet is not a line.
+    let mixed = cost(
+        &[sb("web", Some(2.0)), codex("cx", tokens.clone(), json!(0.04), json!([])), codex("cx-new", tokens.clone(), J::Null, json!(["o-new", "o-mini"])), codex("idle-cx", J::Null, J::Null, J::Null), sb("chat", Some(10.4))],
+        Some(&sessions),
+    );
+    assert_eq!(cost_text(&mixed), "$12.44", "mixed: 10.40 + 2.00 + 0.04, the unpriced one left out");
+    assert_eq!(mixed.total.map(|t| (t * 100.0).round()), Some(1244.0), "mixed");
+    assert_eq!(mixed.sandboxes.iter().map(|s| (s.name.as_str(), figure(s))).collect::<Vec<_>>(), [("chat", "$10.40".to_string()), ("web", "$2.00".into()), ("cx", "$0.04 est.".into()), ("cx-new", "no price set".into())], "mixed: idle-cx is not a line");
+    assert_eq!((mixed.estimated, mixed.unpriced, mixed.unknown), (true, 1, 1), "mixed: web's docs thread is the one session with no cost");
+    assert_eq!(unpriced_text(&mixed.sandboxes[3].est.as_ref().unwrap().unpriced).as_deref(), Some("no price for o-new, o-mini"));
+
+    // The daemon's model names are text: markup, an icon's name, a line
+    // break stay characters of one line; a name that is not text is dropped.
+    let hostile = cost(&[codex("cx", tokens, J::Null, json!(["<b>mark-openai</b>", "a\nb\u{1b}[31m", 7, "  "]))], None);
+    assert_eq!(unpriced_text(&hostile.sandboxes[0].est.as_ref().unwrap().unpriced).as_deref(), Some("no price for <b>mark-openai</b>, a b [31m"), "hostile model names");
+    // A count the daemon gives as null is not reported, never 0; "unknown" is a name like another.
+    let part = cost(&[codex("cx", json!({ "input": null, "cached_input": null, "output": 14, "reasoning_output": null }), J::Null, json!(["unknown"])), codex("cy", json!({ "input": null, "output": null }), J::Null, json!([]))], None);
+    let texts: Vec<String> = part.sandboxes.iter().map(|s| tokens_text(s.est.as_ref().unwrap().tokens.as_ref().unwrap())).collect();
+    assert_eq!(texts, ["14 out", "tokens not reported"], "null counts");
+    assert_eq!(unpriced_text(&part.sandboxes[0].est.as_ref().unwrap().unpriced).as_deref(), Some("no price for unknown"));
+    // Tokens that are not an object, a negative figure: nothing read.
+    assert!(cost(&[codex("cx", json!("many"), json!(-1), J::Null)], None).sandboxes.is_empty(), "tokens that are not an object");
+    assert_eq!([0.0, 14.0, 999.0, 1000.0, 13_912.0, 14_000.0, 999_949.0, 999_950.0, 1_250_000.0].map(compact), ["0", "14", "999", "1k", "13.9k", "14k", "999.9k", "1M", "1.2M"]);
 }
 
 /// The fit is the one laid out: at every width the window allows, the
@@ -149,6 +207,43 @@ fn the_status_bar_fit_measures_what_is_drawn() {
         assert!(jobs[0] + jobs[2] <= right[0] + 0.5, "{w}: the bring-up runs under the numbers");
         assert_eq!(rt.presented("status-jobs-step").is_some(), f.step, "{w}");
         eprintln!("status bar at {w}: {f:?}");
+    }
+
+    // The cost popover with Codex sandboxes (usage-codex: one priced by
+    // sbxw, one with tokens and no price): each is one line inside the
+    // popover, its tokens and its figure whole; the total holds the estimate.
+    let a = App::new(Args { fixture: Some(format!("{}/fixtures/shell/usage-codex.json", env!("CARGO_MANIFEST_DIR")).into()), ..Args::default() });
+    let mut rt = rune::Runtime::new(a, view, (1440.0, 816.0), rune::Env::new(true, 1.0));
+    for _ in 0..12 {
+        rt.update(|s, _| {
+            s.statusbar_poll(Instant::now());
+        });
+        rt.frame(0.016);
+    }
+    let cost = rt.state.status.cost.clone().unwrap();
+    assert_eq!((numbers::cost_text(&cost).as_str(), cost.estimated, cost.unpriced), ("$9.93", true, 1), "the fixture's total: Claude Code's 9.89 and Codex's 0.04");
+    assert_eq!(rt.presented("status-cost").map(|(r, _)| (r[2] - item_w("$9.93")).abs() < 1.0), Some(true));
+    rt.update(|s, _| s.statusbar_toggle(Pop::Cost));
+    for _ in 0..30 {
+        rt.frame(0.016);
+    }
+    let (pop, _) = rt.presented("status-cost-pop").expect("the cost popover");
+    let texts = |rt: &rune::Runtime<App>, key: &str| -> Vec<String> {
+        let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("{key}"));
+        assert!(r[0] >= pop[0] - 0.5 && r[0] + r[2] <= pop[0] + pop[2] + 0.5, "{key} {r:?} inside the popover {pop:?}");
+        let mut t: Vec<([f32; 4], String)> = rt.elements().into_iter().filter(|e| !e.exiting && e.visible[1] >= r[1] - 0.5 && e.visible[1] + e.visible[3] <= r[1] + r[3] + 0.5 && e.visible[0] >= r[0] - 0.5 && e.visible[0] + e.visible[2] <= r[0] + r[2] + 0.5).filter_map(|e| e.text.map(|t| (e.visible, t))).filter(|(_, t)| !t.is_empty()).collect();
+        t.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+        t.into_iter().map(|(_, t)| t).collect()
+    };
+    let at = |name: &str| cost.sandboxes.iter().position(|s| s.name == name).unwrap_or_else(|| panic!("{name} is a line"));
+    assert_eq!(texts(&rt, &format!("status-cost-sb-{}", at("codex-notes"))), ["codex-notes", "13.9k in, 14 out", "$0.04 est."], "priced by sbxw");
+    assert_eq!(texts(&rt, &format!("status-cost-sb-{}", at("codex-spike"))), ["codex-spike", "2.1M in, 48.2k out", "no price set"], "tokens and no price");
+    assert_eq!(texts(&rt, &format!("status-cost-sb-{}-unpriced", at("codex-spike"))), ["no price for gpt-5.2-codex"], "the unpriced models, as text");
+    assert!(rt.presented(&format!("status-cost-sb-{}-0", at("codex-notes"))).is_none(), "no session line under a Codex sandbox");
+    assert_eq!(texts(&rt, &format!("status-cost-sb-{}", at("better-checkout")))[1..], ["$4.12".to_string()], "a Claude Code line is as before");
+    let all: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    for want in ["Total $9.93", "Claude Code's estimate for its sessions; a figure marked \"est.\" is sbxw's estimate from the tokens Codex reports. Not an invoice.", "1 Codex sandbox has tokens and no price set (prices: ~/.sbxw/prices.toml): it is left out of the total."] {
+        assert!(all.iter().any(|t| t == want), "the popover says: {want}");
     }
 }
 
@@ -367,7 +462,7 @@ fn the_versions_are_the_first_thing_a_narrow_bar_drops() {
     let t = Instant::now();
     let jobs = vec![job("better-api", BarState::Running, Some("Pulling image 63%"), 0.4, t)];
     let cpu = numbers::cpu(Some(&serde_json::json!({ "daemon_cpu_pct": 0.8, "sandboxes": [], "total_cpu_pct": 0.8 })), None, Some(2.0));
-    let cost = numbers::Cost { total: Some(1240.5), sandboxes: vec![], unknown: 0 };
+    let cost = numbers::Cost { total: Some(1240.5), sandboxes: vec![], unknown: 0, estimated: false, unpriced: 0 };
     let ver = versions_w(&versions_texts(Some(&versions_state(Some("0.54.0"), Some("4.1.3")))));
     assert!(ver > 0.0);
     let mut last = fit(2000.0, ver, &jobs, &cpu, &cost);

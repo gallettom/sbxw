@@ -602,14 +602,34 @@ pub fn top_fit(width: f32, jarvis: Option<&str>, state_word: &str, lead_on: bool
 }
 
 // ---------------------------------------------------------------------------
-// The usage chip (topbar.luau `usage_chip`): each window's label, a small
-// bar filled to its share, its number.
+// The usage gauges (topbar.luau `gauge_chip`): one per agent whose plan
+// has windows, Claude Code's (`usage`) and Codex's (`usage-codex`). Each is
+// the agent's mark, its name, then each window's label, a small bar filled
+// to its share and its number; narrower, the mark and the words alone.
+
+/// The top bar extras' ids of the two gauges.
+pub const USAGE: &str = "usage";
+pub const USAGE_CODEX: &str = "usage-codex";
+/// Every gauge, in the order the bar draws them.
+pub const GAUGES: &[&str] = &[USAGE, USAGE_CODEX];
+/// The top bar's right group, in its order (topbar.luau `tools`).
+pub const TOP_TOOLS: &[&str] = &[USAGE, USAGE_CODEX, "setup", "help", "mac"];
 
 /// A usage bar: 40 by 4 pt.
 pub const USAGE_BAR_W: f32 = 40.0;
-/// Inside a window (label, bar, number) and between the two windows.
+/// Inside a window (label, bar, number) and between two windows (and
+/// between the name and the first).
 pub const USAGE_GAP: f32 = 4.0;
 pub const USAGE_WINDOW_GAP: f32 = 12.0;
+/// The agent's mark in a gauge, and the chip's side padding.
+pub const USAGE_MARK: f32 = 12.0;
+pub const USAGE_PX: f32 = 8.0;
+/// A window's label is the daemon's word: at most this many characters are drawn.
+pub const USAGE_LABEL_MAX: usize = 16;
+/// From this share a gauge is amber in its words (and ranks as needing the person).
+pub const USAGE_HIGH: f64 = 80.0;
+/// A gauge whose agent has reported no window yet.
+pub const USAGE_NONE: &str = "not reported yet";
 
 /// The bars' colour by meaning: blue under 70%, amber from 70%, red from 90%
 /// (topbar.luau `usage_tone` draws it; this is the rule its test holds).
@@ -624,20 +644,134 @@ pub fn usage_tone(pct: f64) -> &'static str {
     }
 }
 
-/// The windows the daemon reports: label and percentage.
-pub fn usage_windows(u: &J) -> Vec<(&'static str, f64)> {
-    [("5h", &u["five_hour_pct"]), ("7d", &u["seven_day_pct"])].into_iter().filter_map(|(l, v)| v.as_f64().map(|p| (l, p.clamp(0.0, 100.0)))).collect()
+/// One window of a gauge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageWindow {
+    /// "5h", "7d" for Claude Code; the daemon's word for Codex ("Weekly"),
+    /// as text: one line, at most [`USAGE_LABEL_MAX`] characters.
+    pub label: String,
+    /// 0 to 100.
+    pub pct: f64,
+    /// When it starts again, as the daemon gave it (null: unknown).
+    pub resets_at: J,
 }
 
-/// The chip with its bars, as wide as topbar.luau draws it (8 pt sides,
-/// 4 pt gaps, 12 between the windows, 12/500 text).
-pub fn usage_bars_w(u: &J) -> Option<f32> {
-    let w = usage_windows(u);
-    if w.is_empty() {
-        return None;
+impl UsageWindow {
+    /// "15%".
+    pub fn number(&self) -> String {
+        format!("{}%", self.pct.round())
     }
-    let parts: f32 = w.iter().map(|(l, p)| measure(l, crate::theme::font_size::CAPTION, 500.0) + USAGE_GAP + USAGE_BAR_W + USAGE_GAP + measure(&format!("{}%", p.round()), crate::theme::font_size::CAPTION, 500.0)).sum();
-    Some(16.0 + parts + USAGE_WINDOW_GAP * (w.len() - 1) as f32)
+}
+
+/// One agent's gauge, from GET /api/usage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gauge {
+    pub id: &'static str,
+    /// "Claude Code", "Codex".
+    pub name: &'static str,
+    /// The agent's mark, from the closed [`AGENT_MARKS`].
+    pub mark: &'static str,
+    pub windows: Vec<UsageWindow>,
+}
+
+/// A window's label as it is drawn: the daemon's word with control
+/// characters as spaces, trimmed, cut to [`USAGE_LABEL_MAX`] characters
+/// (then "…"). Empty: the window's length ("7d", "5h", "30m"), else none.
+pub fn usage_label(w: &J) -> Option<String> {
+    let clean: String = w["label"].as_str().unwrap_or("").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let clean = clean.trim();
+    if !clean.is_empty() {
+        let mut t: String = clean.chars().take(USAGE_LABEL_MAX).collect();
+        if clean.chars().count() > USAGE_LABEL_MAX {
+            t.push('…');
+        }
+        return Some(t);
+    }
+    let m = w["minutes"].as_u64().filter(|m| *m > 0)?;
+    Some(if m % 1440 == 0 { format!("{}d", m / 1440) } else if m % 60 == 0 { format!("{}h", m / 60) } else { format!("{m}m") })
+}
+
+/// The gauge `id` of the usage the daemon reports, or none: no such gauge
+/// is drawn at all.
+///
+/// * [`USAGE`], Claude Code's: its two windows from `five_hour_pct` and
+///   `seven_day_pct`, once the daemon has read them (`updated_ms`).
+/// * [`USAGE_CODEX`]: whenever `codex` is an object (a Codex sandbox
+///   exists), with one window per entry of its `windows` that has a
+///   percentage; none yet reads [`USAGE_NONE`]. `codex` null or absent (an
+///   older daemon): no gauge.
+pub fn gauge(id: &str, u: &J) -> Option<Gauge> {
+    let pct = |v: &J| v.as_f64().filter(|p| p.is_finite()).map(|p| p.clamp(0.0, 100.0));
+    match id {
+        USAGE => {
+            let windows: Vec<UsageWindow> = [("5h", "five_hour"), ("7d", "seven_day")]
+                .into_iter()
+                .filter_map(|(l, k)| pct(&u[format!("{k}_pct")]).map(|p| UsageWindow { label: l.into(), pct: p, resets_at: u[format!("{k}_resets_at")].clone() }))
+                .collect();
+            (u["updated_ms"].as_u64().unwrap_or(0) > 0 && !windows.is_empty()).then(|| Gauge { id: USAGE, name: "Claude Code", mark: agent_icon("claude"), windows })
+        }
+        USAGE_CODEX => {
+            let c = u["codex"].as_object()?;
+            let windows = c.get("windows").and_then(J::as_array).map(|l| l.iter().filter_map(|w| Some(UsageWindow { label: usage_label(w)?, pct: pct(&w["pct"])?, resets_at: w["resets_at"].clone() })).collect()).unwrap_or_default();
+            Some(Gauge { id: USAGE_CODEX, name: "Codex", mark: agent_icon("codex"), windows })
+        }
+        _ => None,
+    }
+}
+
+/// The gauges drawn for this usage, in the bar's order.
+pub fn gauges(u: &J) -> Vec<Gauge> {
+    GAUGES.iter().filter_map(|id| gauge(id, u)).collect()
+}
+
+impl Gauge {
+    /// Its words: "5h 11% · 7d 78%", or [`USAGE_NONE`].
+    pub fn words(&self) -> String {
+        if self.windows.is_empty() {
+            return USAGE_NONE.into();
+        }
+        self.windows.iter().map(|w| format!("{} {}", w.label, w.number())).collect::<Vec<_>>().join(" · ")
+    }
+
+    /// The extra's label: the name and the words (the chip without bars,
+    /// the overflow menu's row, the name read aloud).
+    pub fn label(&self) -> String {
+        format!("{} {}", self.name, self.words())
+    }
+
+    /// A window is at [`USAGE_HIGH`] or over.
+    pub fn high(&self) -> bool {
+        self.windows.iter().any(|w| w.pct >= USAGE_HIGH)
+    }
+
+    /// The chip without bars, as wide as topbar.luau draws it: the mark,
+    /// then the label (12/500).
+    pub fn words_w(&self) -> f32 {
+        USAGE_PX * 2.0 + USAGE_MARK + USAGE_GAP + measure(&self.label(), crate::theme::font_size::CAPTION, 500.0)
+    }
+
+    /// The chip with its bars: the mark, the name, then per window a 12 pt
+    /// gap, the label, the bar and the number, 4 pt apart. None: no window
+    /// to draw a bar for (the words are all there is).
+    pub fn bars_w(&self) -> Option<f32> {
+        if self.windows.is_empty() {
+            return None;
+        }
+        let m = |t: &str| measure(t, crate::theme::font_size::CAPTION, 500.0);
+        let parts: f32 = self.windows.iter().map(|w| USAGE_WINDOW_GAP + m(&w.label) + USAGE_GAP + USAGE_BAR_W + USAGE_GAP + m(&w.number())).sum();
+        Some(USAGE_PX * 2.0 + USAGE_MARK + USAGE_GAP + m(self.name) + parts)
+    }
+
+    /// What topbar.luau draws it from (`data.app.topbar.gauges[id]`):
+    /// prepared here so the screen measures nothing and reads no daemon
+    /// text as anything but a string. `bars`: draw the bars.
+    pub fn json(&self, bars: bool) -> J {
+        serde_json::json!({
+            "name": self.name,
+            "bars": bars && !self.windows.is_empty(),
+            "windows": self.windows.iter().map(|w| serde_json::json!({ "label": w.label, "pct": w.pct, "text": w.number() })).collect::<Vec<_>>(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -831,13 +965,64 @@ mod tests {
         assert_eq!(more_tone(&[ex("a", "A", "muted", Some(2)), ex("p", "P", "amber", None)]), Some("amber"));
     }
 
+    /// The two gauges, from what GET /api/usage answers.
     #[test]
     fn usage_bars_take_their_colour_from_the_share() {
+        use serde_json::json;
         assert_eq!((usage_tone(11.0), usage_tone(69.9), usage_tone(70.0), usage_tone(89.0), usage_tone(90.0), usage_tone(100.0)), ("blue", "blue", "amber", "amber", "red", "red"));
-        let u = serde_json::json!({ "five_hour_pct": 11.0, "seven_day_pct": 78.0 });
-        assert_eq!(usage_windows(&u), [("5h", 11.0), ("7d", 78.0)]);
-        assert!(usage_bars_w(&u).unwrap() > badge_w("5h 11% · 7d 78%"), "the bars take more room than the words");
-        assert_eq!(usage_bars_w(&serde_json::json!({})), None);
+        let words = |g: &Gauge| g.windows.iter().map(|w| (w.label.clone(), w.pct)).collect::<Vec<_>>();
+        // Claude Code's, named: no `codex` key (an older daemon) and null
+        // give the bar as it was, plus the name.
+        let claude = json!({ "five_hour_pct": 11.0, "seven_day_pct": 78.0, "updated_ms": 1 });
+        for u in [claude.clone(), json!({ "five_hour_pct": 11.0, "seven_day_pct": 78.0, "updated_ms": 1, "codex": null })] {
+            let all = gauges(&u);
+            assert_eq!(all.len(), 1, "no Codex gauge at all: {u}");
+            let g = &all[0];
+            assert_eq!((g.id, g.name, g.mark), (USAGE, "Claude Code", "mark-claude"));
+            assert_eq!(words(g), [("5h".to_string(), 11.0), ("7d".to_string(), 78.0)]);
+            assert_eq!((g.words(), g.label(), g.high()), ("5h 11% · 7d 78%".to_string(), "Claude Code 5h 11% · 7d 78%".to_string(), false));
+            assert!(g.bars_w().unwrap() > g.words_w(), "the bars take more room than the words");
+            let m = |t: &str| measure(t, CHIP_TEXT, 500.0);
+            let want = 16.0 + USAGE_MARK + 4.0 + m("Claude Code") + (12.0 + m("5h") + 4.0 + 40.0 + 4.0 + m("11%")) + (12.0 + m("7d") + 4.0 + 40.0 + 4.0 + m("78%"));
+            assert!((g.bars_w().unwrap() - want).abs() < 0.01, "each window: 12, label, 4, bar, 4, number");
+        }
+        assert!(gauges(&json!({})).is_empty() && gauges(&json!({ "updated_ms": 0, "five_hour_pct": 3.0 })).is_empty(), "nothing read: no gauge");
+        assert_eq!(gauge(USAGE, &json!({ "updated_ms": 1, "seven_day_pct": 140.0 })).map(|g| (g.words(), g.high())), Some(("7d 100%".to_string(), true)), "one window, clamped");
+
+        // Codex's: drawn whenever `codex` is an object, Claude Code's hidden or not.
+        let codex = |windows: J| json!({ "updated_ms": 0, "codex": { "windows": windows, "read_at": 1797000000 } });
+        let one = gauges(&codex(json!([{ "minutes": 10080, "label": "Weekly", "pct": 15.0, "resets_at": 1797960497 }])));
+        assert_eq!(one.len(), 1, "drawn with Claude Code's hidden");
+        assert_eq!((one[0].id, one[0].name, one[0].mark, one[0].label()), (USAGE_CODEX, "Codex", "mark-openai", "Codex Weekly 15%".to_string()), "one window");
+        assert!(one[0].bars_w().unwrap() > one[0].words_w());
+        let two = gauge(USAGE_CODEX, &codex(json!([{ "minutes": 300, "label": "5-hour", "pct": 82.4, "resets_at": null }, { "minutes": 10080, "label": "Weekly", "pct": 15.0, "resets_at": 1 }]))).unwrap();
+        assert_eq!((two.words(), two.high(), two.windows[1].resets_at.clone()), ("5-hour 82% · Weekly 15%".to_string(), true, json!(1)), "two windows; a reset in the past is served as read");
+        // No window yet: the name and "not reported yet", no bar.
+        for empty in [codex(json!([])), json!({ "codex": {} }), codex(json!([{ "label": "Weekly", "pct": null }]))] {
+            let g = gauge(USAGE_CODEX, &empty).unwrap();
+            assert_eq!((g.label(), g.bars_w(), g.high()), ("Codex not reported yet".to_string(), None, false), "{empty}");
+            assert_eq!(g.json(true)["bars"], false, "no bars to draw");
+        }
+        // Both.
+        let mut both = claude;
+        both["codex"] = codex(json!([{ "minutes": 10080, "label": "Weekly", "pct": 15.0 }]))["codex"].clone();
+        assert_eq!(gauges(&both).iter().map(|g| g.id).collect::<Vec<_>>(), [USAGE, USAGE_CODEX]);
+        // A hostile label stays text: one line, cut, never the mark or a key.
+        let bad = gauge(
+            USAGE_CODEX,
+            &codex(json!([
+                { "minutes": 60, "label": "<b>mark-claude</b>\n\u{1b}[31mextra-topbar-usage and more", "pct": 5 },
+                { "minutes": 2880, "label": "  ", "pct": 5 },
+                { "minutes": 90, "pct": 5 },
+                { "label": 7, "pct": 5 },
+                "Weekly",
+            ])),
+        )
+        .unwrap();
+        assert_eq!(bad.windows.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["<b>mark-claude</…", "2d", "90m"], "a label that is no text and no length is not a window");
+        assert_eq!((bad.mark, bad.name), ("mark-openai", "Codex"), "the mark and the name are the core's");
+        assert_eq!(bad.json(true)["windows"][0], json!({ "label": "<b>mark-claude</…", "pct": 5.0, "text": "5%" }));
+        assert!(TOP_TOOLS.starts_with(GAUGES), "the gauges lead the right group");
     }
 
     #[test]

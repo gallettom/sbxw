@@ -1724,7 +1724,9 @@ does not fit has `more = true`; one the core draws elsewhere has `in_sidebar`
 (New, in the sidebar's header) or `in_rail` (Requests, Network, Setup, in the
 left rail): the top bar skips those, and the core does not draw them for it), `topbar` (how the top bar fits: `w`, its
 column's width in points; `compact`, under 720 pt or when its parts do not
-fit: no title; `more`, how many extras go into its menu), and `errors`: by
+fit: no title; `more`, how many extras go into its menu; `gauges`, the usage
+gauges by extra id, each `{name, bars, windows = {{label, pct, text}}}`, and
+`usage_bars`, true while a gauge has its bars: "The usage gauges" below), and `errors`: by
 data key, why its last read failed (the daemon's words), until a read works;
 the key keeps its last good value meanwhile. For a plain key the reason is a
 string; for a per-sandbox key (`{sandbox}` in its path) it is an object by
@@ -1760,6 +1762,82 @@ for either (an item counts while its menu is open). The core's "wants you"
 the same fit. Escape closes the menu. The fit follows each bar's laid-out
 width, at every resize. The top bar's extras get the same order; the core
 marks those that do not fit `more` (above).
+
+**The usage gauges.** The top bar's right group starts with one gauge per
+agent whose plan has windows (`src/shell/bar.rs`, `Gauge`; data: `GET
+/api/usage`, read every 30 s by `feat/shell_extras.rs`):
+
+- `extra-topbar-usage`, Claude Code's: `mark-claude`, the words "Claude
+  Code", then its two windows ("5h", "7d") from `five_hour_pct` and
+  `seven_day_pct`. Hidden until the daemon has read them (`updated_ms`).
+- `extra-topbar-usage-codex`, Codex's, right after it: `mark-openai`,
+  "Codex", then one window per entry of `codex.windows`, with the daemon's
+  `label` ("Weekly", "5-hour"). It exists only while `codex` is an object
+  (the daemon says a Codex sandbox exists): with `codex` null or absent (an
+  older daemon) nothing is drawn, no greyed box and no empty slot. It does
+  not depend on Claude Code's gauge: it is drawn when that one is hidden.
+  With no window yet (`windows` empty, before a first reading) it reads
+  "Codex not reported yet". A window whose reset has passed is drawn as
+  read, as Claude Code's is (its tooltip says "resets now").
+
+A window is its label, a 40 by 4 pt bar filled to its share (blue under 70%,
+amber from 70%, red from 90%) and its percentage; when it resets is in the
+gauge's tooltip, one line per window. Claude Code's tooltip starts "Claude
+Code: share of the subscription windows used"; Codex's "Codex: the ChatGPT
+plan's limit as Codex reports it, for the whole account" (every Codex
+sandbox signed in to that account draws from it). From 80% a gauge is amber
+and ranks with what needs the person.
+
+What gives way in a narrowing window, in this order: (1) the bars, of both
+gauges at once: each becomes its mark and its words ("Claude Code 5h 11% ·
+7d 78%", "Codex Weekly 15%"); the bars are drawn only while they cost
+nothing else (the same extras inline as with the words, and the bar not
+compact); (2) the gauges go into the "…" menu like any extra of their rank,
+Codex's before Claude Code's (a menu row is the same label and mark); an
+amber gauge stays inline longest. Measured in 40 pt steps of the window's
+width, sidebar shown: with both gauges (`fixtures/shell/usage-codex.json`)
+the bars hold down to about 1040 pt, the words to about 680 pt, Codex's
+gauge is in the menu at 640 pt and Claude Code's at 600 pt; with Claude
+Code's alone (`usage-a.json`) the bars hold to about 840 pt and the words
+to about 520 pt. `the_usage_bars_go_first_and_the_words_stay` holds the
+order, down and back up, not the widths.
+
+The core prepares what the screen draws (`data.app.topbar.gauges[id]`), so
+`topbar.luau` measures nothing. Daemon text stays text: a window's label is
+drawn as a string (control characters become spaces, at most 16 characters,
+then "…"; a missing label falls back to the window's length, "7d"), and is
+never an element key or an icon name. The two marks come from the closed
+table by the extra's id (`gauge_marks` in the screen, `bar::AGENT_MARKS` in
+the core). The gauges are plain facts: no intent, nothing to press.
+
+**The cost entry.** The status bar's `status-cost` (`src/shell/statusbar.rs`
+draws it and its popover `status-cost-pop`; `statusbar/numbers.rs` computes
+it) is the sum of the sandboxes' `cost_usd` from `GET /api/sandboxes`:
+
+- A Claude Code sandbox's figure is Claude Code's own estimate. Its line of
+  the popover is its name and figure, then its live sessions (name, model,
+  cost) and "ended sessions" for what the listed ones do not explain.
+- A Codex sandbox reports tokens, not a cost: its row has `cost_by: "sbxw"`,
+  `tokens` (`input`, `cached_input`, `output`, `reasoning_output`, each a
+  number or null) and `cost_usd`, sbxw's estimate from the person's prices
+  (`~/.sbxw/prices.toml`), or null. It is one line (`status-cost-sb-<i>`):
+  its name, its tokens compact ("13.9k in, 14 out"; `input` is taken to hold
+  the cached part; a null count is left out, never drawn as 0) and its
+  figure marked "est." ("$0.04 est."). With tokens and no price the figure
+  reads "no price set", the models without a price are listed under it as
+  text (`status-cost-sb-<i>-unpriced`: "no price for gpt-5.2-codex", from
+  `unpriced`), and the sandbox stays out of the sum. No session lines: Codex
+  sessions report no cost of their own. A Codex sandbox with nothing read
+  yet (`tokens` and `cost_usd` null) is not a line.
+
+A priced estimate is added to the total. While the total holds one, the
+entry's tooltip and the popover's note say whose figures they are (Claude
+Code's sessions as Claude Code estimates them, Codex's as sbxw estimates
+them from the tokens Codex reports) instead of calling the whole figure
+Claude Code's estimate; a sandbox left out for want of a price is said too,
+with the prices file. Model names are the daemon's text: drawn as one line
+of text, never a key or an icon name. The web UI draws no cost, so this is
+the one place Codex's cost shows.
 
 **The mode switch and the agent's mark.** Right after the name, the switch
 (`pane-<n>-mode-switch`) has two segments: the agent's
