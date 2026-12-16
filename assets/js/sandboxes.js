@@ -392,7 +392,9 @@ function sandboxItemHtml(s, groupColor) {
     ? '<span class="sbx-old-mark" title="Made by an sbx older than 0.51: it runs, but takes no kit until recreated (⟲ in its actions)" aria-label="made by an older sbx"></span>'
     : '';
   // Every built-in sandbox is Claude; the word earns its place only when not.
-  const agentTag = s.agent && s.agent !== 'claude' ? `<span class="sbx-agent">${escHtml(s.agent)}</span>` : '';
+  // Its label when the row has one ("Codex"), else sbx's word; data, escaped.
+  const agentTag = s.agent && s.agent !== 'claude'
+    ? `<span class="sbx-agent">${escHtml(typeof s.agent_label === 'string' && s.agent_label ? s.agent_label : s.agent)}</span>` : '';
   // Under its host's header the `host~` prefix says nothing the header does not.
   const shown = sidebarByHost() ? sandboxShortName(s.name) : s.name;
   // Its agent's last turn ended on a usage limit or another API error: said

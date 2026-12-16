@@ -626,8 +626,7 @@ function fillAgentField(doc, list) {
 // END create-agent rules
 
 // The last list read: the top-level `agents` of `GET /api/template/status`,
-// the answer the dialog already asks for when it opens (showTemplateForce).
-// panes.js names a main pane's tab from it (mainTabWord).
+// the answer the dialog asks for when it opens (showTemplateForce).
 let createAgents = [];
 const inpAgent = document.getElementById('inp-agent');
 const pickedAgent = () => (agentOffered(createAgents) ? inpAgent.value : '');
@@ -636,11 +635,8 @@ const pickedAgent = () => (agentOffered(createAgents) ? inpAgent.value : '');
 function showAgents(status) {
   createAgents = agentList(status);
   fillAgentField(document, createAgents);
-  if (typeof paintMainTabs === 'function') paintMainTabs();
 }
 inpAgent.addEventListener('change', () => applyAgentChoice(document, createAgents, inpAgent.value));
-// Once at load too: a pane's tab needs an agent's label before the dialog opens.
-fetch('/api/template/status').then(r => r.json()).then(showAgents, () => {});
 
 // The "rebuild" box, offered with `template = "auto"`: save the sandbox being
 // created as the template, and wait for it. Left alone, an up-to-date
