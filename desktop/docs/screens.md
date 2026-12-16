@@ -2436,12 +2436,12 @@ nothing only disables Open.
 |---|---|
 | `sessions` | `GET /api/sessions`: every hook report (`sandbox`, `thread`, `state`: `working`, `idle`, `attention`, `exited`, ...) |
 | `threads` | By sandbox, `GET /api/sandboxes/:name/threads`: `{ok, threads: [{name, open, repo, model, worktree: same\|own\|team}], open, max}` |
-| `plans` | `GET /api/plans`: every plan (`id`, `sandbox`, `summary`, `threads` with `state` and `summary`, `state`, `variant`, `justification`, `proposed_tests` (`{command, timeout_minutes}`, drawn as Tests in the review), `approved_tests`, `closed`, `merge`: `{order, note, state, base, results, distillate, ci}`, and `merge_status` (below)) |
+| `plans` | `GET /api/plans`: every plan (`id`, `sandbox`, `summary`, `threads` with `state` and `summary`, `state`, `variant`, `justification`, `proposed_tests` (`{command, timeout_minutes}`, drawn as Tests in the review), `approved_tests`, `closed`, `merge`: `{order, note, state, base, results, distillate, ci}`, `merge_status` (below), and, once the person reviewed its diff, `reviews`, `review_unanswered_line` and `merge_label` (below, "The diff review and Merge")) |
 | `leads`, `models` | `GET /api/leads` (the sandboxes that really lead), `GET /api/models` (`{ok, default, models: [{id, label}]}`) |
 | `lead_states` | `GET /api/lead-states`: `{ "<sandbox>": {state: waiting, activating or leading, since_ms, reason} }`, absent: off. Read again on `lead`, `lead-end`, `session` and at every connection. Before it is read (or from a daemon without the route), `leads` stands in |
 | `board` | By sandbox, `GET /api/sandboxes/:name/board`: `{plan, claims, entries}` |
 | `batches` | By sandbox, `GET /api/sandboxes/:name/batches`: `{batches: [...]}`, the open batches (building, testing, passed, stale, failed, merging), each the core's `Batch` with `status` (`{word, detail, can_merge, why_not, ci, batch}`), `plans` (`[{id, summary, threads}]`), `tests` (`{ran, reused}`) and `jobs`. Read again on every `plan` event (a batch's change is its members') |
-| `threads_view` | Set by the core: by sandbox, `{sessions: [{thread, kind, running, state, word, tone, label, summary, repo, model}], open, max, leading, lead, pending, merge, merge_line, merges}`. `merge`: the plan whose merge the bar offers (proposed, merging, failed, or Merged to CI; never a batch's member); `merge_line`: the pane banner's line (below); `merges`: by plan id, the dialog's merge view (below); `batches`: by batch id, the batch card's view; `batch_line`: the panel's line on the latest open batch (below). `leading`: the lead state is `leading`; `lead`: `leading`, `waiting`, `activating`, `unled` (off with a plan pending or a thread at work) or `off` |
+| `threads_view` | Set by the core: by sandbox, `{sessions: [{thread, kind, running, state, word, tone, label, summary, repo, model}], open, max, leading, lead, pending, merge, merge_line, merges}`. `merge`: the plan whose merge the bar offers (proposed, merging, failed, or Merged to CI; never a batch's member); `merge_line`: the pane banner's line (below); `merges`: by plan id, the dialog's merge view (below); `batches`: by batch id, the batch card's view; `batch_line`: the panel's line on the latest open batch (below); `reviews`: by plan id, what the dialog draws of the person's diff review (below). `leading`: the lead state is `leading`; `lead`: `leading`, `waiting`, `activating`, `unled` (off with a plan pending or a thread at work) or `off` |
 | `threads_ui` | Set by the core: `sandbox`, `tab`, `batch_error` (by batch id: the daemon's refusal of its Merge or Abandon), `new` (`{sandbox, kind, suggest}`), `drafts` (by plan id: `{threads, variant}`), `plan_error`, `merge_close`, `merge_note` (by plan id), `repos_for`, `worktrees_for`, `remote`; for the review, by plan id: `remark_new` (the remark whose words are being written), `mark_keys` (by remark id, the Markdown block it was made on), `review_version` (an older version shown), `review_error`, `review_open` (the cards folded or unfolded: `"<version>:<thread>"`, and `"<version>:*"` for Expand all or Collapse all, to true or false) |
 | `plan_review` | Read on demand: `GET /api/plans/:id/review` (`{ok, review}`: versions, drafts, rounds with outcomes, the diff from the version before), for the plan the review shows; read again whenever that plan changes |
 | `plan_diff` | Read on demand: `GET /api/plans/:id/diff?from=&to=`, for an older version shown |
@@ -2595,6 +2595,59 @@ Fixtures: `fixtures/threads/ci-building`, `ci-testing`, `ci-merged`,
 branch and the daemon's reason). The stand-in runs a CI plan as the daemon
 (`standin.rs`: proposal, build, tests, Merged to CI, the click; the key
 `standin_ci_fail` makes a run fail by a conflict or by its tests).
+
+**The diff review and Merge** (T-57 slice 2). The person may review a
+plan's diff before Merge, in the Review overlay (the `review` feature). The
+daemon says what came of it on each plan of `GET /api/plans`: `reviews`, one
+per source (`ci`: the plan's CI branch; `thread:<name>`: a thread's branch),
+`[{source, label, head, sent, answered, unanswered, outdated, round_line,
+unanswered_line}]`, and plan-wide `review_unanswered_line` ("2 remarks sent,
+not answered yet", null when none waits) and `merge_label` ("Merge anyway",
+or null). Counts and the daemon's lines, never a remark's words; every
+string is data, clipped by the model and drawn as text. The plans are read
+again from that route on every `plan` event (the event itself carries none
+of this), so the lines are current when the person clicks Merge.
+
+- **The Merge confirmations** (`plan_merge`, `batch_merge`, the core's
+  dialog). With remarks sent and not answered, the confirmation gains ONE
+  line, last, the daemon's words, drawn as a warning (amber:
+  `Confirm::warn_line`, the line's colour and nothing else), and its confirm
+  button reads the daemon's label ("Merge anyway"). Every other line, the
+  preview, the checks before it and the call are what they were; with no
+  such remark the confirmation is exactly as before. A batch says its
+  member plans' remarks together: one member with remarks, that member's
+  line as sent; several, the count summed over them, in the same words.
+  **Merge is never refused or off because of a remark**
+  (`model::review_waiting`, `model::batch_review_waiting`).
+- **The plan dialog** (`threads_view[sb].reviews[<plan>]`,
+  `model::review_view`, for an approved plan not merged yet): `{main,
+  threads, unanswered_line}`. `main` (`{source, round_line}`) is the merge's
+  one Review the diff, drawn under the merge (`review-block`: the button
+  `review-open`, with the daemon's line on the last round sent,
+  `review-round`, "Round 1 sent: 2 of 5 remarks answered", or, before any
+  round, `review-hint`, that it is optional): source `ci` when the plan's
+  merge has a CI tip of its own (`merge.ci.tip`; never a batch's member,
+  which has no CI branch of its own); for a shared plan, whose threads
+  commit to one branch, one thread's source (the one reviewed already, else
+  the first done thread). `threads` (by name, `{source: "thread:<name>",
+  round_line}`) are the threads whose card ends with their own Review the
+  diff (`ps-<thread>-review-open`, round line `ps-<thread>-round`): each
+  done thread while the merge has no CI tip (before a merge is proposed, a
+  merge without CI, a CI branch being built, a batch's member), and any
+  thread a review exists of, so its remarks stay in reach once the CI
+  branch is there. `unanswered_line` is drawn in amber above the buttons
+  (`review-unanswered`); in a batch member's dialog it is the batch's
+  (`threads_view[sb].batches[<id>].review_unanswered_line`, summed as the
+  confirmation's). The dialog's Merge button keeps its word and stays on.
+- Review the diff asks for the intent `review_open` (the `review` feature's)
+  with `sandbox` (the sandbox's name), `plan` (the plan's id) and `source`
+  (`ci` or `thread:<name>`, as the model gives it). The screen calls
+  nothing else and reads no remark.
+
+Fixtures: `fixtures/threads/ci-merged-remarks` (`ci-merged` with a round on
+the CI branch, 2 remarks of 5 not answered, and an earlier, answered round
+on a thread's branch) and `batch-passed-remarks` (`batch-passed` with
+remarks waiting on a thread of each member plan).
 
 **Extras.** Rows under a sandbox (`extra-row-<sandbox>-<main|thread>`)
 once it has a second session; `extra-sandbox-<name>-threads` (opens the

@@ -152,6 +152,22 @@ fn the_approval_dialogs_keep_their_elements() {
         let first = got.lines().zip(want.lines()).position(|(a, b)| a != b).unwrap_or(got.lines().count().min(want.lines().count()));
         panic!("the approval dialogs' elements changed at line {}:\n got: {:?}\nwant: {:?}", first + 1, got.lines().nth(first), want.lines().nth(first));
     }
+    // A warning line (`Confirm::warn_line`) is drawn in amber, its colour
+    // only: every other line keeps its own, and the dialog's elements are
+    // those of the same line added plain.
+    let with = |c: Confirm| S { which: 2, confirm: Some(c), secrets: vec![TextEdit::new(String::new())], ..S::default() };
+    let inks = |c: Confirm| {
+        let mut rt = rune::Runtime::new(with(c), view, (1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.5);
+        rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("cf-line-"))).map(|e| e.text_color).collect::<Vec<_>>()
+    };
+    let (bright, amber) = (Some(crate::theme::c("text-bright")), Some(crate::theme::c("amber")));
+    assert_ne!(bright, amber);
+    assert_eq!(inks(confirm()), [bright, bright], "no warning line: every line as before");
+    assert_eq!(inks(confirm().warn_line("2 remarks sent, not answered yet")), [bright, bright, amber], "the warning line alone is amber");
+    assert_eq!(inks(confirm().warn_line("first").line("then plain")), [bright, bright, amber, bright], "a line after it is plain");
+    assert_eq!(tree(with(confirm().warn_line("2 remarks sent, not answered yet"))), tree(with(confirm().line("2 remarks sent, not answered yet"))), "a warning line changes no element");
 }
 
 /// A secret typed in a Confirm's secret field: a drag over the whole dialog,
