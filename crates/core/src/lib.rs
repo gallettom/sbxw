@@ -18,6 +18,7 @@ mod cases;
 pub mod artifacts;
 pub mod carve;
 pub mod codemap;
+pub mod codex_usage;
 pub mod diagram;
 pub mod diff;
 pub mod diff_review;
