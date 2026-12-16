@@ -1169,7 +1169,7 @@ impl App {
     /// Claude Code's alone: a sandbox created with another agent starts from
     /// sbx's image, and neither uses, rebuilds nor asks for one.
     async fn template_for(&self, req: &BringUp, cfg: &Config, existed: bool, agent: AgentKind, listed: Option<Result<Vec<sbxw_sbx::TemplateInfo>>>, run: &mut Run<'_>) -> (Option<String>, bool, Option<String>) {
-        if !existed && !agent.is_default() {
+        if !existed && !agent.supports(Feature::Template) {
             match (req.config.template_mode(), req.template) {
                 (templates::Mode::Off, _) => {}
                 (templates::Mode::Tag(t), _) => run.warn(format!(
@@ -1288,7 +1288,7 @@ impl App {
     fn auto_template_to_check(&self, req: &BringUp, cfg: &Config, before: &crate::store::SandboxRecord) -> bool {
         use templates::{Choice, Freshness};
         // Only Claude Code is created from a template (`template_for`).
-        if req.config.template_mode() != templates::Mode::Auto || !before.kits.is_empty() || !req.config.agent.is_default() {
+        if req.config.template_mode() != templates::Mode::Auto || !before.kits.is_empty() || !req.config.agent.supports(Feature::Template) {
             return false;
         }
         let (sbx, sbxw) = self.template_versions();

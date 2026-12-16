@@ -1634,7 +1634,14 @@ struct RemoteStateQuery {
 
 async fn remote_state(State(app): S, Path(name): Path<String>, Query(q): Query<RemoteStateQuery>) -> ApiResult {
     let kind = RemoteControlBody::kind(Some(Json(RemoteControlBody { thread: q.thread })))?;
-    let state = app.remote_state(&sandbox(&name)?, &kind).await?;
+    let sb = sandbox(&name)?;
+    // The panes poll this. A sandbox whose agent has no Remote Control is
+    // not concerned: it is answered off, with the reason, and its sandbox
+    // is not asked. Starting it and the switch to a login stay refused.
+    if let Some(why) = app.unsupported(&sb, sbxw_core::agent_kind::Feature::RemoteControl) {
+        return Ok(ok_with(json!({ "login": null, "active": false, "advice": null, "unsupported": why })));
+    }
+    let state = app.remote_state(&sb, &kind).await?;
     let login = match state.login {
         sbxw_core::remote::Login::Full => "full",
         sbxw_core::remote::Login::TokenOnly => "token",
