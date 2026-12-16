@@ -320,6 +320,27 @@ pub const SWITCH_GAP: f32 = 2.0;
 /// The shell's segment.
 pub const BASH: &str = "Bash";
 
+/// The agents with a mark of their own (icons.rs), by the word of the row's
+/// `agent`: the same pairs as the sidebar's `AGENT_MARKS` (sandboxes.luau).
+/// Closed: an agent it does not list gets [`AGENT_GLYPH`], never a wrong mark.
+pub const AGENT_MARKS: &[(&str, &str)] = &[("claude", "mark-claude"), ("codex", "mark-openai"), ("gemini", "mark-google-gemini")];
+/// The agent segment's icon for an agent with no mark.
+pub const AGENT_GLYPH: &str = "sparkle";
+
+/// The mark of the agent `agent` names (the row's word or the segment's:
+/// "codex", "Codex"), `None` for one with no mark. Matched as the sidebar
+/// does: the word contains the agent's.
+pub fn agent_mark(agent: &str) -> Option<&'static str> {
+    let a = agent.to_ascii_lowercase();
+    AGENT_MARKS.iter().find(|(word, _)| a.contains(word)).map(|(_, mark)| *mark)
+}
+
+/// The agent segment's icon: the agent's own mark, else the glyph. Every
+/// one is drawn [`SEG_ICON`] wide, so [`seg_w`] holds for all of them.
+pub fn agent_icon(agent: &str) -> &'static str {
+    agent_mark(agent).unwrap_or(AGENT_GLYPH)
+}
+
 /// One segment's width (its icon and word).
 pub fn seg_w(label: &str) -> f32 {
     SEG_PX * 2.0 + SEG_ICON + SEG_GAP + measure(label, CHIP_TEXT, 500.0)
@@ -934,6 +955,33 @@ mod tests {
         assert_eq!(ids(&f.shown), ["interrupt", DICTATE, "state", "threads", "remote", "close"]);
         assert_eq!(name_pad(None, false), 0.0);
         assert_eq!(name_pad(None, true), CHIP_ICON + PANE_GAP, "a leader with no toggle keeps the mark before plain text");
+        // A Codex sandbox's main pane, as the threads feature emits it for a
+        // row that lists `threads`, `lead` and `remote_control`: no toggle
+        // (the name is plain text), no Threads, no Remote; the switch says
+        // "Codex" and is measured with that word.
+        let codex: Vec<Item> = main_bar(None).into_iter().filter(|i| !["threads", "remote"].contains(&i.id.as_str())).collect();
+        let f = pane_fit(1400.0, "test", Some("Codex"), codex.clone(), true, false);
+        assert!(f.team.is_none() && f.switch && f.hidden.is_empty());
+        assert_eq!(ids(&f.shown), ["interrupt", DICTATE, "merge", "approvals", "browser", "project"]);
+        assert_eq!(switch_w("Codex"), SWITCH_PAD * 2.0 + seg_w("Codex") + SWITCH_GAP + seg_w(BASH));
+        assert!(switch_w("Codex") != switch_w("Claude"), "the switch is as wide as its own word");
+        // Just too narrow for the Codex switch: it goes to the menu (shell.rs), a wider bar keeps it.
+        let fixed = PANE_PAD * 2.0 + GRIP_W + PANE_GAP + DOT_W + PANE_GAP + measure("test", crate::theme::font_size::CAPTION, 500.0).min(NAME_MIN) + PANE_GAP + CLOSE_W + PANE_GAP + more_w(1);
+        let need = fixed + switch_w("Codex") + PANE_GAP;
+        assert!(!pane_fit(need - 2.0, "test", Some("Codex"), vec![], true, false).switch && pane_fit(need + 2.0, "test", Some("Codex"), vec![], true, false).switch, "{need}");
+    }
+
+    /// The agent segment's icon: each agent's own mark from the closed
+    /// table, the glyph for an agent it does not list; every one an icon the
+    /// app has.
+    #[test]
+    fn the_switch_shows_each_agents_own_mark() {
+        for (word, icon) in [("claude", "mark-claude"), ("Claude", "mark-claude"), ("codex", "mark-openai"), ("Codex", "mark-openai"), ("gemini", "mark-google-gemini"), ("copilot", AGENT_GLYPH), ("Shell", AGENT_GLYPH), ("", AGENT_GLYPH), ("<b>codex</b>", "mark-openai")] {
+            assert_eq!(agent_icon(word), icon, "{word}");
+            assert!(crate::icons::get(agent_icon(word)).is_some(), "{word}: an icon the app has");
+        }
+        assert_eq!(agent_mark("kiro"), None);
+        assert_eq!(AGENT_GLYPH, "sparkle", "an agent with no mark keeps the glyph the switch had");
     }
 
     /// A stopped sandbox: no extras at all, the name plain text.

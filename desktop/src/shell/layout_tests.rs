@@ -896,6 +896,67 @@ fn the_mode_switch_goes_between_the_agent_and_a_shell() {
     r.rt.update(|s, _| { s.bar_w.insert(s.panes[0].uid, 150.0); });
     let f = r.rt.state.pane_fit(0).unwrap();
     assert_eq!((f.switch, f.hidden.first().map(|i| i.label.clone())), (false, Some("Switch to Claude".into())));
+
+    // The agent's segment carries the agent's own mark and word, and the bar
+    // leaves out what the sandbox's agent does not have (the row's
+    // `unsupported`): pane 1 a Claude Code sandbox, pane 2 a Codex one.
+    let rows = |codex: J| {
+        vec![
+            serde_json::from_value::<crate::client::Sandbox>(serde_json::json!({ "name": "a", "agent": "claude", "status": "running", "agent_label": "Claude Code", "unsupported": [] })).unwrap(),
+            serde_json::from_value::<crate::client::Sandbox>(codex).unwrap(),
+        ]
+    };
+    let un: Vec<J> = ["remote_control", "chrome", "threads", "lead", "api_key", "template"].iter().map(|f| serde_json::json!({ "feature": f, "reason": "not for this agent" })).collect();
+    let show = |r: &mut Rig, row: J| {
+        r.rt.update(|s, _| {
+            s.bar_w.clear();
+            for (i, name) in ["a", "b"].iter().enumerate() {
+                s.panes[i].sandbox = Some(name.to_string());
+                s.panes[i].thread = None;
+                s.panes[i].mode = Mode::Agent;
+            }
+            s.sandboxes = rows(row);
+            s.feats.data.entry("leads").or_insert(serde_json::json!([]));
+            s.feats.data.entry("plans").or_insert(serde_json::json!([]));
+            s.push_data();
+        });
+        r.settle();
+    };
+    let ids = |r: &Rig, sb: &str| r.rt.state.pane_items(sb, None).iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    let has = |v: &[String], id: &str| v.iter().any(|i| i == id);
+    show(&mut r, serde_json::json!({ "name": "b", "agent": "codex", "status": "running", "agent_label": "Codex", "unsupported": un }));
+    assert_eq!((r.rt.state.agent_label(0).as_deref(), r.rt.state.agent_label(1).as_deref()), (Some("Claude"), Some("Codex")), "the words as they were");
+    assert_eq!((bar::agent_icon("Claude"), bar::agent_icon("Codex")), ("mark-claude", "mark-openai"));
+    for (n, word) in [(1, "Claude"), (2, "Codex")] {
+        let (sw, _) = r.rt.presented(&format!("pane-{n}-mode-switch")).unwrap_or_else(|| panic!("pane {n}: the switch"));
+        assert!((sw[2] - bar::switch_w(word)).abs() <= 0.5, "pane {n}: the switch is {} wide, measured {}", sw[2], bar::switch_w(word));
+        let (seg, _) = r.rt.presented(&format!("pane-{n}-mode-agent")).unwrap();
+        let (icon, _) = r.rt.presented(&format!("pane-{n}-mode-agent-icon")).unwrap_or_else(|| panic!("pane {n}: the mark"));
+        assert!((icon[2] - bar::SEG_ICON).abs() <= 0.5 && icon[0] >= seg[0] && icon[0] + icon[2] <= seg[0] + seg[2], "pane {n}: the mark {icon:?} in its segment {seg:?}");
+        assert!(r.rt.presented(&format!("pane-{n}-mode-bash")).is_some(), "pane {n}: Bash");
+        let (bar_r, _) = r.rt.presented(&format!("pane-{n}-bar")).unwrap();
+        assert!(sw[0] >= bar_r[0] && sw[0] + sw[2] <= bar_r[0] + bar_r[2] + 0.5, "pane {n}: the switch in its bar");
+    }
+    let (claude, codex) = (ids(&r, "a"), ids(&r, "b"));
+    assert!(has(&claude, "threads") && has(&claude, "remote") && has(&claude, "lead") && has(&claude, "interrupt"), "a Claude Code pane keeps every control: {claude:?}");
+    assert!(!has(&codex, "threads") && !has(&codex, "remote") && !has(&codex, "lead") && has(&codex, "interrupt"), "a Codex pane: {codex:?}");
+    assert!(r.rt.state.pane_fit(0).unwrap().team.is_some() && r.rt.state.pane_fit(1).unwrap().team.is_none(), "the Team control on the name pill: Claude Code only");
+    for key in ["pane-2-x-threads", "pane-2-x-remote", "pane-2-x-lead"] {
+        assert!(r.rt.presented(key).is_none(), "{key} is not drawn");
+    }
+    let f = r.rt.state.pane_fit(1).unwrap();
+    assert!(f.shown.iter().chain(&f.hidden).all(|i| !["threads", "remote", "lead"].contains(&i.id.as_str())), "neither a chip nor a menu row");
+    // A row from an older daemon (neither field): the bar as it was, with the agent's mark.
+    show(&mut r, serde_json::json!({ "name": "b", "agent": "codex", "status": "running" }));
+    assert_eq!(ids(&r, "b"), claude, "every control");
+    assert!(r.rt.state.pane_fit(1).unwrap().team.is_some());
+    // An agent with no mark: its own word, the glyph, and what its row lists left out.
+    show(&mut r, serde_json::json!({ "name": "b", "agent": "copilot", "status": "running", "agent_label": "copilot", "unsupported": [{ "feature": "threads", "reason": "A thread needs an agent sbxw runs (claude, codex)" }] }));
+    assert_eq!((r.rt.state.agent_label(1).as_deref(), bar::agent_icon("Copilot")), (Some("Copilot"), bar::AGENT_GLYPH));
+    let (sw, _) = r.rt.presented("pane-2-mode-switch").unwrap();
+    assert!((sw[2] - bar::switch_w("Copilot")).abs() <= 0.5);
+    let other = ids(&r, "b");
+    assert!(!has(&other, "threads") && has(&other, "remote") && has(&other, "lead"), "{other:?}");
 }
 
 /// Keyword pills in the app's screens are text: a hostile string written by

@@ -1856,8 +1856,16 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
     for s in ctx.get("sandboxes").as_array().into_iter().flatten() {
         let Some(sb) = s["name"].as_str() else { continue };
         let up = s["status"] == "running";
-        let list: Vec<Session> = model::sessions(ctx.data, sb);
-        let threads = list.len() - 1;
+        // An agent with no threads (the row's `unsupported`) holds its main
+        // session alone: no row under the sandbox, no count on its card and
+        // no Threads entry, whatever threads the data lists for it (two
+        // sandboxes on one workspace see the same worktrees).
+        let no_threads = crate::feat::lacks(s, "threads");
+        let mut list: Vec<Session> = model::sessions(ctx.data, sb);
+        if no_threads {
+            list.retain(|x| x.thread.is_none());
+        }
+        let threads = list.len().saturating_sub(1);
         // Rows under the sandbox: once there is a second session to tell apart.
         if threads > 0 {
             for x in &list {
@@ -1888,20 +1896,22 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
                 out.push(e);
             }
         }
-        let wants = list.iter().filter(|x| x.state == "wants").count();
-        let mut e = extra(
-            Place::Sandbox(sb.into()),
-            "threads",
-            "⑂",
-            None,
-            if wants > 0 { "amber" } else { "muted" },
-            if wants > 0 { "A session waits for you: open the Threads panel" } else { "Threads, plans and worktrees of this sandbox" },
-            Some(("threads_show", json!({ "sandbox": sb }))),
-        );
-        if threads > 0 {
-            e.count = Some(threads as u64);
+        if !no_threads {
+            let wants = list.iter().filter(|x| x.state == "wants").count();
+            let mut e = extra(
+                Place::Sandbox(sb.into()),
+                "threads",
+                "⑂",
+                None,
+                if wants > 0 { "amber" } else { "muted" },
+                if wants > 0 { "A session waits for you: open the Threads panel" } else { "Threads, plans and worktrees of this sandbox" },
+                Some(("threads_show", json!({ "sandbox": sb }))),
+            );
+            if threads > 0 {
+                e.count = Some(threads as u64);
+            }
+            out.push(e);
         }
-        out.push(e);
         if let Some(p) = model::pending_plan(ctx.data, sb) {
             let id = p["id"].as_str().unwrap_or("");
             waiting.push(id.to_string());
@@ -1935,13 +1945,16 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
         // (shell/bar.rs `take_team`): "Team on" only for a session that
         // really leads; the in-between states say what they wait for.
         let cancel = || Some(("lead_cancel", json!({ "sandbox": sb })));
-        out.push(match model::team_state(ctx.data, sb) {
+        // An agent with no team mode (the row's `unsupported`): no control,
+        // the name pill stays a plain name.
+        let team = !crate::feat::lacks(s, "lead");
+        out.extend(team.then(|| match model::team_state(ctx.data, sb) {
             "leading" => extra(on_session(sb, None), "lead", TEAM_ON, Some("people"), "purple", "Team mode: this session plans threads and follows them. Click to end it", Some(("lead_end", json!({ "sandbox": sb })))),
             "waiting" => extra(on_session(sb, None), "lead", TEAM_WAITING, Some("people"), "blue", "The agent is busy: lead mode starts when it is idle. Click to cancel", cancel()),
             "activating" => extra(on_session(sb, None), "lead", TEAM_STARTING, Some("people"), "blue", "Lead mode is starting: waiting for the session to confirm it leads. Click to cancel", cancel()),
             "unled" => extra(on_session(sb, None), "lead", TEAM_UNLED, Some("people"), "amber", "A plan is under way and no session leads it. Click to resume lead: the main session takes the open plans back", Some(("lead_start", json!({ "sandbox": sb })))),
             _ => extra(on_session(sb, None), "lead", TEAM_OFF, Some("people"), "muted", "Team mode: make this session plan the work into threads, have you approve the plan, and follow them", Some(("lead_start", json!({ "sandbox": sb })))),
-        });
+        }));
         // Old copies of the lead's session, with no terminal: shown, each
         // with the dialog that ends it.
         for c in model::old_copies(ctx.data, sb) {
@@ -1973,7 +1986,8 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
             }
             out.push(extra(on_session(sb, t), "interrupt", "Esc", Some("stop"), "muted", "Interrupt: sends Escape, Claude Code stops what it is doing", Some(("session_interrupt", args.clone()))));
             let on = u["remote"][skey(sb, t)]["active"] == true;
-            out.push(extra(
+            // Not drawn for an agent with no Remote Control.
+            out.extend((!crate::feat::lacks(s, "remote_control")).then(|| extra(
                 on_session(sb, t),
                 "remote",
                 if on { "Remote on" } else { "Remote" },
@@ -1981,11 +1995,14 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
                 if on { "green" } else { "muted" },
                 if on { "Reachable from claude.ai: turn off with /remote-control in the session" } else { "Remote control: drive this session from claude.ai/code or the Claude app" },
                 Some(("remote_control", args.clone())),
-            ));
+            )));
             if let Some(t) = t {
                 let (label, help) = if x.kind == "same" { ("Close session", "Close this session: stop it; the main checkout stays as it is") } else { ("Close thread", "Close this thread: stop it, remove its worktree, and its branch") };
                 out.push(extra(on_session(sb, Some(t)), "close", label, Some("close"), "red", help, Some(("thread_close", json!({ "sandbox": sb, "thread": t })))));
             }
+        }
+        if no_threads {
+            continue;
         }
         out.push(extra(on_session(sb, None), "threads", "Threads", Some("threads"), "muted", "Every session of this sandbox; open a new thread", Some(("threads_show", json!({ "sandbox": sb })))));
     }

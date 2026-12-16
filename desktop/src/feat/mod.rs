@@ -344,6 +344,13 @@ impl Asked {
     }
 }
 
+/// A sandbox row lists `feature` in `unsupported` (its agent does not have
+/// it: "threads", "lead", "remote_control"...), so no control for it is
+/// drawn. A row from an older daemon has no such list: nothing is left out.
+pub fn lacks(row: &J, feature: &str) -> bool {
+    row["unsupported"].as_array().is_some_and(|l| l.iter().any(|u| u["feature"] == feature))
+}
+
 /// What a feature reads: the screens' data as they get it (its keys, the
 /// sandboxes, `app`).
 pub struct Ctx<'a> {

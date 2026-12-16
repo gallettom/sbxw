@@ -3382,7 +3382,7 @@ impl App {
         if let (false, Some(_)) = (f.switch, &agent) {
             // Too narrow even for the switch: the menu's first row.
             let to = if p.mode == Mode::Bash { agent.clone().unwrap_or_default() } else { bar::BASH.to_string() };
-            f.hidden.insert(0, bar::Item { id: "mode".into(), label: format!("Switch to {to}"), icon: Some(if p.mode == Mode::Bash { "sparkle" } else { "prompt" }.into()), tone: String::new(), help: format!("This pane shows {}: switch it to {to} (the other session keeps running)", if p.mode == Mode::Bash { "the shell" } else { "the agent" }), count: None, intent: None, core: true, elsewhere: false });
+            f.hidden.insert(0, bar::Item { id: "mode".into(), label: format!("Switch to {to}"), icon: Some(if p.mode == Mode::Bash { if p.thread.is_some() { "branch" } else { bar::agent_icon(&to) } } else { "prompt" }.into()), tone: String::new(), help: format!("This pane shows {}: switch it to {to} (the other session keeps running)", if p.mode == Mode::Bash { "the shell" } else { "the agent" }), count: None, intent: None, core: true, elsewhere: false });
         }
         Some(f)
     }
@@ -3729,8 +3729,10 @@ fn drag_overlay(s: &App) -> Vec<El> {
 /// pressable when it has an intent.
 /// The mode switch right after a pane's name (the web UI's ✦ Claude | ❯
 /// Bash): the current segment marked, the other pressable (switch_mode).
-/// The agent's segment: its mark in its vendor's colour; the shell's: a
-/// prompt. Keys `pane-<n>-mode-agent`, `pane-<n>-mode-bash`.
+/// The agent's segment: the agent's own mark (bar::AGENT_MARKS: Claude
+/// Code's, OpenAI's for Codex; the glyph in its vendor's colour for an agent
+/// with none; a branch for a thread); the shell's: a prompt. Keys
+/// `pane-<n>-mode-agent`, `pane-<n>-mode-bash`, each icon `<key>-icon`.
 fn mode_switch<S: WinSide>(s: &App, i: usize, agent: &str, ground: u32) -> El {
     let uid = s.panes.get(i).map_or(0, |p| p.uid);
     let n = i + 1;
@@ -3744,7 +3746,7 @@ fn mode_switch<S: WinSide>(s: &App, i: usize, agent: &str, ground: u32) -> El {
     };
     let seg = |key: String, label: &str, icon: &str, color: u32, on: bool, help: String| {
         let mut e = row()
-            .key(key)
+            .key(key.clone())
             .role("radio")
             .label(label.to_string())
             .help(help)
@@ -3754,7 +3756,7 @@ fn mode_switch<S: WinSide>(s: &App, i: usize, agent: &str, ground: u32) -> El {
             .gap(bar::SEG_GAP)
             .items_center()
             .radius(theme::radius("xs").unwrap())
-            .child(rune::icon(crate::icons::get(icon).unwrap(), bar::SEG_ICON).color(theme::hex(theme::mark_on(color, ground))))
+            .child(rune::icon(crate::icons::get(icon).unwrap(), bar::SEG_ICON).color(theme::hex(theme::mark_on(color, ground))).key(format!("{key}-icon")))
             .child(text(label.to_string()).font(small(bar::CHIP_TEXT, 500.0)).color(if on { c("text-bright") } else { theme::hex(theme::muted_on(ground)) }));
         if on {
             e = e.fill(c("elevated"));
@@ -3766,7 +3768,8 @@ fn mode_switch<S: WinSide>(s: &App, i: usize, agent: &str, ground: u32) -> El {
         }
         e
     };
-    let agent_icon = if thread { "branch" } else { "sparkle" };
+    // The agent's own mark (bar::AGENT_MARKS), a thread's branch, else the glyph.
+    let agent_icon = if thread { "branch" } else { bar::agent_icon(agent) };
     let agent_help = if bash { format!("Switch this pane to {agent} (the shell keeps running)") } else { format!("This pane shows {agent}") };
     let bash_help = if bash { "This pane shows a shell".to_string() } else { format!("Switch this pane to a shell in {} (the agent keeps running)", if thread { "this thread's worktree" } else { "this sandbox" }) };
     row()
