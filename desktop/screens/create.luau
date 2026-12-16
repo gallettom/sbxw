@@ -298,20 +298,10 @@ local function agent_field(c, short, under)
 end
 
 -- A box for a feature of the agent. One the chosen agent does not have
--- (data.create.unsupported[field], the daemon's reason) is greyed and off,
--- with that reason in place of its description.
+-- (data.create.unsupported[field]) is not drawn at all: no row, no box.
 local function feature(c, t, desc, field, key)
-  local why = (c.unsupported or {})[field]
-  if not why then
-    return option(t, desc, checkbox{ "", value = c[field], on = "toggle", arg = field, key = key })
-  end
-  return row{ w = "full", gap = 12, align = "start",
-    column{ grow = 1, gap = 2,
-      text{ t, weight = "medium", color = "text-muted" },
-      text{ why, key = key .. "-why", size = "caption", color = "text-muted", truncate = true, help = why },
-    },
-    checkbox{ "", value = false, disabled = true, key = key, help = why },
-  }
+  if (c.unsupported or {})[field] then return false end
+  return option(t, desc, checkbox{ "", value = c[field], on = "toggle", arg = field, key = key })
 end
 
 local function workspace(c, short)

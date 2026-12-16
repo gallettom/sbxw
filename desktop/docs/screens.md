@@ -2003,13 +2003,14 @@ before. With two or more, the first is chosen when the dialog opens, and
 (without the field the daemon takes the workspace file's agent). Choosing
 an agent (`create_agent`) turns off each box whose feature it lists as
 unsupported, here Remote control (`remote_control`) and Claude in Chrome
-(`chrome`): the box is greyed and unticked, its title muted, and the
-daemon's reason takes the description's place on one line
-(`create-rc-why`, `create-chrome-why`; cut with an ellipsis, whole in its
-tooltip). Off means off in what is sent and in the confirmation's lines
-too. The person's ticks are kept in the form: choosing an agent that has
-the feature draws them as they were. Labels and reasons are the daemon's
-words, drawn as text. The chat form has no Agent control.
+(`chrome`): its row is not drawn at all, no box (`create-rc`,
+`create-chrome`), no greyed row and no reason line. Off means off in what
+is sent and in the confirmation's lines too. The person's ticks are kept
+in the form: choosing an agent that has the feature draws the rows again,
+ticked as they were. A `create_toggle` that ticks a feature with no box
+(an intent can arrive without one) is refused with the daemon's reason,
+as text. Labels are the daemon's words, drawn as text. The chat form has
+no Agent control.
 
 **Extras.** `create` ("New", opens the chooser): drawn in the sidebar's
 header (`sidebar-new`), on the rail under Files while the sidebar is hidden

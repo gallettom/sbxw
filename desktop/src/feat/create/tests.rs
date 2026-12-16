@@ -111,6 +111,7 @@ fn a_workspace_sandbox_from_the_chooser_to_its_terminal() {
     // No `agents` in the daemon's answer (an older daemon): no control, today's dialog.
     assert_eq!((&r.c()["agents"], &r.c()["agent"], &r.c()["unsupported"]), (&json!([]), &J::Null, &json!({})));
     assert!(r.ask("create_agent", json!({ "agent": "codex" })).unwrap_err().contains("not an agent"));
+    assert_eq!(drawn(&r, &["create-agent", "create-rc", "create-chrome"]), [false, true, true]);
     r.ask("create_browse", json!({ "path": "/home/you/dev/shop" })).unwrap();
     assert_eq!(r.c()["path"], "/home/you/dev/shop");
     r.ask("create_set", json!({ "field": "name", "value": "Docs!" })).unwrap();
@@ -142,15 +143,19 @@ fn a_workspace_sandbox_from_the_chooser_to_its_terminal() {
     r.ask("create_toggle", json!({ "field": "remote_control", "on": true })).unwrap();
     r.ask("create_toggle", json!({ "field": "chrome", "on": true })).unwrap();
     assert_eq!(r.st.form.create_body().unwrap()["agent"], "claude", "the control's value is sent, Claude Code too");
-    // Codex: its missing features are off, each with the daemon's reason, as text.
+    let boxes = ["create-agent-claude", "create-agent-codex", "create-rc", "create-chrome", "create-rc-why", "create-chrome-why"];
+    assert_eq!(drawn(&r, &boxes), [true, true, true, true, false, false]);
+    // Codex: its missing features are off and not drawn at all, no box, no reason.
     r.ask("create_agent", json!({ "agent": "codex" })).unwrap();
     assert_eq!((r.c()["agent"].as_str(), r.c()["remote_control"].as_bool(), r.c()["chrome"].as_bool()), (Some("codex"), Some(false), Some(false)));
     assert_eq!(r.c()["unsupported"]["remote_control"], "A Claude Code feature");
     assert_eq!(r.c()["unsupported"]["chrome"], "A <b>Claude Code</b> feature");
-    assert_eq!(r.ask("create_toggle", json!({ "field": "chrome", "on": true })).unwrap_err(), "A <b>Claude Code</b> feature", "a greyed box is not ticked");
+    assert_eq!(drawn(&r, &boxes), [true, true, false, false, false, false]);
+    assert_eq!(r.ask("create_toggle", json!({ "field": "chrome", "on": true })).unwrap_err(), "A <b>Claude Code</b> feature", "an intent with no box is refused in the daemon's words");
     // Claude Code again: the boxes as the person left them.
     r.ask("create_agent", json!({ "agent": "claude" })).unwrap();
     assert_eq!((r.c()["remote_control"].as_bool(), r.c()["chrome"].as_bool(), &r.c()["unsupported"]), (Some(true), Some(true), &json!({})));
+    assert_eq!(drawn(&r, &boxes), [true, true, true, true, false, false], "the rows are back");
     // Created with Codex: nothing to confirm (Chrome is off), `agent` in the body.
     r.ask("create_agent", json!({ "agent": "codex" })).unwrap();
     let b = r.st.form.create_body().unwrap();
@@ -162,6 +167,14 @@ fn a_workspace_sandbox_from_the_chooser_to_its_terminal() {
     // The next dialog starts on the first agent again.
     r.ask("create_open", json!({ "dialog": "workspace" })).unwrap();
     assert_eq!(r.c()["agent"], "claude");
+}
+
+/// Whether the dialog, drawn from the run's view, has each of `keys`.
+fn drawn<const N: usize>(r: &Run, keys: &[&str; N]) -> [bool; N] {
+    let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+    h.load(SCREEN, include_str!("../../../screens/create.luau")).unwrap();
+    let tree = h.render(&json!({ "create": r.c(), "app": {} })).unwrap();
+    keys.map(|k| crate::test_support::find_by_key_of(&tree, k).is_some())
 }
 
 /// `GET /api/template/status` of a daemon that lists Claude Code and Codex.
@@ -491,8 +504,8 @@ fn write_create_fixtures() {
     r.ask("create_set", json!({ "field": "git_url", "value": "https://github.com/you/api.git" })).unwrap();
     save("create", "workspace-remote", &r);
 
-    // The daemon lists two agents: Claude Code chosen, then Codex (its
-    // missing features greyed, with the daemon's reasons).
+    // The daemon lists two agents: Claude Code chosen, then Codex (the
+    // features it does not have are not drawn).
     let mut status = agents_status();
     status["agents"][1]["unsupported"][1]["reason"] = "A Claude Code feature".into();
     let mut r = Run::new(json!({ "sandboxes": sandboxes.clone(), "favourites": { "ok": true, "favourites": [{ "path": "/home/you/dev" }] }, "template_status": status }));
