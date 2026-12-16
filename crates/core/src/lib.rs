@@ -7,6 +7,7 @@
 //! bring the world; this crate says what to do with it.
 
 pub mod accounts;
+pub mod agent_kind;
 pub mod agents;
 pub mod anonymise;
 pub mod approvals;

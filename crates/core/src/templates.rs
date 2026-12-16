@@ -15,10 +15,16 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Files a snapshot must not carry: the agent token and Claude OAuth
-/// credentials. A sandbox made from the template gets its own at its first
-/// tooling step.
-pub const SECRETS: [&str; 2] = [crate::tooling::TOKEN_PATH, "/home/agent/.claude/.credentials.json"];
+/// Files a snapshot must not carry: the agent token, Claude OAuth
+/// credentials and Codex's sign-in file. A sandbox made from the template
+/// gets its own token at its first tooling step, and its agent's sign-in
+/// from sbx or from the person.
+///
+/// The token stays first: a daemon test and `scripts/e2e.sh` find the
+/// removal by the start of its command line. Codex's file is where Codex CLI
+/// is expected to keep a sign-in (`~/.codex/auth.json`); a sandbox that never
+/// signed in has none there, and an absent file is neither kept nor an error.
+pub const SECRETS: [&str; 3] = [crate::tooling::TOKEN_PATH, "/home/agent/.claude/.credentials.json", "/home/agent/.codex/auth.json"];
 
 /// What `template` in sbxw.toml asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +288,21 @@ mod tests {
 
     fn now<'a>(sbx: &'a str, sbxw: &'a str, content: &'a str) -> Current<'a> {
         Current { sbx, sbxw, content }
+    }
+
+    /// Rule: a template never carries a secret of the sandbox it was taken
+    /// from. sbxw's agent token and each agent's sign-in file are taken out
+    /// before `sbx template save`, Codex's included.
+    #[test]
+    fn a_snapshot_takes_out_the_token_and_each_agent_s_sign_in_file() {
+        assert_eq!(SECRETS, ["/home/agent/.sbxw/token", "/home/agent/.claude/.credentials.json", "/home/agent/.codex/auth.json"]);
+        assert_eq!(SECRETS[0], crate::tooling::TOKEN_PATH, "the token first: the removal is found by the start of its command line");
+        assert_eq!(SECRETS.len(), 1 + crate::agent_kind::AgentKind::ALL.len(), "the token, then one sign-in file per kind of agent: a new kind adds its own");
+        for (i, path) in SECRETS.iter().enumerate() {
+            // Each is one word of `rm -f`, and a file under the agent's home.
+            assert!(path.starts_with("/home/agent/") && !path.ends_with('/') && !path.contains(char::is_whitespace) && !path.contains(".."), "{path}");
+            assert!(!SECRETS[..i].contains(path), "{path} is listed twice");
+        }
     }
 
     #[test]
