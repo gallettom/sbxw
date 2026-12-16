@@ -513,6 +513,18 @@ pub struct SecretList {
     pub read: bool,
 }
 
+impl SecretList {
+    /// Whether the list has a *global* entry of the service `service`: the
+    /// name sbx lists, never a value. `None` when no list was read (no table
+    /// sbxw knows in sbx's answer), so "none" is not said of a list nobody
+    /// could read. An entry scoped to one sandbox does not count, and the
+    /// type word is `service` for a key and for an OAuth sign-in alike
+    /// (seen with sbx 0.55.0), so it says nothing of which one it is.
+    pub fn has_global(&self, service: &str) -> Option<bool> {
+        self.read.then(|| self.rows.iter().any(|r| r.name == service && r.scope == "global" && r.kind == "service"))
+    }
+}
+
 /// `sbx secret ls` as a table (0.51: `SCOPE TYPE NAME SECRET`; 0.54 adds a
 /// custom table, `SCOPE TARGETS ENV PLACEHOLDER SECRET`), the fallback
 /// for an sbx without `--format json`. Each header line starts a new table,
@@ -1937,8 +1949,7 @@ impl Sbx {
     /// Whether a *global* secret for `service` is stored (`sbx secret ls`,
     /// which never prints values). See [`has_global_secret`].
     pub async fn secret_has(&self, service: &str) -> Result<bool> {
-        let list = self.secrets().await?;
-        Ok(list.rows.iter().any(|r| r.name == service && r.scope == "global" && r.kind == "service"))
+        Ok(self.secrets().await?.has_global(service).unwrap_or(false))
     }
 
     /// What sbx waits for a person to decide, every sandbox's.
@@ -2618,6 +2629,22 @@ mod tests {
                 let both = format!("{ls}  (global)   service   github      gho_GC****...****qy\n");
                 assert!(has_global_secret(&both, "github"));
                 assert!(has_global_secret("SCOPE      SERVICE   SECRET\n(global)   github    gho_GCaw4o****\n", "github"), "the documented older layout");
+                // The same question of the list as read (the Codex plan, S2):
+                // yes, no, or not known when no list was read. What sbx 0.55.0
+                // listed after `sbx secret set openai --oauth`: the type word
+                // is `service`, as for a key.
+                let json = |rows: &str| parse_secret_json(&format!(r#"{{ "secrets": [{rows}], "custom_secrets": [] }}"#)).unwrap();
+                let signed_in = json(r#"{ "scope": "global", "type": "service", "name": "openai", "secret": "*****" }"#);
+                assert_eq!((signed_in.has_global("openai"), signed_in.has_global("anthropic")), (Some(true), Some(false)));
+                let scoped = json(r#"{ "scope": "myapp", "type": "service", "name": "openai", "secret": "*****" }"#);
+                assert_eq!(scoped.has_global("openai"), Some(false), "one sandbox's entry is not every sandbox's");
+                assert_eq!(json("").has_global("openai"), Some(false), "a list read, and empty");
+                let custom = parse_secret_json(r#"{ "custom_secrets": [ { "scope": "global", "targets": ["api.openai.com"], "env": "openai", "placeholder": "sbx-cs-x" } ] }"#).unwrap();
+                assert_eq!(custom.has_global("openai"), Some(false), "a custom secret of that name is not the service");
+                assert_eq!(parse_secret_ls(ls).has_global("anthropic"), Some(true), "the table of an older sbx");
+                for unread in ["", "Error: unknown command\n", "openai\n"] {
+                    assert_eq!(parse_secret_ls(unread).has_global("openai"), None, "{unread:?}: no table, so not known");
+                }
             })),
             ("a_replaced_secret_is_confirmed_with_force", Box::pin(async {
                 let fake = Fake::new(|a| {

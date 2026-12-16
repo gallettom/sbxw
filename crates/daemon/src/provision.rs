@@ -823,6 +823,22 @@ impl App {
                 return Err(e);
             }
             created_with_kits = true;
+            // A new sandbox of an agent whose sign-in is a command the person
+            // runs (Codex): said once when sbx lists no entry of its service
+            // for every sandbox. Read only for such an agent, so a Claude
+            // Code creation asks sbx nothing more; a list that cannot be
+            // read says nothing and fails nothing.
+            if wanted_agent.sign_in_command().is_some() {
+                let listed = sbx.secrets().await.ok().and_then(|l| l.has_global(wanted_agent.secret_service()));
+                let state = sbxw_core::agent_kind::SignIn::from_listed(listed);
+                tracing::info!("'{n}': {} entry for every sandbox: {}", wanted_agent.secret_service(), state.as_str());
+                if listed == Some(false) {
+                    let host = on_host.as_ref().map(|r| r.cfg.name.to_string());
+                    if let Some(w) = wanted_agent.logged_out_warning(n, host.as_deref()) {
+                        run.warn(w);
+                    }
+                }
+            }
             // sbx assembled (or found) its image of the template and exactly
             // these kits: the next creation finds it cached.
             if let Some(f) = &from_auto {
@@ -3277,6 +3293,7 @@ mod tests {
         let codex = || Some(AgentKind::Codex);
         let sb = |n: &str| SandboxRef::parse(n).unwrap();
         let quiet = |log: &[String]| log.iter().all(|c| ["create", "exec", "policy", "template", "kit", "secret", "settings", "run"].iter().all(|w| !c.starts_with(w)));
+        let secret_reads = |log: &[String]| log.iter().filter(|c| c.starts_with("secret ls --format json")).count();
 
         // An sbx older than the one checked with Codex, or whose version
         // cannot be read: refused before any step, picked or from the file.
@@ -3321,7 +3338,10 @@ mod tests {
         assert!(warnings.iter().any(|w| w == "Claude in Chrome is a Claude Code feature: 'cx' starts without --chrome"), "{warnings:?}");
         assert!(warnings.iter().all(|w| !w.contains("tooling") && !w.contains("token")), "{warnings:?}");
         let log = fake.log();
-        assert!(log.iter().all(|c| !c.starts_with("secret") && !c.starts_with("settings") && !c.starts_with("template")), "{log:?}");
+        // No secret is set: sbx's list of them is read, once, for the
+        // sign-in warning below. The fake's list cannot be read: nothing said.
+        assert!(log.iter().all(|c| (!c.starts_with("secret") || c.starts_with("secret ls")) && !c.starts_with("settings") && !c.starts_with("template")), "{log:?}");
+        assert!(warnings.iter().all(|w| !w.contains("logged out")), "{warnings:?}");
         let rec = app.store.get(sb("cx"));
         assert_eq!((rec.agent, rec.chrome, rec.remote_control), (AgentKind::Codex, false, false));
         assert_eq!(rec.config_snapshot.as_deref().map(|c| c.agent), Some(AgentKind::Codex), "later attaches run with Codex's environment");
@@ -3342,6 +3362,46 @@ mod tests {
         let as_codex = cl[0].replacen("create claude ", "create codex ", 1).replacen(" --name cl ", " --name cx ", 1).replacen(" -e ANTHROPIC_DEFAULT_MODEL=claude-sonnet-5-5", "", 1);
         assert_eq!(cx[0], as_codex, "nothing else differs");
         assert!(app.store.get(sb("cl")).agent.is_default());
+
+        assert!(creates("cl").len() == 1 && secret_reads(&fake.log()) == 1, "a Claude Code creation reads no list: {:?}", fake.log());
+
+        // The Codex plan, S2: a Codex sandbox created while sbx lists no
+        // OpenAI entry for every sandbox is created all the same, and says
+        // once what to run. With the entry, or with a list that fails,
+        // nothing is said. The list is read once per creation, after it.
+        let listing = |secrets: Option<&'static str>| {
+            let inner = crate::testing::agent_sbx(Some("0.55.0"), &[]);
+            app_with(move |a: &[String]| match (a.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), secrets) {
+                (["secret", "ls", "--format", "json"], Some(json)) => Output::ok(json),
+                (["secret", "ls", ..], None) => Output::fail(1, "daemon not running"),
+                _ => inner(a),
+            })
+        };
+        const WARNING: &str = "'cx' starts logged out: sbx holds no OpenAI entry for every sandbox. Run `sbx secret set openai --oauth` in a terminal on this Mac; \
+                               if a sandbox created before signing in stays logged out, recreate it";
+        for (secrets, warned) in [
+            (Some(r#"{ "secrets": [ { "scope": "global", "type": "service", "name": "anthropic", "secret": "*****" } ] }"#), true),
+            (Some(r#"{ "secrets": [ { "scope": "other", "type": "service", "name": "openai", "secret": "*****" } ] }"#), true),
+            (Some(r#"{ "secrets": [ { "scope": "global", "type": "service", "name": "openai", "secret": "*****" } ] }"#), false),
+            (None, false),
+        ] {
+            let (dir, app, fake) = listing(secrets);
+            let ws = dir.path().join("w");
+            std::fs::create_dir_all(&ws).unwrap();
+            let cfg = || Config { template: String::new(), ..Config::default() };
+            let w = app.provision(agent_request(&ws, "cx", cfg(), codex()), None).await.unwrap();
+            assert_eq!(w.iter().filter(|w| w.contains("logged out")).collect::<Vec<_>>(), if warned { vec![WARNING] } else { vec![] }, "{secrets:?}");
+            let log = fake.log();
+            let at = |word: &str| log.iter().position(|c| c.starts_with(word));
+            assert!(secret_reads(&log) == 1 && at("create codex") < at("secret ls"), "created, then read once: {log:?}");
+            assert!(app.store.exists(sb("cx")), "{secrets:?}: never refused");
+            // Reused: it exists, so nothing is read and nothing is said.
+            let w = app.provision(agent_request(&ws, "cx", cfg(), codex()), None).await.unwrap();
+            assert!(w.iter().all(|w| !w.contains("logged out")) && secret_reads(&fake.log()) == 1, "{w:?} {:?}", fake.log());
+            // Claude Code on the same sbx: no read, no word of it.
+            let w = app.provision(agent_request(&ws, "cl", cfg(), None), None).await.unwrap();
+            assert!(w.iter().all(|w| !w.contains("logged out")) && secret_reads(&fake.log()) == 1, "{w:?} {:?}", fake.log());
+        }
 
         // A sandbox that exists keeps its agent: reused as it is and said in
         // one sentence, whichever way the request or the file now points;

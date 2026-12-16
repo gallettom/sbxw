@@ -450,6 +450,13 @@ write; read it.
   itself. A Remote Control sandbox gets no auth variables at all.
 - `--use-api-key` stores the key as sbx's global `anthropic` secret, over
   stdin. It is not sent to a remote host whose `trust_secrets` is false.
+- For Codex, sbxw runs no sign-in and reads no sign-in file: it shows sbx's
+  command (`sbx secret set openai --oauth`) and reads only the names in
+  `sbx secret ls` to say whether sbx holds a global `openai` entry. A
+  `codex login` typed inside a sandbox is different: it writes its sign-in
+  file in that sandbox (4260 bytes when checked with sbx 0.55.0, against 40
+  after the host sign-in), so treat it as holding the tokens themselves,
+  readable by any process there.
 - `[env]` is **not** for secrets: it lands in argv and usually in a committed
   file.
 - An MCP server's header secret is a `${key}` placeholder, its value stored by
