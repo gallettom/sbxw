@@ -4805,9 +4805,10 @@ mod tests {
         assert!(seen.iter().filter(|&&x| x > shut + 1.0 && x < open - 1.0).count() >= 4, "glides: {seen:?}");
     }
 
-    /// The sessions block: open while one of its sessions is in a pane
-    /// (pressing its line changes nothing then); a press pins it, and a pin
-    /// wins over hover; resting the pointer on the row opens it (after
+    /// The sessions block: open by default while one of its sessions is in
+    /// a pane, until the person shuts it (its line's press always answers,
+    /// and a second press puts back what was there); a press pins it, and a
+    /// pin wins over hover; resting the pointer on the row opens it (after
     /// screen::ZONE_OPEN), moving into the block keeps it open, leaving the
     /// zone shuts it (after ZONE_CLOSE).
     #[test]
@@ -4820,11 +4821,16 @@ mod tests {
         };
         settle(&mut rt);
         let h = |rt: &rune::Runtime<App>, sb: &str| rt.presented(&format!("sessions-block-{sb}")).map(|(r, _)| r[3]).unwrap_or(-1.0);
-        // better-checkout is in pane 1: open, and its line's press does not shut it.
-        assert!(h(&rt, "better-checkout") > 100.0);
+        // better-checkout is in pane 1: open by default, until the person
+        // shuts it. Its line's press shuts it, a second one opens it again.
+        let was = h(&rt, "better-checkout");
+        assert!(was > 100.0);
         tap(&mut rt, "sessions-better-checkout");
         settle(&mut rt);
-        assert!(h(&rt, "better-checkout") > 100.0, "attached: stays open");
+        assert!(h(&rt, "better-checkout") < 1.0, "attached: a press shuts it");
+        tap(&mut rt, "sessions-better-checkout");
+        settle(&mut rt);
+        assert!((h(&rt, "better-checkout") - was).abs() < 0.5, "a second press puts back what was there");
         // Hover sbxw-jarvis's row: opens after the rest delay.
         assert!(h(&rt, "sbxw-jarvis") < 1.0);
         let (r, _) = rt.presented("row-sbxw-jarvis").unwrap();

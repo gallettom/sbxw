@@ -745,6 +745,85 @@ fn only_stopped_rows_have_a_remove_button() {
     crate::test_support::rest(&mut rt, 1.0 / 60.0, 20);
     assert_eq!(at(&rt), before, "hovering the row moves nothing on it and keeps its width");
 
+    // Two sandboxes on one workspace (fixtures/shell/agents-2.json): shop
+    // runs Claude Code, shop-codex runs Codex, whose row lists `threads` in
+    // `unsupported`. The daemon lists the workspace's five threads for both:
+    // they show under shop alone. shop-codex's card says no thread count,
+    // has no session line and no entry that opens a thread; its "+" (the
+    // agent's terminal in a new pane, not a thread) stays.
+    let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/shell/agents-2.json");
+    let mut a = App::new(Args { fixture: Some(fx.into()), ..Args::default() });
+    a.push_data();
+    let d = a.screen_data();
+    assert_eq!(d["threads"]["shop-codex"]["threads"].as_array().map(Vec::len), Some(5), "the data lists them for the Codex sandbox too");
+    let mut l = List::new(&d);
+    for k in ["shop", "shop-codex"] {
+        l.s.act("toggle_sessions", &serde_json::json!({ "name": k, "open": false }), &J::Null);
+    }
+    let n = l.draw(&d);
+    let under = |name: &str, prefix: &str| {
+        let mut v = vec![];
+        keys(find(&n, &format!("sb-{name}")).unwrap_or_else(|| panic!("sb-{name}")), prefix, &mut v);
+        v
+    };
+    let said = |name: &str| {
+        let mut v = vec![];
+        texts(find(&n, &format!("sb-{name}")).unwrap(), &mut v);
+        v.into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" | ")
+    };
+    assert_eq!(under("shop", "extra-row-shop-").len(), 6, "shop: main and its five threads: {:?}", under("shop", "extra-row-"));
+    assert!(said("shop").contains("5 threads"), "{}", said("shop"));
+    assert!(under("shop-codex", "extra-row-").is_empty() && under("shop-codex", "sessions-").is_empty() && under("shop-codex", "session-add-").is_empty(), "no line under the Codex sandbox: {:?}", under("shop-codex", "extra-row-"));
+    assert!(!said("shop-codex").contains("thread") && !said("shop-codex").contains("sessions"), "{}", said("shop-codex"));
+    assert!(d["app"]["extras"]["sandboxes"]["shop-codex"].as_array().is_none_or(|l| l.iter().all(|e| e["id"] != "threads")), "no Threads entry on its card or in its menu");
+    assert!(d["app"]["extras"]["sandboxes"]["shop"].as_array().is_some_and(|l| l.iter().any(|e| e["id"] == "threads")));
+    assert!(find(&n, "add-shop-codex").is_some_and(|b| b.help.as_deref().is_some_and(|h| h.contains("in a new pane"))), "its + opens the agent's terminal in a new pane: kept");
+
+    // The sessions fold answers every press, per sandbox, even while its
+    // sandbox is in a pane (both are: panes 1 and 2): a press shuts that
+    // sandbox's block and no other, a second press puts back what was there.
+    // With the Codex sandbox (no fold of its own), then with two Claude Code
+    // sandboxes on the one workspace, each listed the same five threads.
+    let mut rt = rune::Runtime::new(App::new(Args { fixture: Some(fx.into()), ..Args::default() }), view, (1284.0, 816.0), rune::Env::new(true, 1.0));
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 40);
+    let h = |rt: &rune::Runtime<App>, sb: &str| rt.presented(&format!("sessions-block-{sb}")).map(|(r, _)| r[3]).unwrap_or(-1.0);
+    let press = |rt: &mut rune::Runtime<App>, sb: &str| {
+        super::tests::tap(rt, &format!("sessions-{sb}"));
+        crate::test_support::rest(rt, 1.0 / 60.0, 40);
+    };
+    assert!(rt.presented("sessions-shop-codex").is_none() && h(&rt, "shop-codex") < 0.0, "the Codex sandbox has no fold");
+    let was = h(&rt, "shop");
+    assert!(was > 100.0, "shop is in pane 1: open by default ({was})");
+    press(&mut rt, "shop");
+    assert!(h(&rt, "shop") < 1.0, "a press shuts it though it is in a pane");
+    press(&mut rt, "shop");
+    assert!((h(&rt, "shop") - was).abs() < 0.5, "a second press puts back what was there");
+    rt.update(|s, _| {
+        let i = s.sandboxes.iter().position(|x| x.name == "shop-codex").unwrap();
+        s.sandboxes[i].agent = "claude".into();
+        s.sandboxes[i].extra.insert("unsupported".into(), serde_json::json!([]));
+        s.push_data();
+    });
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 40);
+    let both = (h(&rt, "shop"), h(&rt, "shop-codex"));
+    assert!(both.0 > 100.0 && both.1 > 100.0, "two Claude Code sandboxes, each its six sessions: {both:?}");
+    let mut lines = vec![];
+    for prefix in ["extra-row-", "sessions-", "session-add-", "thread-close-", "line-"] {
+        keys(rt.state.screens.iter().find(|s| s.name == "sandboxes").unwrap().last_good.as_ref().unwrap(), prefix, &mut lines);
+    }
+    assert!(lines.iter().filter(|k| k.starts_with("extra-row-")).count() == 12, "{lines:?}");
+    let total = lines.len();
+    lines.sort();
+    lines.dedup();
+    assert_eq!(lines.len(), total, "no key is drawn twice under the two sandboxes");
+    for (sb, other) in [("shop", "shop-codex"), ("shop-codex", "shop")] {
+        let before = (h(&rt, sb), h(&rt, other));
+        press(&mut rt, sb);
+        assert!(h(&rt, sb) < 1.0 && (h(&rt, other) - before.1).abs() < 0.5, "{sb}'s press shuts {sb} alone: {} and {}", h(&rt, sb), h(&rt, other));
+        press(&mut rt, sb);
+        assert!((h(&rt, sb) - before.0).abs() < 0.5 && (h(&rt, other) - before.1).abs() < 0.5, "{sb}: pressed twice, as it was");
+    }
+
     // A sandbox shown in a pane says which (fixtures/shell/two-panes.json:
     // web-app in pane 1, docs in pane 2 and selected): its "PN" chip on line
     // 2, drawn at rest, hovered and selected, at the least width and the

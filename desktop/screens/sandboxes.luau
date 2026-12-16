@@ -766,8 +766,10 @@ end
 -- worktree" (a thread each). A line: its mark (the small rail; a check when
 -- done), its name, its state word, its model when it differs from the
 -- sandbox's, the pane it is in (P1). Pressing a line runs its extra (opens or
--- shows its terminal). Open while one of its sessions is in a pane; else as
--- the person pinned it (the line's press, kept per sandbox); else while one
+-- shows its terminal). Open as the person pinned it (the line's press, kept
+-- per sandbox: it always folds or unfolds that sandbox's block, and a second
+-- press puts back what was there); else while one of its sessions is in a
+-- pane (open by default, until the person shuts it); else while one
 -- wants you, the row is selected, or the pointer rests on the sandbox's
 -- hover zone (row, line and block: data.app.hover_zone); else shut. A line
 -- on its own worktree shows the worktree's path after a branch glyph; one
@@ -1129,8 +1131,9 @@ local function sessions_block(sb, app, data, state, into, base_model)
     local _, _, w = parse_row(e)
     if w == "done" then done = done + 1 end
   end
-  -- Open, in this order: always while one of its sessions is in a pane;
-  -- as the person pinned it (the line's press); while one wants you or the
+  -- Open, in this order: as the person pinned it (the line's press, which
+  -- always answers: it folds or unfolds this sandbox's own block); else
+  -- while one of its sessions is in a pane; while one wants you or the
   -- row is selected (the arrows and Tab select rows: the keyboard's way
   -- in); while the pointer rests on its zone (the row, this line and the
   -- block: data.app.hover_zone, the core's delays). Else shut.
@@ -1141,13 +1144,13 @@ local function sessions_block(sb, app, data, state, into, base_model)
   local pinned = (state.sessions or {})[sb.name]
   local open
   -- GUI mode: the sandbox of the conversation shown keeps its lines open.
-  if attached or (gui and (shown_of()) == sb.name) then open = true
-  elseif pinned ~= nil then open = pinned
+  if pinned ~= nil then open = pinned
+  elseif attached or (gui and (shown_of()) == sb.name) then open = true
   else open = waiting > 0 or app.selected == sb.name or app.hover_zone == ("sb:" .. sb.name) end
   local zone = "sb:" .. sb.name
   table.insert(into, row{ key = "sessions-" .. sb.name, on = "toggle_sessions", arg = { name = sb.name, open = open }, h = 24, gap = 4, w = "full", radius = "xs",
     hover = "hover-subtle", hover_zone = zone,
-    help = attached and ("Open while a session of " .. sb.name .. " is in a pane") or ((open and "Keep shut" or "Keep open") .. ": the sessions of " .. sb.name),
+    help = (open and "Keep shut" or "Keep open") .. ": the sessions of " .. sb.name,
     -- The chevron at the stack's edge: the sessions' line comes down from under it.
     icon{ open and "chevron-down" or "chevron-right", size = 12, color = "text-muted" },
     text{ (#rows + #others) .. " sessions", size = "caption", color = "text-muted" },
