@@ -377,6 +377,10 @@ fn the_merge_dialog_shows_the_leads_order_and_note_a_claimed_file_holds_it_and_r
         ("batch-passed-remarks", "p-2", &[("ps-billing-csv-review-open", "thread:billing-csv"), ("ps-billing-ui-review-open", "thread:billing-ui")]),
         ("ci-merged-main", "p-1", &[]), // merged: nothing left to review here
     ];
+    // A batch's member never offers `ci`, whatever its merge carries: the batch holds the CI branch.
+    let mut member = fixture("batch-passed-remarks");
+    member["plans"][0]["merge"]["ci"] = json!({ "tip": "b7c0001f00d00000000000000000000000000001" });
+    assert!(find_key(&plan_screen(&member, "p-1").1, "review-open").is_none() && find_key(&plan_screen(&member, "p-1").1, "ps-docs-review-open").is_some(), "a batch's member: its threads, never ci");
     let line = |tree: &crate::luau::Node, k: &str| find_key(tree, k).map(|n| n.text.clone());
     for (name, pid, want) in rows {
         let (h, tree) = plan_screen(&fixture(name), pid);
