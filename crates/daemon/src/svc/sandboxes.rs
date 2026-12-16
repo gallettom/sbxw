@@ -75,6 +75,11 @@ pub struct SandboxItem {
     /// until it stops. Absent when none reported one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// A Codex sandbox only: `tokens`, `cost_usd` (sbxw's estimate from the
+    /// person's prices, `cost_usd` above being absent then), `cost_by` and
+    /// `unpriced`. A Claude Code row has none of them.
+    #[serde(flatten)]
+    pub codex: Option<sbxw_core::codex_usage::RowCost>,
 }
 
 #[derive(Serialize)]
@@ -243,7 +248,7 @@ impl App {
         let scratch = |name: &str| SandboxRef::parse(name).is_ok_and(|r| scratches.contains(&r) || crate::svc::tracker_sandbox::is_sync_name(&r));
         let pending_for = |name: &str| pending.iter().filter(|a| a.sandbox == name).count();
         let waiting_for = |name: &str| SandboxRef::parse(name).ok().and_then(|r| waiting.get(&r).map(Vec::len)).unwrap_or(0);
-        listed
+        let mut items = listed
             .into_iter()
             .filter(|s| !scratch(&s.name))
             .map(|s| {
@@ -273,6 +278,7 @@ impl App {
                     model: None,
                     model_name: None,
                     cost_usd: None,
+                    codex: None,
                 }
             })
             .collect::<Vec<_>>()
@@ -285,13 +291,15 @@ impl App {
                 item.cost_usd = self.sandbox_cost(&item.name);
                 item
             })
-            .collect()
+            .collect::<Vec<_>>();
+        self.codex_rows(&mut items);
+        items
     }
 
     /// Every registered remote host's sandboxes, named by ref. A host that
     /// answers is asked (and what it says remembered); one that does not is
     /// listed from those records, marked unreachable.
-    async fn remote_sandboxes(&self) -> Vec<SandboxItem> {
+    pub(crate) async fn remote_sandboxes(&self) -> Vec<SandboxItem> {
         let hosts = crate::remotes::load_hosts(&self.store.paths).unwrap_or_default();
         let mut out = Vec::new();
         for name in hosts.hosts.values().map(|h| h.name.clone()) {
@@ -333,6 +341,7 @@ impl App {
                             model: None,
                             model_name: None,
                             cost_usd: None,
+                            codex: None,
                         });
                     }
                 }
@@ -360,6 +369,7 @@ impl App {
                             model: None,
                             model_name: None,
                             cost_usd: None,
+                            codex: None,
                         });
                     }
                 }
@@ -398,6 +408,7 @@ impl App {
                 self.lead_gone(n);
                 self.history_forget(n);
                 self.browser_forget(n);
+                self.codex.lock().unwrap().forget(&n.to_string());
                 self.store.forget(*n);
                 // A sandbox made again under this name may run another agent.
                 self.sbx_agents.lock().unwrap().remove(*n);
