@@ -66,7 +66,10 @@ A closed screen keeps its data and renders when it is next shown. So
 reaches it), and iterating `data` or `data.app` with `pairs` reads all of
 that level.
 
-A sandbox: `name` (string), `agent` (`claude`, `codex`, ...), `status`
+A sandbox: `name` (string), `agent` (`claude`, `codex`, ...), `agent_label`
+(`Claude Code`, `Codex`, or `agent` as it is for an agent sbxw does not run),
+`unsupported` (a list of `{feature, reason}`: the features its agent does not
+have, empty for Claude Code; a screen leaves their controls out), `status`
 (`running`, `stopped`, `stopping…`, or another word sbx uses), `workspace`
 (string or nil), `chat` (bool), `created_at` (ISO time or nil), `detached`,
 `remote_control`, `old_sbx` (bools), `approvals`, `kits_waiting` (numbers),

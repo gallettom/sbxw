@@ -61,7 +61,7 @@ and its row here.
 | Route | `Daemon` method | Notes |
 |---|---|---|
 | `GET /api/health?nonce=` | `HttpDaemon::connect` | the proof |
-| `GET /api/sandboxes` | `sandboxes()` | array of `SandboxItem`; unknown fields kept |
+| `GET /api/sandboxes` | `sandboxes()` | array of `SandboxItem`; unknown fields kept. Each row carries `agent` (sbx's word), `agent_label` (`Claude Code`, `Codex`, or `agent` as it is for an agent sbxw does not run) and `unsupported`, a list of `{feature, reason}` in the shape and words of `agents[].unsupported` of `GET /api/template/status` (empty for Claude Code, every feature for an agent sbxw does not run, `claude_tooling` never listed) |
 | `POST /api/sandboxes/:name/stop` | `stop_sandbox()` | |
 | `GET /api/stream` | `subscribe()` | SSE; every event passed on as `LinkEvent::Bus` (wave 1 uses them only to refresh the list) |
 | `GET /ws?sandbox=&mode=&thread=` | `open_terminal()` | binary PTY frames, JSON `resize` (the size this client wants: it becomes the owner of the PTY's one size), text error lines, `{"type":"attention"}` (a real BEL, not an OSC terminator); with `size=1`, `{"type":"size","cols","rows","owner"}` before the replay and on every change (TERMINAL.md); `mode` absent is the agent (starts a stopped sandbox). A thread's agent is `mode=thread&thread=<t>` (`SessionKind::from_query`, `crates/core/src/session.rs`: without `mode=thread` the daemon opens the MAIN agent); its first open also sends `repo=` (may be empty: the workspace), `model=`, `checkout=1`, never sent again on a reconnect (phase 4). Its shell is `mode=bash&thread=<t>` |
