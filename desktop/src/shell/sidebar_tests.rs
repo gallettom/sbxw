@@ -772,11 +772,10 @@ fn only_stopped_rows_have_a_remove_button() {
         v.into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" | ")
     };
     assert_eq!(under("shop", "extra-row-shop-").len(), 6, "shop: main and its five threads: {:?}", under("shop", "extra-row-"));
-    assert!(said("shop").contains("5 threads"), "{}", said("shop"));
     assert!(under("shop-codex", "extra-row-").is_empty() && under("shop-codex", "sessions-").is_empty() && under("shop-codex", "session-add-").is_empty(), "no line under the Codex sandbox: {:?}", under("shop-codex", "extra-row-"));
     assert!(!said("shop-codex").contains("thread") && !said("shop-codex").contains("sessions"), "{}", said("shop-codex"));
     assert!(d["app"]["extras"]["sandboxes"]["shop-codex"].as_array().is_none_or(|l| l.iter().all(|e| e["id"] != "threads")), "no Threads entry on its card or in its menu");
-    assert!(d["app"]["extras"]["sandboxes"]["shop"].as_array().is_some_and(|l| l.iter().any(|e| e["id"] == "threads")));
+    assert!(d["app"]["extras"]["sandboxes"]["shop"].as_array().is_some_and(|l| l.iter().any(|e| e["id"] == "threads" && e["count"] == 5)), "shop's card counts its five threads");
     assert!(find(&n, "add-shop-codex").is_some_and(|b| b.help.as_deref().is_some_and(|h| h.contains("in a new pane"))), "its + opens the agent's terminal in a new pane: kept");
 
     // The sessions fold answers every press, per sandbox, even while its
