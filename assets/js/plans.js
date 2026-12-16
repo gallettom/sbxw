@@ -292,7 +292,8 @@ function withReviewFields(stored, listed) {
 function reviewReadWanted(plan) {
   const m = plan?.merge;
   if (!m || plan.closed) return false;
-  return m.batch ? !['merged', 'abandoned'].includes(m.state) : MERGE_TO_DO.includes(m.state);
+  if (m.batch) return !['merged', 'abandoned'].includes(m.state);
+  return m.state !== 'merging' && MERGE_TO_DO.includes(m.state);
 }
 // END plans merge pure
 

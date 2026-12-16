@@ -98,8 +98,8 @@ test('a CI merge: Merge and Abandon merge are offered once it is Merged to CI, n
   assert.deepEqual(plain(mergeReviewText(withReviewFields({ ...bare, ...reviewed }, bare))), { line: '', label: '' }, 'no review in the list, none kept');
   // The list is read again only for a merge that waits on a click, its own
   // or its batch's; never for a plan without one, a closed one or a CI run.
-  const wanted = Object.fromEntries(['proposed', 'failed', 'merged_ci', 'ci_building', 'ci_testing', 'merged', 'abandoned'].map(st => [st, reviewReadWanted({ merge: { state: st } })]));
-  assert.deepEqual(wanted, { proposed: true, failed: true, merged_ci: true, ci_building: false, ci_testing: false, merged: false, abandoned: false });
+  const wanted = Object.fromEntries(['proposed', 'failed', 'merged_ci', 'merging', 'ci_building', 'ci_testing', 'merged', 'abandoned'].map(st => [st, reviewReadWanted({ merge: { state: st } })]));
+  assert.deepEqual({ ...wanted }, { proposed: true, failed: true, merged_ci: true, merging: false, ci_building: false, ci_testing: false, merged: false, abandoned: false });
   assert.deepEqual([reviewReadWanted({}), reviewReadWanted({ closed: true, merge: { state: 'proposed' } }), reviewReadWanted({ merge: { state: 'ci_building', batch: 'b-1' } }), reviewReadWanted({ merge: { state: 'merged', batch: 'b-1' } })], [false, false, true, false]);
   // In the page: the line and the label are set as text, the line goes with
   // the button, the button is not disabled by it, and the click's call is
