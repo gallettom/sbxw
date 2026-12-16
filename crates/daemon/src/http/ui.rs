@@ -163,6 +163,14 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/plans/:id/remarks/:remark", post(plan_remark_edit))
         .route("/api/plans/:id/remarks/:remark/drop", post(plan_remark_drop))
         .route("/api/plans/:id/ask_changes", post(plan_ask_changes))
+        // The person's diff review of a plan (svc::review): this listener only.
+        .route("/api/sandboxes/:name/plans/:id/review/:source", get(review_open))
+        .route("/api/sandboxes/:name/plans/:id/review/:source/file", get(review_file))
+        .route("/api/sandboxes/:name/plans/:id/review/:source/remarks", post(review_draft))
+        .route("/api/sandboxes/:name/plans/:id/review/:source/remarks/:remark", post(review_edit))
+        .route("/api/sandboxes/:name/plans/:id/review/:source/remarks/:remark/drop", post(review_drop))
+        .route("/api/sandboxes/:name/plans/:id/review/:source/send", post(review_send))
+        .route("/api/sandboxes/:name/plans/:id/review/:source/viewed", post(review_viewed))
         .route("/api/plans/:id/dismiss", post(plan_dismiss))
         .route("/api/plans/:id/merge", post(plan_merge))
         .route("/api/plans/:id/merge/abandon", post(plan_merge_abandon))
@@ -1697,6 +1705,100 @@ async fn plan_remark_drop(State(app): S, Path((id, remark)): Path<(String, Strin
 async fn plan_ask_changes(State(app): S, Path(id): Path<String>) -> ApiResult {
     let (plan, round) = app.plan_ask_changes(&id)?;
     Ok(ok_with(json!({ "plan": plan, "round": round })))
+}
+
+// ── The person's diff review (svc::review) ──────────────────────────────
+
+impl From<crate::svc::review::ReviewError> for ApiError {
+    fn from(e: crate::svc::review::ReviewError) -> Self {
+        use crate::svc::review::ReviewError as R;
+        match e {
+            R::Bad(m) => ApiError::bad(m),
+            R::NotFound(m) => ApiError::not_found(m),
+            R::Conflict(m) => ApiError::conflict(m),
+            R::Git(m) => ApiError::new(StatusCode::BAD_GATEWAY, m),
+        }
+    }
+}
+
+/// The sandbox, plan and source of a review route; a source this sbxw does
+/// not review is refused.
+fn review_path(name: &str, source: &str) -> Result<(SandboxRef, sbxw_core::diff_review::Source), ApiError> {
+    Ok((sandbox(name)?, App::review_source(source)?))
+}
+
+/// Open or read the review of a plan's source: the review, the range's
+/// files and their viewed state, the chapters placed, the lines.
+async fn review_open(State(app): S, Path((name, id, source)): Path<(String, String, String)>) -> ApiResult {
+    let (sb, source) = review_path(&name, &source)?;
+    Ok(ok_with(json!({ "review": app.review_open(&sb, &id, &source).await? })))
+}
+
+#[derive(Deserialize)]
+struct ReviewFileQuery {
+    path: String,
+}
+
+/// One file's patch at the review's head.
+async fn review_file(State(app): S, Path((name, id, source)): Path<(String, String, String)>, Query(q): Query<ReviewFileQuery>) -> ApiResult {
+    let (sb, source) = review_path(&name, &source)?;
+    Ok(ok_with(app.review_file(&sb, &id, &source, &q.path).await?))
+}
+
+/// The person drafts a remark on the diff.
+async fn review_draft(State(app): S, Path((name, id, source)): Path<(String, String, String)>, Json(b): Json<sbxw_core::diff_review::DiffRemarkDraft>) -> ApiResult {
+    let (sb, source) = review_path(&name, &source)?;
+    let (remark, review) = app.review_draft(&sb, &id, &source, b).await?;
+    Ok(ok_with(json!({ "remark": remark, "review": review })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ReviewEditBody {
+    text: Option<String>,
+    to: Option<sbxw_core::diff_review::Addressee>,
+}
+
+/// The person changes a draft's words, its addressee, or both.
+async fn review_edit(State(app): S, Path((name, id, source, remark)): Path<(String, String, String, String)>, Json(b): Json<ReviewEditBody>) -> ApiResult {
+    let (sb, source) = review_path(&name, &source)?;
+    Ok(ok_with(json!({ "review": app.review_edit(&sb, &id, &source, &remark, b.text.as_deref(), b.to)? })))
+}
+
+/// The person deletes a draft.
+async fn review_drop(State(app): S, Path((name, id, source, remark)): Path<(String, String, String, String)>) -> ApiResult {
+    let (sb, source) = review_path(&name, &source)?;
+    Ok(ok_with(json!({ "review": app.review_drop(&sb, &id, &source, &remark)? })))
+}
+
+#[derive(Deserialize)]
+struct ReviewSendBody {
+    to: sbxw_core::diff_review::Addressee,
+}
+
+/// Send round: every draft to one addressee, as one round.
+async fn review_send(State(app): S, Path((name, id, source)): Path<(String, String, String)>, Json(b): Json<ReviewSendBody>) -> ApiResult {
+    let (sb, source) = review_path(&name, &source)?;
+    let (round, review) = app.review_send(&sb, &id, &source, b.to)?;
+    Ok(ok_with(json!({ "round": round, "review": review })))
+}
+
+#[derive(Deserialize)]
+struct ReviewViewedBody {
+    path: String,
+    head: String,
+    #[serde(default = "yes")]
+    viewed: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The person marks a file viewed, or not.
+async fn review_viewed(State(app): S, Path((name, id, source)): Path<(String, String, String)>, Json(b): Json<ReviewViewedBody>) -> ApiResult {
+    let (sb, source) = review_path(&name, &source)?;
+    Ok(ok_with(json!({ "review": app.review_viewed(&sb, &id, &source, &b.path, &b.head, b.viewed).await? })))
 }
 
 #[derive(Deserialize, Default)]

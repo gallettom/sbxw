@@ -203,8 +203,19 @@ pub async fn plan_refuse(State(app): S, Extension(d): Extension<DeviceCtx>, Path
     answer(app.remote_act(&d, Action::PlanRefuse, &id, None, &BTreeMap::new(), &b.assertion).await)
 }
 
-pub async fn merge_run(State(app): S, Extension(d): Extension<DeviceCtx>, Path(id): Path<String>, Json(b): Json<ActBody>) -> Response {
-    answer(app.remote_act(&d, Action::Merge, &id, None, &BTreeMap::new(), &b.assertion).await)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeBody {
+    assertion: Assertion,
+    /// The count of review remarks sent and not answered yet that the page
+    /// showed with its "Merge anyway": needed, and equal to the count now,
+    /// when there are some.
+    #[serde(default)]
+    merge_anyway: Option<u32>,
+}
+
+pub async fn merge_run(State(app): S, Extension(d): Extension<DeviceCtx>, Path(id): Path<String>, Json(b): Json<MergeBody>) -> Response {
+    answer(app.remote_merge(&d, &id, b.merge_anyway, &b.assertion).await)
 }
 
 pub async fn network_respond(State(app): S, Extension(d): Extension<DeviceCtx>, Path(id): Path<String>, Json(b): Json<RespondBody>) -> Response {

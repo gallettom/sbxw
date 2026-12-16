@@ -16,6 +16,7 @@ use crate::app::{now_ms, App};
 use crate::git;
 use crate::svc::remote_access::{write_private, DeviceCtx};
 use sbxw_core::approvals::Approval;
+use sbxw_core::messages;
 use sbxw_core::plans::{MergeState, Plan, PlanState, TestsChoice, Variant};
 use sbxw_core::remote_access::journal::Kind;
 use sbxw_core::remote_access::level2::{self as l2, Action, Challenges, Enrolment, PasskeyFile, Purpose};
@@ -674,7 +675,16 @@ impl App {
         let branches = self.merge_branches(p).await;
         let tips: Vec<Value> = branches.iter().map(|b| json!({ "thread": b.thread, "tip": b.tip, "base_tip": b.base_tip })).collect();
         let distillate: Vec<Value> = merge.distillate.iter().map(|i| json!({ "kind": i.kind, "text": i.text })).collect();
-        let digest = l2::digest(&json!({ "id": p.id, "sandbox": p.sandbox, "order": merge.order, "note": merge.note, "distillate": distillate, "branches": tips }));
+        let mut covered = json!({ "id": p.id, "sandbox": p.sandbox, "order": merge.order, "note": merge.note, "distillate": distillate, "branches": tips });
+        // The person's review remarks sent and not answered yet: covered
+        // only when there are some, so a merge without keeps the digest it
+        // always had, and a count that changed since the page was shown is
+        // refused as changed.
+        let unanswered = self.review_unanswered(&p.id);
+        if unanswered > 0 {
+            covered["unanswered"] = json!(unanswered);
+        }
+        let digest = l2::digest(&covered);
         let actionable = !branches.is_empty() && branches.iter().all(|b| b.tip.is_some() && b.base_tip.is_some());
         let short = |s: &Option<String>| s.as_deref().map(|s| s.chars().take(7).collect::<String>());
         let shown: Vec<Value> = branches
@@ -694,7 +704,10 @@ impl App {
             })
             .collect();
         let dist_shown: Vec<Value> = merge.distillate.iter().map(|i| json!({ "kind": i.kind, "text": m(&i.text) })).collect();
-        let view = json!({ "merge": { "id": p.id, "sandbox": p.sandbox, "variant": p.variant, "order": merge.order, "note": m(&merge.note), "distillate": dist_shown, "branches": shown } });
+        let mut view = json!({ "merge": { "id": p.id, "sandbox": p.sandbox, "variant": p.variant, "order": merge.order, "note": m(&merge.note), "distillate": dist_shown, "branches": shown } });
+        if let Some(line) = messages::review_unanswered_line(unanswered) {
+            view["merge"]["review"] = json!({ "unanswered": unanswered, "line": line, "merge_label": messages::MERGE_ANYWAY });
+        }
         let pins = actionable.then(|| branches.iter().filter_map(|b| Some((b.thread.clone(), (b.tip.clone()?, b.base_tip.clone()?)))).collect());
         Shown { view, digest, actionable, options: vec![], journal_target: p.id.clone(), pins, distillate: Some(merge.distillate.clone()) }
     }
@@ -976,6 +989,24 @@ impl App {
                 Err(L2Error::refused(e))
             }
         }
+    }
+
+    /// The phone's Merge: with review remarks sent and not answered yet,
+    /// the call must carry `merge_anyway`, the count its page showed, equal
+    /// to the count now; else it is refused with the line, before the
+    /// passkey is checked (its challenge stays usable). Then, and with no
+    /// such remark always, exactly [`App::remote_act`] with every check it
+    /// makes.
+    pub async fn remote_merge(self: &Arc<Self>, d: &DeviceCtx, target: &str, merge_anyway: Option<u32>, a: &Assertion) -> Result<Value, L2Error> {
+        self.l2_on()?;
+        let n = if l2::valid_plan_id(target) { self.review_unanswered(target) } else { 0 };
+        if let Some(line) = messages::review_unanswered_line(n) {
+            if merge_anyway.map(|k| k as usize) != Some(n) {
+                self.l2_journal(d, Kind::Refused, target);
+                return Err(L2Error::refused(format!("{line}: confirm {} to merge", messages::MERGE_ANYWAY)));
+            }
+        }
+        self.remote_act(d, Action::Merge, target, None, &BTreeMap::new(), a).await
     }
 
     fn l2_journal(&self, d: &DeviceCtx, kind: Kind, target: &str) {

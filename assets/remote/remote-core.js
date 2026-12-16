@@ -1641,10 +1641,13 @@ function rcL2Client(api) {
       if (kind === 'plan_approve' && rcHasModels(models)) body.models = models;
       return api.post('/r/approvals/challenge', body);
     },
-    act: (kind, target, assertion, option, models) => {
+    // `ack`: a merge's count of review remarks sent and not answered yet,
+    // as its page showed it with "Merge anyway"; sent only when a number.
+    act: (kind, target, assertion, option, models, ack) => {
       const path = rcActPath(kind, target);
       if (!path) throw new Error('not an action');
       if (kind === 'network_respond') return api.post(path, { option, assertion });
+      if (kind === 'merge' && Number.isInteger(ack) && ack > 0) return api.post(path, { assertion, merge_anyway: ack });
       if (kind === 'plan_approve' && rcHasModels(models)) return api.post(path, { assertion, models });
       return api.post(path, { assertion });
     },

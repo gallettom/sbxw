@@ -122,6 +122,9 @@ pub struct App {
     #[cfg(test)]
     pub(crate) relay_told: Mutex<Vec<String>>,
     pub(crate) plans: Mutex<PlanBook>,
+    /// The person's diff reviews of plans, as in `state/reviews/<sandbox>.json`
+    /// (see `svc::review`). Locked alone: never while `plans` is held.
+    pub(crate) reviews: Mutex<sbxw_core::diff_review::ReviewBook>,
     /// Keyed by the ref's text form, as the plans that own boards name it.
     pub(crate) boards: Mutex<HashMap<String, sbxw_core::board::Board>>,
     pub(crate) codemap: Mutex<RunBook>,
@@ -281,6 +284,7 @@ impl AppBuilder {
         // Always, a file or not: a member plan whose batch did not come back
         // is set back (abandoned, said on its log), never left waiting.
         let set_back = plan_book.load_batches(load_batches(&crate::svc::plans::batches_dir(&store.paths)), now_ms());
+        let reviews = sbxw_core::diff_review::ReviewBook::load(crate::svc::review::load_reviews(&crate::svc::review::reviews_dir(&store.paths)));
         let daemon_kits = Mutex::new(self.cfg.kits.clone());
         let emphasis = Mutex::new(self.cfg.emphasis.clone());
         let remote_access = Mutex::new(crate::svc::remote_access::RemoteRuntime::load(&store.paths.root));
@@ -311,6 +315,7 @@ impl AppBuilder {
             #[cfg(test)]
             relay_told: Mutex::new(Vec::new()),
             plans: Mutex::new(plan_book),
+            reviews: Mutex::new(reviews),
             boards: Mutex::new(HashMap::new()),
             codemap: Mutex::new(RunBook::new()),
             usage: Mutex::new(Usage::default()),
@@ -543,10 +548,18 @@ impl App {
         if dropped > 0 {
             tracing::info!("relay: pruned {dropped} stale request(s)");
         }
-        let touched = self.plans.lock().unwrap().prune(now, sbxw_core::plans::PRUNE_AFTER_MS);
+        let (touched, pruned) = {
+            let mut book = self.plans.lock().unwrap();
+            let before: HashSet<String> = book.list().into_iter().map(|p| p.id).collect();
+            let touched = book.prune(now, sbxw_core::plans::PRUNE_AFTER_MS);
+            let after: HashSet<String> = book.list().into_iter().map(|p| p.id).collect();
+            (touched, before.difference(&after).cloned().collect::<HashSet<String>>())
+        };
         for sb in touched {
             self.persist_plans(&sb);
         }
+        // A pruned plan's reviews go with it.
+        self.reviews_drop_plans(&pruned);
         self.tests_prune();
     }
 
