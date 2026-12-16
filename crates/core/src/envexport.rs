@@ -8,6 +8,7 @@
 //! reproduces it, since a silently dropped allowlist means broader egress than
 //! sbxw builds.
 
+use crate::agent_kind::AgentKind;
 use crate::config::{Config, PortMap};
 use crate::envfile::{self, EnvFile, Port};
 use crate::ports;
@@ -84,7 +85,8 @@ pub fn env_file_for(name: &str, cfg: &Config, workspace: &Path, ports: Vec<Port>
         .collect();
     EnvFile {
         name: name.to_string(),
-        agent: "claude".into(),
+        // The agent as sbx names it, from the config's kind.
+        agent: cfg.agent.sbx_agent().into(),
         workspace: path_relative_to(dir, workspace),
         skills: cfg.skills_mode().map(str::to_string),
         kits: cfg
@@ -155,14 +157,22 @@ pub fn notes(cfg: &Config, aliases: &[(u16, String)]) -> Vec<String> {
         );
         notes.push(note);
     }
-    notes.push(
-        "OAuth credentials. Neither sbxw nor `sbx env run` injects\n\
-         CLAUDE_CODE_OAUTH_TOKEN: sbx keeps the claude.ai sign-in on the host. Run\n\
-         /login once inside the sandbox, or add a secrets: entry whose `command:`\n\
-         resolves the token on the host — by absolute path or by name on PATH:\n\
-         since sbx 0.46 it runs from a fresh temporary directory."
+    // The sign-in is the agent's own: each kind says where its one is kept.
+    notes.push(match cfg.agent {
+        AgentKind::Claude => "OAuth credentials. Neither sbxw nor `sbx env run` injects\n\
+             CLAUDE_CODE_OAUTH_TOKEN: sbx keeps the claude.ai sign-in on the host. Run\n\
+             /login once inside the sandbox, or add a secrets: entry whose `command:`\n\
+             resolves the token on the host — by absolute path or by name on PATH:\n\
+             since sbx 0.46 it runs from a fresh temporary directory."
             .into(),
-    );
+        AgentKind::Codex => format!(
+            "the sign-in. Neither sbxw nor `sbx env run` signs {} in: sbx keeps the\n\
+             {} sign-in on the host (`sbx secret set {}`).",
+            cfg.agent.label(),
+            cfg.agent.provider().label(),
+            cfg.agent.secret_service()
+        ),
+    });
     if cfg.keep_running {
         notes.push(
             "keep_running — staying up with nobody attached is `sbx run -d`, not a file\n\
@@ -279,7 +289,8 @@ pub fn config_from_spec(spec: &envfile::Spec, mut cfg: Config) -> (Config, Vec<S
     if !cfg.network_deny.is_empty() {
         report.push(format!("the egress denylist ({} rules)", cfg.network_deny.len()));
     }
-    if !cfg.claude_model.is_empty() && !spec.env.contains_key("ANTHROPIC_DEFAULT_MODEL") {
+    // Only for an agent the model is passed to (`Config::effective_env`).
+    if !cfg.claude_model.is_empty() && !spec.env.contains_key("ANTHROPIC_DEFAULT_MODEL") && cfg.effective_env().contains_key("ANTHROPIC_DEFAULT_MODEL") {
         report.push(format!(
             "claude_model ({}) — passed as ANTHROPIC_DEFAULT_MODEL",
             cfg.claude_model

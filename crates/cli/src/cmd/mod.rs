@@ -292,6 +292,9 @@ pub struct UpArgs {
     pub remote_control: bool,
     /// Start the agent with `--chrome` from now on.
     pub chrome: bool,
+    /// `--agent`: the agent to create the sandbox with, the person's own
+    /// pick. `None`: the config's `agent`, else Claude Code.
+    pub agent: Option<sbxw_core::agent_kind::AgentKind>,
 }
 
 fn template_choice(rebuild: bool) -> sbxw_core::templates::Choice {
@@ -311,22 +314,24 @@ pub(crate) enum Scope {
     All,
 }
 
-/// Show the host-access lines `config` asks for and get the person's yes:
+/// Show the grant lines `config` asks for and get the person's yes. The
+/// words say "access": a line is host access for the sandbox, or, for the
+/// agent's line, the project's code going to another provider.
 /// `allow` (`--allow-host-access`) gives it unasked; off a terminal the
 /// answer is an error naming the lines and the flag. The lines approved.
 fn ask_host_access<R: std::io::BufRead>(config: &str, grants: &[String], allow: bool, terminal: bool, input: R) -> Result<Vec<String>> {
     let list: String = grants.iter().map(|g| format!("    {g}\n")).collect();
     if allow {
-        eprintln!("sbxw  {config} asks for host access, approved with --allow-host-access:\n{list}");
+        eprintln!("sbxw  {config} asks for access, approved with --allow-host-access:\n{list}");
         return Ok(grants.to_vec());
     }
     if !terminal {
         bail!(
-            "{config} asks for host access you have not approved yet:\n{list}\
+            "{config} asks for access you have not approved yet:\n{list}\
              Run the command in a terminal to be asked, or add --allow-host-access to approve exactly these lines."
         );
     }
-    eprintln!("\nsbxw  {config} asks for host access you have not approved yet:\n{list}");
+    eprintln!("\nsbxw  {config} asks for access you have not approved yet:\n{list}");
     eprintln!("Only approve what you expect: this file can be edited from inside the sandbox.");
     eprint!("Allow? [y/N] ");
     let mut answer = String::new();
@@ -441,7 +446,10 @@ pub fn up_with(a: UpArgs, allow_host_access: bool) -> Result<()> {
     // A local sandbox's file is the one loaded here: everything it grants is
     // asked about at once. A remote host's file is read by the bring-up,
     // which refuses it until the lines it names are approved below.
-    approve_here(&store, &cfg, if name.is_local() { Scope::All } else { Scope::Daemon }, allow_host_access)?;
+    // With `--agent`, the file's own `agent` is not used, so its grant is not
+    // asked: the flag is the person's choice, typed here.
+    let asked = Config { agent: if a.agent.is_some() { Default::default() } else { cfg.agent }, ..cfg.clone() };
+    approve_here(&store, &asked, if name.is_local() { Scope::All } else { Scope::Daemon }, allow_host_access)?;
     apply_aliases_here(&store, &cfg);
     if name.is_local() {
         print_carve_summary(&rt, &paths, &cfg, &workspace, &ro)?;
@@ -463,6 +471,8 @@ pub fn up_with(a: UpArgs, allow_host_access: bool) -> Result<()> {
             chrome: a.chrome,
             git: a.git.clone(),
             consent: sbxw_daemon::provision::Consent::Check(vec![]),
+            agent: a.agent,
+            standing_api_key: false,
         });
     }
 
@@ -483,6 +493,7 @@ pub fn up_with(a: UpArgs, allow_host_access: bool) -> Result<()> {
                 "chrome": a.chrome,
                 "git": a.git,
                 "approved": approved,
+                "agent": a.agent,
             }),
             |v| {
                 if let Some(p) = v.get("progress").and_then(|p| serde_json::from_value::<Progress>(p.clone()).ok()) {
@@ -576,10 +587,12 @@ fn up_here(rt: &tokio::runtime::Runtime, paths: Paths, cfg: Config, sbx_version:
         }
     }
     eprintln!("sbxw  attaching the agent in this terminal (Ctrl-C to detach)");
-    let cfg = &app.cfg;
+    // The sandbox's own agent (the bring-up recorded it): the environment
+    // and the flags of the attach are that agent's.
+    let cfg = &Config { agent: app.kind_of(&name).unwrap_or_default(), ..app.cfg.clone() };
     let rec = app.store.get(&name);
     // Claude in Chrome, as the web UI's pane starts it (svc/open.rs).
-    let wants_chrome = cfg.chrome || rec.chrome;
+    let wants_chrome = (cfg.chrome || rec.chrome) && app.unsupported(&name, sbxw_core::agent_kind::Feature::Chrome).is_none();
     let chrome = match (wants_chrome, rt.block_on(app.sbx_for(&name))) {
         (true, Ok(sbx)) => rt.block_on(sbx.setting_bool(sbxw_core::chrome::SETTING, sbxw_core::chrome::SINCE)).unwrap_or_else(|e| {
             eprintln!("sbxw  warning: starting without --chrome, sbx's setting could not be read: {e:#}");
@@ -654,6 +667,7 @@ pub fn chat(name: Option<String>, config: PathBuf, no_web: bool, use_api_key: bo
         rebuild_template: false,
         remote_control: false,
         chrome: false,
+        agent: None,
     }, allow_host_access)
 }
 

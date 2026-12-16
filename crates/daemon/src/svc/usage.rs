@@ -16,9 +16,18 @@ impl App {
         self.usage.lock().unwrap().apply(r, now_ms());
     }
 
+    /// Whether a question for Anthropic's API can be asked through the
+    /// sandbox of this `sbx ls` row: its proxy adds the account's credentials
+    /// for the agent it runs, so only one whose agent signs in to Anthropic.
+    /// A sandbox of another agent, or of one sbxw does not run, is skipped.
+    pub(crate) fn asks_anthropic(&self, row: &sbxw_sbx::SandboxInfo) -> bool {
+        let rec = SandboxName::parse(&row.name).map(|n| self.store.get(&n)).unwrap_or_default();
+        crate::provision::existing_kind(&rec, &row.agent).is_some_and(|k| k.provider() == sbxw_core::accounts::Provider::Anthropic)
+    }
+
     /// One reading through whichever running sandbox answers first.
     async fn fetch_usage(&self) -> Result<(Reading, String), String> {
-        let running: Vec<String> = self.sbx.ls().await.into_iter().filter(|s| s.is_running()).map(|s| s.name).collect();
+        let running: Vec<String> = self.sbx.ls().await.into_iter().filter(|s| s.is_running() && self.asks_anthropic(s)).map(|s| s.name).collect();
         if running.is_empty() {
             return Err("no sandbox is running to ask through".into());
         }

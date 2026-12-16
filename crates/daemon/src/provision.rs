@@ -23,6 +23,7 @@ use crate::{bundled, cache};
 use crate::bus::{Event, ProvisionEvent};
 use crate::store::MountRecord;
 use anyhow::{anyhow, bail, Context, Result};
+use sbxw_core::agent_kind::{self, AgentKind, Feature};
 use sbxw_core::artifacts;
 use sbxw_core::config::Config;
 use sbxw_core::kits;
@@ -71,6 +72,66 @@ pub struct BringUp {
     pub git: Option<String>,
     /// Whether the config's host-access grants are checked here.
     pub consent: Consent,
+    /// The agent to create it with, when it is not the config's: the
+    /// person's own pick (the create dialog's control, `sbxw up --agent`),
+    /// or the recorded kind of the sandbox a Duplicate or a Recreate starts
+    /// from. `None`: the config's `agent`, which is read only once its grant
+    /// is approved. Only a new sandbox takes it: an existing one keeps the
+    /// agent it was created with.
+    pub agent: Option<AgentKind>,
+    /// `api_key` is the daemon's standing one (it was started with
+    /// `--use-api-key`), not asked for this sandbox: left out, with a line,
+    /// for an agent that takes none, where one asked for is refused.
+    pub standing_api_key: bool,
+}
+
+/// Refuse what `req` asks for itself that a sandbox of `kind` does not have,
+/// each with its sentence (`agent_kind::refusal`): Remote Control, Claude in
+/// Chrome, an API key. `kind` is `None` for an agent sbxw does not run.
+fn refuse_unsupported(kind: Option<AgentKind>, req: &BringUp) -> Result<()> {
+    let key = !req.standing_api_key && req.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+    for (asked, feature) in [(req.remote_control, Feature::RemoteControl), (req.chrome, Feature::Chrome), (key, Feature::ApiKey)] {
+        if let (true, Some(why)) = (asked, agent_kind::refusal(kind, feature)) {
+            bail!("{why}");
+        }
+    }
+    Ok(())
+}
+
+/// The agent of a sandbox that exists: what sbxw recorded when it is not the
+/// default, else what its `sbx ls` row says. `None` for an agent sbxw does
+/// not run: never Claude Code for want of a better answer.
+pub fn existing_kind(rec: &crate::store::SandboxRecord, sbx_agent: &str) -> Option<AgentKind> {
+    match rec.agent.is_default() {
+        false => Some(rec.agent),
+        true => AgentKind::from_sbx(sbx_agent),
+    }
+}
+
+/// Why no template is taken from a sandbox of `kind` (`sbx_agent` is what
+/// its `sbx ls` row names), or `None` for Claude Code. A template must never
+/// carry a sign-in, and where another agent keeps its one is not verified:
+/// the files a snapshot takes out first (`templates::SECRETS`) are sure for
+/// Claude Code only.
+pub fn template_refusal(kind: Option<AgentKind>, sbx_agent: &str) -> Option<String> {
+    match kind {
+        Some(AgentKind::Claude) => None,
+        Some(other) => Some(format!(
+            "a template cannot be taken from a {} sandbox yet: where {0} keeps its sign-in is not verified, so it could not be kept out of the template",
+            other.label()
+        )),
+        None => Some(format!("a template cannot be taken from a sandbox that runs {sbx_agent:?}, an agent sbxw does not run")),
+    }
+}
+
+/// Refuse a creation with `kind` on an sbx that was not checked with it,
+/// before any work is done for it. A sandbox that exists is reused whatever
+/// this sbx is, so it is let through: the bring-up says what it runs.
+async fn check_agent_or_reuse(sbx: &sbxw_sbx::Sbx, name: &sbxw_core::SandboxName, kind: AgentKind) -> Result<()> {
+    match sbx.check_agent(kind).await {
+        Err(e) if !sbx.exists(name).await => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// How a bring-up's config was reached, which decides whether its
@@ -360,6 +421,13 @@ impl App {
                 false => sbx.seen_version().map(|(a, b, c)| format!("{a}.{b}.{c}")),
             }
         });
+        // The person's own pick is known from the start: an sbx that was not
+        // checked with it refuses here, before the clone, the kits, the
+        // cache and the template.
+        let pick = req.agent;
+        if let Some(kind) = pick {
+            check_agent_or_reuse(&sbx, &req.name.name, kind).await?;
+        }
         if let Some(url) = &req.git {
             clock.time(step::GIT_CLONE, clone_if_missing(&host, url, &req.workspace)).await?;
         }
@@ -368,6 +436,13 @@ impl App {
             req.config = clock.time(step::REMOTE_CONFIG, remote_config(&host, &req.workspace)).await?;
         }
         let prepare = clock.begin(step::PREPARE);
+        // A file's `agent` is a grant. A pick stands in for it, so the file's
+        // is not asked about: an explicit Claude Code over a file that says
+        // Codex asks nothing, and a picked Codex is not the person's own
+        // click to approve again.
+        if pick.is_some() {
+            req.config.agent = AgentKind::default();
+        }
         match (&on_host, &req.consent) {
             (Some(_), Consent::Check(ok) | Consent::Checked(ok)) => {
                 let key = format!("{}:{}", req.name.host, req.workspace.join("sbxw.toml").display());
@@ -376,9 +451,23 @@ impl App {
             (None, Consent::Check(ok)) => self.check_consent(&req.config, None, ok)?,
             (None, Consent::Checked(_)) => {}
         }
+        // Only now is the file's agent read: its grant is approved.
+        let wanted_agent = match pick {
+            Some(kind) => kind,
+            None => {
+                check_agent_or_reuse(&sbx, &req.name.name, req.config.agent).await?;
+                req.config.agent
+            }
+        };
+        // What the request asks for itself and this agent does not have is
+        // refused before anything is recorded, created or started.
+        refuse_unsupported(Some(wanted_agent), &req)?;
+        // The config a new sandbox is created and later attached with names
+        // its agent, wherever the kind came from.
+        req.config.agent = wanted_agent;
         // What later attaches run with, as the project wrote it (no base kit,
         // no resolved paths): the file is not read again before the next `up`.
-        let snapshot = Box::new(req.config.clone());
+        let mut snapshot = Box::new(req.config.clone());
         // sbxw's own kit (Node.js) first, on every sandbox: everything sbxw
         // runs inside one needs it, and sbx 0.51's image has none.
         req.config.kits = kits::with_base(&req.config.kits);
@@ -433,6 +522,20 @@ impl App {
                 }
             }
         }
+        // The agent is fixed when a sandbox is created: one that exists keeps
+        // its own, whatever the file or the request names now.
+        let agent: Option<AgentKind> = match &initial {
+            Some(row) => {
+                self.sbx_agents.lock().unwrap().insert(name.clone(), row.agent.clone());
+                existing_kind(&before, &row.agent)
+            }
+            None => Some(wanted_agent),
+        };
+        if agent != Some(wanted_agent) {
+            refuse_unsupported(agent, &req)?;
+            snapshot.agent = agent.unwrap_or_default();
+        }
+        let has = |feature: Feature| agent.is_some_and(|k| k.supports(feature));
         let stopped = initial.as_ref().is_some_and(|i| i.is_stopped());
         let mut running = Some(initial.as_ref().is_some_and(|i| i.is_running()));
         let kind = match (existed, stopped, running) {
@@ -445,7 +548,7 @@ impl App {
             t.kind = kind.into();
             t.kits = cfg.kits.len();
         });
-        let (template, rebuild, background) = clock.time(step::TEMPLATE_CHECK, self.template_for(&req, cfg, existed, listed, &mut run)).await;
+        let (template, rebuild, background) = clock.time(step::TEMPLATE_CHECK, self.template_for(&req, cfg, existed, wanted_agent, listed, &mut run)).await;
         clock.set(|t| t.template.clone_from(&template));
         // A creation from the automatic template: no scratch warm of it runs
         // meanwhile, and its create warms sbx's image (noted below).
@@ -461,6 +564,22 @@ impl App {
 
         // ── Workspace ────────────────────────────────────────────────────
         run.step(progress::WORKSPACE);
+        // Said once per bring-up, and nothing else changes: no switch, no
+        // removal.
+        match (&initial, agent) {
+            (Some(_), Some(runs)) if runs != wanted_agent && (pick.is_some() || !wanted_agent.is_default()) => run.warn(format!(
+                "'{name}' runs {}, not {}: the agent is fixed when a sandbox is created, so it is reused as it is. \
+                 For {1}, create a sandbox under another name",
+                runs.label(),
+                wanted_agent.label()
+            )),
+            (Some(row), None) => run.warn(format!(
+                "'{name}' runs {:?}, an agent sbxw does not run ({}): it is reused as it is, with its terminal and none of sbxw's agent tooling",
+                row.agent,
+                AgentKind::words()
+            )),
+            _ => {}
+        }
         // The credentials kit would come back on every container swap, so
         // only creation can leave it out.
         let recorded_remote = before.remote_control;
@@ -479,9 +598,16 @@ impl App {
         };
         let record = clock.begin(step::RECORD);
         let remote = recorded_remote || (!existed && req.remote_control && native_remote.is_none());
-        let chrome = cfg.chrome || req.chrome || before.chrome;
+        // The file's `chrome` is for a Claude Code sandbox: with another
+        // agent it is left out, and said (the request's own is refused above).
+        let wants_chrome = cfg.chrome || req.chrome || before.chrome;
+        let chrome = wants_chrome && has(Feature::Chrome);
+        if let (true, Some(why)) = (wants_chrome, agent_kind::refusal(agent, Feature::Chrome)) {
+            run.warn(format!("{why}: '{name}' starts without --chrome"));
+        }
         self.store
             .update(name, |r| {
+                r.agent = agent.unwrap_or_default();
                 r.remote_control = remote;
                 r.chrome |= req.chrome;
                 r.workspace = Some(req.workspace.clone());
@@ -655,8 +781,9 @@ impl App {
                 ro_mounts.push(dir);
             }
             let opts = CreateOpts {
-                // Claude Code, as before: `cfg.agent` is not read here yet.
-                agent: Default::default(),
+                // The checked kind: the person's pick, else the file's once
+                // its grant was approved, else Claude Code.
+                agent: wanted_agent,
                 workspace: primary,
                 ro_mounts,
                 kits: kit_refs,
@@ -759,25 +886,35 @@ impl App {
         // The proxy sees host.docker.internal as localhost:<port>.
         own_allow.push(format!("localhost:{agent_port}"));
         let allow = [own_allow.as_slice(), cfg.network_allow.as_slice()].concat().join(",");
-        let batch = Tooling::new()
-            .agent_token(&token)
-            .trust_workspace(&workspace)
-            .artifact_hook()
-            .status_hooks(&agent_port)
-            .usage_statusline(&agent_port)
-            .relay(&agent_port);
         // Jarvis: its role and its proposal tools, and no /lead (one session,
         // no threads).
         let jarvis = crate::svc::jarvis_sandbox::is_jarvis_name(name);
-        // The status-label guidance (or its removal) for a project's agent;
-        // Jarvis's answers are read aloud, where a label would be noise.
-        let batch = match jarvis {
-            true => crate::svc::jarvis_sandbox::with_jarvis_tooling(batch, &agent_port),
-            false => batch.lead_command().emphasis(self.emphasis_guidance(name).as_deref()),
+        let claude_tooling = has(Feature::ClaudeTooling);
+        let batch = match claude_tooling {
+            true => {
+                let batch = Tooling::new()
+                    .agent_token(&token)
+                    .trust_workspace(&workspace)
+                    .artifact_hook()
+                    .status_hooks(&agent_port)
+                    .usage_statusline(&agent_port)
+                    .relay(&agent_port);
+                // The status-label guidance (or its removal) for a project's agent;
+                // Jarvis's answers are read aloud, where a label would be noise.
+                let batch = match jarvis {
+                    true => crate::svc::jarvis_sandbox::with_jarvis_tooling(batch, &agent_port),
+                    false => batch.lead_command().emphasis(self.emphasis_guidance(name).as_deref()),
+                };
+                // The firecrawl MCP server and its guidance follow the kit: taken out
+                // again at the next bring-up once the kit is off the list.
+                batch.firecrawl(!jarvis && kits::uses_firecrawl(&cfg.kits))
+            }
+            // Another agent: the token only. Everything else of the batch is
+            // written into Claude Code's own files (its settings, its hooks,
+            // its status line, its trust entry, its commands), and sbxw
+            // writes nothing into another agent's.
+            false => Tooling::new().agent_token(&token),
         };
-        // The firecrawl MCP server and its guidance follow the kit: taken out
-        // again at the next bring-up once the kit is off the list.
-        let batch = batch.firecrawl(!jarvis && kits::uses_firecrawl(&cfg.kits));
         if up {
             run.step(progress::TOOLING);
         }
@@ -807,6 +944,7 @@ impl App {
                      sbxw's base kit installs it at creation: recreate the sandbox (`sbxw rm {name}` then `sbxw up {name}`), \
                      after saving anything outside the workspace.\n{e:#}"
                 )),
+                Err(e) if !claude_tooling => run.warn(format!("could not install sbxw's agent token: {e:#}")),
                 Err(e) => run.warn(format!(
                     "could not install the agent tooling (token, trust, hooks, statusLine, relay): {e:#}"
                 )),
@@ -947,7 +1085,10 @@ impl App {
         }
 
         if let Some(key) = req.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty() && !remote) {
-            if trusted {
+            if let Some(why) = agent_kind::refusal(agent, Feature::ApiKey) {
+                // The daemon's standing key (one asked for was refused above).
+                run.info(format!("{why}: the daemon's ANTHROPIC_API_KEY is not stored for '{name}'"));
+            } else if trusted {
                 run.info("storing ANTHROPIC_API_KEY as the global `anthropic` secret");
                 clock.time(step::SECRET, sbx.secret_set("anthropic", key, None)).await.context("failed to store the anthropic secret")?;
             } else {
@@ -1021,7 +1162,30 @@ impl App {
     /// The third value, when a template is built in the background, says
     /// why this creation goes without one (for the bring-up's summary).
     /// `listed`: sbx's template list, when it was asked beside `sbx ls`.
-    async fn template_for(&self, req: &BringUp, cfg: &Config, existed: bool, listed: Option<Result<Vec<sbxw_sbx::TemplateInfo>>>, run: &mut Run<'_>) -> (Option<String>, bool, Option<String>) {
+    ///
+    /// A template is a snapshot of a Claude Code sandbox: sbxw saves one from
+    /// no other agent (`App::save_template` refuses, and the builder of an
+    /// automatic one is Claude Code's). So a template is per agent by being
+    /// Claude Code's alone: a sandbox created with another agent starts from
+    /// sbx's image, and neither uses, rebuilds nor asks for one.
+    async fn template_for(&self, req: &BringUp, cfg: &Config, existed: bool, agent: AgentKind, listed: Option<Result<Vec<sbxw_sbx::TemplateInfo>>>, run: &mut Run<'_>) -> (Option<String>, bool, Option<String>) {
+        if !existed && !agent.is_default() {
+            match (req.config.template_mode(), req.template) {
+                (templates::Mode::Off, _) => {}
+                (templates::Mode::Tag(t), _) => run.warn(format!(
+                    "template {t} is not used: a template is a snapshot of a Claude Code sandbox, and '{}' is created with {} from sbx's image",
+                    req.name,
+                    agent.label()
+                )),
+                (templates::Mode::Auto, templates::Choice::Rebuild) => run.warn(format!(
+                    "the automatic template is not rebuilt from '{}': a template is a snapshot of a Claude Code sandbox, and this one runs {}",
+                    req.name,
+                    agent.label()
+                )),
+                (templates::Mode::Auto, _) => run.info(format!("no template for {}: creating from sbx's image", agent.label())),
+            }
+            return (None, false, None);
+        }
         if existed {
             if req.template == templates::Choice::Rebuild {
                 run.warn(format!(
@@ -1123,7 +1287,8 @@ impl App {
     /// [`App::template_for`] asks itself when nothing was fetched.
     fn auto_template_to_check(&self, req: &BringUp, cfg: &Config, before: &crate::store::SandboxRecord) -> bool {
         use templates::{Choice, Freshness};
-        if req.config.template_mode() != templates::Mode::Auto || !before.kits.is_empty() {
+        // Only Claude Code is created from a template (`template_for`).
+        if req.config.template_mode() != templates::Mode::Auto || !before.kits.is_empty() || !req.config.agent.is_default() {
             return false;
         }
         let (sbx, sbxw) = self.template_versions();
@@ -1447,7 +1612,11 @@ impl App {
         let workspace = self.root_on(&sb).await?.join(folder).join(n.as_str());
         host.fs.create_dir_all(&workspace).await.with_context(|| format!("creating {}", workspace.display()))?;
         let opts = CreateOpts {
-            agent: Default::default(),
+            // The daemon's own sandboxes (a template's builder, its warmer,
+            // the kit cache's filler) are Claude Code, whatever the project's
+            // agent: a template is Claude Code's, and the cache holds the
+            // kits' downloads, which no agent decides.
+            agent: AgentKind::Claude,
             workspace: workspace.to_string_lossy().into_owned(),
             ro_mounts,
             kits,
@@ -1626,7 +1795,12 @@ impl App {
         }
         for (path, data) in &kept {
             if let Err(e) = sbx.write_file(name, path, data, true).await {
-                warnings.push(format!("could not put {path} back after the snapshot ({e:#}) — `sbxw up {name}` reinstalls it"));
+                // Only the token is reinstalled by a bring-up: a sign-in file is the agent's own.
+                let then = match *path == templates::SECRETS[0] {
+                    true => format!("`sbxw up {name}` reinstalls it"),
+                    false => "sign in again in the sandbox".to_string(),
+                };
+                warnings.push(format!("could not put {path} back after the snapshot ({e:#}) — {then}"));
             }
         }
         if stopped && !keep_running {
@@ -2134,6 +2308,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Checked(vec![]),
+            agent: None,
+            standing_api_key: false,
         }
     }
 
@@ -2584,6 +2760,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Checked(vec![]),
+            agent: None,
+            standing_api_key: false,
         };
         let e = format!("{:#}", app.provision(req(&other), None).await.unwrap_err());
         assert!(e.contains("was created on") && e.contains(&own.display().to_string()), "{e}");
@@ -2620,6 +2798,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Check(approved),
+            agent: None,
+            standing_api_key: false,
         };
         write("workspaces = [\"/Users/me/data\"]\n");
         let line = "mount (read-write): /Users/me/data".to_string();
@@ -2679,6 +2859,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Check(approved),
+            agent: None,
+            standing_api_key: false,
         };
         write("workdir = \"web\"\n[[carve]]\npath = \"secret\"\naccess = \"none\"\n");
         let warnings = app.provision(req(vec![]), None).await.unwrap();
@@ -2738,6 +2920,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Checked(vec![]),
+            agent: None,
+            standing_api_key: false,
         };
         let adds = || fake.log().iter().filter(|c| c.starts_with("kit add myapp")).cloned().collect::<Vec<_>>();
         let waiting = || app.kit_approvals.lock().unwrap().get(&myapp).cloned().unwrap_or_default();
@@ -2820,6 +3004,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Checked(vec![]),
+            agent: None,
+            standing_api_key: false,
         }
     }
 
@@ -2922,6 +3108,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Checked(vec![]),
+            agent: None,
+            standing_api_key: false,
         };
         let e = format!("{:#}", app.provision(req, None).await.unwrap_err());
         assert!(e.contains(&format!("{}: kit spec v2", old.display())), "{e}");
@@ -2971,6 +3159,8 @@ mod tests {
                     chrome: false,
                     git: None,
                     consent: Consent::Checked(vec![]),
+                    agent: None,
+                    standing_api_key: false,
                 },
                 Some(sink),
             )
@@ -3042,6 +3232,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Checked(vec![]),
+            agent: None,
+            standing_api_key: false,
         };
         app.provision(req.clone(), None).await.unwrap();
         let log = fake.log();
@@ -3094,6 +3286,8 @@ mod tests {
             chrome: true,
             git: None,
             consent: Consent::Checked(vec![]),
+            agent: None,
+            standing_api_key: false,
         };
         let warnings = app.provision(req, None).await.unwrap();
         let rec = app.store.get(sbxw_core::SandboxRef::parse("myapp").unwrap());
@@ -3140,6 +3334,8 @@ mod tests {
                     chrome: false,
                     git: None,
                     consent: Consent::Checked(vec![]),
+                    agent: None,
+                    standing_api_key: false,
                 },
                 None,
             )
@@ -3184,6 +3380,8 @@ mod tests {
                 chrome: false,
                 git: None,
                 consent: Consent::Checked(vec![]),
+                agent: None,
+                standing_api_key: false,
             }
         };
         app.provision(up("a"), None).await.unwrap();
@@ -3239,6 +3437,8 @@ mod tests {
             chrome: false,
             git: None,
             consent: Consent::Checked(vec![]),
+            agent: None,
+            standing_api_key: false,
         };
         app.provision(req, None).await.unwrap();
         let kit = app.store.paths.volumes_kit(sbxw_core::SandboxRef::parse("myapp").unwrap());

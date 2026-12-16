@@ -6,6 +6,7 @@ use crate::git;
 use crate::host::Host;
 use crate::provision::{BringUp, Consent};
 use anyhow::{anyhow, bail, Context, Result};
+use sbxw_core::agent_kind::{self, AgentKind, Feature};
 use sbxw_core::config::Config;
 use sbxw_core::envexport;
 use sbxw_core::envfile;
@@ -113,6 +114,28 @@ pub struct CreateForm {
     pub approved: Vec<String>,
     /// Folders kept out of the sandbox or read-only, chosen in the dialog.
     pub carve: Vec<sbxw_core::config::Carve>,
+    /// The agent the person picked in the dialog. `None` (a request without
+    /// the field): the daemon config's `agent`, once its grant is approved.
+    pub agent: Option<AgentKind>,
+}
+
+/// The agents a sandbox can be created with, for the create dialog: each
+/// with its name and the features it lacks, every word from the core's lists
+/// (`AgentKind::ALL`, `Feature::ALL`, `agent_kind::refusal`). The tooling
+/// batch is not a control of any screen, so it is not listed.
+pub fn agents_offered() -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = AgentKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let unsupported: Vec<serde_json::Value> = Feature::ALL
+                .into_iter()
+                .filter(|f| *f != Feature::ClaudeTooling)
+                .filter_map(|f| kind.refusal(f).map(|reason| serde_json::json!({ "feature": f, "reason": reason })))
+                .collect();
+            serde_json::json!({ "id": kind, "label": kind.label(), "unsupported": unsupported })
+        })
+        .collect();
+    serde_json::Value::Array(rows)
 }
 
 /// The create dialog's carves and mounts as the planner sees them, for the
@@ -126,7 +149,46 @@ pub fn carve_extras(cfg: &Config, mounts: &[(String, bool)]) -> Vec<sbxw_core::c
 }
 
 impl App {
+    /// Which agent a sandbox runs: what sbxw recorded at its creation, else
+    /// what `sbx ls` last named for it (one made outside sbxw, or by an sbxw
+    /// from before the record had the field), else Claude Code, which is
+    /// what every sandbox sbxw made before then runs. `None` for an agent
+    /// sbxw does not run: it has no feature of sbxw's beyond its terminal,
+    /// and is never taken for Claude Code. Asks sbx nothing.
+    pub fn kind_of(&self, sb: &SandboxRef) -> Option<AgentKind> {
+        let rec = self.store.get(sb);
+        if !rec.agent.is_default() {
+            return Some(rec.agent);
+        }
+        match self.sbx_agents.lock().unwrap().get(sb) {
+            Some(named) => AgentKind::from_sbx(named),
+            None => Some(AgentKind::Claude),
+        }
+    }
+
+    /// Why `sb` does not get `feature`, as the sentence to show, or `None`
+    /// when its agent has it.
+    pub fn unsupported(&self, sb: &SandboxRef, feature: Feature) -> Option<String> {
+        agent_kind::refusal(self.kind_of(sb), feature)
+    }
+
+    /// Remember the agent each listed sandbox runs, as sbx names it.
+    fn note_agents(&self, items: &[SandboxItem]) {
+        let mut seen = self.sbx_agents.lock().unwrap();
+        for item in items.iter().filter(|i| i.unreachable_since.is_none()) {
+            if let Ok(sb) = SandboxRef::parse(&item.name) {
+                seen.insert(sb, item.agent.clone());
+            }
+        }
+    }
+
     pub async fn sandboxes(&self) -> Vec<SandboxItem> {
+        let items = self.list_sandboxes().await;
+        self.note_agents(&items);
+        items
+    }
+
+    async fn list_sandboxes(&self) -> Vec<SandboxItem> {
         // Two independent `sbx` calls: run side by side, not one after the other.
         let (listed, pending) = tokio::join!(self.sbx.ls(), self.sbx.approvals());
         // Which sbx made each sandbox sbxw knows, asked of `sbx inspect` once
@@ -245,7 +307,8 @@ impl App {
                         let rec = self.store.get(&sb);
                         out.push(SandboxItem {
                             name: sb.to_string(),
-                            agent: "claude".into(),
+                            // Not asked: what sbxw recorded it was created with.
+                            agent: rec.agent.sbx_agent().into(),
                             status: rec.last_status.clone().unwrap_or_else(|| "unknown".into()),
                             workspace: rec.workspace.map(|w| w.to_string_lossy().into_owned()),
                             chat: false,
@@ -298,6 +361,8 @@ impl App {
                 self.history_forget(n);
                 self.browser_forget(n);
                 self.store.forget(*n);
+                // A sandbox made again under this name may run another agent.
+                self.sbx_agents.lock().unwrap().remove(*n);
             }
             self.forget_remote(&gone);
             failed.extend(
@@ -323,7 +388,7 @@ impl App {
     /// A bring-up from the browser: the daemon's config, the dialog's ports,
     /// and the other repos it mounts beside the workspace as `(path, readonly)`.
     pub async fn create(self: &Arc<Self>, name: SandboxRef, path: &str, form: CreateForm, sink: Option<Sink>) -> Result<Vec<String>> {
-        let CreateForm { mounts, ports: extra, template, remote_control, chrome, kit_mounts, approved, carve } = form;
+        let CreateForm { mounts, ports: extra, template, remote_control, chrome, kit_mounts, approved, carve, agent } = form;
         // Before "already exists", which would send the person to remove it.
         if let Some(why) = crate::svc::jarvis_sandbox::reserved(&name) {
             bail!("{why}");
@@ -348,6 +413,12 @@ impl App {
             extra.len()
         );
         let mut cfg = self.daemon_config();
+        // The agent picked in the dialog is the person's own choice and
+        // stands in for the file's, which is then not asked about. Without a
+        // pick the file's `agent` stays, and is a grant like the others.
+        if agent.is_some() {
+            cfg.agent = AgentKind::default();
+        }
         // The file's grants, before the folders the person picked in the
         // dialog join them: those need no second yes.
         self.check_consent(&cfg, None, &approved)?;
@@ -360,6 +431,7 @@ impl App {
         req.remote_control = remote_control;
         req.chrome = chrome;
         req.carve = carve;
+        req.agent = agent;
         self.provision(req, sink).await
     }
 
@@ -396,6 +468,16 @@ impl App {
         serde_json::json!({ "auto": true, "current": { "sbx": sbx, "sbxw": sbxw }, "template": state })
     }
 
+    /// What the create dialog reads when it opens: [`App::template_status`],
+    /// and `agents`, the agents it offers ([`agents_offered`]).
+    pub fn create_defaults(&self) -> serde_json::Value {
+        let mut out = self.template_status();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("agents".into(), agents_offered());
+        }
+        out
+    }
+
     /// Every saved template, each marked with what sbxw makes of it: the one
     /// `template` in sbxw.toml names, and the automatic ones it keeps.
     pub async fn templates(&self) -> Result<serde_json::Value> {
@@ -429,8 +511,13 @@ impl App {
             bail!("'{tag}' is not a template tag");
         }
         let sbx = self.sbx_for(name).await?;
-        if !sbx.exists(&name.name).await {
+        let Some(row) = sbx.lookup(&name.name).await else {
             bail!("no sandbox named '{name}'");
+        };
+        // Only from Claude Code: a template must never carry a sign-in, and
+        // where another agent keeps its one is not verified.
+        if let Some(why) = crate::provision::template_refusal(crate::provision::existing_kind(&self.store.get(name), &row.agent), &row.agent) {
+            bail!("{why}");
         }
         let mut warnings = Vec::new();
         if !sbx.is_running(&name.name).await {
@@ -482,6 +569,9 @@ impl App {
             chrome: false,
             git: None,
             consent,
+            agent: None,
+            // The daemon's own, not asked for this sandbox.
+            standing_api_key: true,
         }
     }
 
@@ -519,10 +609,15 @@ impl App {
         if self.sbx_for(&new).await?.exists(&new.name).await {
             bail!("a sandbox named '{new}' already exists");
         }
+        // The source's kind, never a file read again.
+        let Some(kind) = self.kind_of(source) else {
+            bail!("'{source}' runs an agent sbxw does not run ({}): it cannot be duplicated", AgentKind::words());
+        };
         let cfg = self.config_for(source).await;
-        tracing::info!("duplicating '{source}' as '{new}' (workspace {})", ws.display());
+        tracing::info!("duplicating '{source}' as '{new}' (workspace {}, agent {kind})", ws.display());
         // The source's recorded config, approved when it was brought up.
         let mut req = self.bring_up_request(new, ws, cfg, vec![], false, Consent::Checked(vec![]));
+        req.agent = Some(kind);
         req.carve = self.store.get(source).carve.map(|c| c.extra).unwrap_or_default();
         self.provision(req, None).await
     }
@@ -550,10 +645,17 @@ impl App {
             bail!("'{name}' is a chat: removing it deletes its workspace — start a new chat instead");
         }
         let ws = rec.workspace.clone().ok_or_else(|| anyhow!("sbxw doesn't know which workspace '{name}' was created on — remove it and create it again by hand"))?;
+        // The recorded kind, read before the removal forgets it; never a
+        // file read again. Refused before anything is removed.
+        let Some(kind) = self.kind_of(name) else {
+            bail!("'{name}' runs an agent sbxw does not run ({}): it cannot be recreated by sbxw", AgentKind::words());
+        };
+        self.sbx_for(name).await?.check_agent(kind).await?;
         let cfg = self.config_for(name).await;
-        tracing::info!("recreating '{name}' on {}", ws.display());
+        tracing::info!("recreating '{name}' on {} (agent {kind})", ws.display());
         self.remove(std::slice::from_ref(name)).await?;
         let mut req = self.bring_up_request(name.clone(), ws, cfg, vec![], false, Consent::Checked(vec![]));
+        req.agent = Some(kind);
         // The creation's folders come back with it; the ones added since are
         // added again once it runs, so the dialog can still remove them.
         let (added, created): (Vec<_>, Vec<_>) = rec.mounts.into_iter().partition(|m| m.added);

@@ -63,6 +63,12 @@ impl App {
     }
 
     async fn remote_state_read(&self, sandbox: &SandboxRef, kind: &SessionKind, fresh: bool) -> Result<RemoteState> {
+        // Every way in reads the state first (the panes' poll, the Remote
+        // button, the switch to a login): an agent without Remote Control is
+        // refused here, before the sandbox is asked or typed into.
+        if let Some(why) = self.unsupported(sandbox, sbxw_core::agent_kind::Feature::RemoteControl) {
+            bail!("{why}");
+        }
         let probe = self.remote_probe(sandbox, fresh).await?;
         let active = match self.session_dir(sandbox, kind).await {
             Some(dir) => remote::active_in(&probe, &dir, kind.thread().map(|t| t.as_str())),

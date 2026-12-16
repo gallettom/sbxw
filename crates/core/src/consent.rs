@@ -220,7 +220,9 @@ pub struct NeedsApproval {
 
 impl std::fmt::Display for NeedsApproval {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "{} asks for host access you have not approved yet:", self.config)?;
+        // "Access", not "host access": a line may grant the sandbox something
+        // of this machine, or (the agent's) send the project to another provider.
+        writeln!(f, "{} asks for access you have not approved yet:", self.config)?;
         for g in &self.grants {
             writeln!(f, "  {g}")?;
         }

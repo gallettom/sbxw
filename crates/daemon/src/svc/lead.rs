@@ -208,6 +208,11 @@ impl App {
     /// types it once the agent is idle, for [`LEAD_WAIT_MAX_MS`] at most.
     /// Idempotent: a lead already asked for, activating or leading is left.
     pub async fn lead_request(self: &Arc<Self>, sandbox: &SandboxRef) -> Result<(), String> {
+        // Team mode needs an agent that has it: refused before anything is
+        // installed, opened or typed.
+        if let Some(why) = self.unsupported(sandbox, sbxw_core::agent_kind::Feature::Lead) {
+            return Err(why);
+        }
         if self.lead_pending_of(sandbox).is_some() || self.leading().contains(&sandbox.to_string()) {
             return Ok(());
         }
@@ -319,6 +324,10 @@ impl App {
     /// plans lacks its tools).
     pub(crate) async fn lead_install(&self, sandbox: &SandboxRef) -> Result<(), String> {
         use sbxw_core::tooling::Tooling;
+        // `/lead` is a Claude Code command, written into its own files.
+        if let Some(why) = self.unsupported(sandbox, sbxw_core::agent_kind::Feature::Lead) {
+            return Err(why);
+        }
         let token = self.store.token(sandbox).map_err(|e| format!("{e:#}"))?;
         let batch = Tooling::new()
             .agent_token(&token)
