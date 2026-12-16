@@ -1794,10 +1794,13 @@ gauges at once: each becomes its mark and its words ("Claude Code 5h 11% ·
 nothing else (the same extras inline as with the words, and the bar not
 compact); (2) the gauges go into the "…" menu like any extra of their rank,
 Codex's before Claude Code's (a menu row is the same label and mark); an
-amber gauge stays inline longest. With both gauges from `fixtures/shell/
-usage-codex.json`: bars from about 1560 pt of window, words down to about
-1000 pt, then the menu (`the_usage_bars_go_first_and_the_words_stay` holds
-the order, not the widths).
+amber gauge stays inline longest. Measured in 40 pt steps of the window's
+width, sidebar shown: with both gauges (`fixtures/shell/usage-codex.json`)
+the bars hold down to about 1040 pt, the words to about 680 pt, Codex's
+gauge is in the menu at 640 pt and Claude Code's at 600 pt; with Claude
+Code's alone (`usage-a.json`) the bars hold to about 840 pt and the words
+to about 520 pt. `the_usage_bars_go_first_and_the_words_stay` holds the
+order, down and back up, not the widths.
 
 The core prepares what the screen draws (`data.app.topbar.gauges[id]`), so
 `topbar.luau` measures nothing. Daemon text stays text: a window's label is

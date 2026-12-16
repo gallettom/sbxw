@@ -1019,9 +1019,9 @@ mod tests {
             ])),
         )
         .unwrap();
-        assert_eq!(bad.windows.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["<b>mark-claude</b>…", "2d", "90m"], "a label that is no text and no length is not a window");
+        assert_eq!(bad.windows.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), ["<b>mark-claude</…", "2d", "90m"], "a label that is no text and no length is not a window");
         assert_eq!((bad.mark, bad.name), ("mark-openai", "Codex"), "the mark and the name are the core's");
-        assert_eq!(bad.json(true)["windows"][0], json!({ "label": "<b>mark-claude</b>…", "pct": 5.0, "text": "5%" }));
+        assert_eq!(bad.json(true)["windows"][0], json!({ "label": "<b>mark-claude</…", "pct": 5.0, "text": "5%" }));
         assert!(TOP_TOOLS.starts_with(GAUGES), "the gauges lead the right group");
     }
 

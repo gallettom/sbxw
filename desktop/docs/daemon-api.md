@@ -143,8 +143,8 @@ waiting (amber).
 
 | Area (where) | Routes | Notes |
 |---|---|---|
-| Status bar (`src/shell/statusbar.rs`, STATUSBAR.md) | `GET /api/stats`, bus event `stats` (every 5 s) | each running sandbox's CPU and memory (nulls where no recent report), the daemon's own, the total; `GET /api/sandboxes` items carry `cost_usd` (the sessions' cost so far), and `GET /api/sessions` items a `model`; a Codex sandbox's item also carries `tokens` (`{input, cached_input, output, reasoning_output}`, each a number or null, or null), `cost_by: "sbxw"` (its `cost_usd` is sbxw's estimate, or null) and `unpriced` (model names with tokens and no price): docs/screens.md, "The cost entry" |
-| Top bar usage (`src/shell/bar.rs`, `Gauge`) | `GET /api/usage` (every 30 s) | Claude Code's gauge: `five_hour_pct`, `seven_day_pct`, `five_hour_resets_at`, `seven_day_resets_at`, `updated_ms`. Codex's: `codex`, null or absent (no gauge) or `{windows: [{minutes, label, pct, resets_at}], read_at}` (`resets_at` and `read_at` unix seconds or null; `windows` empty before a first reading): docs/screens.md, "The usage gauges" |
+| Status bar (`src/shell/statusbar.rs`, STATUSBAR.md) | `GET /api/stats`, bus event `stats` (every 5 s) | each running sandbox's CPU and memory (nulls where no recent report), the daemon's own, the total; `GET /api/sandboxes` items carry `cost_usd` (the sessions' cost so far), and `GET /api/sessions` items a `model` |
+| Top bar usage | `GET /api/usage` (every 30 s) | `five_hour_pct`, `seven_day_pct` |
 | Keyword pills (`src/feat/emphasis.rs`, EMPHASIS.md) | `GET /api/emphasis`, bus event `emphasis` (on every change and after every sandbox bring-up) | `{enabled, guidance, unknown_tone, tones, max_word, max_detail, families: [{word, tone, also, use}], words: {word: tone}, sandboxes: {ref: bool}}`; `sandboxes` is the effective switch per sandbox, a sandbox not listed follows `enabled`. Read only: the switch changes through Jarvis |
 
 The terminal (`/ws`, above) with `size=1`: `{"type":"size","cols","rows","owner"}`

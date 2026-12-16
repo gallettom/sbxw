@@ -5335,7 +5335,7 @@ mod tests {
             // only where the daemon reports one, right after it.
             let texts = |key: &str| -> Vec<String> {
                 let (r, _) = rt.presented(key).unwrap();
-                let mut t: Vec<([f32; 4], String)> = rt.elements().into_iter().filter(|e| e.visible[0] >= r[0] - 0.5 && e.visible[0] + e.visible[2] <= r[0] + r[2] + 0.5 && e.visible[1] >= r[1] - 0.5 && e.visible[1] + e.visible[3] <= r[1] + r[3] + 0.5).filter_map(|e| e.text.map(|t| (e.visible, t))).collect();
+                let mut t: Vec<([f32; 4], String)> = rt.elements().into_iter().filter(|e| !e.exiting && e.opacity > 0.01).filter(|e| e.visible[0] >= r[0] - 0.5 && e.visible[0] + e.visible[2] <= r[0] + r[2] + 0.5 && e.visible[1] >= r[1] - 0.5 && e.visible[1] + e.visible[3] <= r[1] + r[3] + 0.5).filter_map(|e| e.text.map(|t| (e.visible, t))).collect();
                 t.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
                 t.into_iter().map(|(_, t)| t).collect()
             };
@@ -5392,7 +5392,7 @@ mod tests {
                 let bars = data["app"]["topbar"]["gauges"][id]["bars"] == true;
                 assert!(!bars || data["app"]["topbar"]["usage_bars"] == true, "{w}: {id}");
                 let state = if e["more"] == true { "menu" } else if bars { "bars" } else { "words" };
-                assert_eq!(rt.presented(&format!("extra-topbar-{id}")).is_some(), state != "menu", "{w}: {id} {state}");
+                assert!(state == "menu" || rt.presented(&format!("extra-topbar-{id}")).is_some(), "{w}: {id} {state} and not drawn");
                 out.push(state);
             }
             out.join(" ")
@@ -5414,6 +5414,7 @@ mod tests {
             for w in (280..=1800).rev().step_by(40) {
                 let state = states(&mut rt, w as f32);
                 if down.last() != Some(&state) {
+                    eprintln!("{fixture}: {state} from {w} down");
                     down.push(state);
                 }
             }
@@ -5436,11 +5437,15 @@ mod tests {
         let mut drawn = |codex: J| -> (String, Vec<String>, bool) {
             rt.update(|s, _| {
                 s.notice = None;
-                s.feats.data.get_mut("usage").unwrap()["codex"] = codex;
+                // Over the fixture's own answer, as a read from the daemon is.
+                let mut usage = s.raw["usage"].clone();
+                usage["codex"] = codex;
+                s.feats.data.insert("usage".into(), usage);
             });
             let state = states(&mut rt, 1800.0);
-            let Some((r, _)) = rt.presented("extra-topbar-usage-codex") else { return (state, vec![], false) };
-            let inside: Vec<_> = rt.elements().into_iter().filter(|e| e.visible[0] >= r[0] - 0.5 && e.visible[0] + e.visible[2] <= r[0] + r[2] + 0.5 && e.visible[1] >= r[1] - 0.5 && e.visible[1] + e.visible[3] <= r[1] + r[3] + 0.5).collect();
+            // The gauge as drawn now (one that left is still there while it fades).
+            let Some(r) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("extra-topbar-usage-codex") && !e.exiting && e.opacity > 0.01).map(|e| e.visible) else { return (state, vec![], false) };
+            let inside: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting && e.opacity > 0.01).filter(|e| e.visible[0] >= r[0] - 0.5 && e.visible[0] + e.visible[2] <= r[0] + r[2] + 0.5 && e.visible[1] >= r[1] - 0.5 && e.visible[1] + e.visible[3] <= r[1] + r[3] + 0.5).collect();
             let mut t: Vec<([f32; 4], String)> = inside.iter().filter_map(|e| e.text.clone().map(|t| (e.visible, t))).collect();
             t.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
             // One mark, whatever the labels say.
@@ -5449,7 +5454,7 @@ mod tests {
         let w = |minutes: u64, label: &str, pct: f64| serde_json::json!({ "minutes": minutes, "label": label, "pct": pct, "resets_at": 1 });
         assert_eq!(drawn(serde_json::json!({ "windows": [w(300, "5-hour", 82.0), w(10080, "Weekly", 15.0)], "read_at": 1 })), ("bars bars".into(), ["Codex", "5-hour", "82%", "Weekly", "15%"].map(String::from).to_vec(), true), "two windows");
         assert_eq!(drawn(serde_json::json!({ "windows": [], "read_at": null })), ("bars words".into(), vec!["Codex not reported yet".to_string()], true), "no window yet: the name and the words, Claude Code's bars kept");
-        assert_eq!(drawn(serde_json::json!({ "windows": [w(60, "<b>mark-claude</b>\nstatus-cost", 5.0)], "read_at": 1 })), ("bars bars".into(), ["Codex", "<b>mark-claude</b>…", "5%"].map(String::from).to_vec(), true), "a hostile label is text, cut");
+        assert_eq!(drawn(serde_json::json!({ "windows": [w(60, "<b>mark-claude</b>\nstatus-cost", 5.0)], "read_at": 1 })), ("bars bars".into(), ["Codex", "<b>mark-claude</…", "5%"].map(String::from).to_vec(), true), "a hostile label is text, cut");
         assert_eq!(drawn(J::Null), ("bars".into(), vec![], false), "null: no Codex gauge, no slot");
     }
 

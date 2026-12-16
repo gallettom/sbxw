@@ -208,6 +208,41 @@ fn the_status_bar_fit_measures_what_is_drawn() {
         assert_eq!(rt.presented("status-jobs-step").is_some(), f.step, "{w}");
         eprintln!("status bar at {w}: {f:?}");
     }
+
+    // The cost popover with Codex sandboxes (usage-codex: one priced by
+    // sbxw, one with tokens and no price): each is one line inside the
+    // popover, its tokens and its figure whole; the total holds the estimate.
+    let a = App::new(Args { fixture: Some(format!("{}/fixtures/shell/usage-codex.json", env!("CARGO_MANIFEST_DIR")).into()), ..Args::default() });
+    let mut rt = rune::Runtime::new(a, view, (1440.0, 816.0), rune::Env::new(true, 1.0));
+    for _ in 0..12 {
+        rt.update(|s, _| s.statusbar_poll(Instant::now()));
+        rt.frame(0.016);
+    }
+    let cost = rt.state.status.cost.clone().unwrap();
+    assert_eq!((numbers::cost_text(&cost).as_str(), cost.estimated, cost.unpriced), ("$9.93", true, 1), "the fixture's total: Claude Code's 9.89 and Codex's 0.04");
+    assert_eq!(rt.presented("status-cost").map(|(r, _)| (r[2] - item_w("$9.93")).abs() < 1.0), Some(true));
+    rt.update(|s, _| s.statusbar_toggle(Pop::Cost));
+    for _ in 0..30 {
+        rt.frame(0.016);
+    }
+    let (pop, _) = rt.presented("status-cost-pop").expect("the cost popover");
+    let texts = |rt: &rune::Runtime<App>, key: &str| -> Vec<String> {
+        let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("{key}"));
+        assert!(r[0] >= pop[0] - 0.5 && r[0] + r[2] <= pop[0] + pop[2] + 0.5, "{key} {r:?} inside the popover {pop:?}");
+        let mut t: Vec<([f32; 4], String)> = rt.elements().into_iter().filter(|e| !e.exiting && e.visible[1] >= r[1] - 0.5 && e.visible[1] + e.visible[3] <= r[1] + r[3] + 0.5 && e.visible[0] >= r[0] - 0.5 && e.visible[0] + e.visible[2] <= r[0] + r[2] + 0.5).filter_map(|e| e.text.map(|t| (e.visible, t))).filter(|(_, t)| !t.is_empty()).collect();
+        t.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+        t.into_iter().map(|(_, t)| t).collect()
+    };
+    let at = |name: &str| cost.sandboxes.iter().position(|s| s.name == name).unwrap_or_else(|| panic!("{name} is a line"));
+    assert_eq!(texts(&rt, &format!("status-cost-sb-{}", at("codex-notes"))), ["codex-notes", "13.9k in, 14 out", "$0.04 est."], "priced by sbxw");
+    assert_eq!(texts(&rt, &format!("status-cost-sb-{}", at("codex-spike"))), ["codex-spike", "2.1M in, 48.2k out", "no price set"], "tokens and no price");
+    assert_eq!(texts(&rt, &format!("status-cost-sb-{}-unpriced", at("codex-spike"))), ["no price for gpt-5.2-codex"], "the unpriced models, as text");
+    assert!(rt.presented(&format!("status-cost-sb-{}-0", at("codex-notes"))).is_none(), "no session line under a Codex sandbox");
+    assert_eq!(texts(&rt, &format!("status-cost-sb-{}", at("better-checkout")))[1..], ["$4.12".to_string()], "a Claude Code line is as before");
+    let all: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    for want in ["Total $9.93", "Claude Code's estimate for its sessions; a figure marked \"est.\" is sbxw's estimate from the tokens Codex reports. Not an invoice.", "1 Codex sandbox has tokens and no price set (prices: ~/.sbxw/prices.toml): it is left out of the total."] {
+        assert!(all.iter().any(|t| t == want), "the popover says: {want}");
+    }
 }
 
 /// The theme's switch: a press goes to the next theme at once and is
