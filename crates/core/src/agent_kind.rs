@@ -276,7 +276,7 @@ mod tests {
                 let said = AgentKind::parse("gemini").unwrap_err().to_string();
                 assert_eq!(said, "\"gemini\" is not an agent sbxw runs: expected one of claude, codex");
                 for bad in ["", "Claude", "CODEX", " codex", "codex ", "claude code", "copilot", "claude,codex", "--kit"] {
-                    let e = AgentKind::parse(bad).expect_err(bad).to_string();
+                    let e = AgentKind::parse(bad).expect_err(&format!("{bad:?} is refused")).to_string();
                     assert!(e.ends_with("expected one of claude, codex"), "{bad:?}: {e}");
                 }
                 // serde reads through the same door: a config and a request
@@ -318,8 +318,8 @@ mod tests {
             ("claude_code_has_every_feature_and_codex_none_yet", &|| {
                 assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling"]);
                 for f in Feature::ALL {
-                    assert!(AgentKind::Claude.supports(f), "Claude Code: {f}");
-                    assert!(!AgentKind::Codex.supports(f), "Codex: {f}");
+                    assert!(AgentKind::Claude.supports(f), "Claude Code has {f}");
+                    assert!(!AgentKind::Codex.supports(f), "Codex has no {f} yet");
                     assert_eq!(serde_json::to_string(&f).unwrap(), format!("\"{f}\""), "written as its word");
                 }
             }),

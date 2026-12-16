@@ -2695,23 +2695,23 @@ mod tests {
             (None, unread),
         ] {
             let fake = at(version);
-            let e = Sbx::new(fake.clone()).create(&sb("n"), &opts(AgentKind::Codex), None).await.unwrap_err();
+            let e = Sbx::new(fake.clone()).create(&sb("n"), &opts(AgentKind::Codex), None).await.expect_err(&format!("{version:?}: a creation with Codex is refused"));
             assert_eq!(format!("{e:#}"), format!("a Codex sandbox needs sbx 0.55.0 or newer (the oldest release checked with it): {found}"), "{version:?}");
             assert_eq!(fake.log(), ["--version"], "{version:?}: refused before sbx is asked to create anything");
         }
         for version in ["sbx version v0.55.0", "sbx version 0.55.2", "sbx version 1.0.0"] {
             let fake = at(Some(version));
             let sbx = Sbx::new(fake.clone());
-            sbx.check_agent(AgentKind::Codex).await.unwrap();
-            sbx.create(&sb("n"), &opts(AgentKind::Codex), None).await.unwrap();
+            sbx.check_agent(AgentKind::Codex).await.unwrap_or_else(|e| panic!("{version}: Codex is not refused: {e:#}"));
+            sbx.create(&sb("n"), &opts(AgentKind::Codex), None).await.unwrap_or_else(|e| panic!("{version}: created with Codex: {e:#}"));
             assert_eq!(fake.log(), ["--version", "create codex /w --name n"], "{version}: created, the version read once");
         }
         // Claude Code is not gated: created on any sbx, and no version is read for it.
         for version in [Some("sbx version 0.51.0"), Some("dev build"), None] {
             let fake = at(version);
             let sbx = Sbx::new(fake.clone());
-            sbx.check_agent(AgentKind::Claude).await.unwrap();
-            sbx.create(&sb("n"), &opts(AgentKind::Claude), None).await.unwrap();
+            sbx.check_agent(AgentKind::Claude).await.unwrap_or_else(|e| panic!("{version:?}: Claude Code is not gated: {e:#}"));
+            sbx.create(&sb("n"), &opts(AgentKind::Claude), None).await.unwrap_or_else(|e| panic!("{version:?}: created with Claude Code: {e:#}"));
             assert_eq!(fake.log(), ["create claude /w --name n"], "{version:?}");
         }
         // The rule itself, for a caller that only wants the reason.

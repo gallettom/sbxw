@@ -895,7 +895,7 @@ mod tests {
         let e = format!("{:#}", Config::parse("agent = \"gemini\"").unwrap_err());
         assert!(e.contains("\"gemini\" is not an agent sbxw runs: expected one of claude, codex"), "{e}");
         for refused in ["agent = \"Codex\"", "agent = \" codex\"", "agent = \"\"", "agent = \"copilot\"", "agent = 1", "agent = [\"codex\"]"] {
-            assert!(Config::parse(refused).is_err(), "{refused}");
+            assert!(Config::parse(refused).is_err(), "{refused} is refused");
         }
     }
 
