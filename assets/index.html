@@ -116,6 +116,11 @@
        while it works (see assets/usage-statusline.js). Hidden entirely under
        API-key auth, which has no subscription windows at all.
 
+       This gauge is Claude Code's, and says so: its mark and its name. When
+       the daemon's answer carries `codex`, main.js adds a second gauge after
+       it (`#usage-codex`, the ChatGPT plan's limit as Codex reports it), and
+       removes it when the answer no longer does.
+
        It has the corner to itself, and is sized to be read from across the
        room rather than squinted at: it is the one thing up here that decides
        whether you start something long. The versions used to share this
@@ -134,8 +139,8 @@
   <!-- Jarvis's proposals waiting for a decision. Hidden while there are
        none; a click shows the proposal dialog. See /js/jarvis.js. -->
   <button type="button" class="jv-badge" id="jv-badge" hidden></button>
-  <div class="usage" id="usage" hidden title="Claude subscription usage, account-wide">
-    <span class="usage-title">Usage</span>
+  <div class="usage" id="usage" hidden title="Claude Code: Claude subscription usage, account-wide">
+    <span class="usage-title"><span class="usage-mark" id="usage-mark"></span><span class="usage-name">Claude Code</span></span>
     <span class="usage-win" id="usage-5h" hidden>
       <span class="usage-lbl">5-hour</span>
       <span class="usage-bar"><i></i></span>
