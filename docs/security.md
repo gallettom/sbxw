@@ -1187,7 +1187,10 @@ as with `direnv allow`:
   list, a published port, a `/etc/hosts` alias, `ip_per_app`, a
   `monitor_cmd` (it runs **on the host**), a moved `web_addr` or
   `agent_addr`, `skills = "readwrite"`, a named `template`, a longer
-  `cache_ttl_days`, and the virtual Mac's `vm` and `guest_host_ip`. (A test
+  `cache_ttl_days`, the virtual Mac's `vm` and `guest_host_ip`, and an
+  `agent` other than Claude Code (`agent: Codex (this project's code and
+  prompts go to OpenAI)`: not host access, but the file would otherwise
+  choose where the code goes). (A test
   command is not one of these lines: it belongs to a plan, and the person
   approves it with the plan, in the plan dialog, see
   [Threads and lead](threads-and-lead.md#tests-the-queue); an agent never

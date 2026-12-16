@@ -85,6 +85,30 @@ background daemon that serves the browser terminal. The full pipeline is in the
 **No name?** `sbxw up` alone starts the daemon only. Create sandboxes from the
 browser with **＋**.
 
+**Codex instead of Claude Code.** A sandbox runs one agent, chosen when it is
+created and fixed after that: Claude Code (the default) or Codex.
+
+```bash
+sbxw up myapp . --agent codex
+```
+
+In the browser, the create dialog has an **Agent** control; in `sbxw.toml`,
+`agent = "codex"` ([Configuration](configuration.md#the-agent-of-a-sandbox)).
+Checked with sbx 0.55.0 only; on an sbx it was not checked with, sbxw refuses
+before it creates anything.
+
+- **It starts logged out.** Sign in on the host with sbx's own command,
+  `sbx secret set openai --oauth`. sbxw does not run it and does not see the
+  sign-in. sbx stores it for every sandbox, not for one. sbx also says that a
+  `codex login` typed inside a sandbox stays in that sandbox.
+- **What a Codex sandbox has:** its terminal, the Bash pane, ports, the
+  network panel, stop and remove. The list marks it, and its tab reads
+  "Codex".
+- **What it does not have yet:** the agent's state and cost in the list,
+  threads, Team mode, Remote Control and Claude in Chrome. The create dialog
+  greys out what does not apply and says why; `--use-api-key` and
+  `claude_model` are for Claude Code.
+
 **Dev servers** inside the sandbox must listen on `0.0.0.0`:
 
 ```bash
