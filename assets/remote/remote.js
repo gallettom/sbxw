@@ -2943,6 +2943,9 @@
     box.append(sel);
     return box;
   }
+  // A merge's count of review remarks sent and not answered yet (0: none),
+  // which the Merge must acknowledge.
+  const rcMergeAck = m => { const n = m && m.review && typeof m.review === 'object' ? m.review.unanswered : 0; return Number.isInteger(n) && n > 0 ? n : 0; };
   // A tip is shown as 7 hex characters; anything else is data, shown marked.
   const short = h => (/^[0-9a-f]{7,64}$/.test(str(h)) ? str(h).slice(0, 7) : str(h));
   function mergeView(m) {
@@ -2955,6 +2958,8 @@
       box.append(el('p', 'rc-kv-k', 'In this order'), ol);
       out.push(box);
     }
+    // Review remarks sent and not answered yet: the daemon's line, in amber.
+    if (rcMergeAck(m)) out.push(dataEl('p', 'rc-item-warn', str(m.review.line)));
     if (str(m.note)) out.push(field_('The lead\'s note', str(m.note), { fold: true }));
     const dist = Array.isArray(m.distillate) ? m.distillate : [];
     if (dist.length) {
@@ -3051,7 +3056,7 @@
     // A plan whose changes were asked offers Refuse only; the daemon refuses
     // an approval of it anyway, in words.
     if (what === 'plans') list.push(btn('Refuse', 'plan_refuse', 'rc-danger'), ...(data?.approvable === false ? [] : [btn('Approve', 'plan_approve', 'rc-primary')]));
-    else if (what === 'merges') list.push(btn('Merge', 'merge', 'rc-primary'));
+    else if (what === 'merges') list.push(btn(rcMergeAck(data) ? str(data.review.merge_label) || 'Merge anyway' : 'Merge', 'merge', 'rc-primary'));
     else if (what === 'stopped') list.push(btn('Remove', 'sandbox_remove', 'rc-danger'));
     else for (const o of Array.isArray(data.options) ? data.options : []) {
       if (!o || typeof o.id !== 'string') continue;
@@ -3097,7 +3102,7 @@
     $('sheet-status').textContent = '';
     const go = $('sheet-go');
     rcBusy(go, false);
-    go.textContent = GO[kind];
+    go.textContent = kind === 'merge' && rcMergeAck(st.item.data) ? `${str(st.item.data.review.merge_label) || 'Merge anyway'} with Face ID` : GO[kind];
     const danger = kind === 'plan_refuse' || kind === 'sandbox_remove' || (kind === 'network_respond' && DANGER.test(`${option?.id} ${option?.label}`));
     go.className = `rc-btn ${danger ? 'rc-danger-solid' : 'rc-primary'}`;
     go.disabled = false;
@@ -3150,7 +3155,7 @@
     const assertion = rcAssertionBody(cred);
     if (!assertion) { rcBusy($('sheet-go'), false); return say('Face ID gave an answer this page cannot read. Nothing was done.', 'err'); }
     say('Sending…', 'busy');
-    const res = await l2.act(s.kind, target, assertion, s.option?.id, s.models);
+    const res = await l2.act(s.kind, target, assertion, s.option?.id, s.models, s.kind === 'merge' ? rcMergeAck(item.data) : 0);
     if (!live()) return;
     if (!res.ok) return failed(res, s);
     closeSheet();

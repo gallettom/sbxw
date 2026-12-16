@@ -157,6 +157,14 @@ impl App {
                 if let Some(s) = self.merge_status_of(p) {
                     v["merge_status"] = s;
                 }
+                // The person's diff reviews, summed up per source (counts and
+                // lines only), for the Merge's amber line and its label.
+                if let Some(r) = self.review_summary(&p.id) {
+                    v["reviews"] = r;
+                    let n = self.review_unanswered(&p.id);
+                    v["review_unanswered_line"] = messages::review_unanswered_line(n).into();
+                    v["merge_label"] = (n > 0).then_some(messages::MERGE_ANYWAY).into();
+                }
                 v
             })
             .collect()
@@ -407,6 +415,22 @@ impl App {
     /// workspace's repository ([`App::ci_applies`]), is merged through its
     /// CI branch: the proposal starts the build at once (`plans_ci`).
     pub async fn plan_propose_merge_checked(self: &Arc<Self>, id: &str, sandbox: &SandboxRef, order: Vec<String>, note: &str, distillate: Vec<DistillItem>) -> Result<Plan, String> {
+        self.plan_propose_merge_chaptered(id, sandbox, order, note, distillate, vec![]).await
+    }
+
+    /// [`App::plan_propose_merge_checked`] with the lead's chapters for the
+    /// person's diff review, checked by the core
+    /// ([`sbxw_core::diff_review::clean_chapters`]): a refusal is the
+    /// lead's error. None: as before.
+    pub async fn plan_propose_merge_chaptered(
+        self: &Arc<Self>,
+        id: &str,
+        sandbox: &SandboxRef,
+        order: Vec<String>,
+        note: &str,
+        distillate: Vec<DistillItem>,
+        chapters: Vec<sbxw_core::diff_review::Chapter>,
+    ) -> Result<Plan, String> {
         let plan = self.plan_led(id, sandbox)?;
         let outside = if plan.variant.is_split() { BTreeMap::new() } else { self.merged_outside(&plan).await };
         let named: Vec<String> = plan.threads.iter().map(|t| t.name.clone()).collect();
@@ -420,8 +444,10 @@ impl App {
         let order: Vec<String> = order.iter().map(|t| t.trim().to_string()).collect();
         let ci = self.ci_applies(&plan, &order).is_ok();
         let note = messages::clip_text(note, sbxw_core::plans::MAX_TEXT);
-        let plan = self.plans.lock().unwrap().propose_merge_with(id, &sandbox.to_string(), order, &note, distillate, ci, now_ms())?;
-        tracing::info!("plans: '{sandbox}' proposed merging {id}{}", if ci { " through its CI branch" } else { "" });
+        let n = chapters.len();
+        let proposal = sbxw_core::plans::MergeProposal { order, note, distillate, chapters, ci };
+        let plan = self.plans.lock().unwrap().propose_merge_full(id, &sandbox.to_string(), proposal, now_ms())?;
+        tracing::info!("plans: '{sandbox}' proposed merging {id}{} ({n} chapter(s))", if ci { " through its CI branch" } else { "" });
         let plan = self.plan_changed(plan);
         self.ci_start(&plan);
         Ok(plan)

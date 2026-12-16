@@ -1430,3 +1430,56 @@ async fn a_plan_s_model_from_the_phone_is_one_it_may_choose() {
     ]).await;
 }
 
+
+/// Review remarks the person sent on plan `id`'s diff, `n` of them, none
+/// answered yet (as the person's Send round leaves them).
+fn sent_review_remarks(w: &World, id: &str, n: usize) {
+    use sbxw_core::diff_review::{Addressee, DiffRemarkDraft, DiffRemarkKind, Source};
+    let mut book = w.app.reviews.lock().unwrap();
+    let head = "b".repeat(40);
+    let r = book.open(id, "myapp", Source::Thread("alpha".into()), &"a".repeat(40), &"a".repeat(40), &head, 1).unwrap();
+    for i in 0..n {
+        let d = DiffRemarkDraft { kind: DiffRemarkKind::File, file: format!("f{i}.rs"), side: Default::default(), lines: None, quote: String::new(), hunk: String::new(), text: "REVIEW-WORDS".into(), to: Addressee::Lead, head: head.clone() };
+        r.draft(d, 2).unwrap();
+    }
+    r.send(&Addressee::Lead, 3).unwrap();
+}
+
+/// New test unanswered_review_remarks_need_merge_anyway_on_the_phone: the
+/// phone's merge line and its acknowledgement are new (proposal, Q3); no
+/// test covered a merge refused for lack of it, a stale count, or the one
+/// accepted with it.
+#[tokio::test]
+async fn unanswered_review_remarks_need_merge_anyway_on_the_phone() {
+    let w = world();
+    let mut p = enrolled(&w, "phone").await;
+    let ws = w._dir.path().join("ws-review");
+    let id = proposed_merge(&w, &ws);
+    // No remark: the page as before, no line, and its digest unchanged.
+    let d = call(&w.router, "GET", &format!("/r/merges/{id}"), Some(&p.token), json!({})).await;
+    assert!(d.json()["merge"].get("review").is_none(), "{}", d.text());
+    let before = d.json()["digest"].clone();
+    // Two remarks sent, not answered: the line and the label, digest moved.
+    sent_review_remarks(&w, &id, 2);
+    let d = call(&w.router, "GET", &format!("/r/merges/{id}"), Some(&p.token), json!({})).await;
+    assert_eq!(d.json()["merge"]["review"], json!({ "unanswered": 2, "line": "2 remarks sent, not answered yet", "merge_label": "Merge anyway" }), "{}", d.text());
+    assert_ne!(d.json()["digest"], before, "the count is covered");
+    assert!(!d.text().contains("REVIEW-WORDS"), "counts only");
+    // Without the acknowledgement: refused with the line, nothing merged,
+    // and the challenge is still the phone's to use.
+    let ch = challenge(&w, &p, "merge", &id, &format!("/r/merges/{id}"), None).await.unwrap();
+    let a = assertion(&mut p, &ch, &Twist::default());
+    let r = act(&w, &p, &format!("/r/merges/{id}/merge"), a.clone(), None).await;
+    assert_eq!((r.status, r.json()["reason"].as_str()), (StatusCode::CONFLICT, Some("refused")), "{}", r.text());
+    assert!(r.json()["error"].as_str().unwrap().starts_with("2 remarks sent, not answered yet"), "{}", r.text());
+    assert_eq!(w.app.plan(&id).unwrap().merge.unwrap().state, MergeState::Proposed, "nothing merged");
+    // A stale count (the page showed 1): refused with the line as it is now.
+    let r = call(&w.router, "POST", &format!("/r/merges/{id}/merge"), Some(&p.token), json!({ "assertion": a.clone(), "merge_anyway": 1 })).await;
+    assert_eq!(r.json()["reason"], "refused", "{}", r.text());
+    assert!(r.json()["error"].as_str().unwrap().starts_with("2 remarks sent"), "{}", r.text());
+    assert_eq!(w.app.plan(&id).unwrap().merge.unwrap().state, MergeState::Proposed);
+    // With it: every check of the phone merge runs, and the merge goes through.
+    let r = call(&w.router, "POST", &format!("/r/merges/{id}/merge"), Some(&p.token), json!({ "assertion": a, "merge_anyway": 2 })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_ne!(w.app.plan(&id).unwrap().merge.unwrap().state, MergeState::Proposed, "the core's merge ran");
+}

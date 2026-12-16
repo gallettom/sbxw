@@ -33,6 +33,7 @@ pub mod remote_canvas;
 pub mod remote_sent;
 pub mod remote_upload;
 pub mod remote_approvals;
+pub mod review;
 pub mod sandboxes;
 pub mod session_context;
 pub mod stats;

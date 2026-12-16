@@ -47,6 +47,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/plans/remarks", post(plan_remarks))
         .route("/api/plans/revise", post(plan_revise))
         .route("/api/plans/propose_merge", post(propose_merge))
+        .route("/api/plans/review_read", post(review_read))
+        .route("/api/plans/review_answer", post(review_answer))
         .route("/api/plans/propose_batch", post(propose_batch))
         .route("/api/plans/report", post(report))
         .route("/api/plans/mark_done", post(mark_done))
@@ -548,12 +550,65 @@ struct MergeProposeBody {
     note: String,
     #[serde(default)]
     distillate: Vec<DistillItem>,
+    /// The lead's chapters for the person's diff review; none as before.
+    #[serde(default)]
+    chapters: Vec<sbxw_core::diff_review::Chapter>,
 }
 
 async fn propose_merge(State(app): S, Agent(me): Agent, Json(b): Json<MergeProposeBody>) -> ApiResult {
     app.require_leading_from(&me, Some(&b.id), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
-    let plan = app.plan_propose_merge_checked(&b.id, &me, b.order, &b.note, b.distillate).await?;
+    let plan = app.plan_propose_merge_chaptered(&b.id, &me, b.order, &b.note, b.distillate, b.chapters).await?;
     Ok(ok_with(json!({ "plan": app.plan_view(&plan) })))
+}
+
+#[derive(Deserialize)]
+struct ReviewReadBody {
+    /// The calling session's agent process and name, from its relay server
+    /// (svc::lead: only the lead's process may act as lead).
+    #[serde(default)]
+    agent_proc: Option<String>,
+    #[serde(default)]
+    session_name: Option<String>,
+    /// `SBXW_THREAD` of the calling session; none: the lead.
+    #[serde(default)]
+    thread: Option<String>,
+    id: String,
+    /// `ci` or `thread:<name>`; none: every review of the plan (read), or
+    /// the one with remarks for the caller (answer).
+    #[serde(default)]
+    source: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReviewAnswerBody {
+    #[serde(flatten)]
+    who: ReviewReadBody,
+    outcomes: Vec<sbxw_core::diff_review::AnswerIn>,
+}
+
+/// The source named in an agent's review call, if any: `ci` or `thread:<name>`.
+fn review_source_of(raw: Option<&str>) -> Result<Option<sbxw_core::diff_review::Source>, ApiError> {
+    raw.map(str::trim).filter(|s| !s.is_empty()).map(|s| App::review_source(s).map_err(|e| ApiError::bad(String::from(e)))).transpose()
+}
+
+/// `review_read`: the person's sent remarks on the plan's diff for the
+/// caller, framed as the person's words. The lead reads every sent remark;
+/// a thread those addressed or passed to it. Drafts never.
+async fn review_read(State(app): S, Agent(me): Agent, Json(b): Json<ReviewReadBody>) -> ApiResult {
+    let thread = thread_of(b.thread.clone())?;
+    let reader = app.review_caller(&me, b.id.trim(), thread.as_ref(), Caller::new(b.agent_proc.as_deref(), b.session_name.as_deref()))?;
+    let source = review_source_of(b.source.as_deref())?;
+    Ok(ok_with(app.review_read_for(&me, b.id.trim(), &reader, source.as_ref())?))
+}
+
+/// `review_answer`: an outcome (or, the lead only, a pass to a thread) for
+/// sent remarks, all or nothing. Never a plan's or a merge's state.
+async fn review_answer(State(app): S, Agent(me): Agent, Json(b): Json<ReviewAnswerBody>) -> ApiResult {
+    let w = &b.who;
+    let thread = thread_of(w.thread.clone())?;
+    let by = app.review_caller(&me, w.id.trim(), thread.as_ref(), Caller::new(w.agent_proc.as_deref(), w.session_name.as_deref()))?;
+    let source = review_source_of(w.source.as_deref())?;
+    Ok(ok_with(app.review_answer_by(&me, w.id.trim(), &by, source.as_ref(), b.outcomes)?))
 }
 
 #[derive(Deserialize)]
