@@ -588,6 +588,15 @@
   .sec-field > .acct-field-error { font-size: var(--fs-xs); color: var(--c-red); line-height: 1.4; }
   .acct-field-error:empty { display: none; }
   @media (max-width: 640px) { .acct-grid { grid-template-columns: 1fr; } .sec-item { flex-wrap: wrap; } }
+  /* Agent sign-ins: a row per agent; the command to sign in sits on its own line under it. */
+  .sec-body .mac-card.hidden { display: none; }
+  .signin-item { flex-wrap: wrap; }
+  .signin-mark { display: inline-flex; flex: none; }
+  .signin-item .sec-hosts { white-space: normal; overflow-wrap: anywhere; }
+  .signin-cmd { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--c-text-muted); padding-bottom: var(--sp-1); }
+  .signin-cmd code { user-select: all; overflow-wrap: anywhere; color: var(--c-text-bright); }
+  .signin-copy { padding: var(--sp-half) var(--sp-2); font-size: var(--fs-sm); }
+  .signin-copy.copied { border-color: var(--c-green-deep); color: var(--c-green); }
   .mac-banner { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); font-size: var(--fs-sm); }
   .mac-banner-busy  { color: var(--c-blue); background: var(--c-blue-tint); }
   .mac-banner-error { color: var(--c-red); background: var(--c-red-tint); border: 1px solid var(--c-red-border); }

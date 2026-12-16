@@ -1577,6 +1577,20 @@
           </div>
         </div>
 
+        <!-- Agent sign-ins: for each agent sbxw runs, whether sbx holds its
+             provider's sign-in for every sandbox (`sign_ins` of
+             GET /api/secrets). Read only: the page shows the command to sign
+             in and copies it, it never runs it. Hidden when the daemon gives
+             no entry. (/js/github.js) -->
+        <div class="mac-card hidden" id="signins-card">
+          <div class="mac-card-head">
+            <span class="mac-card-title">Agent sign-ins</span>
+          </div>
+          <p class="mac-card-note">Whether sbx holds each agent's provider sign-in for every sandbox. sbxw only reads
+            this from sbx: it never signs in and never sees a token.</p>
+          <div class="sec-list" id="signins-list"></div>
+        </div>
+
         <div class="mac-card">
           <div class="mac-card-head">
             <span class="mac-card-title">GitHub</span>
