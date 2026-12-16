@@ -181,7 +181,7 @@ sbxw tells the two apart by their process (`<pid>:<start>`):
 - The lead's relay tools (`lead_ack`, `propose_plan`, `check_plan`,
   `plan_status`, `plan_remarks`, `revise_plan`, `propose_merge`,
   `mark_thread_done`, `read_team_notes`, and
-  `team_note` from the main session) send the caller's process, which the relay
+  `team_note`, `review_read` and `review_answer` from the main session) send the caller's process, which the relay
   server reads from `/proc`, never from the tool's arguments. Any other main
   process is refused, with fixed words: "another session of this sandbox leads
   now: do not lead". A relay server older than this sends no process; it is
@@ -669,6 +669,26 @@ one the CI branch tested), never a CI run building, testing, waiting or
 failed. So an abandoned one leaves its
 approvals, and its Kanban shows the same mark.
 
+**Reviewing the diff before Merge.** `propose_merge` takes optional
+`chapters`, each `{ title, sentence, parts }`, a part being a file's path or
+one hunk as `path#@@ -a,b +c,d @@`: you read the diff by chapter, the heart
+of the change first, then its effects, then the glue. The lead writes them
+for a plan of more than 5 files. A chapter past a limit (20 chapters, 300
+parts in all, a title of 120 characters, a sentence of 400) is refused naming
+the limit, never cut. When you send a round of remarks on the diff, to the
+lead or to one thread (the lead then gets a copy line), the addressee is told
+with counts only and reads the round with `review_read`: the lead every sent
+remark, a thread only those addressed or passed to it, each with its id, its
+file and lines, the lines it quotes and your words, framed as data, not
+instructions. `review_answer` records an outcome per remark (done, partly,
+not done with why, or a question); the lead may instead pass a remark to a
+thread (`passed_to`), which then answers it. Answering changes no plan and no
+merge, and no agent tool drafts, edits or sends a remark. Remarks sent and
+not answered never disable Merge: in the web UI, the plan dialog shows the
+daemon's line by the button ("2 remarks sent, not answered yet") and the
+button reads **Merge anyway**; a batch's dialog shows the count summed over
+its plans.
+
 **A thread that finishes late can still be merged.** In a split plan, once
 some threads are merged, a thread that reports done later (or that the lead
 marks done) gets a merge of its own: the lead calls `propose_merge` again,
@@ -717,11 +737,13 @@ lead's session also removes the mark.
   `/api/plans/propose` (`propose_plan`), `/api/plans/wait` (`check_plan`),
   `/api/plans/status` (`plan_status`), `/api/plans/propose_merge`,
   `/api/plans/mark_done` (`mark_thread_done`), `/api/plans/remarks`
-  (`plan_remarks`), `/api/plans/revise` (`revise_plan`) and the lead's side of
+  (`plan_remarks`), `/api/plans/revise` (`revise_plan`), the lead's side of
+  `/api/plans/review_read` and `/api/plans/review_answer`, and the lead's side of
   `/api/team/notes` (`read_team_notes` with no thread). They answer only
   while the sandbox leads, by the rule of "What survives a daemon restart";
-- threads keep working: `report_thread_status`, `team_note` and a thread's
-  own `read_team_notes` still answer;
+- threads keep working: `report_thread_status`, `team_note`, a thread's
+  own `read_team_notes` and its own `review_read` and `review_answer` still
+  answer;
 - you still see the plans in the plan dialog and the Kanban ("team ended").
   A done thread of an ended lead cannot be merged from sbxw, since Merge needs
   the lead's proposal: turn Team on again so the lead proposes it, or close
@@ -1478,7 +1500,9 @@ later through the same contract.
 - **Tools.** The `sbxw-relay` MCP server gives the main session `lead_ack`, `propose_plan`,
   `check_plan`, `plan_status`, `plan_remarks`, `revise_plan`, `propose_merge` and
   `mark_thread_done`; a thread gets
-  `report_thread_status` instead. A session knows which it is from
+  `report_thread_status` instead. Both get `review_read` and `review_answer`
+  (the person's remarks on the diff; only the lead's can pass a remark to a
+  thread). A session knows which it is from
   `SBXW_THREAD`. **★ Lead mode** installs `/lead` and refreshes the server first.
   A main session started before that keeps its old server: if `/lead` says it
   has no `propose_plan`, restart the session (`/exit`, reopen the pane).
