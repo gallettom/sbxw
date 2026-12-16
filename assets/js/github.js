@@ -94,11 +94,86 @@ document.getElementById('github-modal-close').addEventListener('click', closeGit
 document.getElementById('github-modal-close2').addEventListener('click', closeGithubModal);
 wireModal(githubOverlay, closeGithubModal);
 
+// ── Agent sign-ins: what sbx holds for each agent's provider ───────────────
+//
+// `sign_ins` of GET /api/secrets: [{ agent, label, provider, service, state,
+// line, command }]. Read only: a row shows the state and, when the daemon
+// gives one, the command to sign in, with a Copy button. Nothing here runs
+// it, opens a terminal or asks the daemon anything. Every word of the daemon
+// is set as text; the mark comes from a closed table, never from the answer.
+// An older daemon gives no `sign_ins`: the card stays hidden.
+// BEGIN sign-in rules
+// The agent or service word to a mark of accounts.js's table. Closed: any
+// other word gets the neutral glyph.
+const SIGNIN_MARKS = { claude: 'claude', anthropic: 'claude', codex: 'openai', openai: 'openai' };
+const SIGNIN_NEUTRAL_MARK = '<svg class="acct-mark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6"/></g></svg>';
+// The state word to a pill: its tone and its words. Anything else is not known.
+// An absent entry is "Not signed in" only with a command to sign in: without
+// one (Claude Code: a /login in the sandbox needs no entry) it is no fault.
+const SIGNIN_STATES = { present: ['ok', 'Every sandbox'], absent: ['warn', 'Not signed in'] };
+const SIGNIN_NO_ENTRY = ['off', 'No entry'];
+const SIGNIN_UNKNOWN = ['off', 'Not known'];
+
+// The mark's SVG for an entry; `svgOf` is accountMarkSvg (null where
+// accounts.js is not loaded).
+function signInMark(e, svgOf) {
+  for (const word of [e.agent, e.service]) {
+    if (typeof word !== 'string' || !Object.hasOwn(SIGNIN_MARKS, word)) continue;
+    const svg = svgOf ? svgOf(SIGNIN_MARKS[word]) : '';
+    if (svg) return svg;
+  }
+  return SIGNIN_NEUTRAL_MARK;
+}
+
+// One row. `copy(btn, text)` puts the command on the clipboard (copyField).
+function signInRow(doc, e, svgOf, copy) {
+  const text = v => (typeof v === 'string' ? v : '');
+  const el = (tag, cls, words) => {
+    const n = doc.createElement(tag);
+    n.className = cls;
+    if (words !== undefined) n.textContent = words;
+    return n;
+  };
+  const row = el('div', 'sec-item signin-item');
+  const mark = el('span', 'signin-mark');
+  mark.innerHTML = signInMark(e, svgOf);   // from the closed tables above, never the daemon's text
+  const line = el('span', 'sec-hosts', text(e.line));
+  const command = text(e.command);
+  const [tone, words] = !Object.hasOwn(SIGNIN_STATES, text(e.state)) ? SIGNIN_UNKNOWN
+    : e.state === 'absent' && !command ? SIGNIN_NO_ENTRY
+    : SIGNIN_STATES[e.state];
+  const pill = el('span', `mac-pill mac-pill-${tone}`);
+  pill.append(el('span', 'mac-dot'), el('span', 'signin-state', words));
+  row.append(mark, el('span', 'sec-name', text(e.label) || text(e.agent)), line, pill);
+  // The command as code and Copy: where it is run is the daemon's to say, in its line.
+  if (command) {
+    const cmd = el('div', 'signin-cmd');
+    const btn = el('button', 'mac-btn signin-copy', 'Copy');
+    btn.type = 'button';
+    btn.addEventListener('click', () => copy(btn, command));
+    cmd.append(el('code', 'signin-code', command), btn);
+    row.append(cmd);
+  }
+  return row;
+}
+
+// The card: a row per entry, hidden when there is none.
+function paintSignIns(doc, card, list, entries, svgOf, copy) {
+  const rows = (Array.isArray(entries) ? entries : [])
+    .filter(e => e && typeof e === 'object')
+    .map(e => signInRow(doc, e, svgOf, copy));
+  list.replaceChildren(...rows);
+  card.classList.toggle('hidden', !rows.length);
+}
+// END sign-in rules
+
 // ── Other services: sbx's custom secrets, names and scopes only ────────────
 async function loadCustomSecrets() {
   let r;
   try { r = await (await fetch('/api/secrets')).json(); }
   catch (e) { r = { ok: false, error: e.message }; }
+  paintSignIns(document, document.getElementById('signins-card'), document.getElementById('signins-list'),
+    r.ok ? r.sign_ins : null, typeof accountMarkSvg === 'function' ? accountMarkSvg : null, copyField);
   if (!r.ok) { secretList.innerHTML = `<p class="repo-note">${escHtml(r.error || 'Could not list the secrets')}</p>`; return; }
   const custom = (r.secrets || []).filter(x => x.kind !== 'service');
   const unread = r.unreadable || 0;
