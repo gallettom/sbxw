@@ -1062,7 +1062,26 @@ fn plan_merge(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
         c = c.line(format!("Kept in the sandbox's auto memory with the merge: {}", kept.join(" | ")));
     }
     c = c.line(if close { "Then each merged thread is closed: its session, its worktree and its branch." } else { "The threads stay open after the merge." });
-    Ok(vec![c.labels(if m["state"] == "failed" { "Retry merge" } else { "Merge" }, "Cancel").into_action()])
+    let c = c.labels(if m["state"] == "failed" { "Retry merge" } else { "Merge" }, "Cancel");
+    Ok(vec![review_warned(c, model::review_waiting(p)).into_action()])
+}
+
+/// A Merge confirmation, with what the person's diff review adds to it when
+/// remarks were sent and not answered (`model::review_waiting`): one more
+/// line, the daemon's words, drawn as a warning, and the daemon's label on
+/// the confirm button ("Merge anyway"). Added, never removed: every other
+/// line, the checks before it and the call are what they were, and Merge is
+/// never refused or disabled by a remark. With no such remark, `c` as it is.
+fn review_warned(c: Confirm, waiting: Option<(String, Option<String>)>) -> Confirm {
+    let Some((line, label)) = waiting else { return c };
+    let c = c.warn_line(line);
+    match label {
+        Some(l) => {
+            let cancel = c.cancel.clone();
+            c.labels(&l, &cancel)
+        }
+        None => c,
+    }
 }
 
 /// Abandon merge: the core's dialog, then the daemon withdraws the merge.
@@ -1146,7 +1165,7 @@ fn batch_merge(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
         c = c.line(format!("The lead's note: {}", model::clip(n, 600)));
     }
     c = c.line(if close { "Then each merged thread is closed: its session, its worktree and its branch." } else { "The threads stay open after the merge." });
-    Ok(vec![c.labels("Merge batch", "Cancel").into_action()])
+    Ok(vec![review_warned(c.labels("Merge batch", "Cancel"), model::batch_review_waiting(ctx.data, b)).into_action()])
 }
 
 /// Abandon batch: the core's dialog, then the daemon gives the batch up.
@@ -1662,8 +1681,20 @@ pub fn view(ctx: &Ctx) -> J {
                 "merge": model::merge_plan(ctx.data, sb).map(|p| p["id"].clone()),
                 "merge_line": model::live_merge_plan(ctx.data, sb).and_then(model::merge_line),
                 "merges": ctx.get("plans").as_array().into_iter().flatten().filter(|p| p["sandbox"] == sb).filter_map(|p| Some((p["id"].as_str()?.to_string(), model::merge_view(p)?))).collect::<Map<String, J>>(),
-                "batches": model::batches(ctx.data, sb).into_iter().filter_map(|b| Some((b["id"].as_str()?.to_string(), model::batch_view(b)?))).collect::<Map<String, J>>(),
+                "batches": model::batches(ctx.data, sb)
+                    .into_iter()
+                    .filter_map(|b| {
+                        let mut v = model::batch_view(b)?;
+                        // The members' remarks sent and not answered, together: the batch's one Merge takes them all.
+                        if let Some((line, _)) = model::batch_review_waiting(ctx.data, b) {
+                            v["review_unanswered_line"] = json!(line);
+                        }
+                        Some((b["id"].as_str()?.to_string(), v))
+                    })
+                    .collect::<Map<String, J>>(),
                 "batch_line": model::batch_line(ctx.data, sb),
+                // The person's diff review, by plan id: Review the diff, the round line, the remarks waiting.
+                "reviews": ctx.get("plans").as_array().into_iter().flatten().filter(|p| p["sandbox"] == sb).filter_map(|p| Some((p["id"].as_str()?.to_string(), model::review_view(p)?))).collect::<Map<String, J>>(),
             }),
         );
     }

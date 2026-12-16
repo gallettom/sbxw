@@ -1040,6 +1040,120 @@ pub fn batch_line(data: &J, sandbox: &str) -> Option<J> {
 }
 
 // ---------------------------------------------------------------------------
+// The person's diff review before Merge (T-57 slice 2): what `GET /api/plans`
+// says of it on a plan. `reviews`, one per source (`ci`, `thread:<name>`):
+// counts, `round_line` ("Round 1 sent: 2 of 5 remarks answered") and
+// `unanswered_line`; and plan-wide `review_unanswered_line` ("2 remarks sent,
+// not answered yet") and `merge_label` ("Merge anyway"). Counts and the
+// daemon's lines only, never a remark's words. Every string is data.
+
+/// The most of a daemon's review line drawn in one place.
+pub const REVIEW_LINE_MAX: usize = 200;
+
+/// A plan's review of `source`, as the daemon lists it.
+fn review_of<'a>(plan: &'a J, source: &str) -> Option<&'a J> {
+    plan["reviews"].as_array()?.iter().find(|r| r["source"] == source)
+}
+
+/// The daemon's line on the last round sent on `source`; none before any round.
+fn round_line(plan: &J, source: &str) -> Option<String> {
+    review_of(plan, source)?["round_line"].as_str().filter(|l| !l.trim().is_empty()).map(|l| clip(l, REVIEW_LINE_MAX))
+}
+
+/// The remarks of `plan` sent and not answered, summed over its reviews.
+fn review_unanswered(plan: &J) -> u64 {
+    plan["reviews"].as_array().into_iter().flatten().filter_map(|r| r["unanswered"].as_u64()).sum()
+}
+
+/// The core's words for `n` remarks waiting (`messages::review_unanswered_line`):
+/// used only for a batch, whose count is summed here over its member plans.
+fn unanswered_words(n: u64) -> String {
+    if n == 1 {
+        "1 remark sent, not answered yet".to_string()
+    } else {
+        format!("{n} remarks sent, not answered yet")
+    }
+}
+
+/// What a Merge confirmation says of remarks sent and not answered: the
+/// warning line and the confirm button's label, both the daemon's words
+/// (`review_unanswered_line`, `merge_label`). `None` when no remark waits:
+/// the confirmation is then exactly what it was. It never refuses a merge.
+pub fn review_waiting(plan: &J) -> Option<(String, Option<String>)> {
+    let line = plan["review_unanswered_line"].as_str().filter(|l| !l.trim().is_empty())?;
+    Some((clip(line, REVIEW_LINE_MAX), merge_label(plan)))
+}
+
+fn merge_label(plan: &J) -> Option<String> {
+    plan["merge_label"].as_str().filter(|l| !l.trim().is_empty()).map(|l| clip(l, 40))
+}
+
+/// [`review_waiting`] for a batch `b`: its member plans' remarks together.
+/// One member with such remarks: its line as the daemon sent it; several:
+/// the count summed over them, in the core's words. The label is a member's.
+pub fn batch_review_waiting(data: &J, b: &J) -> Option<(String, Option<String>)> {
+    let members: Vec<&J> = b["plans"].as_array().into_iter().flatten().filter_map(|p| plan(data, p["id"].as_str()?)).filter(|p| review_waiting(p).is_some()).collect();
+    let label = members.iter().find_map(|p| merge_label(p));
+    match members.as_slice() {
+        [] => None,
+        [one] => Some((review_waiting(one)?.0, label)),
+        many => {
+            let n: u64 = many.iter().map(|p| review_unanswered(p)).sum();
+            // Counts the daemon did not send: each member's own line, side by side.
+            let line = if n > 0 { unanswered_words(n) } else { many.iter().filter_map(|p| review_waiting(p)).map(|w| w.0).collect::<Vec<_>>().join("; ") };
+            Some((clip(&line, REVIEW_LINE_MAX), label))
+        }
+    }
+}
+
+/// What the plan dialog draws of the person's diff review
+/// (`threads_view[sb].reviews[<plan>]`), for an approved plan not merged yet:
+///
+/// - `main`: the one Review the diff of the merge, `{source, round_line}`:
+///   `ci` when the plan's merge has a CI tip of its own (never a batch's
+///   member, which has no CI branch of its own); for a shared plan, whose
+///   threads commit to one branch, one thread's source (the one reviewed
+///   already, else the first done);
+/// - `threads`: by thread name, `{source: "thread:<name>", round_line}` for
+///   each thread that offers its own: a done thread while the merge has no
+///   CI tip (before a merge is proposed, a merge without CI, a batch's
+///   member), and any thread a review exists of, so its remarks stay in reach;
+/// - `unanswered_line`: the daemon's line on remarks sent and not answered.
+///
+/// The screen dispatches `review_open {sandbox, plan, source}` with the
+/// `source` as it is here. `None`: nothing to offer and nothing to say.
+pub fn review_view(plan: &J) -> Option<J> {
+    let m = &plan["merge"];
+    let state = m["state"].as_str().unwrap_or("");
+    if plan["state"] != "approved" || state == "merged" {
+        return None;
+    }
+    let entry = |source: String| json!({ "round_line": round_line(plan, &source), "source": source });
+    let names: Vec<(&str, bool)> = plan["threads"].as_array().into_iter().flatten().filter_map(|t| Some((t["name"].as_str().filter(|n| valid_name(n))?, t["state"] == "done"))).collect();
+    let reviewed = |t: &str| review_of(plan, &format!("thread:{t}")).is_some();
+    let own_ci = batch_of(plan).is_none() && state != "abandoned" && m["ci"]["tip"].as_str().is_some_and(|t| !t.is_empty());
+    let mut main = own_ci.then(|| entry("ci".into()));
+    let mut threads = serde_json::Map::new();
+    if plan["variant"] == "shared" {
+        let one = names.iter().find(|(t, _)| reviewed(t)).or(names.iter().find(|(_, done)| *done));
+        if let (None, Some((t, _))) = (&main, one) {
+            main = Some(entry(format!("thread:{t}")));
+        }
+    } else {
+        for (t, done) in &names {
+            if (*done && !own_ci) || reviewed(t) {
+                threads.insert(t.to_string(), entry(format!("thread:{t}")));
+            }
+        }
+    }
+    let waiting = review_waiting(plan).map(|w| w.0);
+    if main.is_none() && threads.is_empty() && waiting.is_none() {
+        return None;
+    }
+    Some(json!({ "main": main, "threads": threads, "unanswered_line": waiting }))
+}
+
+// ---------------------------------------------------------------------------
 // The plan review (T-57): versions, remarks, the review screen's texts
 
 /// The kinds of remark the person writes; `global` is the general comment's.
