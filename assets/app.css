@@ -1301,6 +1301,10 @@
   .merge-abandon-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); padding: var(--sp-2); border-radius: var(--r-sm); border: 1px solid var(--c-border); font-size: var(--fs-sm); }
   .merge-abandon-ask p { margin: 0; flex: 1 1 100%; line-height: 1.5; }
   .merge-abandon-ask[hidden] { display: none; }
+  /* The person's diff review at a Merge: remarks sent and not answered yet,
+     in the warning colour by the button. The button stays as it is. */
+  .merge-unanswered { color: var(--c-amber-strong); font-size: var(--fs-sm); align-self: center; }
+  .merge-unanswered[hidden] { display: none; }
   /* A batch: its status, its plans and its threads in merge order, then what
      its tests said. Suite text in a scrolling block, never wider than the dialog. */
   .batch-body { display: flex; flex-direction: column; gap: var(--sp-2); }
