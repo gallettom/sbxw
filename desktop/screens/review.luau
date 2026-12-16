@@ -65,8 +65,8 @@ local function field(state, ui)
   local words = (state.words or {})[tostring(c.seq)]
   if words == nil then words = c.initial or "" end
   local blank = trim(words) == ""
-  return column{ key = "rv-compose-box", w = "full", gap = 6, pad = 8, radius = "sm", fill = "surface", border = "accent", selection_group = true,
-    row{ gap = 6, w = "full",
+  return column{ key = "rv-compose-box", w = "full", gap = 8, pad = 8, radius = "sm", fill = "surface", border = "accent", selection_group = true,
+    row{ gap = 8, w = "full",
       badge{ c.kind_label, tone = "blue" },
       text{ c.where or "", size = "xs", mono = true, color = "text-muted", truncate = true, grow = 1, key = "rv-compose-where" } },
     nz(c.dropped) and note(c.dropped, "amber", "rv-compose-dropped") or false,
@@ -85,8 +85,8 @@ end
 -- column, where the quote and the place are shown too).
 local function card(state, ui, c, at)
   local editing = ui.compose and ui.compose.edit == c.id and ui.compose.at == at
-  local kids = { key = "rv-card-" .. at .. "-" .. tostring(c.id), w = "full", gap = 6, pad = 8, radius = "sm", fill = "surface", selection_group = true }
-  local head = { gap = 6, w = "full",
+  local kids = { key = "rv-card-" .. at .. "-" .. tostring(c.id), w = "full", gap = 8, pad = 8, radius = "sm", fill = "surface", selection_group = true }
+  local head = { gap = 8, w = "full",
     badge{ tostring(c.n), tone = "neutral", help = "Remark " .. tostring(c.id) },
     badge{ c.kind_label, tone = c.tone } }
   if at == "round" and nz(c.file) then
@@ -103,7 +103,7 @@ local function card(state, ui, c, at)
   end
   kids[#kids + 1] = row(head)
   if nz(c.quote) and (at == "round" or c.outdated) then
-    kids[#kids + 1] = column{ w = "full", px = 6, py = 2, radius = "xs", fill = "floor",
+    kids[#kids + 1] = column{ w = "full", px = 8, py = 2, radius = "xs", fill = "floor",
       text{ c.quote, size = "xs", mono = true, wrap = true, color = "text-muted" } }
   end
   if editing then
@@ -114,8 +114,8 @@ local function card(state, ui, c, at)
   if nz(c.passed_to) then kids[#kids + 1] = note("Passed to " .. c.passed_to, "text-muted") end
   local o = c.outcome
   if o then
-    kids[#kids + 1] = column{ w = "full", gap = 4, px = 8, py = 6, radius = "xs", fill = "floor", key = "rv-answer-" .. at .. "-" .. tostring(c.id),
-      row{ gap = 6, badge{ o.label, tone = o.tone }, text{ (o.by or "The lead") .. " answered", size = "xs", color = "text-muted" } },
+    kids[#kids + 1] = column{ w = "full", gap = 4, px = 8, py = 4, radius = "xs", fill = "floor", key = "rv-answer-" .. at .. "-" .. tostring(c.id),
+      row{ gap = 8, badge{ o.label, tone = o.tone }, text{ (o.by or "The lead") .. " answered", size = "xs", color = "text-muted" } },
       nz(o.answer) and text{ o.answer, size = "sm", wrap = true } or false }
   end
   if c.state == "draft" and not editing then
@@ -138,7 +138,7 @@ local function filerow(f, gi)
   local help = f.path
   if nz(f.status) then help = help .. " (" .. f.status .. ")" end
   if f.part then help = help .. ". Part of this file belongs to this chapter" end
-  return row{ gap = 6, w = "full", px = 6, h = 28, radius = "xs", hover = "hover-subtle", key = "rv-f-" .. id,
+  return row{ gap = 8, w = "full", px = 8, h = 28, radius = "xs", hover = "hover-subtle", key = "rv-f-" .. id,
     on = "file", arg = f.path, selected = f.open == true, fill = f.open and "active-bg" or nil, help = help,
     checkbox{ "", value = f.viewed == true, on = "viewed", arg = f.path, key = "rv-v-" .. id, help = f.viewed and "Viewed" or "Mark viewed" },
     text{ f.label, size = "xs", mono = true, truncate = true, grow = 1, color = f.viewed and "text-muted" or "text" },
@@ -153,7 +153,7 @@ local function left(ui)
   local list = { gap = 2, w = "full", key = "rv-files", group = "list" }
   for gi, g in ipairs(ui.groups or {}) do
     if g.title ~= nil then
-      list[#list + 1] = column{ gap = 2, w = "full", px = 6, py = 6, key = "rv-chapter-" .. tostring(gi),
+      list[#list + 1] = column{ gap = 2, w = "full", px = 8, py = 4, key = "rv-chapter-" .. tostring(gi),
         text{ tostring(g.title), size = "sm", weight = "semibold", color = "text-bright", wrap = true },
         nz(g.sentence) and text{ g.sentence, size = "xs", color = "text-muted", wrap = true } or false }
     end
@@ -234,7 +234,7 @@ local function centre(state, ui, data)
     elseif ui.empty then words = "Nothing differs in this range: there is no file to review." end
     return column{ w = "full", h = "full", align = "center", justify = "center", key = "rv-centre-empty", note(words) }
   end
-  local head = column{ w = "full", gap = 6, key = "rv-file-head",
+  local head = column{ w = "full", gap = 8, key = "rv-file-head",
     row{ gap = 8, w = "full",
       icon{ "file", size = 14, color = "text-muted" },
       text{ f.path, size = "sm", mono = true, color = "text-bright", truncate = true, grow = 1, help = f.path },
@@ -271,14 +271,14 @@ local function centre(state, ui, data)
     box[#box + 1] = row{ gap = 8, w = "full", px = 8, py = 2, fill = "surface-alt",
       text{ h.header, size = "xs", mono = true, color = "text-muted", truncate = true, grow = 1, selectable = false, help = h.header },
       button{ "Remark on this hunk", icon = "plus", key = "rv-remark-hunk-" .. tostring(h.i), on = "remark_hunk", arg = h.i, variant = "ghost", dense = true } }
-    local under = { gap = 6, w = "full", pad = 8 }
+    local under = { gap = 8, w = "full", pad = 8 }
     cards(state, ui, h.cards, "file", under)
     if h.compose and ui.compose and not ui.compose.edit then under[#under + 1] = field(state, ui) end
     if #under > 0 then box[#box + 1] = column(under) end
     for _, g in ipairs(h.groups or {}) do
       pieces(g, h.i, cols, marks, box, budget)
       if nz(g.note) then box[#box + 1] = row{ px = 8, text{ g.note, size = "xs", color = "text-muted", selectable = false } } end
-      local below = { gap = 6, w = "full", pad = 8 }
+      local below = { gap = 8, w = "full", pad = 8 }
       cards(state, ui, g.cards, "file", below)
       if g.compose and ui.compose and not ui.compose.edit then below[#below + 1] = field(state, ui) end
       if #below > 0 then box[#box + 1] = column(below) end
@@ -298,7 +298,7 @@ local function centre(state, ui, data)
   end
   -- Outdated remarks: apart from the lines, each with the lines it quoted.
   if #(f.apart or {}) > 0 then
-    local apart = { gap = 6, w = "full", key = "rv-apart" }
+    local apart = { gap = 8, w = "full", key = "rv-apart" }
     apart[#apart + 1] = text{ "Outdated: their lines are not in the diff any more", size = "caption", weight = "semibold", color = "text-muted" }
     cards(state, ui, f.apart, "round", apart)
     body[#body + 1] = column(apart)
@@ -317,7 +317,7 @@ local function right(state, ui)
   if g and g.key == r.key then typed = g.text or "" end
   local changed = trim(typed) ~= trim(saved)
   local list = { gap = 8, w = "full", key = "rv-round" }
-  list[#list + 1] = row{ gap = 6, w = "full",
+  list[#list + 1] = row{ gap = 8, w = "full",
     text{ "Round " .. tostring(r.n or 1), size = "sm", weight = "semibold", color = "text-bright" },
     text{ r.count_label or "", size = "xs", color = "text-muted", truncate = true, grow = 1 } }
   list[#list + 1] = row{ gap = 8, w = "full",
@@ -337,7 +337,7 @@ local function right(state, ui)
     help = nothing and "Write a remark first" or "Shows every remark of the round, then sends them" }
   list[#list + 1] = note("Sending never holds Merge and approves nothing. Each remark gets an answer, shown here.", nil, "rv-send-note")
   for _, other in ipairs(r.others or {}) do
-    local box = { gap = 6, w = "full", opacity = 0.75, key = "rv-others-" .. tostring(other.to) }
+    local box = { gap = 8, w = "full", opacity = 0.75, key = "rv-others-" .. tostring(other.to) }
     box[#box + 1] = text{ "Drafts to " .. tostring(other.to_label) .. ": not in this round. Pick it in To to send them.", size = "xs", color = "text-muted", wrap = true }
     cards(state, ui, other.cards, "round", box)
     list[#list + 1] = column(box)
@@ -348,7 +348,7 @@ local function right(state, ui)
     if nz(ui.unanswered_line) then list[#list + 1] = text{ ui.unanswered_line, size = "xs", color = "amber", wrap = true, key = "rv-unanswered-line" } end
   end
   for _, s in ipairs(ui.rounds or {}) do
-    list[#list + 1] = row{ gap = 6, w = "full", key = "rv-sent-" .. tostring(s.n),
+    list[#list + 1] = row{ gap = 8, w = "full", key = "rv-sent-" .. tostring(s.n),
       text{ "Round " .. tostring(s.n) .. " · to " .. tostring(s.to_label), size = "sm", weight = "semibold", color = "text-bright" },
       text{ s.line or "", size = "xs", color = "text-muted", truncate = true, grow = 1 },
       nz(s.when) and text{ s.when, size = "xs", color = "text-muted" } or false }
