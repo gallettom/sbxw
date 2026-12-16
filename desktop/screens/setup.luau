@@ -37,7 +37,15 @@ local function view(data)
   end
   local gh = data.github_token
   local unreadable = (type(sec) == "table" and tonumber(sec.unreadable)) or 0
-  d.secrets = { github = (type(gh) == "table" and gh.ok ~= false) and gh or nil, services = services, custom = custom, unreadable = unreadable }
+  -- Each agent's sign-in as sbx holds it (`sign_ins`); none from an older
+  -- daemon. Only an entry that is a table with words is drawn.
+  local sign_ins = {}
+  if type(sec) == "table" and type(sec.sign_ins) == "table" then
+    for _, x in ipairs(sec.sign_ins) do
+      if type(x) == "table" and type(x.label) == "string" and x.label ~= "" then sign_ins[#sign_ins + 1] = x end
+    end
+  end
+  d.secrets = { github = (type(gh) == "table" and gh.ok ~= false) and gh or nil, services = services, custom = custom, unreadable = unreadable, sign_ins = sign_ins }
   d.errors.secrets = err("secrets") or err("github_token") or err("accounts")
   local acc = data.accounts
   d.accounts = (type(acc) == "table" and acc.ok ~= false) and acc or nil
@@ -421,6 +429,64 @@ local function ssh_card(s, run)
   return card(kids)
 end
 
+-- ── The agents' sign-ins (GET /api/secrets, `sign_ins`) ────────────────
+-- One row per agent sbxw runs: whether sbx holds its provider's sign-in for
+-- every sandbox. Read only: nothing here starts or runs anything. A command
+-- the daemon gives is shown as text with Copy; where it is run is said by
+-- the daemon's line, not here. Every word of an entry is the daemon's:
+-- drawn as text, never a key, an icon name or a handler.
+
+-- The agent's mark, by the closed pairs the sidebar and the pane bar use;
+-- any other agent word gets the neutral glyph, never a wrong mark.
+local SIGN_IN_MARKS = {
+  claude = { "mark-claude", "vendor-anthropic" },
+  codex = { "mark-openai", "vendor-openai" },
+}
+-- The state's word and tone. "Not signed in" only where the daemon gives a
+-- command to sign in: an agent with none (Claude Code, whose /login in the
+-- sandbox needs no entry here) just has no entry. Any other state word
+-- reads as not known.
+local function sign_in_state(x, has_command)
+  if x.state == "present" then return "Every sandbox", "green" end
+  if x.state == "absent" then
+    if has_command then return "Not signed in", "amber" end
+    return "No entry", "neutral"
+  end
+  return "Not known", "neutral"
+end
+
+-- The rows, and the services they speak for (`said[service] = true`).
+local function sign_in_rows(list_in)
+  local rows, said = { w = "full", gap = SHORT and 8 or 12, key = "sign-ins" }, {}
+  for i, x in ipairs(list_in) do
+    -- Keys by position: the agent word is the daemon's text.
+    local key = "sign-in-" .. i
+    local m = SIGN_IN_MARKS[x.agent]
+    local has_command = type(x.command) == "string" and x.command ~= ""
+    local word, tone = sign_in_state(x, has_command)
+    if type(x.service) == "string" then said[x.service] = true end
+    local kids = { w = "full", gap = 8, key = key,
+      row{ w = "full", gap = 8,
+        m and icon{ m[1], size = 20, color = m[2], key = key .. "-mark" }
+          or icon{ "sparkle", size = 20, color = "text-muted", key = key .. "-mark" },
+        column{ gap = 2, grow = 1,
+          text{ x.label, weight = "medium", truncate = true, key = key .. "-label" },
+          type(x.line) == "string" and x.line ~= "" and text{ x.line, size = "sm", color = "text-muted", wrap = true, key = key .. "-line" } or false,
+        },
+        badge{ word, tone = tone, key = key .. "-state" },
+      },
+    }
+    if has_command then
+      kids[#kids + 1] = row{ w = "full", gap = 8, pad = 12, radius = "card", fill = "bg", key = key .. "-how",
+        column{ grow = 1, text{ x.command, mono = true, wrap = true, size = "sm", key = key .. "-command" } },
+        button{ "Copy", icon = "copy", key = key .. "-copy", on = "sign_in_copy", arg = x.command, help = "Copy the command" },
+      }
+    end
+    rows[#rows + 1] = column(kids)
+  end
+  return rows, said
+end
+
 local function secrets_tab(state, d)
   local sec = d.secrets or {}
   local gh = sec.github
@@ -430,19 +496,28 @@ local function secrets_tab(state, d)
   out[#out + 1] = accounts_card(state, d.accounts)
   if d.ssh then out[#out + 1] = ssh_card(d.ssh, d.ssh_run) end
 
-  local services = {}
+  -- The agents' sign-ins first (`sign_ins`), then the other services. A
+  -- global service a sign-in row already speaks for is not listed again;
+  -- one kept for a single sandbox still is ("only <sandbox>").
+  local signs, said = sign_in_rows(sec.sign_ins or {})
+  local services, stored = {}, 0
   for _, x in ipairs(sec.services or {}) do
-    services[#services + 1] = row{ w = "full", gap = 8, key = "service-" .. x.name,
-      icon{ "check", size = 12, color = "green" },
-      text{ x.name, mono = true },
-      spacer{},
-      text{ x.scope == "global" and "every sandbox" or ("only " .. x.scope), size = "sm", color = "text-muted" },
-    }
+    stored = stored + 1
+    if not (x.scope == "global" and said[x.name]) then
+      services[#services + 1] = row{ w = "full", gap = 8, key = "service-" .. x.name,
+        icon{ "check", size = 12, color = "green" },
+        text{ x.name, mono = true },
+        spacer{},
+        text{ x.scope == "global" and "every sandbox" or ("only " .. x.scope), size = "sm", color = "text-muted" },
+      }
+    end
   end
   out[#out + 1] = card{
-    title("Sign-in and services", pill(#services > 0, #services .. " stored", "none")),
+    title("Sign-in and services", pill(stored > 0, stored .. " stored", "none")),
     note("What sbx holds for the services it knows (Anthropic, GitHub, ...): the proxy presents them, no sandbox sees them. Names only; values are never read back."),
-    #services > 0 and list(services) or note("No service credential stored. Claude sandboxes then ask you to /login in their session."),
+    #signs > 0 and column(signs) or false,
+    #services > 0 and list(services)
+      or (#signs == 0 and note("No service credential stored. Claude sandboxes then ask you to /login in their session.") or false),
   }
 
   local gh_children = {
@@ -718,6 +793,8 @@ return {
     drops_ask = function() return intent("files_upload_ask_again") end,
     github_gh = function() return intent("github_token_gh") end,
     github_rm = function() return intent("github_token_rm") end,
+    -- A sign-in's command: to the clipboard, nothing else.
+    sign_in_copy = function(_, cmd) return intent("copy_text", { text = cmd }) end,
     secret_hosts = function(state, _, v) state.secret_hosts = v end,
     secret_env = function(state, _, v) state.secret_env = v end,
     secret_add = function(state)

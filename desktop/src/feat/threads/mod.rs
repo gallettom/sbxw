@@ -1984,7 +1984,9 @@ fn extras(ctx: &Ctx) -> Vec<Extra> {
                 let help = if x.summary.is_empty() { format!("{}: {}", x.label(), x.word()) } else { x.summary.clone() };
                 out.push(extra(on_session(sb, t), "state", x.word(), None, x.tone(), &help, None));
             }
-            out.push(extra(on_session(sb, t), "interrupt", "Esc", Some("stop"), "muted", "Interrupt: sends Escape, Claude Code stops what it is doing", Some(("session_interrupt", args.clone()))));
+            // Named by the row's label ("Codex"); today's words for a row with none. Text, clipped.
+            let who = s["agent_label"].as_str().map(str::trim).filter(|l| !l.is_empty()).map(|l| model::clip(l, 40)).unwrap_or_else(|| "Claude Code".into());
+            out.push(extra(on_session(sb, t), "interrupt", "Esc", Some("stop"), "muted", &format!("Interrupt: sends Escape, {who} stops what it is doing"), Some(("session_interrupt", args.clone()))));
             let on = u["remote"][skey(sb, t)]["active"] == true;
             // Not drawn for an agent with no Remote Control.
             out.extend((!crate::feat::lacks(s, "remote_control")).then(|| extra(

@@ -2138,7 +2138,8 @@ never the secret; the kinds the add form offers, each with its fields and
 their notes, its secret's label (none for Vertex, with what is said
 instead) and its mark, greyed ones with their reason; whether the macOS
 Keychain is here), `data.secrets` (`GET /api/secrets`: names, scopes and
-kinds, never a value), `data.github_token` (`{set, gh}`),
+kinds, never a value; and `sign_ins`, each agent's sign-in as sbx holds
+it, see "Sign-in and services" below), `data.github_token` (`{set, gh}`),
 `data.remote_hosts`, `data.voice` (`GET /api/voice`, then each `voice`
 event). Set by its intents: `data.provision` (`{host, command}`,
 `host_provision`).
@@ -2171,6 +2172,33 @@ an Anthropic-compatible gateway, OpenAI's and Google Gemini's API keys; a
 second claude.ai subscription stays greyed (not possible with sbx 0.54).
 The card says "Choosing an account for a sandbox comes next.": sandboxes do
 not use accounts yet.
+
+**Sign-in and services** (the card under SSH access in "Secrets and
+sign-in"): what sbx holds for the services it knows, names only. First,
+one row per entry of `data.secrets.sign_ins`, in the daemon's order (one
+per agent sbxw runs): `{ agent, label, provider, service, state, line,
+command }`.
+
+| Part of the row | From | Drawn as |
+|---|---|---|
+| The mark (`sign-in-N-mark`) | `agent`, by the closed pairs the sidebar and the pane bar use: `claude` is `mark-claude`, `codex` is `mark-openai` | any other word: the neutral `sparkle`, never a wrong mark |
+| The label (`sign-in-N-label`) | `label` (`Claude Code`, `Codex`) | text |
+| The line (`sign-in-N-line`) | `line`, the daemon's one sentence: what sbx lists, and for a command where it is run | text; the screen adds no words of its own about where |
+| The state (`sign-in-N-state`) | `state` | `present`: "Every sandbox" (green). `absent` with a `command`: "Not signed in" (amber). `absent` with none (Claude Code: a `/login` in the sandbox needs no entry here): "No entry" (neutral). `unknown`, or any other word: "Not known" (neutral) |
+| The command (`sign-in-N-command`, `sign-in-N-copy`) | `command`, when it is a string (`sbx secret set openai --oauth`) | code, with Copy: `copy_text` with that text, the clipboard and nothing else |
+
+Read only: the rows start nothing and run nothing; there is no control
+that runs the command, and no intent of theirs reaches the daemon. sbxw
+never runs the sign-in and never sees a token. `N` is the row's place (the
+agent word is the daemon's text, so it is not a key). An entry that is not
+an object, or has no `label`, is not drawn. Under the rows, sbx's service
+entries as before (`service-<name>`, "every sandbox" or "only <sandbox>"),
+except a global entry of a service a sign-in row speaks for (its
+`service`): the row already says it, so it is not listed twice. One kept
+for a single sandbox still is. The title's count is every service entry
+sbx lists. Without `sign_ins` (an older daemon, or the route's error): the
+card as it was, service rows only, and "No service credential stored..."
+when there is none.
 
 | Intent | Arguments | Risk | What the core does |
 |---|---|---|---|

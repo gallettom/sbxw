@@ -447,10 +447,108 @@ fn the_tabs_show_what_the_daemon_said() {
             }
         }
     }
+    sign_in_cases();
     let h = render_tab("full", "hosts").join("\n");
     assert!(h.contains("build-box") && h.contains("trusted with secrets"), "{h}");
     let v = render_tab("voice-downloading", "voice").join("\n");
     assert!(v.contains("Downloading") && v.contains("Cancel"), "{v}");
+}
+
+/// The agents' sign-ins in "Sign-in and services" (`sign_ins` of
+/// `GET /api/secrets`), part of `the_tabs_show_what_the_daemon_said`.
+fn sign_in_cases() {
+    use crate::test_support::find_by_key as find;
+    let src = include_str!("../../../screens/setup.luau");
+    let text = |tree: &crate::luau::Node, key: &str| find(tree, key).map(|n| n.text.clone());
+    let secrets = |rows: J, sign_ins: J| {
+        let mut v = json!({ "ok": true, "secrets": rows, "unreadable": 0 });
+        if !sign_ins.is_null() {
+            v["sign_ins"] = sign_ins;
+        }
+        json!({ "secrets": v })
+    };
+    let service = |name: &str, scope: &str| json!({ "scope": scope, "kind": "service", "name": name });
+    let entry = |agent: &str, label: &str, service: &str, state: &str, line: &str, command: J| json!({ "agent": agent, "label": label, "provider": "x", "service": service, "state": state, "line": line, "command": command });
+    const CMD: &str = "sbx secret set openai --oauth";
+
+    // No `sign_ins` (an older daemon): today's card, row for row.
+    for sign_ins in [J::Null, json!([]), json!("codex"), json!({ "agent": "codex" })] {
+        let (t, tree) = render_panel("setup", src, "full", secrets(json!([service("anthropic", "global"), service("github", "global")]), sign_ins.clone()));
+        let all = t.join("\n");
+        assert!(find(&tree, "sign-ins").is_none() && !all.contains("sign-in-1"), "{sign_ins}: {all}");
+        assert!(all.contains("service-anthropic") && all.contains("service-github") && all.contains("2 stored") && all.contains("every sandbox"), "{sign_ins}: {all}");
+    }
+    let (t, tree) = render_panel("setup", src, "full", json!({}));
+    assert!(find(&tree, "sign-ins").is_none() && t.iter().any(|x| x == "service-anthropic"), "the fixture as it was");
+    let (t, _) = render_panel("setup", src, "empty", json!({}));
+    assert!(t.iter().any(|x| x == "No service credential stored. Claude sandboxes then ask you to /login in their session."), "{t:?}");
+
+    // Present (the fixture): each agent's mark, label, the daemon's line and
+    // "Every sandbox"; no command, no Copy. The global services the rows
+    // speak for are not listed a second time; the others are, and counted.
+    let (t, tree) = render_panel("setup", src, "codex-present", json!({}));
+    let all = t.join("\n");
+    assert_eq!((text(&tree, "sign-in-1-mark").as_deref(), text(&tree, "sign-in-2-mark").as_deref()), (Some("mark-claude"), Some("mark-openai")));
+    assert_eq!((text(&tree, "sign-in-1-label").as_deref(), text(&tree, "sign-in-2-label").as_deref()), (Some("Claude Code"), Some("Codex")));
+    assert_eq!(text(&tree, "sign-in-2-line").as_deref(), Some("sbx holds an OpenAI entry for every sandbox"));
+    assert_eq!((text(&tree, "sign-in-1-state").as_deref(), text(&tree, "sign-in-2-state").as_deref()), (Some("Every sandbox"), Some("Every sandbox")));
+    assert!(find(&tree, "sign-in-2-copy").is_none() && find(&tree, "sign-in-2-command").is_none() && !all.contains("Not signed in"), "{all}");
+    assert!(!all.contains("service-openai") && !all.contains("service-anthropic") && all.contains("service-github") && all.contains("3 stored"), "{all}");
+
+    // Absent (the fixture): "Not signed in", the daemon's line, the command
+    // as code and Copy, which only writes the clipboard. No words of the
+    // screen's own about where it is run, and nothing that runs it.
+    let (t, tree) = render_panel("setup", src, "codex-absent", json!({}));
+    let all = t.join("\n");
+    assert_eq!(text(&tree, "sign-in-2-state").as_deref(), Some("Not signed in"));
+    assert_eq!(text(&tree, "sign-in-2-line").as_deref(), Some("Not signed in for every sandbox: run this command in a terminal on this Mac"));
+    let cmd = find(&tree, "sign-in-2-command").unwrap();
+    assert_eq!((cmd.text.as_str(), cmd.style.mono), (CMD, true), "the command, as code");
+    assert_eq!(all.matches("terminal on this Mac").count(), 1, "said once, by the daemon's line: {all}");
+    assert_eq!(press("setup", src, "codex-absent", json!({}), "sign-in-2-copy"), [json!({ "name": "copy_text", "args": { "text": CMD } })]);
+    assert_eq!(text(&tree, "sign-in-1-state").as_deref(), Some("Every sandbox"));
+    assert!(find(&tree, "sign-in-1-copy").is_none() && all.contains("service-github") && all.contains("2 stored"), "{all}");
+    let section = &src[src.find("local function sign_in_rows").unwrap()..src.find("local function secrets_tab").unwrap()];
+    assert_eq!(section.matches(" on = ").count(), 1, "one control in a sign-in row: Copy");
+    assert!(src.contains("sign_in_copy = function(_, cmd) return intent(\"copy_text\", { text = cmd }) end"), "Copy is the clipboard intent, nothing reaches the daemon");
+
+    // Absent with no command (Claude Code: a /login in the sandbox needs no
+    // entry): a neutral word, not "Not signed in". A service kept for one
+    // sandbox only is still listed. Unknown: "Not known". Any other state
+    // word too.
+    let rows = json!([service("openai", "web-app"), service("github", "global")]);
+    let list = json!([
+        entry("claude", "Claude Code", "anthropic", "absent", "sbx lists no Anthropic entry that covers every sandbox", J::Null),
+        entry("codex", "Codex", "openai", "unknown", "sbx's list could not be read", J::Null),
+        entry("codex", "Codex", "openai", "signed-in!", "x", J::Null),
+    ]);
+    let (t, tree) = render_panel("setup", src, "full", secrets(rows, list));
+    let all = t.join("\n");
+    assert_eq!(text(&tree, "sign-in-1-state").as_deref(), Some("No entry"));
+    assert_eq!(text(&tree, "sign-in-1-line").as_deref(), Some("sbx lists no Anthropic entry that covers every sandbox"));
+    assert_eq!((text(&tree, "sign-in-2-state").as_deref(), text(&tree, "sign-in-3-state").as_deref()), (Some("Not known"), Some("Not known")));
+    assert!(!all.contains("Not signed in") && !all.contains("-copy") && all.contains("service-openai") && all.contains("only web-app"), "{all}");
+
+    // Hostile text stays text: markup, an icon's or a handler's name, a
+    // command with shell words. An agent word outside the closed pairs gets
+    // the neutral glyph. What is not an entry, or has no label, is not drawn;
+    // a command that is not a string draws no Copy.
+    let evil = "<b onclick=x>mark-openai</b> $(rm -rf ~); github_token_rm";
+    let list = json!([
+        entry("mark-openai", evil, evil, "absent", evil, json!(evil)),
+        "codex",
+        { "agent": "codex", "label": 7 },
+        entry("Codex", "Shouty", "openai", "absent", "x", json!({ "run": "x" })),
+        { "agent": ["codex"], "label": "Listy", "state": ["present"], "line": 3 },
+    ]);
+    let (t, tree) = render_panel("setup", src, "full", secrets(json!([service(evil, "global")]), list.clone()));
+    let all = t.join("\n");
+    assert_eq!((text(&tree, "sign-in-1-mark").as_deref(), text(&tree, "sign-in-1-label").as_deref(), text(&tree, "sign-in-1-line").as_deref()), (Some("sparkle"), Some(evil), Some(evil)));
+    assert_eq!(text(&tree, "sign-in-1-command").as_deref(), Some(evil));
+    assert_eq!(press("setup", src, "full", secrets(json!([]), list), "sign-in-1-copy"), [json!({ "name": "copy_text", "args": { "text": evil } })]);
+    assert_eq!((text(&tree, "sign-in-2-label").as_deref(), text(&tree, "sign-in-2-mark").as_deref(), text(&tree, "sign-in-2-state").as_deref()), (Some("Shouty"), Some("sparkle"), Some("No entry")), "\"Codex\" is not the pair's word");
+    assert_eq!((text(&tree, "sign-in-3-label").as_deref(), text(&tree, "sign-in-3-state").as_deref()), (Some("Listy"), Some("Not known")));
+    assert!(find(&tree, "sign-in-2-copy").is_none() && find(&tree, "sign-in-3-line").is_none() && find(&tree, "sign-in-4").is_none(), "{all}");
 }
 
 /// Labels are sentence case (docs/screens.md, "No capitals"): the voice

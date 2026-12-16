@@ -3348,6 +3348,29 @@ end, actions = { x = function() end } }"#).unwrap();
                 assert!(row.help.as_deref().is_some_and(|h| h.contains(", by ")), "{name}: the row's help names the agent's maker: {:?}", row.help);
             }
         }
+        // With no model reported the word is the agent's: the row's
+        // `agent_label` when it has one ("Codex" rather than "codex"), as
+        // text; sbx's word for a row with none (an older daemon).
+        let mut data = fx.screen_data(&crate::fixture::AppView::default());
+        data["sandboxes"] = serde_json::json!([
+            { "name": "p", "agent": "codex", "status": "running", "agent_label": "Codex" },
+            { "name": "q", "agent": "codex", "status": "running" },
+            { "name": "r", "agent": "claude", "status": "running", "agent_label": "Claude Code" },
+            { "name": "s", "agent": "codex", "status": "running", "agent_label": "" },
+            { "name": "t", "agent": "kiro", "status": "running", "agent_label": "<b>kiro</b>" },
+            { "name": "u", "agent": "codex", "status": "running", "agent_label": "Codex", "model": "gpt-5-codex" },
+        ]);
+        data["sessions"] = serde_json::json!([]);
+        let s = ScreenState::new("sandboxes", &dir, data);
+        assert!(s.error.is_none(), "{:?}", s.error);
+        let n = s.last_good.clone().unwrap();
+        for (name, word, help) in [("p", "Codex", "Codex (model not reported)"), ("q", "codex", "codex (model not reported)"), ("r", "Claude Code", "Claude Code (model not reported)"), ("s", "codex", "codex (model not reported)"), ("t", "<b>kiro</b>", "<b>kiro</b> (model not reported)"), ("u", "", "Codex: gpt-5-codex")] {
+            let m = find(&n, &format!("model-{name}")).unwrap_or_else(|| panic!("model-{name}"));
+            if !word.is_empty() {
+                assert_eq!(m.text, word, "{name}: the agent's word");
+            }
+            assert!(m.help.as_deref().is_some_and(|h| h.starts_with(help)), "{name}: {:?}", m.help);
+        }
     }
 
     /// The vendor colours read as text where the list draws them: the
