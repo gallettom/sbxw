@@ -17,7 +17,8 @@
 //! Routes (`crates/daemon/src/http/ui.rs`): `GET /api/fs?path=&host=`,
 //! `POST /api/fs/pick`, `GET`/`POST /api/fs/favourites`, `GET /api/remote-hosts`,
 //! `POST /api/remote-hosts/:host/clone`, `GET /api/kit-mounts`,
-//! `GET /api/template/status`, `POST /api/carve/preview`,
+//! `GET /api/template/status` (the template's state, and `agents`: the
+//! agents a sandbox can run), `POST /api/carve/preview`,
 //! `POST /api/sandboxes/create`, `POST /api/sandboxes/chat`; the
 //! `provision` stream event.
 
@@ -78,7 +79,8 @@ pub const FEATURE: Feature = Feature {
             args: &[("field", Arg::OneOf(FIELDS), true), ("value", Arg::Str, false), ("index", Arg::Int(1, 64), false)],
             doc: "Sets a text field of the form (no `value`: empty); `index` for a port row or a kit folder. The name is cleaned as typed.",
         },
-        Spec { name: "create_toggle", risk: Risk::Direct, args: &[("field", Arg::OneOf(&["remote_control", "chrome", "rebuild"]), true), ("on", Arg::Bool, true)], doc: "Ticks or unticks Remote control, Claude in Chrome, or Rebuild the starting template." },
+        Spec { name: "create_toggle", risk: Risk::Direct, args: &[("field", Arg::OneOf(&["remote_control", "chrome", "rebuild"]), true), ("on", Arg::Bool, true)], doc: "Ticks or unticks Remote control, Claude in Chrome, or Rebuild the starting template. Ticking a feature the chosen agent does not have is refused with the daemon's reason." },
+        Spec { name: "create_agent", risk: Risk::Direct, args: &[("agent", Arg::Str, true)], doc: "The agent the new sandbox runs: an id of the daemon's list (`claude`, `codex`). The features it does not have are off while it is chosen." },
         Spec {
             name: "create_submit",
             risk: Risk::Direct,
@@ -271,6 +273,7 @@ impl State {
             f.ports_body().err()
         };
         let chat_name = if f.chat_name.is_empty() { None } else { Some(f.chat_name.as_str()) };
+        let chosen = f.chosen_agent();
         let mut hosts = vec![];
         if !f.hosts.is_empty() {
             hosts.push(json!({ "id": "local", "label": "local (this machine)" }));
@@ -311,9 +314,13 @@ impl State {
             "ports": f.ports.iter().map(|p| json!({ "sandbox": p.sandbox, "host": p.host, "alias": p.alias })).collect::<Vec<_>>(),
             "kit_mounts": f.kit_mounts.iter().map(|k| json!({ "kit": k.kit, "target": k.target, "host": k.host })).collect::<Vec<_>>(),
             "template": f.template.as_ref().map(|t| json!({ "note": t.note, "help": t.help })),
-            "rebuild": f.rebuild,
-            "remote_control": f.remote_control,
-            "chrome": f.chrome,
+            "rebuild": f.feature_on("template"),
+            // Empty unless the daemon lists two or more: then no control.
+            "agents": chosen.map(|c| f.agents.iter().map(|a| json!({ "id": a.id, "label": a.label, "chosen": a.id == c.id })).collect::<Vec<_>>()).unwrap_or_default(),
+            "agent": chosen.map(|c| c.id.clone()),
+            "unsupported": chosen.map(|c| c.unsupported.iter().map(|(k, r)| (k.clone(), J::String(r.clone()))).collect::<serde_json::Map<_, _>>()).unwrap_or_default(),
+            "remote_control": f.feature_on("remote_control"),
+            "chrome": f.feature_on("chrome"),
             "git_url": f.git_url,
             "can_create": f.can_create(taken),
             "create_problem": create_problem,
@@ -471,12 +478,18 @@ impl State {
             }
             "create_toggle" => {
                 let on = a.b("on").unwrap_or(false);
+                // The box's feature word: Rebuild's is `template`.
+                let feature = if a.req("field") == "rebuild" { "template" } else { a.req("field") };
+                if let (true, Some(why)) = (on, f.unsupported(feature)) {
+                    return Err(why.to_string());
+                }
                 match a.req("field") {
                     "remote_control" => f.remote_control = on,
                     "chrome" => f.chrome = on,
                     _ => f.rebuild = on,
                 }
             }
+            "create_agent" => f.choose_agent(a.req("agent"))?,
             "create_submit" => out.extend(self.submit(&taken)?),
             "create_chat" => out.extend(self.chat(&taken)?),
             "create_retry" => {
@@ -704,7 +717,14 @@ impl State {
                     };
                 }
             }
-            "template" => f.template = r.as_ref().ok().and_then(|(s, v)| (*s == 200).then(|| model::template_offer(v)).flatten()),
+            "template" => {
+                f.template = r.as_ref().ok().and_then(|(s, v)| (*s == 200).then(|| model::template_offer(v)).flatten());
+                // The same answer lists the agents (none from an older daemon).
+                f.take_agents(match &r {
+                    Ok((200, v)) => model::agents_from(v),
+                    _ => vec![],
+                });
+            }
             "pick" => match &r {
                 Ok((_, v)) if v["cancelled"] == true => {}
                 Ok((s, v)) if (200..300).contains(s) && v["ok"] == true => {

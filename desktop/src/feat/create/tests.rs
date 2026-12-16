@@ -108,6 +108,10 @@ fn a_workspace_sandbox_from_the_chooser_to_its_terminal() {
     assert_eq!(r.c()["dialog"], "workspace");
     assert_eq!(r.c()["listing"]["path"], "/home/you");
     assert_eq!(r.c()["hosts"], json!([]), "no remote hosts: no host field");
+    // No `agents` in the daemon's answer (an older daemon): no control, today's dialog.
+    assert_eq!((&r.c()["agents"], &r.c()["agent"], &r.c()["unsupported"]), (&json!([]), &J::Null, &json!({})));
+    assert!(r.ask("create_agent", json!({ "agent": "codex" })).unwrap_err().contains("not an agent"));
+    assert_eq!(drawn(&r, &["create-agent", "create-rc", "create-chrome"]), [false, true, true]);
     r.ask("create_browse", json!({ "path": "/home/you/dev/shop" })).unwrap();
     assert_eq!(r.c()["path"], "/home/you/dev/shop");
     r.ask("create_set", json!({ "field": "name", "value": "Docs!" })).unwrap();
@@ -127,6 +131,71 @@ fn a_workspace_sandbox_from_the_chooser_to_its_terminal() {
     assert_eq!(kinds.last(), Some(&"done"));
     assert!(r.asked.contains(&Action::Intent { name: "open_terminal".into(), args: json!({ "sandbox": "shop", "pane": "spare" }) }));
     assert!(r.c()["jobs"].as_array().unwrap().is_empty(), "a ready sandbox's card goes");
+    assert_eq!(r.daemon["sandboxes"][1]["agent"], "claude", "no `agent` was sent");
+
+    // The daemon lists two agents: the control, Claude Code first and chosen.
+    let mut status = agents_status();
+    status["auto"] = true.into();
+    status["template"] = json!({ "state": "stale", "record": { "tag": "sbxw-auto:7" } });
+    let mut r = Run::new(json!({ "sandboxes": [], "template_status": status }));
+    r.ask("create_open", json!({ "dialog": "workspace" })).unwrap();
+    assert_eq!(r.c()["agents"], json!([{ "id": "claude", "label": "Claude Code", "chosen": true }, { "id": "codex", "label": "Codex", "chosen": false }]));
+    assert_eq!((&r.c()["agent"], &r.c()["unsupported"]), (&json!("claude"), &json!({})));
+    r.ask("create_browse", json!({ "path": "/home/you/dev/shop" })).unwrap();
+    r.ask("create_set", json!({ "field": "name", "value": "shop" })).unwrap();
+    r.ask("create_toggle", json!({ "field": "remote_control", "on": true })).unwrap();
+    r.ask("create_toggle", json!({ "field": "chrome", "on": true })).unwrap();
+    r.ask("create_toggle", json!({ "field": "rebuild", "on": true })).unwrap();
+    let b = r.st.form.create_body().unwrap();
+    assert_eq!((b["agent"].as_str(), b["template"].as_str()), (Some("claude"), Some("rebuild")), "the control's value is sent, Claude Code too");
+    let boxes = ["create-agent-claude", "create-agent-codex", "create-rc", "create-chrome", "create-rebuild", "create-rc-why"];
+    assert_eq!(drawn(&r, &boxes), [true, true, true, true, true, false]);
+    // Codex: its missing features are off and not drawn at all, no box, no reason.
+    r.ask("create_agent", json!({ "agent": "codex" })).unwrap();
+    assert_eq!((r.c()["agent"].as_str(), r.c()["remote_control"].as_bool(), r.c()["chrome"].as_bool()), (Some("codex"), Some(false), Some(false)));
+    assert_eq!(r.c()["unsupported"]["remote_control"], "A Claude Code feature");
+    assert_eq!(r.c()["unsupported"]["chrome"], "A <b>Claude Code</b> feature");
+    assert_eq!(drawn(&r, &boxes), [true, true, false, false, false, false]);
+    assert_eq!(r.c()["rebuild"], false, "a Codex sandbox uses no template");
+    assert_eq!(r.ask("create_toggle", json!({ "field": "rebuild", "on": true })).unwrap_err(), "Templates are Claude Code's");
+    assert_eq!(r.ask("create_toggle", json!({ "field": "chrome", "on": true })).unwrap_err(), "A <b>Claude Code</b> feature", "an intent with no box is refused in the daemon's words");
+    // Claude Code again: the boxes as the person left them.
+    r.ask("create_agent", json!({ "agent": "claude" })).unwrap();
+    assert_eq!((r.c()["remote_control"].as_bool(), r.c()["chrome"].as_bool(), &r.c()["unsupported"]), (Some(true), Some(true), &json!({})));
+    assert_eq!(drawn(&r, &boxes), [true, true, true, true, true, false], "the rows are back");
+    assert_eq!((r.c()["rebuild"].as_bool(), r.st.form.create_body().unwrap()["template"].as_str()), (Some(true), Some("rebuild")));
+    // Created with Codex: nothing to confirm (Chrome is off), `agent` in the body.
+    r.ask("create_agent", json!({ "agent": "codex" })).unwrap();
+    let b = r.st.form.create_body().unwrap();
+    assert_eq!((b["agent"].as_str(), b["remote_control"].as_bool(), b["chrome"].as_bool(), b["template"].as_str()), (Some("codex"), Some(false), Some(false), Some("default")));
+    r.ask("create_submit", json!({})).unwrap();
+    assert!(r.confirms.is_empty(), "{:?}", r.confirms.iter().map(|c| &c.lines).collect::<Vec<_>>());
+    assert_eq!((r.daemon["sandboxes"][0]["name"].as_str(), r.daemon["sandboxes"][0]["agent"].as_str()), (Some("shop"), Some("codex")));
+    assert!(r.asked.iter().any(|a| matches!(a, Action::Notice { text, .. } if text == "Sandbox \"shop\" is ready (ready in 4.0 s: create 2.0 s, boot 1.0 s, kits 1.0 s)")), "no Remote hint for Codex: {:?}", r.asked);
+    // The next dialog starts on the first agent again.
+    r.ask("create_open", json!({ "dialog": "workspace" })).unwrap();
+    assert_eq!(r.c()["agent"], "claude");
+}
+
+/// Whether the dialog, drawn from the run's view, has each of `keys`.
+fn drawn<const N: usize>(r: &Run, keys: &[&str; N]) -> [bool; N] {
+    let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+    h.load(SCREEN, include_str!("../../../screens/create.luau")).unwrap();
+    let tree = h.render(&json!({ "create": r.c(), "app": {} })).unwrap();
+    keys.map(|k| crate::test_support::find_by_key_of(&tree, k).is_some())
+}
+
+/// `GET /api/template/status` of a daemon that lists Claude Code and Codex.
+fn agents_status() -> J {
+    json!({ "auto": false, "agents": [
+        { "id": "claude", "label": "Claude Code", "unsupported": [] },
+        { "id": "codex", "label": "Codex", "unsupported": [
+            { "feature": "remote_control", "reason": "A Claude Code feature" },
+            { "feature": "chrome", "reason": "A <b>Claude Code</b> feature" },
+            { "feature": "threads", "reason": "Threads of a Codex sandbox are not built yet" },
+            { "feature": "template", "reason": "Templates are Claude Code's" },
+        ] },
+    ] })
 }
 
 /// The daemon's timing summary on `done` is said where the bring-up is
@@ -359,7 +428,12 @@ fn write_create_fixtures() {
         if view["chat_suggestion"].as_str().is_some_and(|s| !s.is_empty()) {
             view["chat_suggestion"] = "chat-3f9a1c".into();
         }
-        let f = json!({ "daemon": { "sandboxes": r.daemon["sandboxes"], "create": view } });
+        let mut f = json!({ "daemon": { "sandboxes": r.daemon["sandboxes"], "create": view } });
+        // The route's answer too, so the dialog opened on this fixture
+        // (`create_open`) reads the same agents.
+        if r.daemon["template_status"]["agents"].is_array() {
+            f["daemon"]["template_status"] = r.daemon["template_status"].clone();
+        }
         std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string_pretty(&f).unwrap() + "\n").unwrap();
     };
     let base = || {
@@ -438,6 +512,19 @@ fn write_create_fixtures() {
     r.ask("create_set", json!({ "field": "name", "value": "api" })).unwrap();
     r.ask("create_set", json!({ "field": "git_url", "value": "https://github.com/you/api.git" })).unwrap();
     save("create", "workspace-remote", &r);
+
+    // The daemon lists two agents: Claude Code chosen, then Codex (the
+    // features it does not have are not drawn).
+    let mut status = agents_status();
+    status["agents"][1]["unsupported"][1]["reason"] = "A Claude Code feature".into();
+    let mut r = Run::new(json!({ "sandboxes": sandboxes.clone(), "favourites": { "ok": true, "favourites": [{ "path": "/home/you/dev" }] }, "template_status": status }));
+    r.ask("create_open", json!({ "dialog": "workspace" })).unwrap();
+    r.ask("create_browse", json!({ "path": "/home/you/dev/shop" })).unwrap();
+    r.ask("create_set", json!({ "field": "name", "value": "shop" })).unwrap();
+    r.ask("create_toggle", json!({ "field": "remote_control", "on": true })).unwrap();
+    save("create", "workspace-agents", &r);
+    r.ask("create_agent", json!({ "agent": "codex" })).unwrap();
+    save("create", "workspace-agents-codex", &r);
 
     let mut r = Run::new(json!({ "sandboxes": sandboxes.clone() }));
     r.ask("create_open", json!({ "dialog": "chat" })).unwrap();

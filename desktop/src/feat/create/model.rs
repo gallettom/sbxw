@@ -198,9 +198,43 @@ pub fn inside(a: &str, b: &str) -> bool {
     a.starts_with(&b)
 }
 
+/// An agent a sandbox can be created with, as the daemon lists it
+/// (`agents` in `GET /api/template/status`). The label and the reasons are
+/// the daemon's words, drawn as text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentChoice {
+    pub id: String,
+    pub label: String,
+    /// The features it does not have: `(feature, reason)`.
+    pub unsupported: Vec<(String, String)>,
+}
+
+/// The one place the daemon's list of agents is read: `agents` of the
+/// template status' answer. No key (an older daemon): none.
+pub fn agents_from(v: &J) -> Vec<AgentChoice> {
+    let mut out: Vec<AgentChoice> = vec![];
+    for a in v["agents"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let Some(id) = a["id"].as_str().filter(|i| !i.is_empty()) else { continue };
+        if out.iter().any(|x| x.id == id) {
+            continue;
+        }
+        let unsupported = a["unsupported"]
+            .as_array()
+            .map(|u| u.iter().filter_map(|x| Some((x["feature"].as_str()?.to_string(), x["reason"].as_str().unwrap_or("").to_string()))).collect())
+            .unwrap_or_default();
+        out.push(AgentChoice { id: id.into(), label: a["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(id).into(), unsupported });
+    }
+    out
+}
+
 /// The form of the two create dialogs.
 #[derive(Debug, Clone)]
 pub struct Form {
+    /// The agents the daemon offers. Fewer than two: no control, and no
+    /// `agent` in the request (today's dialog).
+    pub agents: Vec<AgentChoice>,
+    /// The one the person chose; none: the first of the list.
+    pub agent: Option<String>,
     pub dialog: Option<Dialog>,
     /// `local`, or a remote host's name.
     pub host: String,
@@ -240,6 +274,8 @@ pub struct Form {
 impl Default for Form {
     fn default() -> Self {
         Form {
+            agents: vec![],
+            agent: None,
             dialog: None,
             host: "local".into(),
             hosts: vec![],
@@ -277,7 +313,9 @@ impl Form {
     pub fn reset_workspace(&mut self, last_host: &str) {
         let hosts = std::mem::take(&mut self.hosts);
         let favourites = std::mem::take(&mut self.favourites);
-        *self = Form { hosts, favourites, ..Form::default() };
+        // The list is kept (the control is there at once); the choice is not.
+        let agents = std::mem::take(&mut self.agents);
+        *self = Form { hosts, favourites, agents, ..Form::default() };
         self.host = if self.hosts.iter().any(|h| h.name == last_host) { last_host.to_string() } else { "local".into() };
         self.dialog = Some(Dialog::Workspace);
     }
@@ -292,6 +330,51 @@ impl Form {
 
     pub fn remote(&self) -> bool {
         self.host != "local"
+    }
+
+    /// The agent the control shows as chosen; none while there is no
+    /// control (fewer than two agents listed).
+    pub fn chosen_agent(&self) -> Option<&AgentChoice> {
+        if self.agents.len() < 2 {
+            return None;
+        }
+        self.agent.as_deref().and_then(|id| self.agents.iter().find(|a| a.id == id)).or(self.agents.first())
+    }
+
+    /// Chooses an agent of the list. The ticks stay as the person left
+    /// them: a feature the agent lacks is off while it is chosen
+    /// ([`Form::feature_on`]) and back as it was with another agent.
+    pub fn choose_agent(&mut self, id: &str) -> Result<(), String> {
+        if self.agents.len() < 2 || !self.agents.iter().any(|a| a.id == id) {
+            return Err(format!("{id}: not an agent this daemon offers."));
+        }
+        self.agent = Some(id.to_string());
+        Ok(())
+    }
+
+    /// The daemon's list, read again: a choice no longer listed is dropped.
+    pub fn take_agents(&mut self, agents: Vec<AgentChoice>) {
+        self.agents = agents;
+        if self.agent.as_deref().is_some_and(|id| !self.agents.iter().any(|a| a.id == id)) {
+            self.agent = None;
+        }
+    }
+
+    /// Why the chosen agent does not have `feature` (the daemon's reason).
+    pub fn unsupported(&self, feature: &str) -> Option<&str> {
+        self.chosen_agent()?.unsupported.iter().find(|(f, _)| f == feature).map(|(_, r)| r.as_str())
+    }
+
+    /// A box as drawn and sent: ticked, and a feature of the chosen agent
+    /// (`template`: Rebuild the starting template).
+    pub fn feature_on(&self, feature: &str) -> bool {
+        let ticked = match feature {
+            "remote_control" => self.remote_control,
+            "chrome" => self.chrome,
+            "template" => self.rebuild,
+            _ => false,
+        };
+        ticked && self.unsupported(feature).is_none()
     }
 
     /// The ref the sandbox will have: `host~name` off this machine.
@@ -669,11 +752,17 @@ impl Form {
             "path": if self.remote() && !self.git_url.trim().is_empty() { "" } else { self.main_path() },
             "mounts": self.carve_body()["mounts"].clone(),
             "ports": self.ports_body()?,
-            "template": if !self.remote() && self.template.is_some() && self.rebuild { "rebuild" } else { "default" },
-            "remote_control": self.remote_control,
-            "chrome": self.chrome,
+            "template": if !self.remote() && self.template.is_some() && self.feature_on("template") { "rebuild" } else { "default" },
+            "remote_control": self.feature_on("remote_control"),
+            "chrome": self.feature_on("chrome"),
             "kit_mounts": J::Object(self.kit_mounts_body()),
         });
+        // With the control drawn, always its value, Claude Code too: without
+        // the field the daemon takes the workspace file's agent. Not drawn
+        // (an older daemon): no field, as before.
+        if let Some(a) = self.chosen_agent() {
+            b["agent"] = a.id.clone().into();
+        }
         if !self.carves.is_empty() {
             b["carve"] = self.carve_body()["carve"].clone();
         }
@@ -700,7 +789,7 @@ impl Form {
                 out.push(format!("Publish sandbox port {} on port {host} {on}{alias}", p["sandbox_port"]));
             }
         }
-        if self.chrome {
+        if self.feature_on("chrome") {
             out.push("Let the agent open and read tabs in your browser (Claude in Chrome)".into());
         }
         out
@@ -1147,6 +1236,39 @@ mod tests {
         let g = f.grants();
         assert_eq!(g.len(), 3, "{g:?}");
         assert!(g[0].contains("/u/.ssh") && g[1].contains("port 3000") && g[1].contains("http://app.local") && g[2].contains("Chrome"));
+        // The agent: no list, or one entry (an older daemon), sends no `agent`.
+        let list = |n: usize| {
+            agents_from(&json!({ "auto": false, "agents": [
+                { "id": "claude", "label": "Claude Code", "unsupported": [] },
+                { "id": "codex", "label": "Codex", "unsupported": [{ "feature": "chrome", "reason": "A Claude Code feature" }, { "feature": "threads", "reason": "Not built yet" }] },
+                { "id": "codex", "label": "Twice" }, { "label": "No id" },
+            ] }))[..n]
+                .to_vec()
+        };
+        assert_eq!(agents_from(&json!({ "auto": false })), vec![]);
+        assert_eq!(list(2).len(), 2, "a second entry of one id, and one with no id, are dropped");
+        assert_eq!(b.get("agent"), None);
+        f.take_agents(list(1));
+        assert_eq!((f.chosen_agent(), f.create_body().unwrap().get("agent")), (None, None), "one agent: no control, no field");
+        assert!(f.choose_agent("claude").is_err());
+        // Two: the first is chosen, and its id is sent, Claude Code too.
+        f.take_agents(list(2));
+        assert_eq!(f.create_body().unwrap()["agent"], "claude");
+        assert!(f.choose_agent("gemini").unwrap_err().contains("gemini"));
+        // Codex: Chrome is off in the body and the confirmation, the tick kept.
+        f.choose_agent("codex").unwrap();
+        let b = f.create_body().unwrap();
+        assert_eq!((b["agent"].as_str(), b["chrome"].as_bool()), (Some("codex"), Some(false)));
+        assert_eq!((f.unsupported("chrome"), f.unsupported("remote_control")), (Some("A Claude Code feature"), None));
+        assert_eq!(f.grants().len(), 2, "no Chrome line for an agent without it");
+        // Claude Code again: as it was.
+        f.choose_agent("claude").unwrap();
+        let b = f.create_body().unwrap();
+        assert_eq!((b["agent"].as_str(), b["chrome"].as_bool(), f.grants().len()), (Some("claude"), Some(true), 3));
+        // A list read again without the chosen one: back to the first.
+        f.choose_agent("codex").unwrap();
+        f.take_agents(vec![list(2)[0].clone(), AgentChoice { id: "gemini".into(), label: "Gemini".into(), unsupported: vec![] }]);
+        assert_eq!(f.chosen_agent().map(|a| a.id.as_str()), Some("claude"));
         f.ports[1].sandbox = "99999".into();
         assert!(f.create_body().unwrap_err().contains("99999"));
         assert!(!f.can_create(&[]));

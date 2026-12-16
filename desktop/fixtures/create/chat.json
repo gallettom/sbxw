@@ -1,6 +1,8 @@
 {
   "daemon": {
     "create": {
+      "agent": null,
+      "agents": [],
       "can_add_repo": false,
       "can_create": false,
       "carve_parents": [],
@@ -12,6 +14,7 @@
       "chat_suggestion": "chat-3f9a1c",
       "chrome": false,
       "create_problem": "Give the sandbox a name.",
+      "denied": [],
       "dialog": "chat",
       "error": null,
       "favourites": [],
@@ -35,7 +38,8 @@
       "repo_hint": "Other repos the agent can read, or change, next to the project folder.",
       "repo_hint_error": false,
       "repos": [],
-      "template": null
+      "template": null,
+      "unsupported": {}
     },
     "sandboxes": [
       {
