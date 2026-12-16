@@ -1370,7 +1370,7 @@ One mark per meaning, everywhere (rail, pane bars, menus, panels, palette):
 
 | Icon | Means |
 |---|---|
-| `sparkle` | the agent (Claude, or another vendor's) |
+| `sparkle` | the agent (Claude, or another vendor's); on a pane's mode switch, only an agent with no mark of its own |
 | `people` | the team (a session in team mode: the pane bar's Team) |
 | `leader` | the team leads (a crown over one person: the rail's Team leads, the pager's mark, the palette) |
 | `board` | the Dashboard, a team's conversation: two bubbles answering each other (the rail's Dashboard, its overlays, a sandbox's row menu) |
@@ -1539,6 +1539,17 @@ element keyed `sessions-<name>`, the built-in list's "4 sessions" line),
 whether the block is open or shut. In GUI mode the built-in list is the list
 of Sessions' conversations (its presses, marks and lines: "monitor
 (Sessions)", "The sidebar as the list").
+
+**The sessions fold.** The disclosure line `sessions-<name>` folds that
+sandbox's block (`sessions-block-<name>`), and only that one: its state is
+kept per sandbox name, and every line under it is keyed by its sandbox
+(`extra-row-<sandbox>-<session>`), so two sandboxes on one workspace that
+list the same threads never share a key. Open, in this order: as the person
+pinned it (a press always answers and a second press puts back what was
+there; the tooltip says what a press does, "Keep shut" or "Keep open"); else
+open by default while one of its sessions is in a pane, until the person
+shuts it; else while a session wants you, its row is selected or the pointer
+rests on its zone; else shut.
 
 At every start the app writes what it has built in to
 `~/.sbxw/desktop/builtin/` (`screens/<name>.luau`, this document as
@@ -1749,6 +1760,43 @@ for either (an item counts while its menu is open). The core's "wants you"
 the same fit. Escape closes the menu. The fit follows each bar's laid-out
 width, at every resize. The top bar's extras get the same order; the core
 marks those that do not fit `more` (above).
+
+**The mode switch and the agent's mark.** Right after the name, the switch
+(`pane-<n>-mode-switch`) has two segments: the agent's
+(`pane-<n>-mode-agent`) and "Bash" (`pane-<n>-mode-bash`). The agent's
+segment says the agent by its word, as before ("Claude", "Codex", an
+unknown agent's own word capitalised; "Thread" with the branch icon on a
+thread's pane), with the agent's own mark before it
+(`pane-<n>-mode-agent-icon`): `mark-claude` for Claude Code, `mark-openai`
+for Codex, `mark-google-gemini` for Gemini, and the `sparkle` glyph in the
+vendor's colour for an agent with no mark. The mark is chosen from the
+row's `agent` word through one closed table, `bar::AGENT_MARKS` (the same
+pairs as the sidebar's `AGENT_MARKS` in `sandboxes.luau`); the word is never
+used as an icon name. Every mark is drawn `bar::SEG_ICON` wide, so
+`bar::switch_w(word)` is the switch's real width for every agent. Too narrow
+for the switch, the menu's first row ("Switch to Codex") carries the same
+mark.
+
+**What an agent does not have is not drawn.** Each row of
+`GET /api/sandboxes` lists what its agent lacks: `unsupported`, a list of
+`{ feature, reason }` (empty for Claude Code; `agent_label` is the agent's
+name). `feat::lacks(row, feature)` reads it, and the threads feature emits no
+extra for such a feature, so nothing is drawn: no chip, no menu row, no
+greyed control, no reason line.
+
+| `feature` | Left out |
+|---|---|
+| `threads` | the pane's Threads chip (`pane-<n>-x-threads`); on the sidebar: the card's thread count and its "Threads and plans" entry (`extra-sandbox-<name>-threads`), and every session line under the sandbox (`extra-row-<name>-*`), whatever threads the data lists for it (two sandboxes on one workspace are listed the same worktrees) |
+| `lead` | the Team control: the name pill is a plain name (`PaneFit.team` is `None`) |
+| `remote_control` | the Remote chip (`pane-<n>-x-remote`) |
+
+Esc, the microphone, Bash and every other extra stay; the card's "+"
+(`add-<name>`, the agent's terminal in a new pane) stays too. A row from an
+older daemon has neither field: every control is drawn as before. The
+reasons are data for the daemon's refusals and are not shown; an intent
+that still arrives for such a feature is refused by the daemon, as before.
+Fixtures: `fixtures/shell/agents-2` (a Claude Code and a Codex sandbox on one
+workspace, two panes), `agents-claude` and `agents-codex` (one pane each).
 
 **What the "⋯" menu leaves out** (`bar::same_view`). The pane's menu lists
 only what the left rail and the sidebar do not already offer for that
@@ -2684,7 +2732,9 @@ once it has a second session; `extra-sandbox-<name>-threads` (opens the
 panel; amber when a session waits); on each session's pane bar
 (`pane-<n>-x-<id>`): `model`, `state`, `interrupt`, `remote`, `close`; on
 the main session's: `lead`, `plan`, `merge`, `threads`; in the top bar
-`extra-topbar-plan` while a plan waits.
+`extra-topbar-plan` while a plan waits. A sandbox whose row lists
+`threads`, `lead` or `remote_control` in `unsupported` gets none of the
+matching extras ("What an agent does not have is not drawn", above).
 
 **The lead state.** The `lead` extra is carried by the main session's
 name pill (shell/bar.rs `take_team`), one look per state

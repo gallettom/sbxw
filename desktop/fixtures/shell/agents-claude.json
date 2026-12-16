@@ -1,0 +1,255 @@
+{
+  "about": "One pane of fixtures/shell/agents-2.json's data: shop (its pane bar at full width).",
+  "daemon": {
+    "sandboxes": [
+      {
+        "name": "shop",
+        "agent": "claude",
+        "agent_label": "Claude Code",
+        "unsupported": [],
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/shop"
+      },
+      {
+        "name": "shop-codex",
+        "agent": "codex",
+        "agent_label": "Codex",
+        "unsupported": [
+          {
+            "feature": "remote_control",
+            "reason": "Remote Control is a Claude Code feature"
+          },
+          {
+            "feature": "chrome",
+            "reason": "Claude in Chrome is a Claude Code feature"
+          },
+          {
+            "feature": "threads",
+            "reason": "Threads of a Codex sandbox are not built yet"
+          },
+          {
+            "feature": "lead",
+            "reason": "Team mode of a Codex sandbox is not built yet"
+          },
+          {
+            "feature": "api_key",
+            "reason": "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none"
+          },
+          {
+            "feature": "template",
+            "reason": "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image"
+          }
+        ],
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/shop"
+      }
+    ],
+    "sessions": [
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "title": "Orders v2: plan the routes, the page and the docs"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "api-routes",
+        "cwd": "/Users/ana/dev/shop/.sbxw-worktrees/api-routes"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "web-orders",
+        "cwd": "/Users/ana/dev/shop/.sbxw-worktrees/web-orders"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "docs",
+        "cwd": "/Users/ana/dev/shop/.sbxw-worktrees/docs"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "idle",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "checkout",
+        "cwd": "/Users/ana/dev/shop/.sbxw-worktrees/checkout"
+      },
+      {
+        "sandbox": "shop",
+        "mode": "claude",
+        "state": "working",
+        "agent": "claude",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "thread": "search",
+        "cwd": "/Users/ana/dev/shop/.sbxw-worktrees/search"
+      },
+      {
+        "sandbox": "shop-codex",
+        "mode": "codex",
+        "state": "idle",
+        "agent": "codex",
+        "started_ms": 1763290000000,
+        "origin": "tty",
+        "answerable": false,
+        "ts": 1763290000001,
+        "title": "Read the importer and list its edge cases"
+      }
+    ],
+    "threads": {
+      "shop": {
+        "ok": true,
+        "threads": [
+          {
+            "name": "api-routes",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "web-orders",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "docs",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "checkout",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "search",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          }
+        ],
+        "open": 6,
+        "max": 8
+      },
+      "shop-codex": {
+        "ok": true,
+        "threads": [
+          {
+            "name": "api-routes",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "web-orders",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "docs",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "checkout",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          },
+          {
+            "name": "search",
+            "open": true,
+            "repo": "",
+            "model": null,
+            "worktree": "own"
+          }
+        ],
+        "open": 6,
+        "max": 8
+      }
+    },
+    "plans": [],
+    "leads": [],
+    "models": {
+      "ok": true,
+      "default": "claude-opus-5-5",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "label": "Opus 5.5"
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "label": "Sonnet 5.5"
+        }
+      ]
+    },
+    "board": {}
+  },
+  "app": {
+    "selected": "shop",
+    "panes": 1,
+    "open": [
+      "shop"
+    ],
+    "focused": 1
+  }
+}

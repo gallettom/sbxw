@@ -264,6 +264,41 @@ fn extras_put_rows_under_the_sandbox_and_controls_on_each_sessions_pane() {
     let x = extras(&Ctx { data: &fixture("plan-pending") });
     assert!(x.iter().any(|e| e.place == Place::Topbar && e.id == "plan" && e.tone == "amber"));
     assert!(x.iter().any(|e| e.place == main && e.id == "plan"));
+
+    // What the sandbox's agent does not have is not emitted (the row's
+    // `unsupported`, GET /api/sandboxes). The fixture's rows have neither
+    // new field (an older daemon): everything, as above.
+    let of = |row: J| {
+        let mut d = fixture("basic");
+        for (k, v) in row.as_object().unwrap() {
+            d["sandboxes"][0][k] = v.clone();
+        }
+        let all: Vec<(Place, String)> = extras(&Ctx { data: &d }).into_iter().filter(|e| matches!(&e.place, Place::Session { sandbox, .. } | Place::Sandbox(sandbox) | Place::SandboxRow(sandbox) if sandbox == "web-app")).map(|e| (e.place, e.id)).collect();
+        all
+    };
+    let main_ids = |all: &[(Place, String)]| all.iter().filter(|(p, _)| *p == main).map(|(_, id)| id.clone()).collect::<Vec<_>>();
+    let old = of(json!({}));
+    assert_eq!(main_ids(&old), ["lead", "interrupt", "remote", "threads"]);
+    // A Claude Code row: its label, an empty list. The same extras.
+    assert_eq!(of(json!({ "agent_label": "Claude Code", "unsupported": [] })), old);
+    // A Codex row: no Threads, no Team control, no Remote; Esc stays. No row
+    // under the sandbox and no count on its card, though the data lists the
+    // threads of the workspace it shares (the fixture's four).
+    let un = |features: &[&str]| J::Array(features.iter().map(|f| json!({ "feature": f, "reason": "<b>not here</b>" })).collect());
+    let codex = of(json!({ "agent": "codex", "agent_label": "Codex", "unsupported": un(&["remote_control", "chrome", "threads", "lead", "api_key", "template"]) }));
+    assert_eq!(main_ids(&codex), ["interrupt"]);
+    assert_eq!(codex.len(), 1, "nothing on its card, no session row, no thread's pane: {codex:?}");
+    // An agent sbxw does not run lists every feature: the same.
+    let other = of(json!({ "agent": "copilot", "agent_label": "copilot", "unsupported": un(&["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template"]) }));
+    assert_eq!(other, codex);
+    // One feature at a time: only its own control goes.
+    assert_eq!(main_ids(&of(json!({ "unsupported": un(&["lead"]) }))), ["interrupt", "remote", "threads"]);
+    assert_eq!(main_ids(&of(json!({ "unsupported": un(&["remote_control"]) }))), ["lead", "interrupt", "threads"]);
+    let no_threads = of(json!({ "unsupported": un(&["threads"]) }));
+    assert_eq!(main_ids(&no_threads), ["lead", "interrupt", "remote"]);
+    assert!(!no_threads.iter().any(|(p, id)| id == "threads" || matches!(p, Place::SandboxRow(_))), "{no_threads:?}");
+    // A list that is not one (a string, null) leaves nothing out.
+    assert_eq!(of(json!({ "unsupported": "threads" })), old);
 }
 
 #[test]
