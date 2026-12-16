@@ -118,8 +118,8 @@ sbxwStream.addEventListener('clients', ev => {
 // the same percentage. Adding an SSE event for it would be a second delivery
 // path for a number nobody is watching tick.
 const USAGE_POLL_MS = 30000;
-const usageEl = document.getElementById('usage');
 
+// BEGIN usage gauge (tests/js/usage-gauge.test.mjs runs this block)
 /// "3d 4h", "2h 14m", "38m", "<1m": how long until a window resets. The two
 /// largest units only: the unit you plan the next long run in; a clock time
 /// made you do the subtraction.
@@ -131,24 +131,25 @@ function untilText(ms) {
   return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
 }
 
-// One window's chip. `resetsAt` is unix *seconds*, and a reset already in the
-// past is the honest reason a percentage looks wrong: nobody has run an agent
-// since the window rolled over, so the daemon is still holding the last figure
-// from the previous one. Say so in the tooltip and fade the chip rather than
-// hiding it: a stale 90% and no figure at all are different things.
-function renderUsageWindow(id, label, pct, resetsAt) {
-  const el = document.getElementById(id);
-  if (typeof pct !== 'number') { el.hidden = true; return; }
+// One window's chip, Claude Code's and Codex's alike. `resetsAt` is unix
+// *seconds*, and a reset already in the past is the honest reason a
+// percentage looks wrong: nobody has run an agent since the window rolled
+// over, so the daemon is still holding the last figure from the previous one.
+// Say so in the tooltip and fade the chip rather than hiding it: a stale 90%
+// and no figure at all are different things. `what` names whose window it is,
+// in the tooltip.
+function paintUsageWindow(el, label, pct, resetsAt, what) {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) { el.hidden = true; return; }
   const rounded = Math.round(pct);
   const clamped = Math.max(0, Math.min(100, rounded));
-  el.querySelector('.usage-bar i').style.width = clamped + '%';
+  el.querySelector('.usage-bar').firstElementChild.style.width = clamped + '%';
   el.querySelector('.usage-pct').textContent = rounded + '%';
   // The bar earns its colour on the way up, at the two points where the answer
   // to "can I start something long?" changes.
   el.classList.toggle('warn', rounded >= 75 && rounded < 90);
   el.classList.toggle('hot', rounded >= 90);
 
-  const reset = typeof resetsAt === 'number' ? new Date(resetsAt * 1000) : null;
+  const reset = typeof resetsAt === 'number' && Number.isFinite(resetsAt) ? new Date(resetsAt * 1000) : null;
   const stale = !!reset && reset.getTime() < Date.now();
   el.classList.toggle('stale', stale);
   // The countdown: gone once the reset is past, since the figure beside it
@@ -156,7 +157,7 @@ function renderUsageWindow(id, label, pct, resetsAt) {
   const until = el.querySelector('.usage-reset');
   until.hidden = !reset || stale;
   until.querySelector('b').textContent = until.hidden ? '' : untilText(reset.getTime() - Date.now());
-  el.title = `${label}: ${rounded}% of the subscription window used`
+  el.title = `${label}: ${rounded}% of the ${what} window used`
     + (reset
         ? stale
           ? `, but that window reset at ${reset.toLocaleString()}; no sandbox has reported since`
@@ -165,6 +166,105 @@ function renderUsageWindow(id, label, pct, resetsAt) {
   el.hidden = false;
 }
 
+// A gauge's mark: the agent's drawing from the closed tables (panes.js's
+// AGENT_MARKS names it, accounts.js draws it). The agent is a word this file
+// writes, never one the daemon sent; an unknown one draws nothing.
+function paintUsageMark(el, agent) {
+  const mark = Object.hasOwn(AGENT_MARKS, agent) ? AGENT_MARKS[agent] : '';
+  el.innerHTML = mark ? accountMarkSvg(mark) : '';
+}
+
+const CODEX_USAGE_ID = 'usage-codex';
+const CODEX_USAGE_TITLE = "Codex: the ChatGPT plan's limit as Codex reports it, account-wide";
+// A label is the daemon's text: shown as text, and cut so a long one cannot
+// push the header off the window.
+const USAGE_LABEL_MAX = 24;
+
+// The windows of the daemon's `codex` answer that can be drawn: a number for
+// the percentage, and the daemon's label as text.
+function codexUsageWindows(codex) {
+  const list = codex && Array.isArray(codex.windows) ? codex.windows : [];
+  const out = [];
+  for (const w of list) {
+    if (!w || typeof w.pct !== 'number' || !Number.isFinite(w.pct)) continue;
+    const label = typeof w.label === 'string' && w.label.trim() ? w.label.trim().slice(0, USAGE_LABEL_MAX) : 'Window';
+    out.push({ label, pct: w.pct, resetsAt: w.resets_at });
+  }
+  return out;
+}
+
+// One Codex window, the same elements as Claude Code's in index.html.
+function codexUsageWindowEl(doc, w) {
+  const mk = (cls, text) => {
+    const e = doc.createElement('span');
+    e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  };
+  const win = mk('usage-win');
+  const bar = mk('usage-bar');
+  bar.append(doc.createElement('i'));
+  const reset = mk('usage-reset');
+  reset.append(mk('usage-reset-word', 'resets in '), doc.createElement('b'));
+  win.append(mk('usage-lbl', w.label), bar, mk('usage-pct'), reset);
+  paintUsageWindow(win, w.label, w.pct, w.resetsAt, "ChatGPT plan's");
+  return win;
+}
+
+// The Codex gauge, right after Claude Code's (`anchor`) and independent of
+// it: drawn even when that one is hidden. `codex` null or absent (an older
+// daemon, or no Codex sandbox) means no element in the page at all. With no
+// window yet: the name and "not reported yet".
+function paintCodexUsage(doc, anchor, codex) {
+  let el = doc.getElementById(CODEX_USAGE_ID);
+  if (!codex || typeof codex !== 'object' || Array.isArray(codex)) {
+    if (el) el.remove();
+    return null;
+  }
+  if (!el) {
+    el = doc.createElement('div');
+    el.className = 'usage usage-codex';
+    el.id = CODEX_USAGE_ID;
+    el.title = CODEX_USAGE_TITLE;
+    anchor.after(el);
+  }
+  const title = doc.createElement('span');
+  title.className = 'usage-title';
+  const mark = doc.createElement('span');
+  mark.className = 'usage-mark';
+  paintUsageMark(mark, 'codex');
+  const name = doc.createElement('span');
+  name.className = 'usage-name';
+  name.textContent = 'Codex';
+  title.append(mark, name);
+  const wins = codexUsageWindows(codex).map(w => codexUsageWindowEl(doc, w));
+  if (!wins.length) {
+    const none = doc.createElement('span');
+    none.className = 'usage-none';
+    none.textContent = 'not reported yet';
+    wins.push(none);
+  }
+  el.replaceChildren(title, ...wins);
+  return el;
+}
+
+// One answer of `/api/usage` onto the header. Every key but `codex` is
+// Claude Code's.
+function paintUsage(doc, u) {
+  const el = doc.getElementById('usage');
+  paintUsageWindow(doc.getElementById('usage-5h'), '5-hour window', u.five_hour_pct, u.five_hour_resets_at, 'subscription');
+  paintUsageWindow(doc.getElementById('usage-7d'), 'Weekly window', u.seven_day_pct, u.seven_day_resets_at, 'subscription');
+  // Nothing to show: an API-key daemon has no subscription windows to ask
+  // about, and one with no sandbox running has nothing to ask through. Neither
+  // is worth an empty gauge in the header.
+  el.hidden = !u.updated_ms
+    || (typeof u.five_hour_pct !== 'number' && typeof u.seven_day_pct !== 'number');
+  paintCodexUsage(doc, el, u.codex);
+}
+// END usage gauge
+
+paintUsageMark(document.getElementById('usage-mark'), 'claude');
+
 async function refreshUsage() {
   let u;
   try {
@@ -172,13 +272,7 @@ async function refreshUsage() {
     if (!res.ok) return;
     u = await res.json();
   } catch (_) { return; }
-  renderUsageWindow('usage-5h', '5-hour window', u.five_hour_pct, u.five_hour_resets_at);
-  renderUsageWindow('usage-7d', 'Weekly window', u.seven_day_pct, u.seven_day_resets_at);
-  // Nothing to show: an API-key daemon has no subscription windows to ask
-  // about, and one with no sandbox running has nothing to ask through. Neither
-  // is worth an empty gauge in the header.
-  usageEl.hidden = !u.updated_ms
-    || (typeof u.five_hour_pct !== 'number' && typeof u.seven_day_pct !== 'number');
+  if (u && typeof u === 'object') paintUsage(document, u);
 }
 
 refreshUsage();
