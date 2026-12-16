@@ -31,6 +31,13 @@ const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub struct SandboxItem {
     pub name: String,
     pub agent: String,
+    /// The agent's name on screen: `Claude Code`, `Codex`, or for an agent
+    /// sbxw does not run, `agent` as it is.
+    pub agent_label: String,
+    /// The features this sandbox's agent does not have, each with the
+    /// sentence a refusal would give ([`lacking`]): what a screen leaves
+    /// out. Empty for Claude Code.
+    pub unsupported: Vec<Lacking>,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -119,23 +126,43 @@ pub struct CreateForm {
     pub agent: Option<AgentKind>,
 }
 
-/// The agents a sandbox can be created with, for the create dialog: each
-/// with its name and the features it lacks, every word from the core's lists
-/// (`AgentKind::ALL`, `Feature::ALL`, `agent_kind::refusal`). The tooling
-/// batch is not a control of any screen, so it is not listed.
-pub fn agents_offered() -> serde_json::Value {
-    let rows: Vec<serde_json::Value> = AgentKind::ALL
+/// A feature an agent does not have, with the core's sentence for it.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Lacking {
+    pub feature: Feature,
+    pub reason: String,
+}
+
+/// The features an agent of `kind` lacks, in the core's order, every word
+/// from the core's lists (`Feature::ALL`, `agent_kind::refusal`). `None` is
+/// an agent sbxw does not run: it lacks every one. The tooling batch is not
+/// a control of any screen, so it is not listed. The one builder of
+/// `unsupported`, for the create dialog's agents and for a sandbox's row.
+pub fn lacking(kind: Option<AgentKind>) -> Vec<Lacking> {
+    Feature::ALL
         .into_iter()
-        .map(|kind| {
-            let unsupported: Vec<serde_json::Value> = Feature::ALL
-                .into_iter()
-                .filter(|f| *f != Feature::ClaudeTooling)
-                .filter_map(|f| kind.refusal(f).map(|reason| serde_json::json!({ "feature": f, "reason": reason })))
-                .collect();
-            serde_json::json!({ "id": kind, "label": kind.label(), "unsupported": unsupported })
-        })
-        .collect();
+        .filter(|f| *f != Feature::ClaudeTooling)
+        .filter_map(|feature| agent_kind::refusal(kind, feature).map(|reason| Lacking { feature, reason }))
+        .collect()
+}
+
+/// The agents a sandbox can be created with, for the create dialog: each
+/// with its name and the features it lacks ([`lacking`]), in the order of
+/// `AgentKind::ALL`.
+pub fn agents_offered() -> serde_json::Value {
+    let rows: Vec<serde_json::Value> =
+        AgentKind::ALL.into_iter().map(|kind| serde_json::json!({ "id": kind, "label": kind.label(), "unsupported": lacking(Some(kind)) })).collect();
     serde_json::Value::Array(rows)
+}
+
+/// A row's `agent_label` and `unsupported`, for a sandbox whose record is
+/// `rec` and whose `sbx ls` row names `sbx_agent`: the kind is
+/// [`crate::provision::existing_kind`]'s, so a row is right before any
+/// listing was noted. An agent sbxw does not run keeps sbx's word as its
+/// label and lacks every feature.
+fn agent_row(rec: &crate::store::SandboxRecord, sbx_agent: &str) -> (String, Vec<Lacking>) {
+    let kind = crate::provision::existing_kind(rec, sbx_agent);
+    (kind.map_or_else(|| sbx_agent.to_string(), |k| k.label().to_string()), lacking(kind))
 }
 
 /// The create dialog's carves and mounts as the planner sees them, for the
@@ -226,22 +253,27 @@ impl App {
                 let chat = SandboxName::parse(&s.name).is_ok_and(|n| self.store.chat_workspace(&n).is_some());
                 (s, rec, chat)
             })
-            .map(|(s, rec, chat)| SandboxItem {
-                approvals: pending_for(&s.name),
-                kits_waiting: waiting_for(&s.name),
-                chat,
-                old_sbx: rec.created_by_sbx.as_deref() == Some(""),
-                remote_control: rec.remote_control,
-                workspace: rec.workspace.map(|w| w.to_string_lossy().into_owned()),
-                name: s.name,
-                agent: s.agent,
-                status: s.status,
-                created_at: s.created_at,
-                detached: s.detached,
-                unreachable_since: None,
-                model: None,
-                model_name: None,
-                cost_usd: None,
+            .map(|(s, rec, chat)| {
+                let (agent_label, unsupported) = agent_row(&rec, &s.agent);
+                SandboxItem {
+                    approvals: pending_for(&s.name),
+                    kits_waiting: waiting_for(&s.name),
+                    chat,
+                    old_sbx: rec.created_by_sbx.as_deref() == Some(""),
+                    remote_control: rec.remote_control,
+                    workspace: rec.workspace.map(|w| w.to_string_lossy().into_owned()),
+                    name: s.name,
+                    agent: s.agent,
+                    agent_label,
+                    unsupported,
+                    status: s.status,
+                    created_at: s.created_at,
+                    detached: s.detached,
+                    unreachable_since: None,
+                    model: None,
+                    model_name: None,
+                    cost_usd: None,
+                }
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -282,9 +314,12 @@ impl App {
                             let st = s.status.clone();
                             let _ = self.store.update(&sb, |r| r.last_status = Some(st));
                         }
+                        let (agent_label, unsupported) = agent_row(&rec, &s.agent);
                         out.push(SandboxItem {
                             name: sb.to_string(),
                             agent: s.agent,
+                            agent_label,
+                            unsupported,
                             status: s.status,
                             workspace: rec.workspace.map(|w| w.to_string_lossy().into_owned()),
                             chat: false,
@@ -305,10 +340,13 @@ impl App {
                     let since = since.unwrap_or_else(|| crate::now_ms() / 1000);
                     for sb in known {
                         let rec = self.store.get(&sb);
+                        // Not asked: what sbxw recorded it was created with.
+                        let (agent_label, unsupported) = agent_row(&rec, rec.agent.sbx_agent());
                         out.push(SandboxItem {
                             name: sb.to_string(),
-                            // Not asked: what sbxw recorded it was created with.
                             agent: rec.agent.sbx_agent().into(),
+                            agent_label,
+                            unsupported,
                             status: rec.last_status.clone().unwrap_or_else(|| "unknown".into()),
                             workspace: rec.workspace.map(|w| w.to_string_lossy().into_owned()),
                             chat: false,
@@ -734,16 +772,37 @@ impl App {
         Ok((name, !exists, None))
     }
 
-    pub async fn threads(&self, sandbox: &SandboxRef) -> ThreadsView {
+    /// The thread worktrees `sandbox` shows: every one under its workspace
+    /// ([`git::thread_worktrees`], read from the disk, so shared by every
+    /// sandbox on that folder), or none when its agent has no threads. A
+    /// worktree found there belongs to another sandbox on the same
+    /// workspace: no row, no graph, no shortcut for it. What may be deleted
+    /// is not asked here.
+    pub async fn shown_thread_worktrees(&self, sandbox: &SandboxRef) -> Vec<(String, String)> {
+        if self.unsupported(sandbox, Feature::Threads).is_some() {
+            return vec![];
+        }
         let rec = self.store.get(sandbox);
         let recorded: BTreeMap<String, String> = rec.threads.iter().map(|(k, v)| (k.clone(), v.repo.clone())).collect();
-        let found = match &rec.workspace {
-            Some(ws) => match self.host_for(sandbox).await {
-                Ok(host) => git::thread_worktrees(&host, ws, &recorded).await,
-                Err(_) => vec![],
-            },
-            None => vec![],
-        };
+        match (&rec.workspace, self.host_for(sandbox).await) {
+            (Some(ws), Ok(host)) => git::thread_worktrees(&host, ws, &recorded).await,
+            _ => vec![],
+        }
+    }
+
+    pub async fn threads(&self, sandbox: &SandboxRef) -> ThreadsView {
+        // An agent without threads has none to list, whatever the workspace
+        // it shares with another sandbox holds: its main session only.
+        if self.unsupported(sandbox, Feature::Threads).is_some() {
+            return ThreadsView {
+                threads: vec![],
+                open: self.sessions.agents_open(&sandbox.to_string()),
+                max: self.config_for(sandbox).await.max_sessions(),
+            };
+        }
+        let rec = self.store.get(sandbox);
+        let recorded: BTreeMap<String, String> = rec.threads.iter().map(|(k, v)| (k.clone(), v.repo.clone())).collect();
+        let found = self.shown_thread_worktrees(sandbox).await;
         // A shared plan's worktree is not a thread; its threads have no
         // worktree of their own, so they are listed from the plan.
         let (teams, team_threads) = {
@@ -798,10 +857,8 @@ impl App {
 
     pub async fn worktree_graph(&self, sandbox: &SandboxRef) -> Result<(PathBuf, Vec<git::RepoBranches>), String> {
         let ws = self.store.workspace(sandbox).ok_or_else(|| format!("sbxw has no workspace recorded for '{sandbox}'"))?;
-        let rec = self.store.get(sandbox);
-        let recorded: BTreeMap<String, String> = rec.threads.iter().map(|(k, v)| (k.clone(), v.repo.clone())).collect();
         let host = self.host_for(sandbox).await.map_err(|e| format!("{e:#}"))?;
-        let threads = git::thread_worktrees(&host, &ws, &recorded).await;
+        let threads = self.shown_thread_worktrees(sandbox).await;
         Ok((ws.clone(), git::graph(&host, &ws, &threads).await))
     }
 
@@ -1471,6 +1528,43 @@ mod tests {
         let items = app.sandboxes().await;
         let agent = |n: &str| items.iter().find(|i| i.name == n).unwrap().agent.clone();
         assert_eq!([agent("cl"), agent("cx"), agent("theirs")], ["claude", "codex", "copilot"]);
+        // Each row says its agent's name and the features it lacks, in the
+        // shape and words of the dialog's `agents`: what a screen draws and
+        // leaves out. `cx` has no record and was never listed before: its
+        // row is Codex's from the first listing.
+        let row = |n: &str| serde_json::to_value(items.iter().find(|i| i.name == n).unwrap()).unwrap();
+        let offered = super::agents_offered();
+        let dialog = |id: &str| offered.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap().clone();
+        assert_eq!((&row("cl")["agent_label"], &row("cl")["unsupported"]), (&serde_json::json!("Claude Code"), &serde_json::json!([])));
+        for n in ["cx", "made"] {
+            assert_eq!(row(n)["agent_label"], "Codex", "{n}");
+            assert_eq!(row(n)["unsupported"], dialog("codex")["unsupported"], "{n}: the dialog's list, word for word");
+        }
+        assert_eq!(row("made")["agent"], "claude", "`agent` stays what sbx names, whatever the record says");
+        assert_eq!(row("cx")["unsupported"][2], serde_json::json!({ "feature": "threads", "reason": "Threads of a Codex sandbox are not built yet" }));
+        // An agent sbxw does not run: its own word, and every feature with
+        // the core's sentence. The tooling batch is no screen's control.
+        assert_eq!(row("theirs")["agent_label"], "copilot");
+        let all: Vec<_> = Feature::ALL
+            .into_iter()
+            .filter(|f| *f != Feature::ClaudeTooling)
+            .map(|f| serde_json::json!({ "feature": f.as_str(), "reason": format!("{} needs an agent sbxw runs (claude, codex)", f.label()) }))
+            .collect();
+        assert_eq!(row("theirs")["unsupported"], serde_json::Value::Array(all));
+        for n in ["cl", "cx", "theirs", "made"] {
+            assert!(row(n)["unsupported"].as_array().unwrap().iter().all(|u| u["feature"] != "claude_tooling"), "{n}");
+        }
+        // An old record, from before it had an agent: what sbx names, and
+        // Claude Code when sbx was not asked (an unreachable remote host).
+        let old = crate::store::SandboxRecord { workspace: Some("/w".into()), ..Default::default() };
+        assert!(serde_json::to_value(&old).unwrap().get("agent").is_none(), "an old record names no agent");
+        assert_eq!(super::agent_row(&old, "claude"), ("Claude Code".to_string(), vec![]));
+        assert_eq!(super::agent_row(&old, old.agent.sbx_agent()), ("Claude Code".to_string(), vec![]), "not asked: the record's");
+        assert_eq!(super::agent_row(&old, "codex"), ("Codex".to_string(), super::lacking(Some(AgentKind::Codex))));
+        assert_eq!(super::agent_row(&old, ""), (String::new(), super::lacking(None)), "sbx named none: no label, no feature");
+        let made = app.store.get(sb("made"));
+        assert_eq!(super::agent_row(&made, made.agent.sbx_agent()).0, "Codex", "a Codex record on an unreachable host");
+
         let kinds = ["cl", "cx", "theirs", "made"].map(|n| app.kind_of(&sb(n)));
         assert_eq!(kinds, [Some(AgentKind::Claude), Some(AgentKind::Codex), None, Some(AgentKind::Codex)], "an agent sbxw does not run is never Claude Code");
 
@@ -1523,6 +1617,35 @@ mod tests {
         // A sandbox made again under a name may run another agent.
         app.remove(&[sb("cx")]).await.unwrap();
         assert_eq!(app.kind_of(&sb("cx")), Some(AgentKind::Claude), "what sbx said of the removed one is forgotten");
+
+        // Two sandboxes on one workspace folder: its thread worktrees are
+        // on the disk, so both would find them. The one whose agent has no
+        // threads lists none, counts none and draws none; Claude Code's
+        // listing is what it was.
+        let ws = tempfile::tempdir().unwrap();
+        for p in [".git", ".sbxw-worktrees/api", ".sbxw-worktrees/web"] {
+            std::fs::create_dir_all(ws.path().join(p)).unwrap();
+        }
+        for n in ["cl", "made", "theirs"] {
+            app.store.update(sb(n), |r| r.workspace = Some(ws.path().to_path_buf())).unwrap();
+        }
+        let names = |v: &super::ThreadsView| v.threads.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let found = [("api".to_string(), String::new()), ("web".to_string(), String::new())];
+        let mine = app.threads(&sb("cl")).await;
+        assert_eq!(names(&mine), ["api", "web"], "Claude Code: every worktree of its workspace, as before");
+        assert_eq!(app.shown_thread_worktrees(&sb("cl")).await, found);
+        let (_, repos) = app.worktree_graph(&sb("cl")).await.unwrap();
+        // (The folder here is no real repository: one entry for the repo its
+        // threads are in is what says the graph was asked for them.)
+        assert_eq!(repos.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), [""], "and its graph has their repo");
+        for n in ["made", "theirs"] {
+            let none = app.threads(&sb(n)).await;
+            assert!(none.threads.is_empty(), "{n}: {:?}", none.threads);
+            assert_eq!((none.open, none.max), (0, mine.max), "{n}: no session open, the same limit");
+            assert_eq!(app.shown_thread_worktrees(&sb(n)).await, [], "{n}");
+            let (at, repos) = app.worktree_graph(&sb(n)).await.unwrap();
+            assert!(at == ws.path() && repos.is_empty(), "{n}: its workspace, no thread to draw: {}", repos.len());
+        }
     }
 
     /// Rule (the Codex plan, S1): the create dialog reads the agents it

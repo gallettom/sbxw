@@ -1248,12 +1248,16 @@ pub fn tests_run_args(
         export SBXW_TEST_TARGET="$tgt" SBXW_TEST_CHECKOUT="$wt" SBXW_TEST_SUITE="$suite" SBXW_TEST_COMMIT="$commit"
         export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
         mark=sbxw-failed
+        # Each mode's variables only: a run nested in a battery (the queue's
+        # own tests, run by the queue) must not inherit the other mode's.
         if [ -n "$only" ]; then
             # A rerun alone: the tests to run, and where their outcomes go.
             printf '%s\n' "$only" >"$logs/$run.only.jsonl"
             fails="$logs/$run.alone.jsonl" mark=sbxw-alone
+            unset SBXW_TEST_FAILURES
             export SBXW_TEST_ONLY="$logs/$run.only.jsonl" SBXW_TEST_ALONE="$fails" SBXW_TEST_ALONE_LIMIT="$limit"
         else
+            unset SBXW_TEST_ONLY SBXW_TEST_ALONE SBXW_TEST_ALONE_LIMIT
             export SBXW_TEST_FAILURES="$fails"
         fi
         rm -f "$fails"; : >"$fails"
@@ -2061,6 +2065,20 @@ printf '[%s]' "$@""#), "x", "=a", "=", "=b c"])
         assert!(alone_log.ends_with("/logs/a/f-6-alone.log"), "beside the job's attempts: {alone_log}");
         let alone_files = ["f-6-alone.log", "f-6-alone.only.jsonl", "f-6-alone.alone.jsonl"].map(|f| d.join(".sbxw/tests/logs/a").join(f));
         assert!(alone_files.iter().all(|f| f.is_file()), "{alone_files:?}");
+        // Nested in a battery (the queue running its own tests), the
+        // caller's environment holds the other mode's variables: a rerun
+        // still sees no failures file, and a normal run no rerun.
+        let nested = |args: &[String]| {
+            let other = [("SBXW_TEST_FAILURES", "/outer/failures"), ("SBXW_TEST_ONLY", "/outer/only"), ("SBXW_TEST_ALONE", "/outer/alone"), ("SBXW_TEST_ALONE_LIMIT", "7")];
+            let out = std::process::Command::new("bash").env("HOME", &d).env("PATH", &path).envs(other).args(["-c", &args[5]]).args(&args[6..]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let out = nested(&tests_alone_args(&sb(), ws, "a", &head, rerun, "f-8", 5, roomy, 600, only));
+        assert!(out.contains("failures=none limit=600\n") && out.contains(only) && out.contains(TESTS_ALONE_MARK), "{out}");
+        let seen = r#"echo "only=${SBXW_TEST_ONLY:-none} alone=${SBXW_TEST_ALONE:-none} limit=${SBXW_TEST_ALONE_LIMIT:-none} failures=$SBXW_TEST_FAILURES""#;
+        let out = nested(&tests_run_args(&sb(), ws, "a", &head, seen, "f-9-1", 5, roomy, 60));
+        let own = d.join(".sbxw/tests/logs/a/f-9-1.failures.jsonl");
+        assert!(out.contains(&format!("only=none alone=none limit=none failures={}\n", own.display())), "{out}");
         let big = format!("head -c {} /dev/zero | tr '\\0' x > \"$SBXW_TEST_ALONE\"; exit 1", TESTS_FAILED_MAX_BYTES + 1);
         let (_, out) = run(&tests_alone_args(&sb(), ws, "a", &head, &big, "f-7", 5, roomy, 60, only));
         assert!(!out.contains(TESTS_ALONE_MARK) && out.contains(&format!("{TESTS_ALONE_SKIPPED_MARK}oversized\n")), "{out}");
