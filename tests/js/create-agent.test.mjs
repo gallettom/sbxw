@@ -185,17 +185,180 @@ test('every option an agent can turn off is in the dialog', () => {
   assert.ok(html.includes('id="agent-option"') && html.includes('id="inp-agent"'));
 });
 
+// ── The pane of a sandbox, by the agent its row names ──
+const paneRules = () => load('js/panes.js', '// BEGIN pane agent rules', '// END pane agent rules',
+  ['mainTabWord', 'agentMark', 'agentOff', 'paintAgentTab', 'applyAgentOff', 'paneMenuHasRemote', 'AGENT_MARKS']);
+
+// A pane's bar as createPane builds it: the main tab (mark and word), the
+// Thread tab, Bash, Team mode and Sessions. `innerHTML` is recorded, so a
+// test can say what was set as HTML and what as text.
+function bar() {
+  const el = () => {
+    const classes = new Set();
+    const attrs = {};
+    let text = '';
+    let html = null;
+    return {
+      dataset: {}, title: '',
+      classList: { toggle(c, on) { if (on) classes.add(c); else classes.delete(c); }, contains: c => classes.has(c) },
+      setAttribute(k, v) { attrs[k] = v; }, getAttribute: k => attrs[k],
+      get textContent() { return text; }, set textContent(v) { text = v; html = null; },
+      get innerHTML() { return html; }, set innerHTML(v) { html = v; text = ''; },
+    };
+  };
+  const mark = el();
+  mark.textContent = '✦';
+  const word = el();
+  word.textContent = ' Claude';
+  const tab = el();
+  tab.querySelector = q => (q === '.main-tab-mark' ? mark : q === '.main-tab-word' ? word : null);
+  return { tab, mark, word, threadTab: el(), bash: el(), lead: el(), sessions: el() };
+}
+// accounts.js's accountMarkSvg, standing in: its own drawing for a mark it has.
+const svgOf = mark => (['claude', 'openai'].includes(mark) ? `<svg data-mark="${mark}"></svg>` : '');
+const CODEX_OFF = TWO.agents[1].unsupported.concat([{ feature: 'lead', reason: 'not built yet' }]);
+const CLAUDE_ROW = { name: 'a', agent: 'claude', agent_label: 'Claude Code', unsupported: [] };
+const CODEX_ROW = { name: 'b', agent: 'codex', agent_label: 'Codex', unsupported: CODEX_OFF };
+
+// The pane as paintMainTab paints it from a row; what is on screen after.
+function painted(rules, b, row, thread = null) {
+  rules.paintAgentTab(b.tab, row, svgOf);
+  const off = rules.agentOff(row);
+  rules.applyAgentOff(b, off, thread);
+  const on = e => !e.classList.contains('agent-off');
+  return {
+    word: b.word.textContent, title: b.tab.title, label: b.tab.getAttribute('aria-label'),
+    mark: b.mark.innerHTML ?? b.mark.textContent,
+    threadTab: on(b.threadTab), sessions: on(b.sessions), lead: on(b.lead), bash: on(b.bash),
+    remote: rules.paneMenuHasRemote(off),
+  };
+}
+const TODAY = { word: ' Claude', title: 'Claude', label: 'Claude', mark: '<svg data-mark="claude"></svg>',
+  threadTab: true, sessions: true, lead: true, bash: true, remote: true };
+
 test('the main tab reads the sandbox\'s agent', () => {
-  const { mainTabWord } = load('js/panes.js', '// BEGIN main tab word', '// END main tab word', ['mainTabWord']);
-  const agents = TWO.agents;
-  for (const a of ['claude', '', undefined, null]) assert.equal(mainTabWord(a, agents), 'Claude', String(a));
-  assert.equal(mainTabWord('claude', undefined), 'Claude');
-  assert.equal(mainTabWord('codex', agents), 'Codex');
-  assert.equal(mainTabWord('copilot', agents), 'copilot', 'an agent sbxw does not know: its own name');
-  assert.equal(mainTabWord('codex', []), 'codex', 'no list read yet: the name, never a guess');
-  assert.equal(mainTabWord(HOSTILE, agents), HOSTILE);
+  const { mainTabWord, agentMark, AGENT_MARKS } = paneRules();
+  for (const a of ['claude', '', undefined, null]) {
+    assert.equal(mainTabWord(a, 'Codex'), 'Claude', String(a));
+    assert.equal(agentMark(a), 'claude', String(a));
+  }
+  assert.equal(mainTabWord('codex', 'Codex'), 'Codex');
+  assert.equal(mainTabWord('codex', undefined), 'codex', 'an older daemon\'s row: the name, never a guess');
+  assert.equal(mainTabWord('copilot', ''), 'copilot', 'an agent sbxw does not know, no label: its own name');
+  assert.equal(mainTabWord(HOSTILE, HOSTILE), HOSTILE);
+  // The mark: a closed table, read by own key only.
+  assert.deepEqual({ ...AGENT_MARKS }, { claude: 'claude', codex: 'openai' });
+  assert.equal(agentMark('codex'), 'openai');
+  for (const a of ['copilot', HOSTILE, 'constructor', '__proto__', 'toString', 'openai', 7]) {
+    assert.equal(agentMark(a), a === 7 ? 'claude' : '', String(a));
+  }
+  // Both marks are drawings the page already ships, in accounts.js.
+  const marks = read('js/accounts.js');
+  for (const m of Object.values(AGENT_MARKS)) assert.ok(marks.includes(`"${m}": '<`), m);
   const src = read('js/panes.js');
   const paint = src.slice(src.indexOf('function paintMainTab('), src.indexOf('function paintMainTabs('));
-  assert.match(paint, /\.textContent = /);
   assert.doesNotMatch(paint, /innerHTML/);
+  const rules = src.slice(src.indexOf('// BEGIN pane agent rules'), src.indexOf('// END pane agent rules'));
+  assert.equal(rules.split('innerHTML').length - 1, 1, 'HTML is set in one place: the mark\'s own drawing');
+  assert.match(rules, /if \(svg\) el\.innerHTML = svg;/);
+  // The row gives the label: the page asks /api/template/status only when the dialog opens.
+  assert.equal(read('js/create.js').split('/api/template/status').length - 1, 2, 'a comment and the dialog\'s read');
+  assert.ok(!src.includes('createAgents'));
+});
+
+test('a row without the fields, and a Claude Code row, are today\'s pane with Claude\'s mark', () => {
+  const rules = paneRules();
+  for (const row of [null, undefined, { name: 'a', agent: 'claude' }, { name: 'a' }, CLAUDE_ROW,
+    { name: 'a', agent: 'claude', unsupported: 'threads' }, { name: 'a', agent: 'claude', unsupported: [null, 'threads', { feature: 7 }] }]) {
+    assert.deepEqual(painted(rules, bar(), row), TODAY, JSON.stringify(row));
+  }
+  // An older daemon's Codex row: its name, its mark, and every control.
+  assert.deepEqual(painted(rules, bar(), { name: 'b', agent: 'codex' }),
+    { ...TODAY, word: ' codex', title: 'codex', label: 'codex', mark: '<svg data-mark="openai"></svg>' });
+});
+
+test('a Codex pane: OpenAI\'s mark, its word, no Thread, Sessions, Team mode or Remote control; Bash stays', () => {
+  const rules = paneRules();
+  const b = bar();
+  assert.deepEqual(painted(rules, b, CODEX_ROW), { word: ' Codex', title: 'Codex', label: 'Codex',
+    mark: '<svg data-mark="openai"></svg>', threadTab: false, sessions: false, lead: false, bash: true, remote: false });
+  // One feature only takes one control out.
+  const one = f => painted(rules, bar(), { ...CODEX_ROW, unsupported: [{ feature: f, reason: 'no' }] });
+  assert.deepEqual([one('threads').threadTab, one('threads').sessions, one('threads').lead, one('threads').remote], [false, false, true, true]);
+  assert.deepEqual([one('lead').threadTab, one('lead').lead, one('lead').remote], [true, false, true]);
+  assert.deepEqual([one('remote_control').threadTab, one('remote_control').lead, one('remote_control').remote], [true, true, false]);
+  assert.deepEqual(one('chrome'), { ...TODAY, word: ' Codex', title: 'Codex', label: 'Codex', mark: '<svg data-mark="openai"></svg>' });
+  // The agent's rule never touches a control's own `hidden`.
+  for (const e of [b.threadTab, b.sessions, b.lead]) assert.equal(e.hidden, undefined);
+});
+
+test('an agent the page has no logo for: the neutral glyph, its words as text', () => {
+  const rules = paneRules();
+  const b = bar();
+  const row = { name: 'c', agent: 'copilot', agent_label: HOSTILE, unsupported: [{ feature: 'threads', reason: HOSTILE }] };
+  const got = painted(rules, b, row);
+  assert.deepEqual([got.word, got.title, got.label, got.mark], [` ${HOSTILE}`, HOSTILE, HOSTILE, '✦']);
+  assert.equal(b.mark.innerHTML, null, 'nothing set as HTML');
+  assert.equal(b.word.innerHTML, null);
+  assert.deepEqual([got.threadTab, got.sessions, got.lead, got.remote], [false, false, true, true]);
+  // An agent named like a mark of the table, or like HTML, draws nothing.
+  for (const agent of ['openai', HOSTILE, '__proto__']) {
+    const h = bar();
+    painted(rules, h, { name: 'c', agent, agent_label: '', unsupported: [] });
+    assert.deepEqual([h.mark.innerHTML, h.mark.textContent], [null, '✦'], agent);
+  }
+  // Without accounts.js every agent has the glyph.
+  const n = bar();
+  rules.paintAgentTab(n.tab, CODEX_ROW, null);
+  assert.deepEqual([n.mark.innerHTML, n.mark.textContent], [null, '✦']);
+});
+
+test('a pane going from a Codex sandbox to a Claude Code one gets its controls and mark back', () => {
+  const rules = paneRules();
+  const b = bar();
+  painted(rules, b, CODEX_ROW);
+  assert.deepEqual(painted(rules, b, CLAUDE_ROW), TODAY);
+  // And through an unknown agent, an empty pane, and back to Codex.
+  assert.equal(painted(rules, b, { name: 'c', agent: 'copilot', agent_label: 'Copilot', unsupported: [] }).mark, '✦');
+  assert.deepEqual(painted(rules, b, null), TODAY, 'an empty pane');
+  assert.equal(painted(rules, b, CODEX_ROW).threadTab, false);
+  // A thread's own pane keeps its tab.
+  assert.equal(painted(rules, bar(), { ...CLAUDE_ROW, unsupported: [{ feature: 'threads', reason: 'no' }] }, 'fix-a').threadTab, true);
+});
+
+test('the pane\'s rules are wired: a class of the agent\'s own, the menu row absent, nothing asked', () => {
+  const src = read('js/panes.js');
+  const rules = src.slice(src.indexOf('// BEGIN pane agent rules'), src.indexOf('// END pane agent rules'));
+  assert.deepEqual([...new Set([...rules.matchAll(/classList\.toggle\('(\w[\w-]*)'/g)].map(m => m[1]))], ['agent-off']);
+  assert.doesNotMatch(rules, /\.hidden\b|disabled/);
+  assert.match(read('app.css'), /\.pane-bar \.agent-off \{ display: none !important; \}/);
+  // Remote control: no menu row, no state asked, no start.
+  assert.match(src, /const rcRow = !paneMenuHasRemote\(agentOff\(sandboxRow\(name\)\)\) \? '' : `/);
+  const applies = src.slice(src.indexOf('function remoteApplies('), src.indexOf('function applyRemoteButton('));
+  assert.match(applies, /&& !sandboxLacks\(pane\.sandbox, 'remote_control'\)/);
+  // Threads and Team mode: their doors are shut as well as not shown.
+  assert.match(src, /if \(!sandbox \|\| sandboxLacks\(sandbox, 'threads'\)\) return;/);
+  assert.match(src, /sandbox === MONITOR_SANDBOX \|\| sandboxLacks\(sandbox, 'threads'\)\) return;/);
+  assert.match(src, /if \(!sandbox \|\| pane\.thread \|\| sandboxLacks\(sandbox, 'lead'\)\) return;/);
+});
+
+test('a sandbox without threads holds its main session alone in the sidebar, whatever arrives', () => {
+  const { threadNames } = load('js/panes.js', '// BEGIN thread names', '// END thread names', ['threadNames']);
+  // Two sandboxes on one workspace folder: the daemon lists the same worktrees for both.
+  const listed = ['fix-a', 'fix-b'];
+  const states = ['test::thread:fix-c', 'sbxw::thread:fix-c', 'test::claude'];
+  const panes = [{ sandbox: 'test', thread: 'fix-d' }, { sandbox: 'sbxw', thread: null }];
+  assert.deepEqual([...threadNames(false, 'sbxw', listed, states, panes)], ['fix-a', 'fix-b', 'fix-c']);
+  assert.deepEqual([...threadNames(false, 'test', listed, states, panes)], ['fix-a', 'fix-b', 'fix-c', 'fix-d']);
+  assert.deepEqual([...threadNames(true, 'test', listed, states, panes)], []);
+  // Everything the sidebar and the pane show of threads reads that one list.
+  const src = read('js/panes.js');
+  assert.match(src, /return threadNames\(sandboxLacks\(sandbox, 'threads'\), sandbox,/);
+  assert.match(src, /box\.hidden = !knownThreads\(sandbox\)\.length;/, 'no fold, so no count and no row');
+  assert.match(src, /const names = knownThreads\(sandbox\);\n  return \[null, /, 'the main session stays');
+  const refresh = src.slice(src.indexOf('async function refreshThreadList('), src.indexOf('function refreshThreadListSoon('));
+  assert.ok(refresh.indexOf("sandboxLacks(sandbox, 'threads')") < refresh.indexOf('fetch('), 'the threads route is not asked');
+  assert.equal(src.split('threadLists.get(sandbox)?.open.keys()').length - 1, 1, 'no second reader of the list');
+  // The sidebar's agent word is the row's label when it has one, escaped.
+  assert.match(read('js/sandboxes.js'), /escHtml\(typeof s\.agent_label === 'string' && s\.agent_label \? s\.agent_label : s\.agent\)/);
 });

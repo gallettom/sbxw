@@ -299,7 +299,7 @@ function createPane(index) {
       <div class="mode-switch" role="tablist">
         <!-- The word is wrapped so a narrow pane can drop it and keep the
              glyph, which carries the mode on its own (see app.css). -->
-        <button class="mode-btn active" data-mode="claude" title="Claude" aria-label="Claude">✦<span class="mode-word main-tab-word"> Claude</span></button>
+        <button class="mode-btn active" data-mode="claude" title="Claude" aria-label="Claude"><span class="main-tab-mark" aria-hidden="true">✦</span><span class="mode-word main-tab-word"> Claude</span></button>
         <button class="mode-btn" data-mode="thread" title="Thread: another Claude session in this sandbox, in a git worktree and branch of its own" aria-label="Thread">⑂<span class="mode-word"> Thread</span></button>
         <button class="mode-btn" data-mode="bash" title="Bash" aria-label="Bash">❯<span class="mode-word"> Bash</span></button>
       </div>
@@ -317,6 +317,8 @@ function createPane(index) {
     thread: null,
     // Remote control of the session shown: true, false, or null (not known).
     remote: null,
+    // Its sandbox's agent has no Remote control (paintMainTab).
+    noRemote: false,
     lastSelection: '',
     getLastSelection: () => pane.lastSelection,
   };
@@ -1099,31 +1101,104 @@ function rowClickTarget(vis, focused, name) {
 // toggles (which would otherwise point at the pseudo-sandbox it is filed under)
 // to read a map from. One function because three paths set this: connecting a
 // pane, emptying one, and shifting a live session into one when a pane closes.
-// BEGIN main tab word: no DOM; tests/js/create-agent.test.mjs runs it.
-// The word on a main pane's first tab: the agent its sandbox runs. `agent` is
-// the `agent` of the sandbox's row (sbx's word), `agents` the daemon's list
-// with its labels (create.js). A Claude Code sandbox, and a row that names no
-// agent, read "Claude" as they always did; an agent of the list reads its
-// label; any other reads its own name, which is data: set as text only.
-function mainTabWord(agent, agents) {
+// BEGIN pane agent rules: tests/js/create-agent.test.mjs runs them.
+// What a pane shows of the agent its sandbox runs, from the sandbox's row
+// (`GET /api/sandboxes`): `agent` (sbx's word), `agent_label` and
+// `unsupported: [{ feature, reason }]`. A row from an older daemon has
+// neither of the last two, and then the pane is the one it always was.
+
+// The word on a main pane's first tab. A Claude Code sandbox, and a row that
+// names no agent, read "Claude" as they always did; another agent reads its
+// label, or its own name when the row has none. Both are data: set as text.
+function mainTabWord(agent, label) {
   if (typeof agent !== 'string' || !agent || agent === 'claude') return 'Claude';
-  const known = (Array.isArray(agents) ? agents : []).find(a => a && a.id === agent);
-  return known && typeof known.label === 'string' && known.label ? known.label : agent;
+  return typeof label === 'string' && label ? label : agent;
 }
-// END main tab word
+
+// The mark beside that word: a key of accounts.js's provider marks (the one
+// place their drawings live), or '' for an agent the page has no logo for,
+// which gets the neutral glyph. A closed table, read by own key only: the
+// row's word picks a drawing, it is never HTML and never an address.
+const AGENT_MARKS = { claude: 'claude', codex: 'openai' };
+const AGENT_NEUTRAL_GLYPH = '✦';
+function agentMark(agent) {
+  if (typeof agent !== 'string' || !agent) return AGENT_MARKS.claude;
+  return Object.hasOwn(AGENT_MARKS, agent) ? AGENT_MARKS[agent] : '';
+}
+
+// The features the row's agent does not have, by their word.
+function agentOff(row) {
+  const out = new Set();
+  for (const u of (row && Array.isArray(row.unsupported) ? row.unsupported : [])) {
+    if (u && typeof u.feature === 'string') out.add(u.feature);
+  }
+  return out;
+}
+
+// The tab itself. `svgOf` is accountMarkSvg, or null where accounts.js is
+// not loaded: then every agent has the neutral glyph. Drawn again only when
+// the mark changed (this runs at every sidebar rebuild).
+function paintAgentTab(tab, row, svgOf) {
+  const word = mainTabWord(row && row.agent, row && row.agent_label);
+  tab.querySelector('.main-tab-word').textContent = ` ${word}`;
+  tab.title = word;
+  tab.setAttribute('aria-label', word);
+  const el = tab.querySelector('.main-tab-mark');
+  const mark = agentMark(row && row.agent);
+  if (el.dataset.mark === mark) return;
+  el.dataset.mark = mark;
+  drawAgentMark(el, mark, svgOf);
+}
+
+// The one place a tab takes HTML: accounts.js's own drawing of a mark of the
+// closed table. Anything else is the glyph, as text.
+function drawAgentMark(el, mark, svgOf) {
+  const svg = mark && Object.values(AGENT_MARKS).includes(mark) && svgOf ? svgOf(mark) : '';
+  if (svg) el.innerHTML = svg;
+  else el.textContent = AGENT_NEUTRAL_GLYPH;
+}
+
+// The controls an agent does not have are not shown at all. Each has a rule
+// of its own (`hidden`, in applyPaneChrome); the agent's is a class of its
+// own, `agent-off`, as in the create dialog, so a control is on screen only
+// when both allow it. Without threads there is no Thread tab and no Sessions
+// menu (it lists threads and opens new ones); without `lead`, no Team mode.
+// A thread's own pane keeps its tab.
+function applyAgentOff(els, off, thread) {
+  els.threadTab.classList.toggle('agent-off', !thread && off.has('threads'));
+  els.sessions.classList.toggle('agent-off', off.has('threads'));
+  els.lead.classList.toggle('agent-off', off.has('lead'));
+}
+
+// The ⋯ menu's Remote control row: absent for an agent without it.
+const paneMenuHasRemote = off => !off.has('remote_control');
+// END pane agent rules
+
+// The row of a sandbox in the list last read, and whether its agent lacks a
+// feature. No row (an empty pane, a list not read yet): nothing is lacking.
+function sandboxRow(name) {
+  return (name && typeof sandboxes !== 'undefined' && sandboxes.find(s => s.name === name)) || null;
+}
+const sandboxLacks = (name, feature) => agentOff(sandboxRow(name)).has(feature);
 
 function paintMainTab(idx) {
   const pane = panes[idx];
   const btn = pane?.el?.querySelector('.mode-btn[data-mode="claude"]');
   if (!btn) return;
-  const row = pane.sandbox && typeof sandboxes !== 'undefined' ? sandboxes.find(s => s.name === pane.sandbox) : null;
-  const word = mainTabWord(row && row.agent, typeof createAgents !== 'undefined' ? createAgents : []);
-  btn.querySelector('.main-tab-word').textContent = ` ${word}`;
-  btn.title = word;
-  btn.setAttribute('aria-label', word);
+  const row = sandboxRow(pane.sandbox);
+  paintAgentTab(btn, row, typeof accountMarkSvg === 'function' ? accountMarkSvg : null);
+  const off = agentOff(row);
+  applyAgentOff({
+    threadTab: pane.el.querySelector('.mode-btn[data-mode="thread"]'),
+    sessions: document.getElementById(`psessions-${idx}`),
+    lead: document.getElementById(`plead-${idx}`),
+  }, off, pane.thread);
+  // Remote control came or went with the row: the ⋯ button and its menu again.
+  const noRemote = !paneMenuHasRemote(off);
+  if (pane.noRemote !== noRemote) { pane.noRemote = noRemote; applyRemoteButton(idx); }
 }
 
-// Every pane's tab again: the sandbox list or the agents' labels were read.
+// Every pane's tab again: the sandbox list was read.
 function paintMainTabs() { panes.forEach((_, i) => paintMainTab(i)); }
 
 function applyPaneChrome(idx, name) {
@@ -1161,10 +1236,12 @@ function applyPaneChrome(idx, name) {
 }
 
 // Remote control is about the Claude session in this pane, main or thread, so
-// it goes dark on Bash and on the monitor.
+// it goes dark on Bash and on the monitor. A sandbox whose agent has none is
+// never asked for its state either.
 function remoteApplies(idx) {
   const pane = panes[idx];
-  return !!pane?.sandbox && pane.sandbox !== MONITOR_SANDBOX && pane.mode !== 'bash';
+  return !!pane?.sandbox && pane.sandbox !== MONITOR_SANDBOX && pane.mode !== 'bash'
+    && !sandboxLacks(pane.sandbox, 'remote_control');
 }
 
 function applyRemoteButton(idx) {
@@ -1295,7 +1372,7 @@ let threadAsk = null;
 // chips; reopening one is the common case after a reload.
 async function openThread(idx, checkout = false) {
   const sandbox = panes[idx]?.sandbox;
-  if (!sandbox) return;
+  if (!sandbox || sandboxLacks(sandbox, 'threads')) return;
   const [info, repos, models] = await Promise.all([
     fetch(`/api/sandboxes/${encodeURIComponent(sandbox)}/threads`).then(r => r.json()).catch(() => null),
     fetchRepos(sandbox),
@@ -1657,11 +1734,13 @@ function renderPaneMenu() {
     : on ? 'Reachable from claude.ai; turn off with /remote-control'
     : 'Drive this session from claude.ai/code or the Claude app';
   const focused = paneMenu.el.contains(document.activeElement) ? document.activeElement.dataset.act : null;
-  paneMenu.el.innerHTML = `
+  // Not in the menu at all for an agent without Remote control.
+  const rcRow = !paneMenuHasRemote(agentOff(sandboxRow(name))) ? '' : `
     <button type="button" role="menuitem" data-act="remote"${!remote || on || remoteStarting.has(idx) ? ' disabled' : ''}
       aria-pressed="${on}" title="Remote control: needs a claude.ai login (/login) in the session">
       <span class="pane-menu-name">Remote control${rcState ? ` <span class="rc-state">${rcState}</span>` : ''}</span>
-      <span class="pane-menu-hint">${rcHint}</span></button>
+      <span class="pane-menu-hint">${rcHint}</span></button>`;
+  paneMenu.el.innerHTML = `${rcRow}
     <button type="button" role="menuitem" data-act="ssh"${host ? ' disabled' : ''}
       title="Fields for an SSH client, and the shell command (run 'sbxw ssh --setup' once first)">
       <span class="pane-menu-name">SSH</span><span class="pane-menu-hint">Connect from a client or a shell</span></button>
@@ -1742,6 +1821,12 @@ const threadLists = new Map();
 
 async function refreshThreadList(sandbox) {
   if (!sandbox || sandbox === MONITOR_SANDBOX) return;
+  // An agent without threads has none to list: nothing is asked, and a list
+  // read before its row said so is dropped.
+  if (sandboxLacks(sandbox, 'threads')) {
+    if (threadLists.delete(sandbox)) renderThreadViews();
+    return;
+  }
   const info = await fetch(`/api/sandboxes/${encodeURIComponent(sandbox)}/threads`)
     .then(r => r.json()).catch(() => null);
   if (!info?.ok) return;
@@ -1767,12 +1852,25 @@ function refreshThreadListSoon(sandbox) { setTimeout(() => refreshThreadList(san
 // What the daemon listed, plus what has turned up since: a thread whose hooks
 // have reported, or one already in a pane.
 function knownThreads(sandbox) {
-  const names = new Set(threadLists.get(sandbox)?.open.keys() || []);
+  return threadNames(sandboxLacks(sandbox, 'threads'), sandbox,
+    threadLists.get(sandbox)?.open.keys() || [], agentStates.keys(), panes.slice(0, paneCount));
+}
+
+// BEGIN thread names: tests/js/create-agent.test.mjs runs it.
+// `none`: the sandbox's agent has no threads. Then it holds its main session
+// alone, whatever was listed, reported or left in a pane: the sidebar shows
+// no count and no thread or worktree row under it, and neither does the
+// Sessions count. (Two sandboxes on one workspace folder see the same
+// worktrees on disk; they are the other sandbox's.)
+function threadNames(none, sandbox, listed, stateKeys, visiblePanes) {
+  if (none) return [];
+  const names = new Set(listed);
   const prefix = `${sandbox}::thread:`;
-  for (const key of agentStates.keys()) if (key.startsWith(prefix)) names.add(key.slice(prefix.length));
-  panes.slice(0, paneCount).forEach(p => { if (p.sandbox === sandbox && p.thread) names.add(p.thread); });
+  for (const key of stateKeys) if (key.startsWith(prefix)) names.add(key.slice(prefix.length));
+  visiblePanes.forEach(p => { if (p.sandbox === sandbox && p.thread) names.add(p.thread); });
   return [...names].sort();
 }
+// END thread names
 
 // Where a thread works: 'same' (the main checkout), 'own' or 'team'. One not
 // listed yet is taken for a worktree thread, the kind there always was.
@@ -1974,7 +2072,7 @@ function toggleSessionMenu(idx) {
   if (sessionMenu.idx === idx) { closeSessionMenu(); return; }
   closeSessionMenu();
   const sandbox = panes[idx]?.sandbox;
-  if (!sandbox || sandbox === MONITOR_SANDBOX) return;
+  if (!sandbox || sandbox === MONITOR_SANDBOX || sandboxLacks(sandbox, 'threads')) return;
   if (!sessionMenu.el) {
     sessionMenu.el = document.createElement('div');
     sessionMenu.el.className = 'thread-menu session-menu';
@@ -2186,7 +2284,7 @@ function showAllThreads(sandbox, fromIdx) {
 async function startLead(idx) {
   const pane = panes[idx];
   const sandbox = pane?.sandbox;
-  if (!sandbox || pane.thread) return;
+  if (!sandbox || pane.thread || sandboxLacks(sandbox, 'lead')) return;
   // Lit, the button is the way out: it ends team mode, after asking.
   if (typeof isLeading === 'function' && isLeading(sandbox)) { askEndLead(idx); return; }
   // Waiting for an idle agent, or for the session's confirmation: cancel.
@@ -2240,6 +2338,7 @@ function paintRemoteButton(idx, active) {
     more.classList.toggle('remote-on', active === true);
     more.title = active === true
       ? 'Remote control is on: this session is reachable from claude.ai/code and the Claude app. Also SSH, environment file, reconnect'
+      : pane.noRemote ? 'SSH, environment file, reconnect'
       : 'Remote control, SSH, environment file, reconnect';
   }
   if (paneMenu.idx === idx) renderPaneMenu();

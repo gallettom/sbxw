@@ -5135,6 +5135,14 @@ dialog.kb-form .modal-foot button { white-space: nowrap; flex-shrink: 0; }
   height: auto; min-height: 0; display: inline-flex; align-items: center; gap: var(--sp-1);
   line-height: 1; border-radius: calc(var(--r-xs) - 1px);
 }
+/* The agent's own mark on the main tab (accounts.js's drawing), the size of
+   the glyph it replaces; OpenAI's is drawn in the tab's text colour. */
+.pane-bar .main-tab-mark { display: inline-flex; align-items: center; }
+.pane-bar .main-tab-mark .acct-mark { display: block; width: 1em; height: 1em; color: inherit; }
+/* A control the sandbox's agent does not have is not shown at all. A class
+   of the agent's own, beside each control's `hidden`; important, to win over
+   the on-demand reveal of the focused pane's buttons. */
+.pane-bar .agent-off { display: none !important; }
 .pane-bar :is(.pane-btn, .role-chip, .pane-close-btn) { position: relative; }
 .pane-bar :is(.pane-btn, .role-chip, .pane-close-btn)::before {
   content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px;
