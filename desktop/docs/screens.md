@@ -2002,9 +2002,12 @@ before. With two or more, the first is chosen when the dialog opens, and
 `create_submit` always sends the chosen id as `agent`, Claude Code's too
 (without the field the daemon takes the workspace file's agent). Choosing
 an agent (`create_agent`) turns off each box whose feature it lists as
-unsupported, here Remote control (`remote_control`) and Claude in Chrome
-(`chrome`): its row is not drawn at all, no box (`create-rc`,
-`create-chrome`), no greyed row and no reason line. Off means off in what
+unsupported, here Remote control (`remote_control`), Claude in Chrome
+(`chrome`) and Rebuild the starting template (feature word `template`,
+box `rebuild`): its row is not drawn at all, no box (`create-rc`,
+`create-chrome`, `create-rebuild`), no greyed row and no reason line.
+Rebuild is drawn only when its own rule holds too (a template offer, a
+local host), and off sends `template: "default"`. Off means off in what
 is sent and in the confirmation's lines too. The person's ticks are kept
 in the form: choosing an agent that has the feature draws the rows again,
 ticked as they were. A `create_toggle` that ticks a feature with no box
@@ -2030,8 +2033,8 @@ header (`sidebar-new`), on the rail under Files while the sidebar is hidden
 | `repos`, `repo_hint`, `repo_hint_error`, `can_add_repo` | The sandbox's folders (`path`, `readonly`; the first is the workspace) |
 | `carve_parents`, `carves`, `carve_pick`, `preview` | Restricted sub-folders: where one can go, each (`rel`, `access`, `enforce`, `note`, `hidden_count`, `error`), the pick in progress (`root`, `cur`, `can_use`, `typed`, `error`), the daemon's preview (`summary`, `bad`, `warnings`, `files`, `more`, `stub`) |
 | `ports`, `kit_mounts` | Port rows (`sandbox`, `host`, `alias`, as typed); kit folders (`kit`, `target`, `host`) |
-| `template`, `rebuild`, `remote_control`, `chrome`, `git_url` | The template offer (`note`, `help`) when `template = "auto"`; the boxes (`remote_control` and `chrome` as drawn and sent: false while the chosen agent does not have the feature); the git URL (remote host only) |
-| `agents`, `agent`, `unsupported` | The agents the daemon offers (`id`, `label`, `chosen`; empty with fewer than two: no control); the chosen id (nil with no control); the chosen agent's missing features, `{feature = reason}` (`remote_control`, `chrome`, and others no box of this dialog shows) |
+| `template`, `rebuild`, `remote_control`, `chrome`, `git_url` | The template offer (`note`, `help`) when `template = "auto"`; the boxes (`rebuild`, `remote_control` and `chrome` as drawn and sent: false while the chosen agent does not have the feature); the git URL (remote host only) |
+| `agents`, `agent`, `unsupported` | The agents the daemon offers (`id`, `label`, `chosen`; empty with fewer than two: no control); the chosen id (nil with no control); the chosen agent's missing features, `{feature = reason}` (`remote_control`, `chrome`, `template`, and others no box of this dialog shows) |
 | `can_create`, `create_problem`, `error` | Create is pressable; why not; the last refusal of the picker or the favourites |
 | `jobs` | `sandbox`, `state` (`running`, `asking`, `ready`, `failed`), `headline`, `steps` (`label`, `state`: `done`, `running`, `failed`, `waiting`; `detail`), `error`, `warnings`, `can_retry` |
 
@@ -2048,7 +2051,7 @@ header (`sidebar-new`), on the rail under Files while the sidebar is hidden
 | `create_carve` | `action` (`pick` with `path`; `use`, `typed`, `cancel`; `none`, `ro`, `strict`, `soft`, `remove` with `index`) | Restricted sub-folders; the preview is asked again (`POST /api/carve/preview`) |
 | `create_port` | `action` (`add`, `remove` with `index`) | Port rows |
 | `create_set` | `field` (`name`, `chat_name`, `git_url`, `port_sandbox`, `port_host`, `port_alias`, `kit_mount`, `carve_typed`), `value` (none: empty), `index` | A text field; give it on every edit |
-| `create_toggle` | `field` (`remote_control`, `chrome`, `rebuild`), `on` | A box. Ticking a feature the chosen agent does not have is refused with the daemon's reason |
+| `create_toggle` | `field` (`remote_control`, `chrome`, `rebuild`), `on` | A box. Ticking a feature the chosen agent does not have (`rebuild`: the feature `template`) is refused with the daemon's reason |
 | `create_agent` | `agent` (an id of `data.create.agents`) | The agent the sandbox runs; refused for an id the daemon does not list, or while there is no control |
 | `create_submit` | none | Creates (`POST /api/sandboxes/create`). When the sandbox reaches more of this machine than its workspace (extra folders, kit folders, ports, Chrome) the core lists what in its own dialog first |
 | `create_chat` | none | Creates the chat sandbox (`POST /api/sandboxes/chat`) |

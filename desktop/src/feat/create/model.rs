@@ -365,11 +365,13 @@ impl Form {
         self.chosen_agent()?.unsupported.iter().find(|(f, _)| f == feature).map(|(_, r)| r.as_str())
     }
 
-    /// A box as drawn and sent: ticked, and a feature of the chosen agent.
+    /// A box as drawn and sent: ticked, and a feature of the chosen agent
+    /// (`template`: Rebuild the starting template).
     pub fn feature_on(&self, feature: &str) -> bool {
         let ticked = match feature {
             "remote_control" => self.remote_control,
             "chrome" => self.chrome,
+            "template" => self.rebuild,
             _ => false,
         };
         ticked && self.unsupported(feature).is_none()
@@ -750,7 +752,7 @@ impl Form {
             "path": if self.remote() && !self.git_url.trim().is_empty() { "" } else { self.main_path() },
             "mounts": self.carve_body()["mounts"].clone(),
             "ports": self.ports_body()?,
-            "template": if !self.remote() && self.template.is_some() && self.rebuild { "rebuild" } else { "default" },
+            "template": if !self.remote() && self.template.is_some() && self.feature_on("template") { "rebuild" } else { "default" },
             "remote_control": self.feature_on("remote_control"),
             "chrome": self.feature_on("chrome"),
             "kit_mounts": J::Object(self.kit_mounts_body()),

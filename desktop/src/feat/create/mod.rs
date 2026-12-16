@@ -314,7 +314,7 @@ impl State {
             "ports": f.ports.iter().map(|p| json!({ "sandbox": p.sandbox, "host": p.host, "alias": p.alias })).collect::<Vec<_>>(),
             "kit_mounts": f.kit_mounts.iter().map(|k| json!({ "kit": k.kit, "target": k.target, "host": k.host })).collect::<Vec<_>>(),
             "template": f.template.as_ref().map(|t| json!({ "note": t.note, "help": t.help })),
-            "rebuild": f.rebuild,
+            "rebuild": f.feature_on("template"),
             // Empty unless the daemon lists two or more: then no control.
             "agents": chosen.map(|c| f.agents.iter().map(|a| json!({ "id": a.id, "label": a.label, "chosen": a.id == c.id })).collect::<Vec<_>>()).unwrap_or_default(),
             "agent": chosen.map(|c| c.id.clone()),
@@ -478,7 +478,9 @@ impl State {
             }
             "create_toggle" => {
                 let on = a.b("on").unwrap_or(false);
-                if let (true, Some(why)) = (on, f.unsupported(a.req("field"))) {
+                // The box's feature word: Rebuild's is `template`.
+                let feature = if a.req("field") == "rebuild" { "template" } else { a.req("field") };
+                if let (true, Some(why)) = (on, f.unsupported(feature)) {
                     return Err(why.to_string());
                 }
                 match a.req("field") {

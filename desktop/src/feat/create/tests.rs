@@ -134,7 +134,10 @@ fn a_workspace_sandbox_from_the_chooser_to_its_terminal() {
     assert_eq!(r.daemon["sandboxes"][1]["agent"], "claude", "no `agent` was sent");
 
     // The daemon lists two agents: the control, Claude Code first and chosen.
-    let mut r = Run::new(json!({ "sandboxes": [], "template_status": agents_status() }));
+    let mut status = agents_status();
+    status["auto"] = true.into();
+    status["template"] = json!({ "state": "stale", "record": { "tag": "sbxw-auto:7" } });
+    let mut r = Run::new(json!({ "sandboxes": [], "template_status": status }));
     r.ask("create_open", json!({ "dialog": "workspace" })).unwrap();
     assert_eq!(r.c()["agents"], json!([{ "id": "claude", "label": "Claude Code", "chosen": true }, { "id": "codex", "label": "Codex", "chosen": false }]));
     assert_eq!((&r.c()["agent"], &r.c()["unsupported"]), (&json!("claude"), &json!({})));
@@ -142,24 +145,29 @@ fn a_workspace_sandbox_from_the_chooser_to_its_terminal() {
     r.ask("create_set", json!({ "field": "name", "value": "shop" })).unwrap();
     r.ask("create_toggle", json!({ "field": "remote_control", "on": true })).unwrap();
     r.ask("create_toggle", json!({ "field": "chrome", "on": true })).unwrap();
-    assert_eq!(r.st.form.create_body().unwrap()["agent"], "claude", "the control's value is sent, Claude Code too");
-    let boxes = ["create-agent-claude", "create-agent-codex", "create-rc", "create-chrome", "create-rc-why", "create-chrome-why"];
-    assert_eq!(drawn(&r, &boxes), [true, true, true, true, false, false]);
+    r.ask("create_toggle", json!({ "field": "rebuild", "on": true })).unwrap();
+    let b = r.st.form.create_body().unwrap();
+    assert_eq!((b["agent"].as_str(), b["template"].as_str()), (Some("claude"), Some("rebuild")), "the control's value is sent, Claude Code too");
+    let boxes = ["create-agent-claude", "create-agent-codex", "create-rc", "create-chrome", "create-rebuild", "create-rc-why"];
+    assert_eq!(drawn(&r, &boxes), [true, true, true, true, true, false]);
     // Codex: its missing features are off and not drawn at all, no box, no reason.
     r.ask("create_agent", json!({ "agent": "codex" })).unwrap();
     assert_eq!((r.c()["agent"].as_str(), r.c()["remote_control"].as_bool(), r.c()["chrome"].as_bool()), (Some("codex"), Some(false), Some(false)));
     assert_eq!(r.c()["unsupported"]["remote_control"], "A Claude Code feature");
     assert_eq!(r.c()["unsupported"]["chrome"], "A <b>Claude Code</b> feature");
     assert_eq!(drawn(&r, &boxes), [true, true, false, false, false, false]);
+    assert_eq!(r.c()["rebuild"], false, "a Codex sandbox uses no template");
+    assert_eq!(r.ask("create_toggle", json!({ "field": "rebuild", "on": true })).unwrap_err(), "Templates are Claude Code's");
     assert_eq!(r.ask("create_toggle", json!({ "field": "chrome", "on": true })).unwrap_err(), "A <b>Claude Code</b> feature", "an intent with no box is refused in the daemon's words");
     // Claude Code again: the boxes as the person left them.
     r.ask("create_agent", json!({ "agent": "claude" })).unwrap();
     assert_eq!((r.c()["remote_control"].as_bool(), r.c()["chrome"].as_bool(), &r.c()["unsupported"]), (Some(true), Some(true), &json!({})));
-    assert_eq!(drawn(&r, &boxes), [true, true, true, true, false, false], "the rows are back");
+    assert_eq!(drawn(&r, &boxes), [true, true, true, true, true, false], "the rows are back");
+    assert_eq!((r.c()["rebuild"].as_bool(), r.st.form.create_body().unwrap()["template"].as_str()), (Some(true), Some("rebuild")));
     // Created with Codex: nothing to confirm (Chrome is off), `agent` in the body.
     r.ask("create_agent", json!({ "agent": "codex" })).unwrap();
     let b = r.st.form.create_body().unwrap();
-    assert_eq!((b["agent"].as_str(), b["remote_control"].as_bool(), b["chrome"].as_bool()), (Some("codex"), Some(false), Some(false)));
+    assert_eq!((b["agent"].as_str(), b["remote_control"].as_bool(), b["chrome"].as_bool(), b["template"].as_str()), (Some("codex"), Some(false), Some(false), Some("default")));
     r.ask("create_submit", json!({})).unwrap();
     assert!(r.confirms.is_empty(), "{:?}", r.confirms.iter().map(|c| &c.lines).collect::<Vec<_>>());
     assert_eq!((r.daemon["sandboxes"][0]["name"].as_str(), r.daemon["sandboxes"][0]["agent"].as_str()), (Some("shop"), Some("codex")));
@@ -185,6 +193,7 @@ fn agents_status() -> J {
             { "feature": "remote_control", "reason": "A Claude Code feature" },
             { "feature": "chrome", "reason": "A <b>Claude Code</b> feature" },
             { "feature": "threads", "reason": "Threads of a Codex sandbox are not built yet" },
+            { "feature": "template", "reason": "Templates are Claude Code's" },
         ] },
     ] })
 }

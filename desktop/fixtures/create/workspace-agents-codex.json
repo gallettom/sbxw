@@ -88,6 +88,7 @@
       "unsupported": {
         "chrome": "A Claude Code feature",
         "remote_control": "A Claude Code feature",
+        "template": "Templates are Claude Code's",
         "threads": "Threads of a Codex sandbox are not built yet"
       }
     },
@@ -127,6 +128,10 @@
             {
               "feature": "threads",
               "reason": "Threads of a Codex sandbox are not built yet"
+            },
+            {
+              "feature": "template",
+              "reason": "Templates are Claude Code's"
             }
           ]
         }

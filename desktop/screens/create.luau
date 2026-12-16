@@ -336,7 +336,7 @@ local function workspace(c, short)
       "remote_control", "create-rc"),
     feature(c, "Claude in Chrome", "The agent opens and reads tabs in your browser. Needs the Claude extension, a subscription login (an API key alone is refused) and `sbx settings set claude.chrome true` once.",
       "chrome", "create-chrome"),
-    (c.template and not c.remote) and option("Rebuild the starting template", c.template.note,
+    (c.template and not c.remote and not (c.unsupported or {}).template) and option("Rebuild the starting template", c.template.note,
       checkbox{ "", value = c.rebuild, on = "toggle", arg = "rebuild", key = "create-rebuild", help = c.template.help }) or false,
   }
   return column{ w = "full", h = "full", gap = gap,

@@ -123,6 +123,10 @@
             {
               "feature": "threads",
               "reason": "Threads of a Codex sandbox are not built yet"
+            },
+            {
+              "feature": "template",
+              "reason": "Templates are Claude Code's"
             }
           ]
         }
