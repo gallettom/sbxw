@@ -7,6 +7,12 @@
 --
 -- Merge only opens the core's own dialog, which lists what this file
 -- cannot change.
+--
+-- The person's diff review (`threads_view[sb].reviews[id]`, built by
+-- threads::model::review_view from what the daemon says of it): Review the
+-- diff only asks for the intent `review_open {sandbox, plan, source}`, the
+-- source as the model gives it; the round line and the remarks waiting are
+-- the daemon's words, drawn as text. Nothing here reads or sends a remark.
 
 local hues = { "group-1", "group-2", "group-3", "group-4" }
 local state_marks = { starting = "…", working = "●", blocked = "?", done = "✓", failed = "✕" }
@@ -66,11 +72,36 @@ local function handover(p)
       button{ "Review plan", variant = "primary", on = "review", arg = p.id, key = "plan-review-open" } } }
 end
 
+-- ── The diff review ─────────────────────────────────────────────────────
+
+local function review_of(data, p)
+  local v = (data.threads_view or {})[p.sandbox] or {}
+  return (v.reviews or {})[p.id]
+end
+
+-- Review the diff, on `source` (`ci`, `thread:<name>`): the intent only.
+local function review_button(p, source, key, help)
+  return button{ "Review the diff", on = "review_diff", arg = { sandbox = p.sandbox, plan = p.id, source = source }, key = key, help = help }
+end
+
+-- The merge's own Review the diff, with the daemon's line on the last round
+-- sent (before any round, that it is optional).
+local function review_block(p, rv)
+  local main = rv and rv.main
+  if not main then return false end
+  return row{ gap = 8, w = "full", key = "review-block",
+    text{ main.round_line or "Optional: read the diff and send your remarks before you merge.", size = "sm", color = "text-muted", wrap = true, grow = 1, key = main.round_line and "review-round" or "review-hint" },
+    review_button(p, main.source, "review-open", "Read what this merge brings and write remarks on it") }
+end
+
 -- ── Status and merge ────────────────────────────────────────────────────
 
 local function status(data, p)
   local items = { gap = 8, w = "full" }
+  local rv = review_of(data, p)
   for i, t in ipairs(p.threads or {}) do
+    -- This thread's own Review the diff (its branch), with its round line.
+    local tr = rv and (rv.threads or {})[t.name]
     local st = t.state or "starting"
     local running = false
     local v = (data.threads_view or {})[p.sandbox] or {}
@@ -84,6 +115,9 @@ local function status(data, p)
         button{ icon = "terminal", variant = "ghost", on = "open", arg = { sandbox = p.sandbox, thread = t.name }, help = "Show " .. t.name, key = "ps-" .. t.name .. "-open" } },
       text{ first_sentence(t.goal), size = "sm", color = "text-soft", wrap = true },
       (t.summary and t.summary ~= "") and text{ "Report: " .. t.summary, size = "sm", wrap = true } or false,
+      tr and row{ gap = 8, w = "full", key = "ps-" .. t.name .. "-review",
+        tr.round_line and text{ tr.round_line, size = "sm", color = "text-muted", wrap = true, grow = 1, key = "ps-" .. t.name .. "-round" } or spacer{},
+        review_button(p, tr.source, "ps-" .. t.name .. "-review-open", "Read the diff of " .. t.name .. "'s branch and write remarks on it") } or false,
     })
   end
   return column(items)
@@ -404,11 +438,21 @@ local function approved(state, data, p)
     if mv then table.insert(body, status_block(mv)) end
     table.insert(body, merge_view(data, p))
   end
+  -- The diff review: the merge's Review the diff and its round line.
+  local rv = review_of(data, p)
+  local rb = review_block(p, rv)
+  if rb then table.insert(body, rb) end
   table.insert(body, text{ "Threads", size = "sm", weight = "semibold", color = "text-muted" })
   table.insert(body, status(data, p))
   table.insert(out, scroll{ gap = 8, grow = 1, fade = 24, key = "plan-body", column(body) })
   local err = (ui.plan_error or {})[p.id]
   if err then table.insert(out, text{ err, color = "red", wrap = true, key = "plan-error" }) end
+  -- Remarks sent and not answered, above the buttons (a batch's summed over
+  -- its plans: its one Merge takes them all). Said, never a reason Merge is
+  -- off: its confirmation then asks with "Merge anyway".
+  local waiting = rv and rv.unanswered_line
+  if batch then waiting = batch.review_unanswered_line end
+  if waiting then table.insert(out, text{ waiting, size = "sm", color = "amber", wrap = true, key = "review-unanswered" }) end
   local buttons = { gap = 8, w = "full" }
   table.insert(buttons, button{ icon = "reload", on = "reload", help = "Read the plan again", key = "plan-reload" })
   table.insert(buttons, spacer{})
@@ -482,6 +526,8 @@ return {
     batch_merge = function(_, id) return intent("batch_merge", { id = id }) end,
     batch_abandon = function(_, id) return intent("batch_abandon", { id = id }) end,
     close_set = function(_, id, on) return intent("merge_close_set", { id = id, on = on }) end,
+    -- Registered by the review feature (the Review overlay); `source` is `ci` or `thread:<name>`.
+    review_diff = function(_, a) return intent("review_open", { sandbox = a.sandbox, plan = a.plan, source = a.source }) end,
     open = function(_, a) return intent("open_terminal", { sandbox = a.sandbox, thread = a.thread, pane = "spare" }) end,
   },
 }

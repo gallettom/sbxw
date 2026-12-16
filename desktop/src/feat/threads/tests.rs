@@ -306,8 +306,14 @@ fn a_plan_arriving_opens_its_dialog_and_an_approval_opens_no_pane() {
     assert!(acts.iter().any(|a| matches!(a, Action::Notice { text, then: Some((n, _)), .. } if text == "The lead of web-app proposes v2 of its plan" && n == "plan_review")), "{acts:?}");
 }
 
+/// Rule (T-57 slice 2, the one approval path change the person agreed to):
+/// remarks of the person's diff review sent and not answered ADD one line to
+/// a Merge confirmation, the daemon's words, drawn as a warning, and the
+/// daemon's label on its confirm button; everything else of it is what it
+/// was, and Merge is never refused or off because of a remark. Review the
+/// diff in the plan dialog only asks for `review_open`.
 #[test]
-fn the_merge_dialog_shows_the_leads_order_and_note_and_a_claimed_file_holds_it() {
+fn the_merge_dialog_shows_the_leads_order_and_note_a_claimed_file_holds_it_and_remarks_waiting_warn_and_never_stop_it() {
     let data = fixture("merge-proposed");
     let c = confirm(run(&data, "plan_merge", json!({ "id": "p-1" })).unwrap());
     assert_eq!(c.preview.unwrap().text, "1. api-routes\n2. web-orders\n3. docs");
@@ -322,6 +328,91 @@ fn the_merge_dialog_shows_the_leads_order_and_note_and_a_claimed_file_holds_it()
     // A failed merge is retried; a merged one is over.
     assert_eq!(confirm(run(&fixture("merge-failed"), "plan_merge", json!({ "id": "p-1" })).unwrap()).confirm, "Retry merge");
     assert!(run(&fixture("merge-merged"), "plan_merge", json!({ "id": "p-1" })).is_err());
+
+    // The confirmation of a plan and of a batch, without and with remarks
+    // waiting: (case, fixture without, with, intent, id, the line, the label before).
+    for (case, without, with, intent, id, line, was) in [
+        ("plan", "ci-merged", "ci-merged-remarks", "plan_merge", "p-1", "2 remarks sent, not answered yet", "Merge"),
+        ("batch", "batch-passed", "batch-passed-remarks", "batch_merge", BATCH, "3 remarks sent, not answered yet", "Merge batch"),
+    ] {
+        let plain = confirm(run(&fixture(without), intent, json!({ "id": id })).unwrap());
+        assert!(plain.warn.is_empty() && plain.confirm == was && !plain.lines.iter().any(|l| l.contains("not answered")), "{case}: no remark, the confirmation as it was: {plain:?}");
+        let d = fixture(with);
+        let mut c = confirm(run(&d, intent, json!({ "id": id })).unwrap());
+        assert_eq!(c.lines.last().map(String::as_str), Some(line), "{case}: the line, last (a batch's count summed over its plans)");
+        assert_eq!(c.warn, [c.lines.len() - 1], "{case}: that line alone is a warning");
+        assert_eq!(c.confirm, "Merge anyway", "{case}: the daemon's label");
+        // Take the line and the label away: the rest is the confirmation without remarks.
+        c.lines.pop();
+        c.warn.clear();
+        c.confirm = was.into();
+        assert_eq!(c, plain, "{case}: every other line, the preview, the call and what must be ticked are unchanged");
+        // Every remark answered (the daemon sends no line): as without remarks.
+        let mut answered = d.clone();
+        for p in answered["plans"].as_array_mut().unwrap() {
+            p["review_unanswered_line"] = J::Null;
+            p["merge_label"] = J::Null;
+        }
+        assert_eq!(confirm(run(&answered, intent, json!({ "id": id })).unwrap()), plain, "{case}: remarks all answered");
+    }
+    // A batch with one member's remarks waiting says that member's line as the daemon sent it.
+    let mut one = fixture("batch-passed-remarks");
+    one["plans"][1]["review_unanswered_line"] = J::Null;
+    assert_eq!(confirm(run(&one, "batch_merge", json!({ "id": BATCH })).unwrap()).lines.last().unwrap(), "2 remarks sent, not answered yet", "batch: one member's line");
+    // The line and the label are current at the click: the plans are read
+    // again from the list (which carries them) on every `plan` event, never
+    // taken from the event (which does not).
+    assert!(DATA.iter().any(|x| x.key == "plans" && x.path == "/api/plans" && x.on.contains(&"plan")), "the plans are read again on a plan event");
+
+    // The plan dialog. Each Review the diff drawn asks for `review_open` with
+    // its source, and no other is drawn: (fixture, plan, [(key, source)]).
+    let rows: [(&str, &str, &[(&str, &str)]); 9] = [
+        ("plan-approved", "p-1", &[("ps-docs-review-open", "thread:docs")]), // before a merge: a done thread
+        ("merge-proposed", "p-1", &[("ps-api-routes-review-open", "thread:api-routes"), ("ps-web-orders-review-open", "thread:web-orders"), ("ps-docs-review-open", "thread:docs")]), // a merge without CI
+        ("ci-building", "p-1", &[("ps-api-routes-review-open", "thread:api-routes"), ("ps-web-orders-review-open", "thread:web-orders"), ("ps-docs-review-open", "thread:docs")]), // no CI tip yet
+        ("ci-merged", "p-1", &[("review-open", "ci")]), // a CI tip of its own
+        ("ci-merged-remarks", "p-1", &[("review-open", "ci"), ("ps-api-routes-review-open", "thread:api-routes")]), // and a thread reviewed before it
+        ("merge-shared", "p-2", &[("review-open", "thread:docs")]), // one branch for every thread: one button
+        ("batch-passed-remarks", "p-1", &[("ps-api-routes-review-open", "thread:api-routes"), ("ps-web-orders-review-open", "thread:web-orders"), ("ps-docs-review-open", "thread:docs")]), // a batch's member has no CI source
+        ("batch-passed-remarks", "p-2", &[("ps-billing-csv-review-open", "thread:billing-csv"), ("ps-billing-ui-review-open", "thread:billing-ui")]),
+        ("ci-merged-main", "p-1", &[]), // merged: nothing left to review here
+    ];
+    // A batch's member never offers `ci`, whatever its merge carries: the batch holds the CI branch.
+    let mut member = fixture("batch-passed-remarks");
+    member["plans"][0]["merge"]["ci"] = json!({ "tip": "b7c0001f00d00000000000000000000000000001" });
+    assert!(find_key(&plan_screen(&member, "p-1").1, "review-open").is_none() && find_key(&plan_screen(&member, "p-1").1, "ps-docs-review-open").is_some(), "a batch's member: its threads, never ci");
+    let line = |tree: &crate::luau::Node, k: &str| find_key(tree, k).map(|n| n.text.clone());
+    for (name, pid, want) in rows {
+        let (h, tree) = plan_screen(&fixture(name), pid);
+        let mut ks = vec![];
+        all_keys(&tree, &mut ks);
+        let drawn: Vec<&str> = ks.iter().map(String::as_str).filter(|k| k.ends_with("review-open")).collect();
+        assert_eq!(drawn, want.iter().map(|w| w.0).collect::<Vec<_>>(), "{name} {pid}: the Review the diff buttons");
+        for (key, source) in want {
+            let b = find_key(&tree, key).unwrap();
+            assert_eq!((b.text.as_str(), b.disabled), ("Review the diff", false), "{name} {pid}: {key}");
+            let asks = h.act(b.on.as_deref().unwrap(), &b.arg, &J::Null).unwrap();
+            assert_eq!((asks["name"].as_str(), &asks["args"]), (Some("review_open"), &json!({ "sandbox": "web-app", "plan": pid, "source": source })), "{name} {pid}: {key} asks the intent only");
+        }
+        // The round line and the remarks waiting: the daemon's words, where a round was sent.
+        let (round, waiting, thread_round) = match (name, pid) {
+            ("ci-merged-remarks", _) => (Some("Round 1 sent: 3 of 5 remarks answered"), Some("2 remarks sent, not answered yet"), Some(("ps-api-routes-round", "Round 1 sent: 1 of 1 remark answered"))),
+            ("batch-passed-remarks", "p-1") => (None, Some("3 remarks sent, not answered yet"), Some(("ps-api-routes-round", "Round 1 sent: 0 of 2 remarks answered"))),
+            ("batch-passed-remarks", _) => (None, Some("3 remarks sent, not answered yet"), Some(("ps-billing-ui-round", "Round 2 sent: 0 of 1 remark answered"))),
+            _ => (None, None, None),
+        };
+        assert_eq!(line(&tree, "review-round").as_deref(), round, "{name} {pid}: the merge's round line");
+        assert_eq!(line(&tree, "review-unanswered").as_deref(), waiting, "{name} {pid}: the remarks waiting (a batch's summed)");
+        assert_eq!(ks.iter().filter(|k| k.ends_with("-round")).count(), usize::from(round.is_some()) + usize::from(thread_round.is_some()), "{name} {pid}: no other round line");
+        if let Some((k, t)) = thread_round {
+            assert_eq!(line(&tree, k).as_deref(), Some(t), "{name} {pid}: the thread's round line");
+        }
+        // Remarks never turn Merge off, and its word in the dialog stays the model's.
+        if waiting.is_some() {
+            let m = find_key(&tree, "merge-all").or(find_key(&tree, "batch-merge")).unwrap();
+            assert!(!m.disabled && ["Merge to main", "Merge batch"].contains(&m.text.as_str()), "{name} {pid}: Merge stays on: {} {}", m.text, m.disabled);
+        }
+    }
 }
 
 /// The plan's dialog as the core draws it, on plan `id`: the review while

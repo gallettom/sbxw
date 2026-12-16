@@ -528,7 +528,9 @@ pub fn confirm_view<S: ConfirmAnswers>(d: &ConfirmState) -> El {
     }
     if let Some(x) = d.confirm {
         for (i, l) in x.lines.iter().enumerate() {
-            body = body.child(text(l.clone()).font(crate::theme::prose(crate::theme::font_size::BODY, 400.0)).color(c("text-bright")).wrap_anywhere().w_full().min_w(0.0).key(format!("cf-line-{i}")).selectable(true));
+            // A warning line (`Confirm::warn_line`) in amber: its colour only.
+            let ink = if x.warn.contains(&i) { "amber" } else { "text-bright" };
+            body = body.child(text(l.clone()).font(crate::theme::prose(crate::theme::font_size::BODY, 400.0)).color(c(ink)).wrap_anywhere().w_full().min_w(0.0).key(format!("cf-line-{i}")).selectable(true));
         }
         let granted = granted_lines(x);
         if !granted.is_empty() {

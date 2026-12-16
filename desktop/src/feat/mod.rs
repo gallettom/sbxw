@@ -546,6 +546,9 @@ pub struct Confirm {
     /// Plain lines, shown in order (what is allowed, for which sandbox or
     /// for all, for how long).
     pub lines: Vec<String>,
+    /// The indexes in `lines` drawn as a warning (amber), see
+    /// [`Confirm::warn_line`]. Drawing only: nothing is gated on it.
+    pub warn: Vec<usize>,
     /// A block of text shown as is (a command, a file), or a diff.
     pub preview: Option<Preview>,
     /// A checkbox the person must tick before Confirm works.
@@ -575,9 +578,16 @@ pub struct Confirm {
 
 impl Confirm {
     pub fn new(title: impl Into<String>, call: Call) -> Confirm {
-        Confirm { title: title.into(), lines: vec![], preview: None, ack: None, dont_ask: None, secrets: vec![], confirm: "Confirm".into(), cancel: "Cancel".into(), danger: false, grants: vec![], own_progress: false, call }
+        Confirm { title: title.into(), lines: vec![], warn: vec![], preview: None, ack: None, dont_ask: None, secrets: vec![], confirm: "Confirm".into(), cancel: "Cancel".into(), danger: false, grants: vec![], own_progress: false, call }
     }
     pub fn line(mut self, l: impl Into<String>) -> Confirm {
+        self.lines.push(l.into());
+        self
+    }
+    /// A line drawn as a warning (amber): something the person should read
+    /// before confirming, which stops nothing.
+    pub fn warn_line(mut self, l: impl Into<String>) -> Confirm {
+        self.warn.push(self.lines.len());
         self.lines.push(l.into());
         self
     }
