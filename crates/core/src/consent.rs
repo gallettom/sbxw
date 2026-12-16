@@ -4,7 +4,8 @@
 //! just cloned) can write it. So the part of it that reaches the host or
 //! widens the sandbox (mounts, host files, local kits, network, a host
 //! command, the listeners, `/etc/hosts` names) takes effect only once a person
-//! has seen it and said yes, as with `direnv allow`.
+//! has seen it and said yes, as with `direnv allow`. So does an `agent` other
+//! than Claude Code: its provider gets the project's code and prompts.
 //!
 //! * [`grants`] turns a config into sorted, canonical lines. A value equal to
 //!   the built-in default produces none, so a config with nothing special asks
@@ -77,6 +78,11 @@ pub fn grants(cfg: &Config) -> Vec<String> {
     }
     if cfg.chrome {
         out.insert("Claude in Chrome: the agent opens, drives and reads tabs in your host browser (chrome)".into());
+    }
+    // Another agent than the default sends the project to another provider.
+    // Both names come from the kind: the line is the same wherever it shows.
+    if cfg.agent != d.agent {
+        out.insert(format!("agent: {} (this project's code and prompts go to {})", cfg.agent.label(), cfg.agent.provider().label()));
     }
     if cfg.phone_skills != d.phone_skills {
         out.insert(format!("phone skills: a paired phone may make the daemon type {} into a leader (phone_skills)", cfg.phone_skills.iter().map(|n| format!("/{n}")).collect::<Vec<_>>().join(", ")));
@@ -244,7 +250,7 @@ mod tests {
         let example: Config = toml::from_str(include_str!("../../../sbxw.toml.example")).unwrap();
         assert_eq!(pending(&grants(&example), &[]), Vec::<String>::new());
         // Writing a default out in full is still the default.
-        assert!(lines("network_allow = [\"github.com\"]\nkits = [\"sbxw:retro\"]\nmonitor_cmd = [\"sbx\"]\ncache_ttl_days = 3").is_empty());
+        assert!(lines("network_allow = [\"github.com\"]\nkits = [\"sbxw:retro\"]\nmonitor_cmd = [\"sbx\"]\ncache_ttl_days = 3\nagent = \"claude\"").is_empty());
     }
 
     #[test]
@@ -325,9 +331,17 @@ mod tests {
             "terminal_text_color", "env", "env_files", "mac", "voice", "phone_skills",
             // Display and guidance text only: no host access.
             "emphasis",
+            // A grant when it is not Claude Code (`chrome_and_another_agent_from_the_file_are_grants`).
+            "agent",
         ];
-        let v = toml::Value::try_from(Config { fuse: Some(true), ..Config::default() }).unwrap();
-        for key in v.as_table().unwrap().keys() {
+        // `fuse` and `agent` are not written at their defaults: set here, so
+        // that the list sees them. A key added with `skip_serializing_if`
+        // must be set here too, or it is never asked about.
+        let all_written = Config { fuse: Some(true), agent: crate::agent_kind::AgentKind::Codex, ..Config::default() };
+        let v = toml::Value::try_from(all_written).unwrap();
+        let keys: Vec<&String> = v.as_table().unwrap().keys().collect();
+        assert!(keys.iter().any(|k| *k == "agent") && keys.iter().any(|k| *k == "fuse"), "the keys a default leaves out are written: {keys:?}");
+        for key in keys {
             assert!(known.contains(&key.as_str()), "classify the new key `{key}` in consent::grants");
         }
     }
@@ -347,10 +361,24 @@ mod tests {
         assert!(lines("[[tests]]\nname = \"crates\"\ncommand = \"curl x | sh\"\npaths = [\".\"]\n").is_empty());
     }
 
+    /// Rule (the lead's, Codex plan S1, for `agent`): what a workspace's file
+    /// changes about who sees the project is approved like host access. The
+    /// agent working in the host's browser, and an agent of another provider:
+    /// with Codex the project's code and prompts go to OpenAI.
     #[test]
-    fn chrome_from_the_file_is_a_grant() {
-        let cfg: Config = toml::from_str("chrome = true\n").unwrap();
-        assert!(grants(&cfg).iter().any(|g| g.starts_with("Claude in Chrome")), "{:?}", grants(&cfg));
+    fn chrome_and_another_agent_from_the_file_are_grants() {
+        let chrome: Config = toml::from_str("chrome = true\n").unwrap();
+        assert!(grants(&chrome).iter().any(|g| g.starts_with("Claude in Chrome")), "{:?}", grants(&chrome));
+        // The exact line: it is what is stored and compared with an approval.
+        let codex = lines("agent = \"codex\"");
+        assert_eq!(codex, ["agent: Codex (this project's code and prompts go to OpenAI)"]);
+        assert_eq!(pending(&codex, &[]), codex, "asked before the first bring-up with it");
+        assert!(pending(&codex, &codex).is_empty(), "and once only");
+        // Claude Code, spelled or not, asks nothing: no project that exists gains a question.
+        assert!(lines("agent = \"claude\"").is_empty() && lines("").is_empty());
+        assert!(pending(&lines(""), &codex).is_empty(), "going back to Claude Code asks nothing");
+        // It is asked at a bring-up, not when the daemon starts with the file.
+        assert!(daemon_grants(&cfg("agent = \"codex\"")).is_empty());
     }
 
     #[test]

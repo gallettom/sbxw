@@ -655,6 +655,8 @@ impl App {
                 ro_mounts.push(dir);
             }
             let opts = CreateOpts {
+                // Claude Code, as before: `cfg.agent` is not read here yet.
+                agent: Default::default(),
                 workspace: primary,
                 ro_mounts,
                 kits: kit_refs,
@@ -1445,6 +1447,7 @@ impl App {
         let workspace = self.root_on(&sb).await?.join(folder).join(n.as_str());
         host.fs.create_dir_all(&workspace).await.with_context(|| format!("creating {}", workspace.display()))?;
         let opts = CreateOpts {
+            agent: Default::default(),
             workspace: workspace.to_string_lossy().into_owned(),
             ro_mounts,
             kits,

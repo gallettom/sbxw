@@ -8,6 +8,7 @@
 //! * Relative paths (`kits`, `env_files`, `kit_mounts`, `workspaces`) resolve
 //!   against the file's directory at load.
 
+use crate::agent_kind::AgentKind;
 use crate::hosts::HostAlias;
 use crate::kits::resolve_kit_ref;
 use crate::ports::{self, WantedPort};
@@ -70,7 +71,16 @@ pub struct Config {
     /// The cache is emptied after this many days, so the next sandbox refills
     /// it with fresh packages and a bound on what a previous filler left.
     pub cache_ttl_days: u32,
-    /// Passed as `ANTHROPIC_DEFAULT_MODEL`: a default, below a saved `/model`.
+    /// Which agent a sandbox runs: `claude` (Claude Code, the default) or
+    /// `codex` (OpenAI's Codex CLI); any other word is refused when the file
+    /// is read. Absent means Claude Code, and Claude Code is not written
+    /// back, so a file from before this key is read and written as it was.
+    /// From a project's file, another agent than Claude Code is a grant the
+    /// person approves (`consent`): its provider gets the project's code.
+    #[serde(skip_serializing_if = "AgentKind::is_default")]
+    pub agent: AgentKind,
+    /// Passed as `ANTHROPIC_DEFAULT_MODEL` when the agent is Claude Code: a
+    /// default, below a saved `/model`.
     pub claude_model: String,
     /// Models a thread may be started on.
     pub models: Vec<ModelChoice>,
@@ -226,6 +236,7 @@ impl Default for Config {
             docker_size: String::new(),
             cache: true,
             cache_ttl_days: 7,
+            agent: AgentKind::default(),
             claude_model: "claude-sonnet-5-5".into(),
             models: default_models(),
             phone_skills: default_phone_skills(),
@@ -662,13 +673,20 @@ impl Config {
         crate::templates::mode(&self.template)
     }
 
-    /// `env`, plus `ANTHROPIC_DEFAULT_MODEL` from `claude_model` unless `env`
-    /// spells it itself.
+    /// `env`, plus `ANTHROPIC_DEFAULT_MODEL` from `claude_model` when the
+    /// agent is Claude Code, unless `env` spells it itself. Nothing is added
+    /// for Codex: `claude_model` names a Claude model, and no key names
+    /// Codex's yet.
     pub fn effective_env(&self) -> BTreeMap<String, String> {
         let mut env = self.env.clone();
-        if !self.claude_model.is_empty() {
-            env.entry(MODEL_VAR.into())
-                .or_insert_with(|| self.claude_model.clone());
+        match self.agent {
+            AgentKind::Claude => {
+                if !self.claude_model.is_empty() {
+                    env.entry(MODEL_VAR.into())
+                        .or_insert_with(|| self.claude_model.clone());
+                }
+            }
+            AgentKind::Codex => {}
         }
         env
     }
@@ -739,6 +757,25 @@ mod tests {
         assert_eq!(back.env, cfg.env);
         assert_eq!(back.ports, cfg.ports);
         assert_eq!(back.source.as_deref(), Some(path.as_path()));
+        // The agent. A file from before the key names none: it is Claude
+        // Code, and is written back without the key, as TOML and as the
+        // JSON a sandbox's record keeps. (`agent_addr` is another key.)
+        let key = |written: &str| toml::from_str::<toml::Table>(written).unwrap().get("agent").cloned();
+        assert_eq!(back.agent, AgentKind::Claude, "no `agent` in the file");
+        assert_eq!(key(&back.to_toml().unwrap()), None, "Claude Code is not written back");
+        assert_eq!(key(&Config::parse("agent = \"claude\"").unwrap().to_toml().unwrap()), None, "nor when the file spelled it");
+        let snapshot = serde_json::to_value(Config::default()).unwrap();
+        assert!(snapshot.get("agent").is_none(), "a Claude Code record is written as before");
+        assert_eq!(serde_json::from_value::<Config>(snapshot).unwrap().agent, AgentKind::Claude, "a record from before the key");
+        // Codex is written, and read back.
+        let codex = Config { agent: AgentKind::Codex, ..Config::default() };
+        let written = codex.to_toml().unwrap();
+        assert_eq!(key(&written), Some(toml::Value::String("codex".into())));
+        std::fs::write(&path, written).unwrap();
+        assert_eq!(Config::load(&path, dir.path()).unwrap().agent, AgentKind::Codex);
+        let snapshot = serde_json::to_value(&codex).unwrap();
+        assert_eq!(snapshot["agent"], "codex");
+        assert_eq!(serde_json::from_value::<Config>(snapshot).unwrap().agent, AgentKind::Codex);
     }
 
     #[test]
@@ -823,6 +860,7 @@ mod tests {
         let cfg: Config = toml::from_str(raw).unwrap();
         cfg.validate().unwrap();
         assert_eq!(cfg.models, default_models());
+        assert_eq!(cfg.agent, AgentKind::Claude, "it names no agent: Claude Code");
     }
 
     /// The test command belongs to a plan now: a file that still has the
@@ -847,6 +885,18 @@ mod tests {
         assert!(!bad("phone_skills = [\"retro\", \"code-review\"]"));
         assert_eq!(Config::default().phone_skills, ["code-review", "codemap", "retro", "grill-me"]);
         assert!(!bad("skills = \"off\""));
+        // The agent is a closed list: Claude Code unless the file says
+        // `codex`, and any other word is refused when the file is read, in a
+        // sentence that names the two.
+        assert_eq!(Config::default().agent, AgentKind::Claude);
+        assert_eq!(Config::parse("kits = []").unwrap().agent, AgentKind::Claude, "a file without the key");
+        assert_eq!(Config::parse("agent = \"claude\"").unwrap().agent, AgentKind::Claude);
+        assert_eq!(Config::parse("agent = \"codex\"").unwrap().agent, AgentKind::Codex);
+        let e = format!("{:#}", Config::parse("agent = \"gemini\"").unwrap_err());
+        assert!(e.contains("\"gemini\" is not an agent sbxw runs: expected one of claude, codex"), "{e}");
+        for refused in ["agent = \"Codex\"", "agent = \" codex\"", "agent = \"\"", "agent = \"copilot\"", "agent = 1", "agent = [\"codex\"]"] {
+            assert!(Config::parse(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
@@ -979,12 +1029,23 @@ mod tests {
     }
 
     #[test]
-    fn the_model_rides_in_env_unless_env_names_it() {
+    fn the_model_rides_in_env_for_claude_code_only_unless_env_names_it() {
         let cfg = Config::default();
         assert!(cfg.env_pairs().contains(&"ANTHROPIC_DEFAULT_MODEL=claude-sonnet-5-5".to_string()));
         let mut cfg = Config::default();
         cfg.env.insert(MODEL_VAR.into(), "opus".into());
         assert_eq!(cfg.effective_env()[MODEL_VAR], "opus");
+        // Claude Code's list is what it was before the `agent` key existed,
+        // whether the file spells the agent or not.
+        assert_eq!(Config::default().env_pairs(), ["ANTHROPIC_DEFAULT_MODEL=claude-sonnet-5-5"]);
+        assert_eq!(Config::parse("agent = \"claude\"").unwrap().env_pairs(), Config::default().env_pairs());
+        // Codex: `claude_model` names a Claude model, so nothing is added.
+        // What the person's own `env` spells is passed as written.
+        let mut codex = Config { agent: AgentKind::Codex, ..Config::default() };
+        assert_eq!(codex.env_pairs(), Vec::<String>::new(), "nothing is added for Codex");
+        codex.env.insert("A".into(), "1".into());
+        codex.env.insert(MODEL_VAR.into(), "opus".into());
+        assert_eq!(codex.env_pairs(), ["A=1", "ANTHROPIC_DEFAULT_MODEL=opus"], "the person's own env stays");
     }
 
     #[test]

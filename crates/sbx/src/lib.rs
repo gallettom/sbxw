@@ -10,11 +10,12 @@
 //! ```text
 //! sbx --version                              (the client's; starts no daemon)
 //! sbx settings get KEY
-//! sbx create claude PATH --name N [PATH:ro]… [--kit K]… [-p SPEC]…
+//! sbx create AGENT PATH --name N [PATH:ro]… [--kit K]… [-p SPEC]…
 //!            [--skills=off|readonly|readwrite] [--pull=always|missing|never]
 //!            [--mount HOST:TARGET]…           (only a target a kit declares)
 //!            [--env-file F]… [-e K=V]…        (creation: the only moment kits apply whole;
-//!                                              -p is all-or-nothing)
+//!                                              -p is all-or-nothing; AGENT is claude, or
+//!                                              codex on 0.55.0 and newer, the oldest checked)
 //! sbx run --name N [--env-file F]… [-e K=V]… [-- FLAG…]  (attach; -e applies to the agent session;
 //!                                              flags after -- follow the workload's own, 0.53)
 //! sbx run -d --name N                         (keep running with nobody attached)
@@ -60,6 +61,7 @@ pub mod timing;
 
 use anyhow::{anyhow, bail, Result};
 use runner::{Invocation, Output, Runner};
+use sbxw_core::agent_kind::AgentKind;
 use sbxw_core::mcp::{parse_mcp_ls, McpServer, McpSpec};
 use sbxw_core::policy::{EgressLog, HttpMatch, PolicyView};
 use sbxw_core::ports::PortMapping;
@@ -83,6 +85,13 @@ pub const PORT_SINCE: (u32, u32, u32) = (0, 54, 0);
 /// The release with `sbx mount` and `sbx umount`: a host folder added to a
 /// sandbox that exists, or taken back.
 pub const MOUNT_SINCE: (u32, u32, u32) = (0, 54, 0);
+
+/// The oldest sbx verified to have the `codex` agent (`sbx create codex`).
+/// An older release may have it too: only 0.55.0 was checked, so this is the
+/// oldest sbx sbxw creates a Codex sandbox with, not the release that added
+/// the agent. A creation with Claude Code is not gated by it
+/// ([`agent_since`]).
+pub const CODEX_SINCE: (u32, u32, u32) = (0, 55, 0);
 
 /// `sbx exec`'s status when it could not run the command (no such sandbox).
 /// A stopped sandbox is not that: `exec` starts it first, so callers that must
@@ -861,9 +870,35 @@ fn first_version(raw: &str) -> Option<(u32, u32, u32)> {
     None
 }
 
+/// The oldest sbx sbxw creates a sandbox of `agent` with. `None`: any sbx
+/// sbxw works against ([`MIN_VERSION`]), which is Claude Code's case.
+pub fn agent_since(agent: AgentKind) -> Option<(u32, u32, u32)> {
+    match agent {
+        AgentKind::Claude => None,
+        AgentKind::Codex => Some(CODEX_SINCE),
+    }
+}
+
+/// Why an sbx of `version` (`None`: it could not be read) is not asked to
+/// create a sandbox of `agent`, as the sentence to show; `None` when it may
+/// be. An unreadable version is refused like an older one, as for an
+/// automatic host port: sbxw names no agent to an sbx it cannot tell has it.
+pub fn agent_refusal(agent: AgentKind, version: Option<(u32, u32, u32)>) -> Option<String> {
+    let (a, b, c) = agent_since(agent)?;
+    let found = match version {
+        Some(v) if v >= (a, b, c) => return None,
+        Some((x, y, z)) => format!("this is sbx {x}.{y}.{z}"),
+        None => "the version of this sbx could not be read".to_string(),
+    };
+    Some(format!("a {} sandbox needs sbx {a}.{b}.{c} or newer (the oldest release checked with it): {found}", agent.label()))
+}
+
 /// Everything `create` needs beyond the name.
 #[derive(Clone, Default, Debug)]
 pub struct CreateOpts {
+    /// The agent the sandbox runs, `sbx create`'s first argument: Claude
+    /// Code unless said. Codex needs [`CODEX_SINCE`] ([`Sbx::check_agent`]).
+    pub agent: AgentKind,
     pub workspace: String,
     pub ro_mounts: Vec<String>,
     /// Extra directories mounted writable (the sandbox that fills the kit cache).
@@ -889,7 +924,7 @@ pub struct CreateOpts {
 }
 
 pub fn create_args(name: &SandboxName, o: &CreateOpts) -> Vec<String> {
-    let mut a: Vec<String> = vec!["create".into(), "claude".into(), o.workspace.clone(), "--name".into(), name.to_string()];
+    let mut a: Vec<String> = vec!["create".into(), o.agent.sbx_agent().into(), o.workspace.clone(), "--name".into(), name.to_string()];
     if let Some(t) = &o.template {
         a.extend(["--template".into(), t.clone()]);
     }
@@ -1411,8 +1446,26 @@ impl Sbx {
         }
     }
 
-    /// `sbx create`, its output forwarded line by line to `on_line`.
+    /// Refuses, in words, an agent this sbx is not verified to have
+    /// ([`agent_refusal`]), from its version, read once and kept. Claude
+    /// Code is never refused, and no version is read for it. [`Self::create`]
+    /// asks this first; a caller that prepares anything before the creation
+    /// asks it before that.
+    pub async fn check_agent(&self, agent: AgentKind) -> Result<()> {
+        if agent_since(agent).is_none() {
+            return Ok(());
+        }
+        match agent_refusal(agent, self.known_version().await) {
+            Some(why) => bail!("{why}"),
+            None => Ok(()),
+        }
+    }
+
+    /// `sbx create`, its output forwarded line by line to `on_line`. An
+    /// agent this sbx is not verified to have is refused before sbx is asked
+    /// to create anything ([`Self::check_agent`]).
     pub async fn create(&self, name: &SandboxName, opts: &CreateOpts, on_line: Option<runner::LineSink>) -> Result<()> {
+        self.check_agent(opts.agent).await?;
         let tail = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<String>::new()));
         let t = tail.clone();
         let sink: runner::LineSink = Arc::new(move |line: &str| {
@@ -2324,30 +2377,35 @@ mod tests {
     }
 
     #[test]
-    fn create_argv_has_every_flag_in_order() {
-        let a = create_args(
-            &sb("myapp"),
-            &CreateOpts {
-                workspace: "/w".into(),
-                ro_mounts: vec!["/ro".into()],
-                kits: vec!["/k".into()],
-                publish: vec!["4200:4200".into()],
-                kit_mounts: vec!["/h:/home/agent/data".into()],
-                skills: Some("off".into()),
-                pull: Some("missing".into()),
-                env: vec!["A=1".into()],
-                env_files: vec!["/e".into()],
-                rw_mounts: vec!["/rw".into()],
-                template: Some("me/base:1".into()),
-                workspaces: vec!["/data:/workspace/data:ro".into()],
-                cpus: Some(4),
-                memory: Some("8g".into()),
-            },
-        );
+    fn create_argv_has_the_agent_and_every_flag_in_order() {
+        let opts = CreateOpts {
+            agent: AgentKind::Claude,
+            workspace: "/w".into(),
+            ro_mounts: vec!["/ro".into()],
+            kits: vec!["/k".into()],
+            publish: vec!["4200:4200".into()],
+            kit_mounts: vec!["/h:/home/agent/data".into()],
+            skills: Some("off".into()),
+            pull: Some("missing".into()),
+            env: vec!["A=1".into()],
+            env_files: vec!["/e".into()],
+            rw_mounts: vec!["/rw".into()],
+            template: Some("me/base:1".into()),
+            workspaces: vec!["/data:/workspace/data:ro".into()],
+            cpus: Some(4),
+            memory: Some("8g".into()),
+        };
+        let claude = create_args(&sb("myapp"), &opts);
         assert_eq!(
-            a.join(" "),
+            claude.join(" "),
             "create claude /w --name myapp --template me/base:1 /rw /ro:ro /data:/workspace/data:ro --cpus 4 --memory 8g --kit /k -p 4200:4200 --mount /h:/home/agent/data --skills=off --pull=missing --env-file /e -e A=1"
         );
+        // Codex: the agent's word is the one argument that differs.
+        let codex = create_args(&sb("myapp"), &CreateOpts { agent: AgentKind::Codex, ..opts.clone() });
+        assert_eq!(codex[1], "codex");
+        assert_eq!((&codex[..1], &codex[2..]), (&claude[..1], &claude[2..]), "every other argument is Claude Code's");
+        // Claude Code unless said.
+        assert_eq!(create_args(&sb("n"), &CreateOpts { workspace: "/w".into(), ..Default::default() }), ["create", "claude", "/w", "--name", "n"]);
     }
 
     #[test]
@@ -2605,8 +2663,12 @@ mod tests {
         assert!(fake.called("df --verbose"), "{:?}", fake.log());
     }
 
+    /// sbx's own floor refuses an older sbx whole. Codex's floor refuses only
+    /// a creation with Codex, on an older sbx or one whose version cannot be
+    /// read, before sbx is asked to create anything; a creation with Claude
+    /// Code reads no version.
     #[tokio::test]
-    async fn the_version_floor_is_enforced() {
+    async fn the_version_floors_are_enforced() {
         let old = Sbx::new(Fake::new(|_| Output::ok("sbx 0.50.1")));
         assert!(old.check_version(false).await.is_err());
         assert!(old.check_version(true).await.is_ok());
@@ -2614,6 +2676,50 @@ mod tests {
         let new = Sbx::new(fake.clone());
         assert_eq!(new.check_version(false).await.unwrap().as_deref(), Some("0.51.0"));
         assert_eq!(fake.log(), ["--version"], "the client's version: no daemon started");
+
+        // Codex's floor: an sbx that says `version`, or whose `--version` fails.
+        let at = |version: Option<&'static str>| {
+            Fake::new(move |a| match (a[0].as_str(), version) {
+                ("--version", Some(v)) => Output::ok(v),
+                ("--version", None) => Output::fail(1, "unknown flag: --version"),
+                _ => Output::ok(""),
+            })
+        };
+        let opts = |agent| CreateOpts { agent, workspace: "/w".into(), ..Default::default() };
+        let unread = "the version of this sbx could not be read";
+        for (version, found) in [
+            (Some("sbx version 0.54.9"), "this is sbx 0.54.9"),
+            (Some("sbx version v0.51.0"), "this is sbx 0.51.0"),
+            (Some("dev build"), unread),
+            (Some(""), unread),
+            (None, unread),
+        ] {
+            let fake = at(version);
+            let e = Sbx::new(fake.clone()).create(&sb("n"), &opts(AgentKind::Codex), None).await.unwrap_err();
+            assert_eq!(format!("{e:#}"), format!("a Codex sandbox needs sbx 0.55.0 or newer (the oldest release checked with it): {found}"), "{version:?}");
+            assert_eq!(fake.log(), ["--version"], "{version:?}: refused before sbx is asked to create anything");
+        }
+        for version in ["sbx version v0.55.0", "sbx version 0.55.2", "sbx version 1.0.0"] {
+            let fake = at(Some(version));
+            let sbx = Sbx::new(fake.clone());
+            sbx.check_agent(AgentKind::Codex).await.unwrap();
+            sbx.create(&sb("n"), &opts(AgentKind::Codex), None).await.unwrap();
+            assert_eq!(fake.log(), ["--version", "create codex /w --name n"], "{version}: created, the version read once");
+        }
+        // Claude Code is not gated: created on any sbx, and no version is read for it.
+        for version in [Some("sbx version 0.51.0"), Some("dev build"), None] {
+            let fake = at(version);
+            let sbx = Sbx::new(fake.clone());
+            sbx.check_agent(AgentKind::Claude).await.unwrap();
+            sbx.create(&sb("n"), &opts(AgentKind::Claude), None).await.unwrap();
+            assert_eq!(fake.log(), ["create claude /w --name n"], "{version:?}");
+        }
+        // The rule itself, for a caller that only wants the reason.
+        assert_eq!((agent_since(AgentKind::Claude), agent_since(AgentKind::Codex)), (None, Some(CODEX_SINCE)));
+        assert_eq!(CODEX_SINCE, (0, 55, 0), "the one release Codex was checked on");
+        assert_eq!(agent_refusal(AgentKind::Claude, None), None);
+        assert_eq!(agent_refusal(AgentKind::Codex, Some((0, 55, 0))), None);
+        assert!(agent_refusal(AgentKind::Codex, Some((0, 54, 99))).is_some() && agent_refusal(AgentKind::Codex, None).is_some());
     }
 
     #[tokio::test]
