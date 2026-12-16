@@ -289,10 +289,10 @@ fn a_remark_shows_under_its_lines_with_its_state() {
     // A draft on a removed line: the old side, said.
     let (at, c) = r.file_card("r7");
     assert_eq!((at.as_str(), c["state"].as_str(), c["lines"].as_str()), ("line 1/10", Some("draft"), Some("line 46, old side")));
-    // The lines remarked on are toned by state: answered by its outcome, a draft amber.
+    // The lines remarked on are toned by state: a sent remark blue, a draft amber.
     let groups = r.ui["file"]["hunks"][0]["groups"].as_array().unwrap();
     let g = groups.iter().find(|g| model::last_line(g) == 5).unwrap();
-    assert_eq!(g["tones"], json!(["", "green"]), "line 14 unmarked, line 15 done");
+    assert_eq!(g["tones"], json!(["", "blue"]), "line 14 unmarked, line 15 sent: blue whatever its answer");
     let g = r.ui["file"]["hunks"][1]["groups"].as_array().unwrap().iter().find(|g| model::last_line(g) == 10).unwrap();
     assert_eq!(g["tones"], json!(["amber"]));
     // The round being written is the third: one draft and the general
@@ -639,7 +639,7 @@ fn the_screen_draws_every_state_and_only_asks_intents() {
     let code = find_by_key(&tree, "rv-l-0-4").expect("the added lines' text");
     assert_eq!(code.text, "    case 'card_declined':\n      return 'Your card was declined. Try another card, or contact your bank.';");
     let m = diff.marks.iter().find(|m| m.key == "rv-l-0-4").expect("a mark on line 15");
-    assert_eq!((m.quote.as_str(), m.tone.as_str(), m.from), ("      return 'Your card was declined. Try another card, or contact your bank.';", "green", 26));
+    assert_eq!((m.quote.as_str(), m.tone.as_str(), m.from), ("      return 'Your card was declined. Try another card, or contact your bank.';", "blue", 26));
     // A line longer than the column is alone in its text: its wrapping moves no number.
     let long = find_by_key(&tree, "rv-l-1-9").expect("the long line, alone");
     assert!(long.text.starts_with("  return { code: error.code, status: error.status") && !long.text.contains('\n'));

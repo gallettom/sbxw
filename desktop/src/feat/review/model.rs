@@ -419,8 +419,9 @@ fn status_label(f: &J) -> String {
 pub fn file_row(f: &J, open: Option<&str>, per_file: &BTreeMap<String, (usize, usize)>) -> J {
     let path = f["path"].as_str().unwrap_or("");
     let (remarks, drafts) = per_file.get(path).copied().unwrap_or((0, 0));
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     json!({
-        "path": path, "label": short_path(path, PATH_SHOWN), "status": status_label(f),
+        "path": path, "label": short_path(path, PATH_SHOWN), "name": name, "dir": dir, "status": status_label(f),
         "added": f["added"], "removed": f["removed"], "binary": f["binary"] == true,
         "viewed": f["viewed"] == true, "open": open == Some(path), "remarks": remarks, "drafts": drafts,
     })

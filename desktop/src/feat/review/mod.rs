@@ -860,11 +860,10 @@ impl State {
             let c = model::card(x);
             match model::place(x, hunks) {
                 model::Place::Lines { hunk, first, after } => {
-                    let tone = match (model::state_of(x), x["outcome"]["outcome"].as_str()) {
-                        ("draft", _) => "amber",
-                        ("answered", Some(o)) => model::outcome_label(o).1,
-                        _ => "blue",
-                    };
+                    // A draft amber, a sent one blue, whatever its answer: a
+                    // green or red mark over the diff's own green and red
+                    // would read as added or removed. The card says the outcome.
+                    let tone = if model::state_of(x) == "draft" { "amber" } else { "blue" };
                     tones.entry(hunk).or_default().push((first, after, tone));
                     by_line.entry((hunk, after)).or_default().push(c);
                 }

@@ -11,7 +11,12 @@
 -- repository agents wrote, remarks are the person's words, answers the
 -- agents'. All of it is plain text (no pills, no Markdown, no links).
 
-local LEFT_W, RIGHT_W = 280, 340
+-- The side columns' widths for an overlay `w` points wide: the diff in the
+-- centre keeps the most room.
+local function side_widths(data)
+  local w = (((data or {}).app or {}).overlay or {}).w or 1280
+  return math.floor(math.max(220, math.min(300, w * 0.22))), math.floor(math.max(260, math.min(360, w * 0.26)))
+end
 -- Pieces of diff a render draws at most (three elements each).
 local PIECES_MAX = 900
 local MARKS_MAX = 900
@@ -89,11 +94,10 @@ local function card(state, ui, c, at)
   local head = { gap = 8, w = "full",
     badge{ tostring(c.n), tone = "neutral", help = "Remark " .. tostring(c.id) },
     badge{ c.kind_label, tone = c.tone } }
-  if at == "round" and nz(c.file) then
-    head[#head + 1] = row{ grow = 1, on = "file", arg = c.file, key = "rv-goto-" .. tostring(c.id), help = "Open this file", radius = "xs",
-      text{ c.where, size = "xs", mono = true, color = "text-muted", truncate = true, grow = 1 } }
+  if at == "file" then
+    head[#head + 1] = text{ c.lines or "", size = "xs", mono = true, color = "text-muted", truncate = true, grow = 1 }
   else
-    head[#head + 1] = text{ (at == "file" and c.lines) or c.where or "", size = "xs", mono = true, color = "text-muted", truncate = true, grow = 1 }
+    head[#head + 1] = spacer{}
   end
   if c.outdated then head[#head + 1] = badge{ "Outdated", tone = "neutral", help = "Its lines are not in the diff any more" } end
   if c.state == "draft" then
@@ -102,6 +106,14 @@ local function card(state, ui, c, at)
     head[#head + 1] = badge{ "Sent", tone = "blue", help = c.state_label .. ", not answered yet" }
   end
   kids[#kids + 1] = row(head)
+  -- In the remarks column: the file, the side and the lines it is on, whole
+  -- (it wraps); a press opens the file.
+  if at == "round" and nz(c.file) then
+    kids[#kids + 1] = row{ w = "full", on = "file", arg = c.file, key = "rv-goto-" .. tostring(c.id), help = "Open this file", radius = "xs", hover = "hover-subtle",
+      text{ c.where, size = "xs", mono = true, color = "text-muted", wrap = true, grow = 1 } }
+  elseif at == "round" and nz(c.where) then
+    kids[#kids + 1] = text{ c.where, size = "xs", color = "text-muted" }
+  end
   if nz(c.quote) and (at == "round" or c.outdated) then
     kids[#kids + 1] = column{ w = "full", px = 8, py = 2, radius = "xs", fill = "floor",
       text{ c.quote, size = "xs", mono = true, wrap = true, color = "text-muted" } }
@@ -141,7 +153,9 @@ local function filerow(f, gi)
   return row{ gap = 8, w = "full", px = 8, h = 28, radius = "xs", hover = "hover-subtle", key = "rv-f-" .. id,
     on = "file", arg = f.path, selected = f.open == true, fill = f.open and "active-bg" or nil, help = help,
     checkbox{ "", value = f.viewed == true, on = "viewed", arg = f.path, key = "rv-v-" .. id, help = f.viewed and "Viewed" or "Mark viewed" },
-    text{ f.label, size = "xs", mono = true, truncate = true, grow = 1, color = f.viewed and "text-muted" or "text" },
+    -- The name first: it is never the part cut. Its folder after it, muted.
+    text{ f.name or f.label, size = "xs", mono = true, truncate = true, max_w = 150, color = f.viewed and "text-muted" or "text-bright" },
+    text{ f.dir or "", size = "xs", mono = true, truncate = true, grow = 1, min_w = 0, color = "text-muted" },
     f.binary and text{ "binary", size = "xs", color = "text-muted" } or false,
     (f.remarks or 0) > 0 and badge{ tostring(f.remarks), tone = (f.drafts or 0) > 0 and "amber" or "blue",
       help = tostring(f.remarks) .. " remarks, " .. tostring(f.drafts or 0) .. " not sent" } or false,
@@ -230,7 +244,7 @@ local function centre(state, ui, data)
   if not f then
     local words = "Pick a file on the left to read its diff."
     if ui.loading then words = "Reading the review…"
-    elseif nz(ui.unavailable) then words = "The diff cannot be shown: " .. ui.unavailable .. ". The remarks written so far are on the right."
+    elseif nz(ui.unavailable) then words = "The diff is not shown for now. The remarks written so far are on the right."
     elseif ui.empty then words = "Nothing differs in this range: there is no file to review." end
     return column{ w = "full", h = "full", align = "center", justify = "center", key = "rv-centre-empty", note(words) }
   end
@@ -261,7 +275,8 @@ local function centre(state, ui, data)
   end
   local gutter_w = math.ceil(cw * numw) + 2
   local wide = overlay_wide(data)
-  local room = (o.w or 1280) - (wide and (LEFT_W + RIGHT_W + 48) or 0) - 48 - gutter_w
+  local lw, rw = side_widths(data)
+  local room = (o.w or 1280) - (wide and (lw + rw + 32) or 0) - 48 - gutter_w
   local cols = math.max(20, math.floor(room / cw))
   local budget = { left = PIECES_MAX, gutter_w = gutter_w, cut = false }
   local marks = {}
@@ -348,10 +363,11 @@ local function right(state, ui)
     if nz(ui.unanswered_line) then list[#list + 1] = text{ ui.unanswered_line, size = "xs", color = "amber", wrap = true, key = "rv-unanswered-line" } end
   end
   for _, s in ipairs(ui.rounds or {}) do
-    list[#list + 1] = row{ gap = 8, w = "full", key = "rv-sent-" .. tostring(s.n),
-      text{ "Round " .. tostring(s.n) .. " · to " .. tostring(s.to_label), size = "sm", weight = "semibold", color = "text-bright" },
-      text{ s.line or "", size = "xs", color = "text-muted", truncate = true, grow = 1 },
-      nz(s.when) and text{ s.when, size = "xs", color = "text-muted" } or false }
+    list[#list + 1] = column{ gap = 2, w = "full", key = "rv-sent-" .. tostring(s.n),
+      row{ gap = 8, w = "full",
+        text{ "Round " .. tostring(s.n) .. " · to " .. tostring(s.to_label), size = "sm", weight = "semibold", color = "text-bright", truncate = true, grow = 1 },
+        nz(s.when) and text{ s.when, size = "xs", color = "text-muted" } or false },
+      text{ s.line or "", size = "xs", color = "text-muted" } }
     cards(state, ui, s.cards, "round", list)
   end
   local more = more_rows(ui.rounds_count, { key = "rv-rounds-more", on = "more", arg = "rounds", what = "remarks" })
@@ -375,10 +391,11 @@ return {
     if nz(ui.unavailable) then top[#top + 1] = banner("Not available: " .. ui.unavailable, "amber", "rv-unavailable") end
     local l, c, r = left(ui), centre(state, ui, data), right(state, ui)
     if overlay_wide(data) then
+      local lw, rw = side_widths(data)
       top[#top + 1] = row{ w = "full", grow = 1, gap = 16, align = "stretch", key = "rv-columns",
-        column{ w = LEFT_W, h = "full", key = "rv-left", l },
+        column{ w = lw, h = "full", key = "rv-left", l },
         column{ grow = 1, h = "full", min_w = 0, key = "rv-centre", c },
-        column{ w = RIGHT_W, h = "full", key = "rv-right", r } }
+        column{ w = rw, h = "full", key = "rv-right", r } }
       top.h = "full"
       return column(top)
     end
