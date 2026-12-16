@@ -357,7 +357,7 @@ async fn hook_log(State(app): S) -> Json<Value> {
 }
 
 async fn usage(State(app): S) -> Json<Value> {
-    Json(json!(app.usage()))
+    Json(app.usage_answer())
 }
 
 /// The models a thread may be given, and the reasoning efforts

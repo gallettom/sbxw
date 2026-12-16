@@ -129,6 +129,8 @@ pub struct App {
     pub(crate) boards: Mutex<HashMap<String, sbxw_core::board::Board>>,
     pub(crate) codemap: Mutex<RunBook>,
     pub(crate) usage: Mutex<Usage>,
+    /// What Codex sandboxes report of their own usage (see `svc::usage`).
+    pub(crate) codex: Mutex<sbxw_core::codex_usage::Book>,
     /// The last good live model list; `None` until one is read.
     pub(crate) models_live: Mutex<Option<Vec<sbxw_core::models::LiveModel>>>,
     /// Sandboxes whose main session was made lead, and *which* session (its
@@ -323,6 +325,7 @@ impl AppBuilder {
             boards: Mutex::new(HashMap::new()),
             codemap: Mutex::new(RunBook::new()),
             usage: Mutex::new(Usage::default()),
+            codex: Mutex::new(Default::default()),
             models_live: Mutex::new(None),
             leads: Mutex::new(HashMap::new()),
             lead_recs: Mutex::new(lead_recs),
@@ -532,6 +535,8 @@ impl App {
             let app = self.clone();
             tokio::spawn(async move { app.poll_usage().await });
         }
+        let app = self.clone();
+        tokio::spawn(async move { app.poll_codex_usage().await });
         let app = self.clone();
         tokio::spawn(async move { app.poll_models().await });
         self.start_stats_ticker();

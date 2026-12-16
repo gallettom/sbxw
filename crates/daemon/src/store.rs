@@ -117,6 +117,12 @@ impl Paths {
     pub fn anonymise(&self) -> PathBuf {
         self.root.join("anonymise.toml")
     }
+    /// The person's prices per model, for the estimated cost of a Codex
+    /// sandbox (see `sbxw_core::codex_usage`): their own file, read each
+    /// time, absent until they write it. Never in a workspace.
+    pub fn prices(&self) -> PathBuf {
+        self.root.join("prices.toml")
+    }
     /// The skills the person kept from a sandbox, one folder each: data on
     /// the host, installed in new sandboxes by the kit below.
     pub fn my_skills(&self) -> PathBuf {

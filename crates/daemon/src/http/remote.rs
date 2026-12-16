@@ -378,8 +378,8 @@ async fn leaders(State(app): S, Extension(_d): Extension<DeviceCtx>) -> Json<Val
     Json(json!({ "leaders": app.remote_leaders() }))
 }
 
-/// The plan usage (5-hour and 7-day limits): the same JSON as the UI's
-/// `/api/usage`, read only, nothing journaled.
+/// The plan usage (5-hour and 7-day limits): Claude Code's keys of the UI's
+/// `/api/usage` (not its `codex` key), read only, nothing journaled.
 async fn usage(State(app): S, Extension(_d): Extension<DeviceCtx>) -> Json<Value> {
     Json(json!(app.usage()))
 }
