@@ -213,6 +213,10 @@ pub struct App {
     /// Held across one panel allow (two listings around an `sbx policy
     /// allow`): see `svc::browser`.
     pub(crate) browser_allowing: tokio::sync::Mutex<()>,
+    /// The agent `sbx ls` last named for each sandbox, as sbx spells it:
+    /// what says which agent a sandbox made outside sbxw runs (see
+    /// `App::kind_of`). Filled by each listing and each bring-up.
+    pub(crate) sbx_agents: Mutex<HashMap<SandboxRef, String>>,
     /// Each sandbox's last Remote Control probe (see `svc::remote`).
     pub(crate) remote_probes: Mutex<HashMap<SandboxRef, crate::svc::remote::ProbeSlot>>,
     /// The voice models' install job and the loaded recogniser (see `svc::voice`).
@@ -345,6 +349,7 @@ impl AppBuilder {
             mac_program_override: Mutex::new(None),
             mac_boot_wait: Mutex::new(crate::svc::mac::BOOT_WAIT),
             mac_guest_ip_override: Mutex::new(None),
+            sbx_agents: Mutex::new(HashMap::new()),
             remote_probes: Mutex::new(HashMap::new()),
             browser_grants: Mutex::new(HashMap::new()),
             browsing: Mutex::new(HashSet::new()),

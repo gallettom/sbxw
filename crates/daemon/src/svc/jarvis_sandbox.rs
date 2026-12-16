@@ -428,7 +428,10 @@ impl App {
         tracing::info!("creating Jarvis's sandbox '{sb}' on {}", ws.display());
         let cfg = config(&self.daemon_config());
         // Built here, with no host-access grant to approve.
-        let req = self.bring_up_request(sb, ws, cfg, vec![], false, Consent::Checked(vec![]));
+        let mut req = self.bring_up_request(sb, ws, cfg, vec![], false, Consent::Checked(vec![]));
+        // Jarvis is Claude Code, whatever a config says: its role, its tools
+        // and its session are Claude Code's, and no grant is asked here.
+        req.agent = Some(sbxw_core::agent_kind::AgentKind::Claude);
         self.provision_owned(req, None).await
     }
 }
@@ -475,6 +478,10 @@ mod tests {
         assert_eq!(cfg.kits, ["sbxw:jarvis"]);
         assert_eq!(kits::with_base(&cfg.kits), ["sbxw:base", "sbxw:jarvis"], "as the bring-up applies them");
         assert_eq!(config(&Config::default()).kits, ["sbxw:jarvis"], "the defaults do not leak in either");
+        // Nor does the daemon's agent: Jarvis is Claude Code (its bring-up
+        // also picks it, so no file's `agent` is read or asked about).
+        let codex = Config { agent: sbxw_core::agent_kind::AgentKind::Codex, ..Config::default() };
+        assert_eq!(config(&codex).agent, sbxw_core::agent_kind::AgentKind::Claude);
     }
 
     #[test]

@@ -13,6 +13,14 @@ agent_addr = "127.0.0.1:7682"
 # shell inside the sandbox instead (sbx exec -it … bash).
 web_shell = ""
 
+# The agent a new sandbox runs: "claude" (Claude Code, the default) or "codex"
+# (OpenAI's Codex CLI, sbx 0.55.0 or newer). Fixed when a sandbox is created;
+# `sbxw up --agent` and the create dialog pick over it. "codex" is a grant you
+# approve once per file: this project's code and prompts then go to OpenAI.
+# A Codex sandbox has no Remote Control, Claude in Chrome, threads, Team mode
+# or API key from sbxw, and starts from sbx's image, not from a template.
+# agent = "codex"
+
 # Model new sessions start on, passed as ANTHROPIC_DEFAULT_MODEL. Full model id
 # ("claude-sonnet-5-5") or alias ("sonnet", "opus"). Empty => don't set it.
 #

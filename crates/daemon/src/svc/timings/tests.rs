@@ -24,6 +24,8 @@ fn request(dir: &Path, cfg: Config) -> BringUp {
         chrome: false,
         git: None,
         consent: Consent::Checked(vec![]),
+        agent: None,
+        standing_api_key: false,
     }
 }
 

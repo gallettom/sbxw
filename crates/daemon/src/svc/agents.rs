@@ -178,7 +178,7 @@ impl App {
         if let Some(i) = main {
             return (i.model.clone(), i.model_name.clone());
         }
-        if agent != "claude" {
+        if !runs_configured_model(agent) {
             return (None, None);
         }
         let snapshot = SandboxRef::parse(sandbox).ok().and_then(|sb| self.store.get(sb).config_snapshot);
@@ -289,10 +289,17 @@ impl App {
     }
 }
 
+/// Whether sbxw starts `agent` (as sbx and a session's record name it) on
+/// the configured model: `claude_model` is an Anthropic model, so only a
+/// kind that runs Anthropic's. An agent sbxw does not run is none.
+fn runs_configured_model(agent: &str) -> bool {
+    sbxw_core::agent_kind::AgentKind::from_sbx(agent).is_some_and(|k| k.provider() == sbxw_core::accounts::Provider::Anthropic)
+}
+
 /// The sandbox whose record fills `info`'s model: a Claude session that
 /// reported none (see [`App::fill_model`]).
 fn needs_model(info: &SessionInfo) -> Option<SandboxRef> {
-    if info.model.is_some() || info.agent != "claude" {
+    if info.model.is_some() || !runs_configured_model(&info.agent) {
         return None;
     }
     SandboxRef::parse(&info.sandbox).ok()

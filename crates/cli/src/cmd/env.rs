@@ -177,6 +177,8 @@ pub fn run(paths: Vec<PathBuf>, config: PathBuf, no_web: bool, yes: bool, use_ap
         rebuild_template: false,
         remote_control: false,
         chrome: false,
+        // The merged config's `agent` (sbxw.toml's), with its grant.
+        agent: None,
     }, allow_host_access)
 }
 

@@ -460,6 +460,16 @@ struct CreateBody {
     /// the dialog, so no consent line.
     #[serde(default)]
     carve: Vec<sbxw_core::config::Carve>,
+    /// The agent picked in the dialog, one of the core's words (`claude`,
+    /// `codex`). Absent: the daemon config's `agent`, after its grant.
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+/// A request's `agent` as a kind: one of the core's closed list, else
+/// refused with the core's sentence. The word goes no further than this.
+fn picked_agent(raw: Option<String>) -> Result<Option<sbxw_core::agent_kind::AgentKind>, ApiError> {
+    raw.map(|w| sbxw_core::agent_kind::AgentKind::parse(&w).map_err(|e| ApiError::bad(e.to_string()))).transpose()
 }
 
 /// The `consent` field a refused bring-up answers with: the config file and
@@ -488,7 +498,9 @@ fn bring_up_answer(out: anyhow::Result<Vec<String>>, extra: Value) -> Result<Res
 
 async fn create(State(app): S, Json(b): Json<CreateBody>) -> Result<Response, ApiError> {
     let name = sandbox(&b.name)?;
+    let agent = picked_agent(b.agent)?;
     let form = crate::svc::sandboxes::CreateForm {
+        agent,
         ports: b.ports.into_iter().map(PortEntry::wanted).collect::<Result<Vec<_>, _>>()?,
         mounts: b.mounts.into_iter().map(|m| (m.path, m.readonly)).collect(),
         template: b.template,
@@ -505,9 +517,11 @@ async fn kit_mounts(State(app): S) -> Json<Value> {
     Json(json!({ "mounts": app.declared_host_mounts() }))
 }
 
-/// Whether the create dialog should ask about the automatic template.
+/// What the create dialog reads when it opens: whether it should ask about
+/// the automatic template, and `agents`, the agents it offers with what
+/// each lacks (`svc::sandboxes::agents_offered`, the core's lists).
 async fn template_status(State(app): S) -> ApiResult {
-    Ok(Json(json!(app.template_status())))
+    Ok(Json(app.create_defaults()))
 }
 
 /// The saved templates, for the sidebar's Templates dialog.
@@ -728,10 +742,14 @@ struct UpBody {
     /// The host-access grant lines the person approved at the CLI's prompt.
     #[serde(default)]
     approved: Vec<String>,
+    /// `sbxw up --agent`: the person's own pick, as for create.
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 async fn up(State(app): S, Path(name): Path<String>, Json(b): Json<UpBody>) -> Result<Response, ApiError> {
     let name = sandbox(&name)?;
+    let agent = picked_agent(b.agent)?;
     let config = match &b.config {
         Some(p) => Config::load(p, std::path::Path::new("/"))?,
         None => app.daemon_config(),
@@ -751,6 +769,9 @@ async fn up(State(app): S, Path(name): Path<String>, Json(b): Json<UpBody>) -> R
         chrome: b.chrome,
         git: b.git,
         consent: Consent::Check(b.approved),
+        agent,
+        // The CLI's `--use-api-key`: asked for this sandbox.
+        standing_api_key: false,
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let line = |v: Value| format!("{v}\n");
@@ -1613,7 +1634,14 @@ struct RemoteStateQuery {
 
 async fn remote_state(State(app): S, Path(name): Path<String>, Query(q): Query<RemoteStateQuery>) -> ApiResult {
     let kind = RemoteControlBody::kind(Some(Json(RemoteControlBody { thread: q.thread })))?;
-    let state = app.remote_state(&sandbox(&name)?, &kind).await?;
+    let sb = sandbox(&name)?;
+    // The panes poll this. A sandbox whose agent has no Remote Control is
+    // not concerned: it is answered off, with the reason, and its sandbox
+    // is not asked. Starting it and the switch to a login stay refused.
+    if let Some(why) = app.unsupported(&sb, sbxw_core::agent_kind::Feature::RemoteControl) {
+        return Ok(ok_with(json!({ "login": null, "active": false, "advice": null, "unsupported": why })));
+    }
+    let state = app.remote_state(&sb, &kind).await?;
     let login = match state.login {
         sbxw_core::remote::Login::Full => "full",
         sbxw_core::remote::Login::TokenOnly => "token",

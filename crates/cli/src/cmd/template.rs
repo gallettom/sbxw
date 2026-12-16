@@ -2,10 +2,12 @@
 //! (`template = "<tag>"` in sbxw.toml) instead of re-running every kit install.
 //! A local snapshot needs no registry request (sbx 0.48).
 //!
-//! A snapshot holds the sandbox's files outside the workspace, including two
-//! secrets sbxw put there: the agent token and Claude OAuth credentials. Both
-//! are removed before the save (a sandbox made from the template gets its own
-//! on its first `sbxw up`) and put back afterwards.
+//! A snapshot holds the sandbox's files outside the workspace, including its
+//! secrets (`sbxw_core::templates::SECRETS`): the agent token sbxw put there
+//! and the agent's sign-in file. They are removed before the save (a sandbox
+//! made from the template gets its own token on its first `sbxw up`) and put
+//! back afterwards. Only a Claude Code sandbox is saved: where another agent
+//! keeps its sign-in is not verified, so it could not be kept out.
 
 use super::runtime;
 use anyhow::{bail, Context, Result};
@@ -20,8 +22,12 @@ pub fn save(name: &str, tag: &str) -> Result<()> {
     }
     let rt = runtime();
     let sbx = Sbx::process();
-    if !rt.block_on(sbx.exists(&name)) {
+    let Some(row) = rt.block_on(sbx.lookup(&name)) else {
         bail!("no sandbox named '{name}' — `sbxw ls` lists them");
+    };
+    let rec = sbxw_daemon::store::Store::open(sbxw_daemon::store::Paths::from_home()).get(&name);
+    if let Some(why) = sbxw_daemon::provision::template_refusal(sbxw_daemon::provision::existing_kind(&rec, &row.agent), &row.agent) {
+        bail!("{why}");
     }
 
     // Read, then remove, while the guest runs; a stopped one is started for it.

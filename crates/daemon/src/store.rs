@@ -271,6 +271,12 @@ pub struct SandboxRecord {
     /// A throwaway chat sandbox: its workspace is deleted with it.
     #[serde(default)]
     pub chat: bool,
+    /// The agent it was created with, fixed for its life. Claude Code is
+    /// not written: a record from before this field reads as Claude Code and
+    /// is written back as it was. A record alone does not say what a sandbox
+    /// made outside sbxw runs: see `App::kind_of`.
+    #[serde(default, skip_serializing_if = "sbxw_core::agent_kind::AgentKind::is_default")]
+    pub agent: sbxw_core::agent_kind::AgentKind,
     /// The agent token installed in it.
     #[serde(default)]
     pub token: Option<String>,
@@ -607,6 +613,7 @@ impl Store {
             config_snapshot: None,
             chat,
             token: None,
+            agent: Default::default(),
             mounts: vec![],
             threads: threads
                 .into_iter()
@@ -945,6 +952,22 @@ mod tests {
         let old = s.get(r("old"));
         assert_eq!(old.kits_refused, ["abc@v0.53.0 /k"], "an old record keeps its refusals");
         assert!(old.kits_awaiting.is_empty(), "an old record reads as nothing awaiting approval");
+        // The agent: a record from before the field reads as Claude Code and
+        // is written back without it, byte for byte; Codex is written and
+        // read back.
+        use sbxw_core::agent_kind::AgentKind;
+        assert_eq!(old.agent, AgentKind::Claude, "an old record is Claude Code's");
+        s.update(r("old"), |_| {}).unwrap();
+        let before = std::fs::read_to_string(s.record_path(&r("old"))).unwrap();
+        assert!(!before.contains("agent"), "Claude Code is not written: {before}");
+        s.update(r("old"), |r| r.agent = AgentKind::Claude).unwrap();
+        assert_eq!(std::fs::read_to_string(s.record_path(&r("old"))).unwrap(), before, "written back unchanged");
+        s.update(r("cx"), |r| r.agent = AgentKind::Codex).unwrap();
+        let written = std::fs::read_to_string(s.record_path(&r("cx"))).unwrap();
+        assert!(written.contains(r#""agent": "codex""#) || written.contains(r#""agent":"codex""#), "{written}");
+        assert_eq!(Store::open(s.paths.clone()).get(r("cx")).agent, AgentKind::Codex, "and read back");
+        std::fs::write(s.record_path(&r("odd")), r#"{"workspace":"/w","agent":"gemini"}"#).unwrap();
+        assert_eq!(s.get(r("odd")).agent, AgentKind::Claude, "a record that does not read is an empty one, as any other");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::pty::{PtySession, Spawn};
 use crate::typing;
 use anyhow::{anyhow, bail, Result, Context};
 use futures_util::future::BoxFuture;
+use sbxw_core::agent_kind::Feature;
 use sbxw_core::agents::SessionState;
 use sbxw_core::config::Config;
 use sbxw_core::{ports, remote};
@@ -213,7 +214,10 @@ impl App {
                 // Claude in Chrome: only with sbx's own setting on, read now
                 // so switching it off takes effect at the next attach.
                 let rec = self.store.get(&sandbox);
-                let chrome = match cfg.chrome || rec.chrome {
+                // Asked for, and its agent has it: `--chrome` is Claude
+                // Code's flag, never handed to another agent.
+                let wants_chrome = (cfg.chrome || rec.chrome) && self.unsupported(&sandbox, Feature::Chrome).is_none();
+                let chrome = match wants_chrome {
                     // Not read: the agent starts without --chrome, and says why.
                     true => {
                         let late = self.timing_begin(&sandbox, timings::step::ATTACH_SETTING);
@@ -228,7 +232,7 @@ impl App {
                     }
                     false => None,
                 };
-                let flags = sbxw_core::chrome::agent_flags(cfg.chrome || rec.chrome, chrome);
+                let flags = sbxw_core::chrome::agent_flags(wants_chrome, chrome);
                 Spawn::sbx(sbxw_sbx::attach_args(&sandbox.name, &env, &cfg.env_files, &rec.attach_workdir(&cfg.workdir), flags))
             }
             SessionKind::Agent => Spawn::sbx(sbxw_sbx::shell_args(&sandbox.name, &cfg.web_shell)),
@@ -260,6 +264,10 @@ impl App {
     /// The command for thread `thread`'s session, its worktree made first.
     async fn spawn_thread(self: &Arc<Self>, sandbox: &SandboxRef, thread: &ThreadName, cfg: &Config) -> Result<Spawn> {
         let sandbox = sandbox.clone();
+        // Before the sandbox is started or a worktree made.
+        if let Some(why) = self.unsupported(&sandbox, Feature::Threads) {
+            bail!("{why}");
+        }
         // A shared plan's worktree is named like a thread but is not one:
         // a session opened under its name would find no briefing and
         // resume whichever conversation that folder holds.
@@ -376,6 +384,11 @@ impl App {
     /// its scripts start in. Every thread path goes through here (its
     /// session, its Bash, status, close, merge) so they cannot disagree.
     pub async fn settle_thread_repo(&self, sandbox: &SandboxRef, thread: &ThreadName, requested: Option<&str>) -> Result<String, String> {
+        // A thread of an agent that has none is refused before it is
+        // recorded: every thread path comes through here.
+        if let Some(why) = self.unsupported(sandbox, Feature::Threads) {
+            return Err(why);
+        }
         // A session in the main checkout starts where the main agent does.
         if self.is_same_worktree(sandbox, thread) {
             return Ok(self.store.workspace(sandbox).map(|w| w.to_string_lossy().into_owned()).unwrap_or_default());
@@ -422,6 +435,9 @@ impl App {
     /// open. A name that already has a worktree is refused: it would start a
     /// second session in a folder the thread's own worktree does not use.
     pub async fn settle_same_worktree(&self, sandbox: &SandboxRef, thread: &ThreadName) -> Result<(), String> {
+        if let Some(why) = self.unsupported(sandbox, Feature::Threads) {
+            return Err(why);
+        }
         let rec = self.store.get(sandbox);
         match rec.threads.get(thread.as_str()) {
             Some(r) if r.same_worktree => return Ok(()),
@@ -786,6 +802,30 @@ mod tests {
         on.store(false, std::sync::atomic::Ordering::SeqCst);
         let args = app.spawn_here(&SessionKey::agent(&sb)).await.unwrap().args.join(" ");
         assert!(!args.contains("--chrome"), "switched off on the host: {args}");
+
+        // `--chrome` is Claude Code's flag: a sandbox of another agent is
+        // attached without it and without asking sbx, whatever its record
+        // or its config say, and with no model variable of Claude Code's.
+        on.store(true, std::sync::atomic::Ordering::SeqCst);
+        let cx = SandboxRef::parse("cx").unwrap();
+        app.store
+            .update(&cx, |r| {
+                r.agent = sbxw_core::agent_kind::AgentKind::Codex;
+                r.chrome = true;
+                r.config_snapshot = Some(Box::new(Config { chrome: true, agent: r.agent, ..Config::default() }));
+            })
+            .unwrap();
+        let asked = fake.log().iter().filter(|c| c.starts_with("settings")).count();
+        let args = app.spawn_here(&SessionKey::agent(&cx)).await.unwrap().args.join(" ");
+        assert!(args.starts_with("run --name cx") && !args.contains("--chrome") && !args.contains("ANTHROPIC_DEFAULT_MODEL"), "{args}");
+        assert_eq!(fake.log().iter().filter(|c| c.starts_with("settings")).count(), asked, "sbx's setting is not read for it");
+        // And a thread of it is refused with the core's sentence, before
+        // the sandbox is started or a worktree made.
+        let before = fake.log().len();
+        let thread = SessionKey::thread(&cx, &sbxw_core::ThreadName::parse("api").unwrap());
+        let e = app.spawn_here(&thread).await.err().map(|e| format!("{e:#}"));
+        assert_eq!(e.as_deref(), Some("Threads of a Codex sandbox are not built yet"));
+        assert_eq!(fake.log().len(), before, "nothing asked of sbx: {:?}", &fake.log()[before..]);
     }
 
     /// `sbx run` on a stopped sandbox: a line, a long silence while the

@@ -124,10 +124,51 @@ impl AgentKind {
     pub fn supports(self, feature: Feature) -> bool {
         match self {
             AgentKind::Claude => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling => true,
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template => true,
             },
             AgentKind::Codex => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling => false,
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template => false,
+            },
+        }
+    }
+}
+
+/// Why a sandbox whose agent is `kind` does not get `feature`, as the one
+/// sentence a person reads, or `None` when it has it. `kind` is `None` for an
+/// agent sbxw does not run ([`AgentKind::from_sbx`]): it has none of them.
+///
+/// The words of every refusal are here, beside [`AgentKind::supports`]: a
+/// route, a screen or a command line asks, and never writes its own.
+pub fn refusal(kind: Option<AgentKind>, feature: Feature) -> Option<String> {
+    match kind {
+        Some(k) if k.supports(feature) => None,
+        Some(k) => Some(k.without(feature).to_string()),
+        None => Some(format!("{} needs an agent sbxw runs ({})", feature.label(), AgentKind::words())),
+    }
+}
+
+impl AgentKind {
+    /// [`refusal`] for this kind.
+    pub fn refusal(self, feature: Feature) -> Option<String> {
+        refusal(Some(self), feature)
+    }
+
+    /// The sentence for a feature this kind lacks. Each kind names every
+    /// feature, so a new one gets its words for both.
+    fn without(self, feature: Feature) -> &'static str {
+        match self {
+            // Claude Code has every feature: said only if `supports` changes.
+            AgentKind::Claude => match feature {
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template => "Not available with Claude Code",
+            },
+            AgentKind::Codex => match feature {
+                Feature::RemoteControl => "Remote Control is a Claude Code feature",
+                Feature::Chrome => "Claude in Chrome is a Claude Code feature",
+                Feature::Threads => "Threads of a Codex sandbox are not built yet",
+                Feature::Lead => "Team mode of a Codex sandbox is not built yet",
+                Feature::ApiKey => "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none",
+                Feature::ClaudeTooling => "Claude Code's settings, hooks and status line are not written into a Codex sandbox",
+                Feature::Template => "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image",
             },
         }
     }
@@ -213,11 +254,15 @@ pub enum Feature {
     /// The tooling batch that writes Claude Code's own files: its settings,
     /// its hooks and its status line ([`crate::tooling`]).
     ClaudeTooling,
+    /// A starting template: the snapshot of a sandbox a new one is created
+    /// from, and its rebuild ([`crate::templates`]).
+    Template,
 }
 
 impl Feature {
     /// Every feature, in the order above.
-    pub const ALL: [Feature; 6] = [Feature::RemoteControl, Feature::Chrome, Feature::Threads, Feature::Lead, Feature::ApiKey, Feature::ClaudeTooling];
+    pub const ALL: [Feature; 7] =
+        [Feature::RemoteControl, Feature::Chrome, Feature::Threads, Feature::Lead, Feature::ApiKey, Feature::ClaudeTooling, Feature::Template];
 
     /// The feature's word, for a listing sent to a screen. Snake case.
     pub fn as_str(self) -> &'static str {
@@ -228,6 +273,22 @@ impl Feature {
             Feature::Lead => "lead",
             Feature::ApiKey => "api_key",
             Feature::ClaudeTooling => "claude_tooling",
+            Feature::Template => "template",
+        }
+    }
+}
+
+impl Feature {
+    /// The feature's name in a sentence.
+    pub fn label(self) -> &'static str {
+        match self {
+            Feature::RemoteControl => "Remote Control",
+            Feature::Chrome => "Claude in Chrome",
+            Feature::Threads => "A thread",
+            Feature::Lead => "Team mode",
+            Feature::ApiKey => "An API key given at creation",
+            Feature::ClaudeTooling => "Claude Code's tooling",
+            Feature::Template => "A template",
         }
     }
 }
@@ -316,11 +377,33 @@ mod tests {
                 }
             }),
             ("claude_code_has_every_feature_and_codex_none_yet", &|| {
-                assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling"]);
+                assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template"]);
                 for f in Feature::ALL {
                     assert!(AgentKind::Claude.supports(f), "Claude Code has {f}");
                     assert!(!AgentKind::Codex.supports(f), "Codex has no {f} yet");
                     assert_eq!(serde_json::to_string(&f).unwrap(), format!("\"{f}\""), "written as its word");
+                }
+            }),
+            ("a_feature_a_kind_lacks_is_refused_in_one_sentence_kept_here", &|| {
+                let codex = [
+                    (Feature::RemoteControl, "Remote Control is a Claude Code feature"),
+                    (Feature::Chrome, "Claude in Chrome is a Claude Code feature"),
+                    (Feature::Threads, "Threads of a Codex sandbox are not built yet"),
+                    (Feature::Lead, "Team mode of a Codex sandbox is not built yet"),
+                    (Feature::ApiKey, "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none"),
+                    (Feature::ClaudeTooling, "Claude Code's settings, hooks and status line are not written into a Codex sandbox"),
+                    (Feature::Template, "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image"),
+                ];
+                assert_eq!(codex.map(|row| row.0), Feature::ALL, "a sentence per feature");
+                for (f, said) in codex {
+                    assert_eq!(AgentKind::Claude.refusal(f), None, "Claude Code has {f}: nothing to say");
+                    assert_eq!(AgentKind::Codex.refusal(f).as_deref(), Some(said), "{f}");
+                    assert_eq!(refusal(Some(AgentKind::Codex), f).as_deref(), Some(said), "{f}: the same from the free function");
+                    // An agent sbxw does not run has no feature, and is never
+                    // answered for as Claude Code.
+                    let none = refusal(None, f).expect("refused");
+                    assert!(none.starts_with(f.label()) && none.ends_with("needs an agent sbxw runs (claude, codex)"), "{f}: {none}");
+                    assert!(!none.contains('\n') && !said.contains('\n') && !said.ends_with('.'), "one sentence, no full stop: {said}");
                 }
             }),
         ]);

@@ -98,8 +98,14 @@ enum Cmd {
         /// tabs of your host browser (sbx 0.53, `claude.chrome` setting on).
         #[arg(long)]
         chrome: bool,
-        /// Approve the host access the config asks for (mounts, host files,
-        /// kits, network, host command, listeners) as shown, without asking.
+        /// The agent to create the sandbox with: claude (Claude Code, the
+        /// default) or codex (OpenAI's Codex CLI, sbx 0.55.0 or newer). Over
+        /// `agent` in sbxw.toml. A sandbox that exists keeps its agent.
+        #[arg(long, value_name = "AGENT")]
+        agent: Option<sbxw_core::agent_kind::AgentKind>,
+        /// Approve the access the config asks for (mounts, host files, kits,
+        /// network, host command, listeners, another agent) as shown,
+        /// without asking.
         #[arg(long)]
         allow_host_access: bool,
     },
@@ -391,8 +397,8 @@ pub enum CacheAction {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Up { name, path, path_flag, git, ro, add_sandbox, config, no_web, use_api_key, tail, rebuild_template, remote_control, chrome, allow_host_access } => cmd::up_with(
-            cmd::UpArgs { name, path: path.or(path_flag), git, ro, add_sandbox, config, no_web, use_api_key, tail, chat: false, rebuild_template, remote_control, chrome },
+        Cmd::Up { name, path, path_flag, git, ro, add_sandbox, config, no_web, use_api_key, tail, rebuild_template, remote_control, chrome, agent, allow_host_access } => cmd::up_with(
+            cmd::UpArgs { name, path: path.or(path_flag), git, ro, add_sandbox, config, no_web, use_api_key, tail, chat: false, rebuild_template, remote_control, chrome, agent },
             allow_host_access,
         ),
         Cmd::Chat { name, config, no_web, use_api_key, tail, allow_host_access } => cmd::chat(name, config, no_web, use_api_key, tail, allow_host_access),
@@ -481,6 +487,27 @@ mod tests {
         match Cli::try_parse_from(args).ok()?.cmd {
             Cmd::Update { no_desktop, desktop, apps_step, .. } => Some((no_desktop, desktop, apps_step)),
             _ => None,
+        }
+    }
+
+    /// `sbxw up --agent`: one of the core's closed list, as its word; any
+    /// other value is refused by the parser with the core's sentence, and
+    /// without the flag nothing is picked (the config's agent, else Claude
+    /// Code).
+    #[test]
+    fn up_takes_an_agent_of_the_closed_list() {
+        use sbxw_core::agent_kind::AgentKind;
+        let agent = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(Cmd::Up { agent, .. }) => Ok(agent),
+            Ok(_) => Err("not up".to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        assert_eq!(agent(&["sbxw", "up", "myapp"]), Ok(None), "no flag, no pick");
+        assert_eq!(agent(&["sbxw", "up", "myapp", "--agent", "codex"]), Ok(Some(AgentKind::Codex)));
+        assert_eq!(agent(&["sbxw", "up", "myapp", ".", "--agent", "claude"]), Ok(Some(AgentKind::Claude)));
+        for bad in ["gemini", "Codex", "", "copilot"] {
+            let e = agent(&["sbxw", "up", "myapp", "--agent", bad]).unwrap_err();
+            assert!(e.contains("is not an agent sbxw runs: expected one of claude, codex"), "{bad:?}: {e}");
         }
     }
 

@@ -220,7 +220,9 @@ pub struct NeedsApproval {
 
 impl std::fmt::Display for NeedsApproval {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "{} asks for host access you have not approved yet:", self.config)?;
+        // "Access", not "host access": a line may grant the sandbox something
+        // of this machine, or (the agent's) send the project to another provider.
+        writeln!(f, "{} asks for access you have not approved yet:", self.config)?;
         for g in &self.grants {
             writeln!(f, "  {g}")?;
         }
@@ -379,6 +381,10 @@ mod tests {
         assert!(pending(&lines(""), &codex).is_empty(), "going back to Claude Code asks nothing");
         // It is asked at a bring-up, not when the daemon starts with the file.
         assert!(daemon_grants(&cfg("agent = \"codex\"")).is_empty());
+        // The refusal's words hold for this line too: it is access, and not
+        // to the host.
+        let said = NeedsApproval { config: "/p/sbxw.toml".into(), grants: codex.clone() }.to_string();
+        assert!(said.starts_with("/p/sbxw.toml asks for access you have not approved yet:\n  agent: Codex") && !said.contains("host access"), "{said}");
     }
 
     #[test]
