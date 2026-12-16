@@ -1,0 +1,88 @@
+{
+  "about": "An empty range: nothing differs between the base and the head.",
+  "app": {
+    "selected": "web-app",
+    "open": [
+      "web-app"
+    ],
+    "panels": [
+      "review"
+    ]
+  },
+  "daemon": {
+    "sandboxes": [
+      {
+        "name": "web-app",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/web-app"
+      }
+    ],
+    "plans": [
+      {
+        "id": "p-4c1d9e0a7b23",
+        "sandbox": "web-app",
+        "title": "Checkout: clearer errors and totals in three parts",
+        "state": "approved",
+        "created_ms": 1797313600000,
+        "threads": [
+          {
+            "name": "checkout-copy",
+            "state": "done"
+          },
+          {
+            "name": "api-errors",
+            "state": "done"
+          },
+          {
+            "name": "totals",
+            "state": "done"
+          }
+        ],
+        "reviews": [
+          {
+            "source": "ci",
+            "label": "the CI branch at 9f3c2ab",
+            "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+            "sent": 0,
+            "answered": 0,
+            "unanswered": 0,
+            "outdated": 0,
+            "round_line": null,
+            "unanswered_line": null
+          }
+        ]
+      }
+    ],
+    "review": {
+      "web-app/p-4c1d9e0a7b23/ci": {
+        "review": {
+          "plan": "p-4c1d9e0a7b23",
+          "sandbox": "web-app",
+          "source": "ci",
+          "label": "the CI branch at 9f3c2ab",
+          "base": "main",
+          "merge_base": "41c07d9e5b6a2f3348d1c0e9a7b6f5d4c3b2a190",
+          "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+          "created_ms": 1797392800000,
+          "updated_ms": 1797399700000,
+          "remarks": [],
+          "rounds": [],
+          "viewed": {},
+          "files": [],
+          "files_more": 0,
+          "chapters": [],
+          "reanchored": null,
+          "unavailable": null
+        },
+        "patches": {}
+      }
+    }
+  }
+}

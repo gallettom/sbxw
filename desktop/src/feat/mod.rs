@@ -830,6 +830,7 @@ features! {
     kanban,
     network,
     relay,
+    review,
     setup,
     // Setup's SSH card: the *.sbx hosts and sbx 0.54's rewrite.
     ssh,

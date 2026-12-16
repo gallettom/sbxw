@@ -1,0 +1,706 @@
+{
+  "about": "The diff cannot be read now: the reason is shown, and the remarks stored still are.",
+  "app": {
+    "selected": "web-app",
+    "open": [
+      "web-app"
+    ],
+    "panels": [
+      "review"
+    ]
+  },
+  "daemon": {
+    "sandboxes": [
+      {
+        "name": "web-app",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/web-app"
+      }
+    ],
+    "plans": [
+      {
+        "id": "p-4c1d9e0a7b23",
+        "sandbox": "web-app",
+        "title": "Checkout: clearer errors and totals in three parts",
+        "state": "approved",
+        "created_ms": 1797313600000,
+        "threads": [
+          {
+            "name": "checkout-copy",
+            "state": "done"
+          },
+          {
+            "name": "api-errors",
+            "state": "done"
+          },
+          {
+            "name": "totals",
+            "state": "done"
+          }
+        ],
+        "reviews": [
+          {
+            "source": "ci",
+            "label": "the CI branch at 9f3c2ab",
+            "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+            "sent": 5,
+            "answered": 4,
+            "unanswered": 1,
+            "outdated": 0,
+            "round_line": "Round 1 sent: 4 of 5 remarks answered",
+            "unanswered_line": "1 remark sent, not answered yet"
+          }
+        ]
+      }
+    ],
+    "review": {
+      "web-app/p-4c1d9e0a7b23/ci": {
+        "review": {
+          "plan": "p-4c1d9e0a7b23",
+          "sandbox": "web-app",
+          "source": "ci",
+          "label": "the CI branch at 9f3c2ab",
+          "base": "main",
+          "merge_base": "41c07d9e5b6a2f3348d1c0e9a7b6f5d4c3b2a190",
+          "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+          "created_ms": 1797392800000,
+          "updated_ms": 1797399700000,
+          "remarks": [
+            {
+              "id": "r1",
+              "kind": "comment",
+              "text": "Say which card: the last four digits are in the error.",
+              "to": "lead",
+              "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "at": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "created_ms": 1797396460000,
+              "file": "src/checkout/errors.ts",
+              "side": "new",
+              "lines": [
+                15,
+                15
+              ],
+              "quote": "      return 'Your card was declined. Try another card, or contact your bank.';",
+              "hunk": "@@ -12,6 +12,8 @@ export type CheckoutError =",
+              "round": 1,
+              "passed_to": "checkout-copy",
+              "outcome": {
+                "outcome": "done",
+                "answer": "The message now ends with the card's last four digits.",
+                "by": "thread:checkout-copy",
+                "at_ms": 1797399400000
+              }
+            },
+            {
+              "id": "r2",
+              "kind": "split",
+              "text": "The expired case is a new behaviour: its own commit, with its test.",
+              "to": "lead",
+              "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "at": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "created_ms": 1797396520000,
+              "file": "src/checkout/errors.ts",
+              "side": "new",
+              "lines": [
+                16,
+                17
+              ],
+              "quote": "    case 'card_expired':\n      return 'This card has expired. Check the expiry date, or use another card.';",
+              "hunk": "@@ -12,6 +12,8 @@ export type CheckoutError =",
+              "round": 1,
+              "outcome": {
+                "outcome": "not_done",
+                "answer": "The two cases share one table and one test file; splitting them would leave the table half written in between.",
+                "by": "lead",
+                "at_ms": 1797399400000
+              }
+            },
+            {
+              "id": "r3",
+              "kind": "unclear",
+              "text": "Why is a declined card never retried, even after the person changes it?",
+              "to": "lead",
+              "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "at": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "created_ms": 1797396580000,
+              "file": "src/checkout/errors.ts",
+              "side": "new",
+              "lines": [
+                44,
+                46
+              ],
+              "quote": "  if (error.code === 'card_declined' || error.code === 'card_expired') {\n    return false;\n  }",
+              "hunk": "@@ -41,7 +43,10 @@ export function messageFor(error: CheckoutError): string {",
+              "round": 1,
+              "outcome": {
+                "outcome": "question",
+                "answer": "Retry here means the automatic one. Should the copy say so, or should the function be renamed?",
+                "by": "lead",
+                "at_ms": 1797399400000
+              }
+            },
+            {
+              "id": "r4",
+              "kind": "hunk",
+              "text": "This hunk changes what is logged: check it with whoever reads these logs.",
+              "to": "lead",
+              "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "at": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "created_ms": 1797396640000,
+              "file": "src/checkout/errors.ts",
+              "hunk": "@@ -41,7 +43,10 @@ export function messageFor(error: CheckoutError): string {",
+              "round": 1,
+              "passed_to": "checkout-copy",
+              "outcome": {
+                "outcome": "partly",
+                "answer": "Fields kept; the timestamp moved to the logger.",
+                "by": "thread:checkout-copy",
+                "at_ms": 1797399400000
+              }
+            },
+            {
+              "id": "r5",
+              "kind": "file",
+              "text": "The file is growing: the messages could live in a table of their own.",
+              "to": "lead",
+              "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "at": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "created_ms": 1797396700000,
+              "file": "src/checkout/errors.ts",
+              "round": 1
+            }
+          ],
+          "rounds": [
+            {
+              "n": 1,
+              "to": "lead",
+              "sent_ms": 1797394600000,
+              "head": "9f3c2ab17d54e6081f2a3b4c5d6e7f8091a2b3c4",
+              "remarks": [
+                "r1",
+                "r2",
+                "r3",
+                "r4",
+                "r5"
+              ]
+            }
+          ],
+          "viewed": {},
+          "files": [
+            {
+              "path": "src/checkout/errors.ts",
+              "status": "modified",
+              "added": 9,
+              "removed": 4,
+              "binary": false,
+              "old_mode": "100644",
+              "new_mode": "100644",
+              "old_blob": "c579696c5561a61ac73664bb1265b9ed6d43529d",
+              "blob": "b2b755dc13913b4ba1435c27d238c294692e30e6",
+              "hunk_headers": [
+                "@@ -12,6 +12,8 @@ export type CheckoutError =",
+                "@@ -41,7 +43,10 @@ export function messageFor(error: CheckoutError): string {"
+              ]
+            },
+            {
+              "path": "src/checkout/total.ts",
+              "status": "modified",
+              "added": 3,
+              "removed": 2,
+              "binary": false,
+              "old_mode": "100644",
+              "new_mode": "100644",
+              "old_blob": "7848da50452ff47d77a3fac7233f9ec14f599389",
+              "blob": "8268101bad9e508ede54e6b25b5f3b2114c6a456",
+              "hunk_headers": [
+                "@@ -5,4 +5,5 @@"
+              ]
+            },
+            {
+              "path": "src/api/errors.ts",
+              "status": "added",
+              "added": 6,
+              "removed": 0,
+              "binary": false,
+              "old_mode": null,
+              "new_mode": "100644",
+              "old_blob": null,
+              "blob": "c64a221d99b50cc2812365c91754fcfe9277d47c",
+              "hunk_headers": [
+                "@@ -0,0 +1,6 @@"
+              ]
+            },
+            {
+              "path": "src/api/client.ts",
+              "status": "modified",
+              "added": 1,
+              "removed": 1,
+              "binary": false,
+              "old_mode": "100644",
+              "new_mode": "100644",
+              "old_blob": "44fb6051fd2ae07a9146c83d87c62278a0da5967",
+              "blob": "eee8946150f803fc7847df7fa5f10306592ffbd3",
+              "hunk_headers": [
+                "@@ -22,3 +22,3 @@ export async function request(url: string, init?: RequestInit) {"
+              ]
+            },
+            {
+              "path": "src/checkout/format.ts",
+              "status": "renamed",
+              "added": 0,
+              "removed": 0,
+              "binary": false,
+              "old_mode": "100644",
+              "new_mode": "100644",
+              "old_blob": "9753882b88e9712daf6930cd56409a7597589842",
+              "blob": "ce2ef0cd92e4f63141cb703231a045102f59343a",
+              "hunk_headers": [],
+              "old_path": "src/checkout/fmt.ts"
+            },
+            {
+              "path": "src/legacy/price.js",
+              "status": "deleted",
+              "added": 0,
+              "removed": 3,
+              "binary": false,
+              "old_mode": "100644",
+              "new_mode": null,
+              "old_blob": "4fab16ce2f592217175806af26ed69de776e4c49",
+              "blob": null,
+              "hunk_headers": [
+                "@@ -1,3 +0,0 @@"
+              ]
+            },
+            {
+              "path": "test/checkout/errors.test.ts",
+              "status": "added",
+              "added": 5,
+              "removed": 0,
+              "binary": false,
+              "old_mode": null,
+              "new_mode": "100644",
+              "old_blob": null,
+              "blob": "b19e080f0783986043a591b822fd759b6fccbd60",
+              "hunk_headers": [
+                "@@ -0,0 +1,5 @@"
+              ]
+            },
+            {
+              "path": "docs/checkout.md",
+              "status": "modified",
+              "added": 2,
+              "removed": 1,
+              "binary": false,
+              "old_mode": "100644",
+              "new_mode": "100644",
+              "old_blob": "ec192efc6c8f80484209c37b10fb3566a8653604",
+              "blob": "47d751aa3c13db4b60e641f985bf85536c23e9bb",
+              "hunk_headers": [
+                "@@ -8,3 +8,4 @@"
+              ]
+            }
+          ],
+          "files_more": 0,
+          "chapters": [],
+          "reanchored": null,
+          "unavailable": "the CI branch is being built"
+        },
+        "patches": {
+          "src/checkout/errors.ts": {
+            "hunks": [
+              {
+                "header": "@@ -12,6 +12,8 @@ export type CheckoutError =",
+                "old_start": 12,
+                "old_lines": 6,
+                "new_start": 12,
+                "new_lines": 8,
+                "lines": [
+                  {
+                    "kind": "context",
+                    "old": 12,
+                    "new": 12,
+                    "text": "export function messageFor(error: CheckoutError): string {"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 13,
+                    "new": 13,
+                    "text": "  switch (error.code) {"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 14,
+                    "text": "    case 'card_declined':"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 15,
+                    "text": "      return 'Payment failed.';"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 14,
+                    "text": "    case 'card_declined':"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 15,
+                    "text": "      return 'Your card was declined. Try another card, or contact your bank.';"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 16,
+                    "text": "    case 'card_expired':"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 17,
+                    "text": "      return 'This card has expired. Check the expiry date, or use another card.';"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 16,
+                    "new": 18,
+                    "text": "    case 'out_of_stock':"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 17,
+                    "new": 19,
+                    "text": "      return `${error.item} is out of stock.`;"
+                  }
+                ]
+              },
+              {
+                "header": "@@ -41,7 +43,10 @@ export function messageFor(error: CheckoutError): string {",
+                "old_start": 41,
+                "old_lines": 7,
+                "new_start": 43,
+                "new_lines": 10,
+                "lines": [
+                  {
+                    "kind": "context",
+                    "old": 41,
+                    "new": 43,
+                    "text": "export function retryable(error: CheckoutError): boolean {"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 42,
+                    "text": "  return error.code !== 'card_declined';"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 44,
+                    "text": "  if (error.code === 'card_declined' || error.code === 'card_expired') {"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 45,
+                    "text": "    return false;"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 46,
+                    "text": "  }"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 47,
+                    "text": "\treturn error.status >= 500 || error.code === 'network';"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 43,
+                    "new": 48,
+                    "text": "}"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 44,
+                    "new": 49,
+                    "text": ""
+                  },
+                  {
+                    "kind": "context",
+                    "old": 45,
+                    "new": 50,
+                    "text": "export function logFields(error: CheckoutError) {"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 51,
+                    "text": "  return { code: error.code, status: error.status, item: error.item, at: new Date().toISOString(), retry: retryable(error), source: 'checkout', version: 2 };"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 46,
+                    "text": "  return { code: error.code };"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 47,
+                    "new": 52,
+                    "text": "}"
+                  }
+                ]
+              }
+            ],
+            "too_large": null
+          },
+          "src/checkout/total.ts": {
+            "hunks": [
+              {
+                "header": "@@ -5,4 +5,5 @@",
+                "old_start": 5,
+                "old_lines": 4,
+                "new_start": 5,
+                "new_lines": 5,
+                "lines": [
+                  {
+                    "kind": "context",
+                    "old": 5,
+                    "new": 5,
+                    "text": "export function total(lines: Line[], taxRate: number): Money {"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 6,
+                    "text": "  const sum = lines.reduce((a, l) => a + l.price * l.qty, 0);"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 7,
+                    "text": "  return round(sum * (1 + taxRate));"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 6,
+                    "text": "  const net = lines.reduce((a, l) => a + l.price * l.qty, 0);"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 7,
+                    "text": "  const tax = round(net * taxRate);"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 8,
+                    "text": "  return { net, tax, gross: net + tax };"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 8,
+                    "new": 9,
+                    "text": "}"
+                  }
+                ]
+              }
+            ],
+            "too_large": null
+          },
+          "src/api/errors.ts": {
+            "hunks": [
+              {
+                "header": "@@ -0,0 +1,6 @@",
+                "old_start": 0,
+                "old_lines": 0,
+                "new_start": 1,
+                "new_lines": 6,
+                "lines": [
+                  {
+                    "kind": "added",
+                    "new": 1,
+                    "text": "import { CheckoutError } from '../checkout/errors';"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 2,
+                    "text": ""
+                  },
+                  {
+                    "kind": "added",
+                    "new": 3,
+                    "text": "export function fromResponse(status: number, body: unknown): CheckoutError {"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 4,
+                    "text": "  const code = typeof body === 'object' && body ? (body as { code?: string }).code : undefined;"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 5,
+                    "text": "  return { code: code ?? 'unknown', status };"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 6,
+                    "text": "}"
+                  }
+                ]
+              }
+            ],
+            "too_large": null
+          },
+          "src/api/client.ts": {
+            "hunks": [
+              {
+                "header": "@@ -22,3 +22,3 @@ export async function request(url: string, init?: RequestInit) {",
+                "old_start": 22,
+                "old_lines": 3,
+                "new_start": 22,
+                "new_lines": 3,
+                "lines": [
+                  {
+                    "kind": "context",
+                    "old": 22,
+                    "new": 22,
+                    "text": "  const res = await fetch(url, init);"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 23,
+                    "text": "  if (!res.ok) throw new Error('request failed');"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 23,
+                    "text": "  if (!res.ok) throw fromResponse(res.status, await res.json().catch(() => null));"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 24,
+                    "new": 24,
+                    "text": "  return res.json();"
+                  }
+                ]
+              }
+            ],
+            "too_large": null
+          },
+          "src/checkout/format.ts": {
+            "hunks": [],
+            "too_large": null
+          },
+          "src/legacy/price.js": {
+            "hunks": [
+              {
+                "header": "@@ -1,3 +0,0 @@",
+                "old_start": 1,
+                "old_lines": 3,
+                "new_start": 0,
+                "new_lines": 0,
+                "lines": [
+                  {
+                    "kind": "removed",
+                    "old": 1,
+                    "text": "module.exports.price = function (cents) {"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 2,
+                    "text": "  return (cents / 100).toFixed(2);"
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 3,
+                    "text": "};"
+                  }
+                ]
+              }
+            ],
+            "too_large": null
+          },
+          "test/checkout/errors.test.ts": {
+            "hunks": [
+              {
+                "header": "@@ -0,0 +1,5 @@",
+                "old_start": 0,
+                "old_lines": 0,
+                "new_start": 1,
+                "new_lines": 5,
+                "lines": [
+                  {
+                    "kind": "added",
+                    "new": 1,
+                    "text": "import { messageFor } from '../../src/checkout/errors';"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 2,
+                    "text": ""
+                  },
+                  {
+                    "kind": "added",
+                    "new": 3,
+                    "text": "test('a declined card says what to do next', () => {"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 4,
+                    "text": "  expect(messageFor({ code: 'card_declined', status: 402 })).toContain('another card');"
+                  },
+                  {
+                    "kind": "added",
+                    "new": 5,
+                    "text": "});"
+                  }
+                ]
+              }
+            ],
+            "too_large": null
+          },
+          "docs/checkout.md": {
+            "hunks": [
+              {
+                "header": "@@ -8,3 +8,4 @@",
+                "old_start": 8,
+                "old_lines": 3,
+                "new_start": 8,
+                "new_lines": 4,
+                "lines": [
+                  {
+                    "kind": "context",
+                    "old": 8,
+                    "new": 8,
+                    "text": "## Errors"
+                  },
+                  {
+                    "kind": "context",
+                    "old": 9,
+                    "new": 9,
+                    "text": ""
+                  },
+                  {
+                    "kind": "removed",
+                    "old": 10,
+                    "text": "Payment errors show a generic message."
+                  },
+                  {
+                    "kind": "added",
+                    "new": 10,
+                    "text": "Payment errors say what happened and what to do next."
+                  },
+                  {
+                    "kind": "added",
+                    "new": 11,
+                    "text": "The table of messages lives in `src/checkout/errors.ts`."
+                  }
+                ]
+              }
+            ],
+            "too_large": null
+          }
+        }
+      }
+    }
+  }
+}
