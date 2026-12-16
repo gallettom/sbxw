@@ -106,7 +106,7 @@ before it creates anything.
   "Codex".
 - **What it does not have yet:** the agent's state and cost in the list,
   threads, Team mode, Remote Control and Claude in Chrome. The create dialog
-  greys out what does not apply and says why; `--use-api-key` and
+  leaves out the options that do not apply; `--use-api-key` and
   `claude_model` are for Claude Code.
 
 **Dev servers** inside the sandbox must listen on `0.0.0.0`:

@@ -29,7 +29,7 @@ function page() {
   const el = id => {
     const classes = new Set(id === 'agent-option' ? ['hidden'] : []);
     return {
-      id, checked: false, disabled: false, hidden: id.endsWith('-reason'), textContent: '', value: '', children: [],
+      id, checked: false, textContent: '', value: '', children: [],
       classList: {
         toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
         contains: c => classes.has(c),
@@ -66,8 +66,7 @@ test('no agents, or one: no control, nothing disabled, no agent in the request',
     fillAgentField(doc, list);
     assert.ok(doc.getElementById('agent-option').classList.contains('hidden'), JSON.stringify(data));
     assert.equal(doc.getElementById('inp-agent').children.length, 0);
-    for (const id of ['rc-box', 'chrome-box']) assert.equal(doc.getElementById(id).disabled, false);
-    for (const id of ['rc-reason', 'chrome-reason']) assert.equal(doc.getElementById(id).hidden, true);
+    for (const id of ['rc-option', 'chrome-option']) assert.equal(doc.getElementById(id).classList.contains('hidden'), false);
     assert.equal(agentField(list, ''), undefined);
     assert.equal(agentField(list, 'codex'), undefined, 'a value nobody could pick is not sent');
     // The request as create.js builds it: the key is absent, not empty.
@@ -87,34 +86,45 @@ test('two agents: the control, the first selected, labels as text', () => {
   assert.equal(doc.getElementById('agent-option').classList.contains('hidden'), false);
   assert.deepEqual(sel.children.map(o => [o.value, o.textContent]), [['claude', 'Claude Code'], ['codex', HOSTILE]]);
   assert.equal(sel.value, 'claude');
-  assert.equal(doc.getElementById('rc-box').disabled, false);
+  assert.equal(doc.getElementById('rc-option').classList.contains('hidden'), false);
 });
 
-test('an agent turns off, unticks and explains what it does not have; Claude Code gives it back', () => {
+test('an option the agent does not have is not in the dialog, and is unticked; Claude Code gives it back', () => {
   const { agentList, fillAgentField, applyAgentChoice } = create();
   const doc = page();
   const list = agentList(TWO);
   fillAgentField(doc, list);
   const rc = doc.getElementById('rc-box');
   const chrome = doc.getElementById('chrome-box');
+  const shown = id => !doc.getElementById(id).classList.contains('hidden');
   rc.checked = true;
   chrome.checked = true;
 
   applyAgentChoice(doc, list, 'codex');
-  for (const box of [rc, chrome]) assert.deepEqual([box.disabled, box.checked], [true, false]);
-  assert.ok(doc.getElementById('rc-option').classList.contains('create-opt-off'));
-  assert.ok(doc.getElementById('chrome-option').classList.contains('create-opt-off'));
-  assert.equal(doc.getElementById('rc-reason').textContent, 'Remote Control is a Claude Code feature');
-  assert.equal(doc.getElementById('rc-reason').hidden, false);
-  assert.equal(doc.getElementById('chrome-reason').textContent, HOSTILE, 'the reason is text, whatever it holds');
+  assert.deepEqual([shown('rc-option'), shown('chrome-option')], [false, false]);
+  assert.deepEqual([rc.checked, chrome.checked], [false, false], 'nothing is sent for a hidden option');
 
   applyAgentChoice(doc, list, 'claude');
-  for (const box of [rc, chrome]) assert.deepEqual([box.disabled, box.checked], [false, false], 'enabled, and not ticked for the person');
-  for (const id of ['rc-option', 'chrome-option']) assert.equal(doc.getElementById(id).classList.contains('create-opt-off'), false);
-  for (const id of ['rc-reason', 'chrome-reason']) {
-    assert.equal(doc.getElementById(id).textContent, '');
-    assert.equal(doc.getElementById(id).hidden, true);
+  assert.deepEqual([shown('rc-option'), shown('chrome-option')], [true, true]);
+  assert.deepEqual([rc.checked, chrome.checked], [false, false], 'shown again, and not ticked for the person');
+
+  // One feature only: the other option stays, with its tick.
+  const one = agentList({ agents: [TWO.agents[0], { id: 'x', label: 'X', unsupported: [{ feature: 'chrome', reason: 'no' }] }] });
+  rc.checked = true;
+  applyAgentChoice(doc, one, 'x');
+  assert.deepEqual([shown('rc-option'), rc.checked, shown('chrome-option')], [true, true, false]);
+});
+
+test('no reason is shown, and nothing else shows or hides these options', () => {
+  const html = read('index.html');
+  const css = read('app.css');
+  const src = read('js/create.js');
+  for (const gone of ['rc-reason', 'chrome-reason', 'create-opt-off', 'create-opt-reason']) {
+    for (const [name, text] of [['index.html', html], ['app.css', css], ['create.js', src]]) assert.ok(!text.includes(gone), `${gone} in ${name}`);
   }
+  // The agent's rule is the only one: a second toggle of an option would have
+  // to be combined with it in applyAgentChoice.
+  for (const id of ['rc-option', 'chrome-option']) assert.equal(src.split(`'${id}'`).length - 1, 1, id);
 });
 
 test('the request carries agent whenever the control is shown, Claude Code too', () => {
@@ -129,7 +139,7 @@ test('the request carries agent whenever the control is shown, Claude Code too',
   assert.match(src, /body = \{ name, path, mounts, ports, template, remote_control, chrome, kit_mounts \};/, 'no agent key in the body as built');
 });
 
-test('every option an agent can turn off is in the dialog, with a line for its reason', () => {
+test('every option an agent can turn off is in the dialog', () => {
   const { AGENT_FEATURE_OPTS } = create();
   const html = read('index.html');
   assert.deepEqual(Object.keys(AGENT_FEATURE_OPTS), ['remote_control', 'chrome']);

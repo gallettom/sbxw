@@ -556,7 +556,8 @@ function openModal() {
 // have: `agents: [{ id, label, unsupported: [{ feature, reason }] }]`, the
 // default first. Fewer than two (an older daemon sends none): no control, and
 // the dialog and its request are what they were before the control existed.
-// Labels and reasons are the daemon's words: text, never HTML.
+// Labels are the daemon's words: text, never HTML. Its reasons are not shown:
+// an option the chosen agent does not have is not in the dialog at all.
 // BEGIN create-agent rules: no page; tests/js/create-agent.test.mjs runs them.
 // What the daemon's answer holds, kept only where it has the shape above.
 function agentList(data) {
@@ -584,27 +585,24 @@ function agentField(list, picked) {
 }
 
 // The dialog's options an agent may not have: feature word, then the ids of
-// the option, its box and the line for the reason. `api_key`, `threads` and
-// `lead` have no control in this dialog.
+// the option and its box. `api_key`, `threads` and `lead` have no control in
+// this dialog.
 const AGENT_FEATURE_OPTS = {
-  remote_control: ['rc-option', 'rc-box', 'rc-reason'],
-  chrome: ['chrome-option', 'chrome-box', 'chrome-reason'],
+  remote_control: ['rc-option', 'rc-box'],
+  chrome: ['chrome-option', 'chrome-box'],
 };
 
-// Grey out, untick and explain each option the picked agent does not have;
-// give back the others. A box the person ticked is not ticked again.
+// Take out of the dialog each option the picked agent does not have, unticked
+// so nothing is sent for it; put back the others. A box the person ticked is
+// not ticked again. Nothing else shows or hides these two options: a second
+// rule for one of them must be combined here, shown only when both allow it.
 function applyAgentChoice(doc, list, picked) {
   const agent = list.find(a => a.id === picked);
-  const off = new Map((agent ? agent.unsupported : []).map(u => [u.feature, u.reason]));
-  for (const [feature, [optId, boxId, reasonId]] of Object.entries(AGENT_FEATURE_OPTS)) {
+  const off = new Set((agent ? agent.unsupported : []).map(u => u.feature));
+  for (const [feature, [optId, boxId]] of Object.entries(AGENT_FEATURE_OPTS)) {
     const is = off.has(feature);
-    const box = doc.getElementById(boxId);
-    const note = doc.getElementById(reasonId);
-    box.disabled = is;
-    if (is) box.checked = false;
-    doc.getElementById(optId).classList.toggle('create-opt-off', is);
-    note.textContent = is ? off.get(feature) : '';
-    note.hidden = !is || !off.get(feature);
+    if (is) doc.getElementById(boxId).checked = false;
+    doc.getElementById(optId).classList.toggle('hidden', is);
   }
 }
 

@@ -337,8 +337,9 @@
         <div class="create-optional" role="group" aria-labelledby="create-optional-title">
           <div class="create-optional-title" id="create-optional-title">Optional</div>
           <!-- Which agent the sandbox runs. Shown by /js/create.js only when
-               the daemon offers more than one; its choices, labels and the
-               reasons under the options below are the daemon's words. -->
+               the daemon offers more than one; its choices and labels are the
+               daemon's words. An option below that the chosen agent does not
+               have is hidden. -->
           <div class="create-opt hidden" id="agent-option">
             <label class="create-opt-text" for="inp-agent">
               <span class="create-opt-title">Agent</span>
@@ -426,9 +427,8 @@
               <span class="create-opt-desc">Use this sandbox from claude.ai/code or the Claude app.
                 Needs <code>sbx settings set claude.remoteControl true</code> once
                 (before sbx 0.53: <code>/login</code> in its pane instead).</span>
-              <span class="create-opt-reason" id="rc-reason" hidden></span>
             </span>
-            <input type="checkbox" id="rc-box" aria-describedby="rc-reason"
+            <input type="checkbox" id="rc-box"
                    title="sbx 0.53 supplies Remote Control's credentials from the host; an older sbx gets a sandbox with no token, which logs in itself">
           </label>
 
@@ -441,9 +441,8 @@
               <span class="create-opt-desc" id="chrome-desc">The agent opens and reads tabs in your browser.
                 Needs the Claude extension, a subscription login (an API key alone is refused) and
                 <code>sbx settings set claude.chrome true</code> once.</span>
-              <span class="create-opt-reason" id="chrome-reason" hidden></span>
             </span>
-            <input type="checkbox" id="chrome-box" aria-describedby="chrome-desc chrome-reason">
+            <input type="checkbox" id="chrome-box" aria-describedby="chrome-desc">
           </label>
 
           <!-- With `template = "auto"`: save this very sandbox as the
