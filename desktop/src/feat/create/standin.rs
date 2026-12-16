@@ -6,7 +6,9 @@
 //! Fixture keys (all optional), in the fixture's `daemon` object:
 //! * `fs_tree`: `{folder: [sub-folder names]}` (default: a small tree under `/home/you`);
 //! * keys in their route's shape: `favourites` (`GET /api/fs/favourites`),
-//!   `kit_mounts` (`GET /api/kit-mounts`), `template_status`; `remote_hosts`
+//!   `kit_mounts` (`GET /api/kit-mounts`), `template_status` (with its
+//!   `agents`, the create dialog's Agent control; a created sandbox is
+//!   listed with the `agent` its request named); `remote_hosts`
 //!   is desktop-setup's Data (`GET /api/remote-hosts`, `{ok, hosts}`), served
 //!   by the core, not here;
 //! * `create_consent`: `{config, grants}`: a create is refused with 409
@@ -213,7 +215,8 @@ fn add_sandbox(data: &mut J, name: &str, b: &J, chat: bool) {
     let ws = if chat { format!("/tmp/sbxw-chat/{name}") } else { b["path"].as_str().unwrap_or("").to_string() };
     if let Some(a) = data["sandboxes"].as_array_mut() {
         if !a.iter().any(|x| x["name"] == name) {
-            a.push(json!({ "name": name, "agent": "claude", "status": "running", "workspace": ws, "chat": chat }));
+            // The agent asked for (the dialog's control), else Claude Code.
+            a.push(json!({ "name": name, "agent": b["agent"].as_str().unwrap_or("claude"), "status": "running", "workspace": ws, "chat": chat }));
         }
     }
 }

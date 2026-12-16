@@ -1,6 +1,8 @@
 {
   "daemon": {
     "create": {
+      "agent": null,
+      "agents": [],
       "can_add_repo": false,
       "can_create": true,
       "carve_parents": [
@@ -32,6 +34,7 @@
       "chat_suggestion": "",
       "chrome": true,
       "create_problem": null,
+      "denied": [],
       "dialog": "workspace",
       "error": null,
       "favourites": [
@@ -111,7 +114,8 @@
       "template": {
         "help": "sbxw-auto:7 is out of date (sbx 0.52.1 → 0.53.0).",
         "note": "Wait for this sandbox to be saved as the starting point. Left unticked, it opens now and the template is built in the background."
-      }
+      },
+      "unsupported": {}
     },
     "sandboxes": [
       {

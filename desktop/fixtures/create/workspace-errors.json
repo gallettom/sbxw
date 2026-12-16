@@ -1,6 +1,8 @@
 {
   "daemon": {
     "create": {
+      "agent": null,
+      "agents": [],
       "can_add_repo": false,
       "can_create": false,
       "carve_parents": [
@@ -28,6 +30,7 @@
       "chat_suggestion": "",
       "chrome": false,
       "create_problem": "\"docs\" already exists: pick another name",
+      "denied": [],
       "dialog": "workspace",
       "error": "Could not update favourites: '/home/you/nope' is not a folder",
       "favourites": [
@@ -97,7 +100,8 @@
           "readonly": true
         }
       ],
-      "template": null
+      "template": null,
+      "unsupported": {}
     },
     "sandboxes": [
       {

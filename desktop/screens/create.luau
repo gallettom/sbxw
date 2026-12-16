@@ -278,6 +278,42 @@ local function kit_folders(c)
   return column(kids)
 end
 
+-- The agent the sandbox runs, from the daemon's list (data.create.agents:
+-- two or more, else no control). Labels are the daemon's words.
+local AGENT_MARKS = { { "claude", "mark-claude" }, { "codex", "mark-openai" }, { "gemini", "mark-google-gemini" } }
+local function agent_field(c, short, under)
+  local agents = c.agents or {}
+  if #agents < 2 then return false end
+  local kids = { gap = 2, key = "create-agent" }
+  for _, a in ipairs(agents) do
+    local mark = nil
+    for _, m in ipairs(AGENT_MARKS) do
+      if string.find(string.lower(a.id), m[1], 1, true) then mark = m[2] end
+    end
+    kids[#kids + 1] = button{ a.label, icon = mark, key = "create-agent-" .. a.id, variant = a.chosen and "primary" or "ghost",
+      on = "agent", arg = a.id, help = a.chosen and "The agent this sandbox runs" or ("Run " .. a.label .. " in this sandbox") }
+  end
+  if short then return row{ w = "full", gap = 8, title("Agent"), spacer{}, row(kids) } end
+  return column{ w = "full", gap = under, title("Agent"), row(kids) }
+end
+
+-- A box for a feature of the agent. One the chosen agent does not have
+-- (data.create.unsupported[field], the daemon's reason) is greyed and off,
+-- with that reason in place of its description.
+local function feature(c, t, desc, field, key)
+  local why = (c.unsupported or {})[field]
+  if not why then
+    return option(t, desc, checkbox{ "", value = c[field], on = "toggle", arg = field, key = key })
+  end
+  return row{ w = "full", gap = 12, align = "start",
+    column{ grow = 1, gap = 2,
+      text{ t, weight = "medium", color = "text-muted" },
+      text{ why, key = key .. "-why", size = "caption", color = "text-muted", truncate = true, help = why },
+    },
+    checkbox{ "", value = false, disabled = true, key = key, help = why },
+  }
+end
+
 local function workspace(c, short)
   local gap, under = short and 12 or 16, short and 4 or 8
   local host = false
@@ -291,6 +327,7 @@ local function workspace(c, short)
   local rule = "Lowercase letters, digits and dashes."
   local body = { gap = gap, w = "full", key = "create-scroll", grow = 1,
     host,
+    agent_field(c, short, under),
     column{ w = "full", gap = under,
       short and row{ w = "full", gap = 8, title("Name"), text{ rule, size = "caption", color = "text-muted", truncate = true, grow = 1, min_w = 0, help = rule } } or title("Name"),
       input{ id = "create-name", value = c.name, placeholder = "my-project", on = "set", arg = "name", large = true },
@@ -305,10 +342,10 @@ local function workspace(c, short)
     carves(c),
     ports(c),
     kit_folders(c),
-    option("Remote control", "Use this sandbox from claude.ai/code or the Claude app. Needs `sbx settings set claude.remoteControl true` once (before sbx 0.53: /login in its pane instead).",
-      checkbox{ "", value = c.remote_control, on = "toggle", arg = "remote_control", key = "create-rc" }),
-    option("Claude in Chrome", "The agent opens and reads tabs in your browser. Needs the Claude extension, a subscription login (an API key alone is refused) and `sbx settings set claude.chrome true` once.",
-      checkbox{ "", value = c.chrome, on = "toggle", arg = "chrome", key = "create-chrome" }),
+    feature(c, "Remote control", "Use this sandbox from claude.ai/code or the Claude app. Needs `sbx settings set claude.remoteControl true` once (before sbx 0.53: /login in its pane instead).",
+      "remote_control", "create-rc"),
+    feature(c, "Claude in Chrome", "The agent opens and reads tabs in your browser. Needs the Claude extension, a subscription login (an API key alone is refused) and `sbx settings set claude.chrome true` once.",
+      "chrome", "create-chrome"),
     (c.template and not c.remote) and option("Rebuild the starting template", c.template.note,
       checkbox{ "", value = c.rebuild, on = "toggle", arg = "rebuild", key = "create-rebuild", help = c.template.help }) or false,
   }
@@ -362,6 +399,7 @@ return {
       if v ~= nil and v ~= "" then args.value = v end
       return intent("create_set", args)
     end,
+    agent = function(_, id) return intent("create_agent", { agent = id }) end,
     toggle = function(_, field, on) return intent("create_toggle", { field = field, on = on }) end,
     create = function() return intent("create_submit") end,
     chat = function() return intent("create_chat") end,
