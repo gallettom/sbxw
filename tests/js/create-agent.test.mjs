@@ -27,7 +27,8 @@ const create = () => load('js/create.js', '// BEGIN create-agent rules', '// END
 function page() {
   const els = new Map();
   const el = id => {
-    const classes = new Set(id === 'agent-option' ? ['hidden'] : []);
+    // As index.html has them: the Agent row and the template box start hidden.
+    const classes = new Set(id === 'agent-option' || id === 'tpl-force' ? ['hidden'] : []);
     return {
       id, checked: false, textContent: '', value: '', children: [],
       classList: {
@@ -44,6 +45,9 @@ function page() {
   };
 }
 
+// On screen: neither its own rule (`hidden`) nor the agent's (`agent-off`) took it out.
+const shownIn = doc => id => { const c = doc.getElementById(id).classList; return !c.contains('hidden') && !c.contains('agent-off'); };
+
 const HOSTILE = '<img src=x onerror=alert(1)>';
 const TWO = { auto: false, agents: [
   { id: 'claude', label: 'Claude Code', unsupported: [] },
@@ -51,6 +55,7 @@ const TWO = { auto: false, agents: [
     { feature: 'remote_control', reason: 'Remote Control is a Claude Code feature' },
     { feature: 'chrome', reason: HOSTILE },
     { feature: 'threads', reason: 'not built yet' },
+    { feature: 'template', reason: 'no template' },
     { feature: 'api_key', reason: 'no key' },
   ] },
 ] };
@@ -66,7 +71,7 @@ test('no agents, or one: no control, nothing disabled, no agent in the request',
     fillAgentField(doc, list);
     assert.ok(doc.getElementById('agent-option').classList.contains('hidden'), JSON.stringify(data));
     assert.equal(doc.getElementById('inp-agent').children.length, 0);
-    for (const id of ['rc-option', 'chrome-option']) assert.equal(doc.getElementById(id).classList.contains('hidden'), false);
+    for (const id of ['rc-option', 'chrome-option']) assert.equal(shownIn(doc)(id), true);
     assert.equal(agentField(list, ''), undefined);
     assert.equal(agentField(list, 'codex'), undefined, 'a value nobody could pick is not sent');
     // The request as create.js builds it: the key is absent, not empty.
@@ -86,7 +91,7 @@ test('two agents: the control, the first selected, labels as text', () => {
   assert.equal(doc.getElementById('agent-option').classList.contains('hidden'), false);
   assert.deepEqual(sel.children.map(o => [o.value, o.textContent]), [['claude', 'Claude Code'], ['codex', HOSTILE]]);
   assert.equal(sel.value, 'claude');
-  assert.equal(doc.getElementById('rc-option').classList.contains('hidden'), false);
+  assert.equal(shownIn(doc)('rc-option'), true);
 });
 
 test('an option the agent does not have is not in the dialog, and is unticked; Claude Code gives it back', () => {
@@ -96,7 +101,7 @@ test('an option the agent does not have is not in the dialog, and is unticked; C
   fillAgentField(doc, list);
   const rc = doc.getElementById('rc-box');
   const chrome = doc.getElementById('chrome-box');
-  const shown = id => !doc.getElementById(id).classList.contains('hidden');
+  const shown = shownIn(doc);
   rc.checked = true;
   chrome.checked = true;
 
@@ -115,15 +120,48 @@ test('an option the agent does not have is not in the dialog, and is unticked; C
   assert.deepEqual([shown('rc-option'), rc.checked, shown('chrome-option')], [true, true, false]);
 });
 
-test('no reason is shown, and nothing else shows or hides these options', () => {
+test('the template box is on screen only when its own rule and the agent both allow it', () => {
+  const { agentList, fillAgentField, applyAgentChoice } = create();
+  const list = agentList(TWO);
+  // What showTemplateForce does to the box: `hidden` off when `template = "auto"` offers it.
+  for (const offered of [false, true]) {
+    for (const agentFirst of [false, true]) {
+      const doc = page();
+      const shown = shownIn(doc);
+      const opt = doc.getElementById('tpl-force');
+      const box = doc.getElementById('tpl-force-box');
+      fillAgentField(doc, list);
+      const offer = () => { if (offered) opt.classList.toggle('hidden', false); };
+      if (!agentFirst) offer();
+      box.checked = true;
+      applyAgentChoice(doc, list, 'codex');
+      if (agentFirst) offer(); // the status answer arrives after the pick
+      const why = `offered ${offered}, agent first ${agentFirst}`;
+      assert.equal(shown('tpl-force'), false, why);
+      assert.equal(box.checked, false, `${why}: unticked, so the request says template "default"`);
+      applyAgentChoice(doc, list, 'claude');
+      assert.equal(shown('tpl-force'), offered, `${why}: back to its own rule alone`);
+      assert.equal(opt.classList.contains('hidden'), !offered, 'the agent never touches the box\'s own class');
+    }
+  }
+  const src = read('js/create.js');
+  assert.match(src, /const forced = !tplForce\.classList\.contains\('hidden'\) && !tplForce\.classList\.contains\('agent-off'\) && tplForceBox\.checked;/);
+  assert.match(read('app.css'), /\.create-opt\.hidden, \.create-opt\.agent-off \{ display: none; \}/);
+});
+
+test('no reason is shown, and the agent\'s rule keeps to its own class', () => {
   const html = read('index.html');
   const css = read('app.css');
   const src = read('js/create.js');
   for (const gone of ['rc-reason', 'chrome-reason', 'create-opt-off', 'create-opt-reason']) {
     for (const [name, text] of [['index.html', html], ['app.css', css], ['create.js', src]]) assert.ok(!text.includes(gone), `${gone} in ${name}`);
   }
-  // The agent's rule is the only one: a second toggle of an option would have
-  // to be combined with it in applyAgentChoice.
+  // Between the markers, an option's `hidden` is set for the Agent row alone:
+  // every other option is taken out with `agent-off`, beside its own rule.
+  const rules = src.slice(src.indexOf('// BEGIN create-agent rules'), src.indexOf('// END create-agent rules'));
+  assert.deepEqual([...rules.matchAll(/classList\.toggle\('(\w[\w-]*)'/g)].map(m => m[1]).sort(), ['agent-off', 'hidden']);
+  assert.match(rules, /getElementById\('agent-option'\)\.classList\.toggle\('hidden'/);
+  // Outside them, nothing shows or hides Remote control or Claude in Chrome.
   for (const id of ['rc-option', 'chrome-option']) assert.equal(src.split(`'${id}'`).length - 1, 1, id);
 });
 
@@ -142,7 +180,7 @@ test('the request carries agent whenever the control is shown, Claude Code too',
 test('every option an agent can turn off is in the dialog', () => {
   const { AGENT_FEATURE_OPTS } = create();
   const html = read('index.html');
-  assert.deepEqual(Object.keys(AGENT_FEATURE_OPTS), ['remote_control', 'chrome']);
+  assert.deepEqual(Object.keys(AGENT_FEATURE_OPTS), ['remote_control', 'chrome', 'template']);
   for (const ids of Object.values(AGENT_FEATURE_OPTS)) for (const id of ids) assert.ok(html.includes(`id="${id}"`), id);
   assert.ok(html.includes('id="agent-option"') && html.includes('id="inp-agent"'));
 });

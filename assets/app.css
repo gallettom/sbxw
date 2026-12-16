@@ -3272,7 +3272,7 @@
   .create-opt-full { grid-column: 1 / -1; }
   .create-opt-full:not(:empty) { margin-top: var(--sp-2); }
   .create-opt-check { cursor: pointer; }
-  .create-opt.hidden { display: none; }
+  .create-opt.hidden, .create-opt.agent-off { display: none; }
   .create-opt-check:hover .create-opt-title { color: var(--c-text-bright); }
   .create-opt-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--c-green); cursor: pointer; }
   /* The Agent control. */

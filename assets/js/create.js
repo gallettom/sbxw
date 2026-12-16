@@ -590,19 +590,22 @@ function agentField(list, picked) {
 const AGENT_FEATURE_OPTS = {
   remote_control: ['rc-option', 'rc-box'],
   chrome: ['chrome-option', 'chrome-box'],
+  template: ['tpl-force', 'tpl-force-box'],
 };
 
 // Take out of the dialog each option the picked agent does not have, unticked
 // so nothing is sent for it; put back the others. A box the person ticked is
-// not ticked again. Nothing else shows or hides these two options: a second
-// rule for one of them must be combined here, shown only when both allow it.
+// not ticked again. The agent's rule has a class of its own, `agent-off`, and
+// never touches `hidden`: an option with a rule of its own (the template box,
+// `hidden` unless `template = "auto"` offers it, see showTemplateForce) is on
+// screen only when both allow it, whichever was decided first.
 function applyAgentChoice(doc, list, picked) {
   const agent = list.find(a => a.id === picked);
   const off = new Set((agent ? agent.unsupported : []).map(u => u.feature));
   for (const [feature, [optId, boxId]] of Object.entries(AGENT_FEATURE_OPTS)) {
     const is = off.has(feature);
     if (is) doc.getElementById(boxId).checked = false;
-    doc.getElementById(optId).classList.toggle('hidden', is);
+    doc.getElementById(optId).classList.toggle('agent-off', is);
   }
 }
 
@@ -1096,7 +1099,8 @@ document.getElementById('modal-create').addEventListener('click', async () => {
   // from sbx's image. The box is for the person who wants this very sandbox
   // saved as the template, and waits for it. The template is this machine's
   // sbx's: not a remote host's.
-  const forced = !tplForce.classList.contains('hidden') && tplForceBox.checked;
+  // (Unticked when the picked agent has no template: `default` is sent.)
+  const forced = !tplForce.classList.contains('hidden') && !tplForce.classList.contains('agent-off') && tplForceBox.checked;
   const remote_control = document.getElementById('rc-box').checked;
   const chrome = document.getElementById('chrome-box').checked;
   const template = !createRemote() && forced ? 'rebuild' : 'default';
