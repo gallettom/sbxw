@@ -299,7 +299,7 @@ function createPane(index) {
       <div class="mode-switch" role="tablist">
         <!-- The word is wrapped so a narrow pane can drop it and keep the
              glyph, which carries the mode on its own (see app.css). -->
-        <button class="mode-btn active" data-mode="claude" title="Claude" aria-label="Claude">✦<span class="mode-word"> Claude</span></button>
+        <button class="mode-btn active" data-mode="claude" title="Claude" aria-label="Claude">✦<span class="mode-word main-tab-word"> Claude</span></button>
         <button class="mode-btn" data-mode="thread" title="Thread: another Claude session in this sandbox, in a git worktree and branch of its own" aria-label="Thread">⑂<span class="mode-word"> Thread</span></button>
         <button class="mode-btn" data-mode="bash" title="Bash" aria-label="Bash">❯<span class="mode-word"> Bash</span></button>
       </div>
@@ -642,6 +642,9 @@ function applyFocusHighlight() {
       && (h.thread === null ? b.hasAttribute('data-main') : b.dataset.thread === h.thread);
     b.classList.toggle('focused', on);
   });
+  // A sidebar rebuild is also when the sandbox list, and so a pane's agent,
+  // was read again.
+  paintMainTabs();
 }
 
 // The pane a sidebar click landed on, made to catch the eye: one short pulse
@@ -1096,6 +1099,33 @@ function rowClickTarget(vis, focused, name) {
 // toggles (which would otherwise point at the pseudo-sandbox it is filed under)
 // to read a map from. One function because three paths set this: connecting a
 // pane, emptying one, and shifting a live session into one when a pane closes.
+// BEGIN main tab word: no DOM; tests/js/create-agent.test.mjs runs it.
+// The word on a main pane's first tab: the agent its sandbox runs. `agent` is
+// the `agent` of the sandbox's row (sbx's word), `agents` the daemon's list
+// with its labels (create.js). A Claude Code sandbox, and a row that names no
+// agent, read "Claude" as they always did; an agent of the list reads its
+// label; any other reads its own name, which is data: set as text only.
+function mainTabWord(agent, agents) {
+  if (typeof agent !== 'string' || !agent || agent === 'claude') return 'Claude';
+  const known = (Array.isArray(agents) ? agents : []).find(a => a && a.id === agent);
+  return known && typeof known.label === 'string' && known.label ? known.label : agent;
+}
+// END main tab word
+
+function paintMainTab(idx) {
+  const pane = panes[idx];
+  const btn = pane?.el?.querySelector('.mode-btn[data-mode="claude"]');
+  if (!btn) return;
+  const row = pane.sandbox && typeof sandboxes !== 'undefined' ? sandboxes.find(s => s.name === pane.sandbox) : null;
+  const word = mainTabWord(row && row.agent, typeof createAgents !== 'undefined' ? createAgents : []);
+  btn.querySelector('.main-tab-word').textContent = ` ${word}`;
+  btn.title = word;
+  btn.setAttribute('aria-label', word);
+}
+
+// Every pane's tab again: the sandbox list or the agents' labels were read.
+function paintMainTabs() { panes.forEach((_, i) => paintMainTab(i)); }
+
 function applyPaneChrome(idx, name) {
   const monitor = name === MONITOR_SANDBOX;
   const label = document.getElementById(`plabel-${idx}`);
@@ -1126,6 +1156,7 @@ function applyPaneChrome(idx, name) {
   closeBtn.title = same ? 'Close this session: stop it; the main checkout stays as it is'
     : 'Close this thread: stop it, remove its worktree, and its branch';
   document.getElementById(`psessions-${idx}`).hidden = !name || monitor;
+  paintMainTab(idx);
   applyRemoteButton(idx);
 }
 

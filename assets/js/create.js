@@ -551,6 +551,96 @@ function openModal() {
   inpName.focus();
 }
 
+// ── Which agent ───────────────────────────────────────────────────────────
+// The daemon says which agents a sandbox can run, and what each one does not
+// have: `agents: [{ id, label, unsupported: [{ feature, reason }] }]`, the
+// default first. Fewer than two (an older daemon sends none): no control, and
+// the dialog and its request are what they were before the control existed.
+// Labels and reasons are the daemon's words: text, never HTML.
+// BEGIN create-agent rules: no page; tests/js/create-agent.test.mjs runs them.
+// What the daemon's answer holds, kept only where it has the shape above.
+function agentList(data) {
+  const out = [];
+  for (const a of data && Array.isArray(data.agents) ? data.agents : []) {
+    if (!a || typeof a.id !== 'string' || !a.id || out.some(o => o.id === a.id)) continue;
+    const unsupported = (Array.isArray(a.unsupported) ? a.unsupported : [])
+      .filter(u => u && typeof u.feature === 'string')
+      .map(u => ({ feature: u.feature, reason: typeof u.reason === 'string' ? u.reason : '' }));
+    out.push({ id: a.id, label: typeof a.label === 'string' && a.label ? a.label : a.id, unsupported });
+  }
+  return out;
+}
+
+// The choice is offered only when there is one to make.
+const agentOffered = list => list.length > 1;
+
+// The `agent` of the create request: the control's value whenever the control
+// is shown, the default too. Without the field the daemon takes the `agent`
+// of the workspace's sbxw.toml, so a dialog showing Claude Code could create
+// another agent's sandbox. Not shown (an older daemon): nothing is sent, and
+// the request is what it always was.
+function agentField(list, picked) {
+  return agentOffered(list) && list.some(a => a.id === picked) ? picked : undefined;
+}
+
+// The dialog's options an agent may not have: feature word, then the ids of
+// the option, its box and the line for the reason. `api_key`, `threads` and
+// `lead` have no control in this dialog.
+const AGENT_FEATURE_OPTS = {
+  remote_control: ['rc-option', 'rc-box', 'rc-reason'],
+  chrome: ['chrome-option', 'chrome-box', 'chrome-reason'],
+};
+
+// Grey out, untick and explain each option the picked agent does not have;
+// give back the others. A box the person ticked is not ticked again.
+function applyAgentChoice(doc, list, picked) {
+  const agent = list.find(a => a.id === picked);
+  const off = new Map((agent ? agent.unsupported : []).map(u => [u.feature, u.reason]));
+  for (const [feature, [optId, boxId, reasonId]] of Object.entries(AGENT_FEATURE_OPTS)) {
+    const is = off.has(feature);
+    const box = doc.getElementById(boxId);
+    const note = doc.getElementById(reasonId);
+    box.disabled = is;
+    if (is) box.checked = false;
+    doc.getElementById(optId).classList.toggle('create-opt-off', is);
+    note.textContent = is ? off.get(feature) : '';
+    note.hidden = !is || !off.get(feature);
+  }
+}
+
+// The control itself: one option per agent, the first selected.
+function fillAgentField(doc, list) {
+  const sel = doc.getElementById('inp-agent');
+  const shown = agentOffered(list);
+  doc.getElementById('agent-option').classList.toggle('hidden', !shown);
+  sel.replaceChildren(...(shown ? list : []).map(a => {
+    const o = doc.createElement('option');
+    o.value = a.id;
+    o.textContent = a.label;
+    return o;
+  }));
+  if (shown) sel.value = list[0].id;
+  applyAgentChoice(doc, list, shown ? list[0].id : '');
+}
+// END create-agent rules
+
+// The last list read: the top-level `agents` of `GET /api/template/status`,
+// the answer the dialog already asks for when it opens (showTemplateForce).
+// panes.js names a main pane's tab from it (mainTabWord).
+let createAgents = [];
+const inpAgent = document.getElementById('inp-agent');
+const pickedAgent = () => (agentOffered(createAgents) ? inpAgent.value : '');
+
+// `status` is that answer, or null when it could not be read.
+function showAgents(status) {
+  createAgents = agentList(status);
+  fillAgentField(document, createAgents);
+  if (typeof paintMainTabs === 'function') paintMainTabs();
+}
+inpAgent.addEventListener('change', () => applyAgentChoice(document, createAgents, inpAgent.value));
+// Once at load too: a pane's tab needs an agent's label before the dialog opens.
+fetch('/api/template/status').then(r => r.json()).then(showAgents, () => {});
+
 // The "rebuild" box, offered with `template = "auto"`: save the sandbox being
 // created as the template, and wait for it. Left alone, an up-to-date
 // template is used, and a missing or out-of-date one is rebuilt by the daemon
@@ -562,7 +652,9 @@ async function showTemplateForce() {
   tplForceBox.checked = false;
   tplForce.classList.add('hidden');
   let status;
-  try { status = await (await fetch('/api/template/status')).json(); } catch (_) { return; }
+  fillAgentField(document, []); // today's dialog until the daemon answers
+  try { status = await (await fetch('/api/template/status')).json(); } catch (_) { showAgents(null); return; }
+  showAgents(status);
   const t = status && status.auto && status.template;
   if (!t) return;
   const note = document.getElementById('tpl-force-note');
@@ -1010,6 +1102,7 @@ document.getElementById('modal-create').addEventListener('click', async () => {
   const remote_control = document.getElementById('rc-box').checked;
   const chrome = document.getElementById('chrome-box').checked;
   const template = !createRemote() && forced ? 'rebuild' : 'default';
+  const agent = agentField(createAgents, pickedAgent());
   closeModal();
 
   // The request, built once (a git URL cloned once): a Retry from the card of
@@ -1029,6 +1122,7 @@ document.getElementById('modal-create').addEventListener('click', async () => {
       if (!body) {
         body = { name, path, mounts, ports, template, remote_control, chrome, kit_mounts };
         if (carve.length) body.carve = carve; // nothing is sent without restrictions
+        if (agent) body.agent = agent; // whenever the Agent control is shown
       }
       bringUpRetries.set(name, bringUp);
       const data = await postBringUp('/api/sandboxes/create', body);
