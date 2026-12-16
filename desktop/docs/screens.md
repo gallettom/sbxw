@@ -3128,6 +3128,137 @@ cross `commits-sandbox-narrow-clear` runs `commits_branch_clear`).
 
 Commit messages are drawn as plain text: no pills, no Markdown, no links.
 
+### review
+
+The Review view: an **overlay** over the pane area (`Slot::Overlay`, title
+"Review"), opened by `review_open` on the diff of a plan's work: its CI
+branch (`source` `ci`) or one thread's branch (`thread:<name>`). The person
+reads the diff one file at a time, writes remarks on lines, hunks and files,
+sends them as a round to the lead or to one thread, sees each remark's
+outcome, and marks files viewed. Nothing here approves or merges: sending a
+round tells an agent what the person thinks and changes nothing else, and
+the overlay has no approval path and no input gate.
+
+Data: the daemon's review routes, all under
+`/api/sandboxes/:name/plans/:id/review/:source`, called by the feature
+(`feat/review`), never by the screen:
+
+| Call | When | Answer |
+|---|---|---|
+| `GET` (the prefix itself) | `review_open`, `review_reload`, a `plan` event for the open plan while the overlay shows (quiet), a refusal saying the diff moved | `{review}` whole: the remarks, the rounds, the files of the range with `viewed`, `files_more`, `progress`, `chapters`, `reanchored`, `unavailable` |
+| `GET .../file?path=` | A file opened; the open file again when the head moved | `{patch: {head, file, hunks, too_large}, viewed}` |
+| `POST .../remarks` | `review_remark_save` (a new remark), `review_comment`, `review_send` with a comment typed and not saved | `{remark, review}` |
+| `POST .../remarks/:remark` | `review_remark_save` (a draft edited: `{text}`), `review_to` (`{to}`, one call per draft) | `{review}` |
+| `POST .../remarks/:remark/drop` | `review_remark_drop`, `review_comment` with no words | `{review}` |
+| `POST .../send` | Confirm in the core's dialog (`review_send`): `{to}` | `{round, review}` |
+| `POST .../viewed` | `review_viewed`: `{path, head, viewed}` | `{review}` with `progress` |
+
+An answer after the first is laid over the review held: it replaces what it
+carries; the files, the chapters and the progress stay, each file's viewed
+mark read again from the answer's `viewed`. A refusal is shown as the
+daemon's words (a red line at the top, and a notice). A `409` (the head is
+not the review's any more) also reads the review again, and the open file
+when the head moved.
+
+`data.review_ui` (nothing while no review is open):
+
+| Key | Holds |
+|---|---|
+| `at` | `{sandbox, plan, source}` |
+| `label`, `plan_title`, `head` | The daemon's label ("the CI branch at 9f3c2ab"), the plan's title, the head's first 8 digits |
+| `loading`, `loaded`, `error`, `busy` | A first read under way; a review held; the last refusal; a save or a send under way |
+| `notice` | The moved head's line as the daemon gives it (`reanchored.line`: "The CI branch was rebuilt; 2 remarks outdated"), kept until a reload or another open |
+| `unavailable` | Why the diff cannot be read (the daemon's reason); no file then, the stored remarks still listed |
+| `empty` | The range holds no file |
+| `filter`, `groups`, `files_count`, `chapters`, `files_more` | The left column: `groups` (`{title, sentence, rest, files}`; one group with a nil `title` without chapters), each file `{path, label, status, added, removed, binary, viewed, open, remarks, drafts, part, fallback}`; 120 files a page (`more_rows`); `files_more`: the line said when the daemon left files out |
+| `progress` | The daemon's `{viewed, total, line}` ("7 of 12 files viewed") |
+| `file` | The open file: the row's keys, `loading`, `error`, `stale` (drawn from another head: being read again), `words` (too large, binary, no line changed: said in words), `hunks`, `cards` (remarks on the file), `compose`, `apart` (outdated remarks, with their quote), `lines_count`, `capped` |
+| `file.hunks[]` | `{i, header, cards, compose, groups}`; a group is one run of lines: `{kind (add, del, ctx), first, key, code, gutter, tones, cards, compose, note}`: `code` the lines as drawn, `gutter` the old number, the new number and the sign beside each, `tones` the tone of each line a remark is on, `cards` the remarks under its last line |
+| `compose` | The field: `{seq, kind, kind_label, file, where, lines, dropped, edit, at, initial, needs_words, stale, to_label}` |
+| `round` | The round being written: `{n, key, to, to_label, drafts, general, count, count_label, send_label, others, moving}`; `others`: the drafts to other addressees, listed apart |
+| `to_items` | The lead and the plan's threads |
+| `rounds`, `rounds_count`, `round_line`, `unanswered_line`, `counts` | The rounds sent, newest first (`{n, to_label, line, when, head, cards}`), 30 remarks a page; the daemon's lines |
+
+A card is a remark: `{id, n, kind, kind_label, tone, where, lines, file,
+quote, text, state (draft, sent, answered), state_label, to, to_label,
+outdated, passed_to, outcome: {label, tone, answer, by}}`. The outcome's
+words are the plan review's: Done, Partly, Not done, Question back.
+
+| Intent | Args | Effect |
+|---|---|---|
+| `review_open` | `sandbox`, `plan`, `source` (`ci` or `thread:<name>`) | Opens the overlay on that review and reads it; its first file opens. What another screen's button dispatches |
+| `review_reload` | | Reads the review and the open file again |
+| `review_file` | `path` | Opens one file (one at a time); only a path of the range |
+| `review_filter` | `text` | Filters the left column by a part of a path |
+| `review_more` | `what` (`files`, `lines`, `rounds`) | One more page |
+| `review_remark` | `kind` (`comment`, `unclear`, `split`, `hunk`, `file`), `key`, `from`, `end_key`, `to`, `hunk` | Starts a remark and opens the field: on the selected lines, on a hunk (`hunk`: its index), on the file. Nothing is saved yet |
+| `review_remark_edit` | `remark`, `at` (`file`, `round`) | Opens a draft's words in the field, where its card was pressed |
+| `review_remark_save` | `text` | Saves the remark being written, or the draft edited |
+| `review_remark_cancel` | | Closes the field |
+| `review_remark_drop` | `remark` | Drops a draft |
+| `review_comment` | `text` | Saves the round's general comment (no words: drops it) |
+| `review_to` | `to` (`lead`, `thread:<name>`) | Whom the round is for; its drafts are readdressed |
+| `review_send` | `comment` | The core's confirmation listing every remark of the round, then the send |
+| `review_viewed` | `path`, `on` | Marks a file viewed or not |
+
+All are direct. `review_send` answers with the core's `Confirm` (more
+confirmation than its risk asks, never less): the dialog lists every remark
+the round sends, each with its place, the lines it quotes and its words, and
+its Confirm runs the one call.
+
+**A selection becomes a remark.** The diff is one `selection_group`
+(`rv-diff`) with a `selection_menu` (Comment, unclear, split). Each run of
+lines is a row of two texts: the gutter (the numbers and the sign,
+`selectable = false`) and the code, keyed `rv-l-<hunk>-<first line>`, both
+wrapped, monospace and of one size so they stay line for line. A line longer
+than the column, or one holding characters that are not one cell wide, is
+alone in its text, so its wrapping moves no number after it. The screen
+hands the menu's pick on as the first and the last such text touched and
+the bytes in each; the feature walks the lines as drawn to find the lines
+selected (`model::anchor`). The side is `new` when an added line is selected
+(its added and context lines), else `old` when a removed line is (removed
+and context), else `new`; the lines are that side's numbers, and the quote
+is the exact text of those lines as the patch has them, one per line (a tab
+is drawn as spaces and a control character as its picture, never quoted
+so). A selection across two hunks is refused in words. Lines of the other
+side are left out, and the field says how many, with the side and lines the
+remark is really on ("lines 14-16", "line 46, old side"); the card says
+them too.
+
+**Words are never lost.** The words typed in the field live in the screen's
+state, named by `compose.seq`: the same while the person picks other lines
+for the remark they are writing, a new one after a save. The general
+comment's typed words are named by `round.key`. A quiet re-read (a `plan`
+event) keeps the open file, the field and both. When the head moves under a
+remark being written, the field stays with its words, says to select the
+lines again, and saves nothing until they are.
+
+**One round, one addressee.** The round being written is the drafts
+addressed to `round.to` (the lead by default). Changing To readdresses
+them one call at a time; if one is refused, the round stays the old
+addressee's, and the overlay says which remarks stayed and which went, with
+the daemon's words. Drafts to another addressee are listed apart, under the
+round, and are not sent with it.
+
+**No review open** (the overlay restored, or opened from the palette): the
+screen lists the reviews the plans already hold (`data.plans[].reviews`),
+each row running `review_open`.
+
+Everything drawn is data: the person's words, the quoted lines, paths, hunk
+headers, chapter titles and the agents' answers are plain text, with no
+pills, no Markdown and no links made from them.
+
+Limits: 120 files a page, 600 lines of the open file a page, a run of 200
+lines a text, 800 runs drawn at most (then the rest is said, with `git
+diff`), 30 remarks of sent rounds a page; a file the daemon finds too large
+(256 KiB, 6000 lines) and a binary file are said in words.
+
+Fixtures: `fixtures/review/` (`gen.py` writes them): `chapters`, `files`,
+`remarks`, `outdated`, `too-large`, `binary`, `moved`, `unavailable`,
+`empty`. Each holds the daemon's answers (`daemon.review["<sandbox>/<plan>/
+<source>"] = {review, patches}`), which the feature's stand-in serves as the
+seven routes, refusing in the daemon's words.
+
 ### board
 
 Shown to the person as the **Dashboard** (`board::TITLE`): the rail entry,
