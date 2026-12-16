@@ -772,16 +772,37 @@ impl App {
         Ok((name, !exists, None))
     }
 
-    pub async fn threads(&self, sandbox: &SandboxRef) -> ThreadsView {
+    /// The thread worktrees `sandbox` shows: every one under its workspace
+    /// ([`git::thread_worktrees`], read from the disk, so shared by every
+    /// sandbox on that folder), or none when its agent has no threads. A
+    /// worktree found there belongs to another sandbox on the same
+    /// workspace: no row, no graph, no shortcut for it. What may be deleted
+    /// is not asked here.
+    pub async fn shown_thread_worktrees(&self, sandbox: &SandboxRef) -> Vec<(String, String)> {
+        if self.unsupported(sandbox, Feature::Threads).is_some() {
+            return vec![];
+        }
         let rec = self.store.get(sandbox);
         let recorded: BTreeMap<String, String> = rec.threads.iter().map(|(k, v)| (k.clone(), v.repo.clone())).collect();
-        let found = match &rec.workspace {
-            Some(ws) => match self.host_for(sandbox).await {
-                Ok(host) => git::thread_worktrees(&host, ws, &recorded).await,
-                Err(_) => vec![],
-            },
-            None => vec![],
-        };
+        match (&rec.workspace, self.host_for(sandbox).await) {
+            (Some(ws), Ok(host)) => git::thread_worktrees(&host, ws, &recorded).await,
+            _ => vec![],
+        }
+    }
+
+    pub async fn threads(&self, sandbox: &SandboxRef) -> ThreadsView {
+        // An agent without threads has none to list, whatever the workspace
+        // it shares with another sandbox holds: its main session only.
+        if self.unsupported(sandbox, Feature::Threads).is_some() {
+            return ThreadsView {
+                threads: vec![],
+                open: self.sessions.agents_open(&sandbox.to_string()),
+                max: self.config_for(sandbox).await.max_sessions(),
+            };
+        }
+        let rec = self.store.get(sandbox);
+        let recorded: BTreeMap<String, String> = rec.threads.iter().map(|(k, v)| (k.clone(), v.repo.clone())).collect();
+        let found = self.shown_thread_worktrees(sandbox).await;
         // A shared plan's worktree is not a thread; its threads have no
         // worktree of their own, so they are listed from the plan.
         let (teams, team_threads) = {
@@ -836,10 +857,8 @@ impl App {
 
     pub async fn worktree_graph(&self, sandbox: &SandboxRef) -> Result<(PathBuf, Vec<git::RepoBranches>), String> {
         let ws = self.store.workspace(sandbox).ok_or_else(|| format!("sbxw has no workspace recorded for '{sandbox}'"))?;
-        let rec = self.store.get(sandbox);
-        let recorded: BTreeMap<String, String> = rec.threads.iter().map(|(k, v)| (k.clone(), v.repo.clone())).collect();
         let host = self.host_for(sandbox).await.map_err(|e| format!("{e:#}"))?;
-        let threads = git::thread_worktrees(&host, &ws, &recorded).await;
+        let threads = self.shown_thread_worktrees(sandbox).await;
         Ok((ws.clone(), git::graph(&host, &ws, &threads).await))
     }
 
@@ -1598,6 +1617,35 @@ mod tests {
         // A sandbox made again under a name may run another agent.
         app.remove(&[sb("cx")]).await.unwrap();
         assert_eq!(app.kind_of(&sb("cx")), Some(AgentKind::Claude), "what sbx said of the removed one is forgotten");
+
+        // Two sandboxes on one workspace folder: its thread worktrees are
+        // on the disk, so both would find them. The one whose agent has no
+        // threads lists none, counts none and draws none; Claude Code's
+        // listing is what it was.
+        let ws = tempfile::tempdir().unwrap();
+        for p in [".git", ".sbxw-worktrees/api", ".sbxw-worktrees/web"] {
+            std::fs::create_dir_all(ws.path().join(p)).unwrap();
+        }
+        for n in ["cl", "made", "theirs"] {
+            app.store.update(sb(n), |r| r.workspace = Some(ws.path().to_path_buf())).unwrap();
+        }
+        let names = |v: &super::ThreadsView| v.threads.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let found = [("api".to_string(), String::new()), ("web".to_string(), String::new())];
+        let mine = app.threads(&sb("cl")).await;
+        assert_eq!(names(&mine), ["api", "web"], "Claude Code: every worktree of its workspace, as before");
+        assert_eq!(app.shown_thread_worktrees(&sb("cl")).await, found);
+        let (_, repos) = app.worktree_graph(&sb("cl")).await.unwrap();
+        // (The folder here is no real repository: one entry for the repo its
+        // threads are in is what says the graph was asked for them.)
+        assert_eq!(repos.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), [""], "and its graph has their repo");
+        for n in ["made", "theirs"] {
+            let none = app.threads(&sb(n)).await;
+            assert!(none.threads.is_empty(), "{n}: {:?}", none.threads);
+            assert_eq!((none.open, none.max), (0, mine.max), "{n}: no session open, the same limit");
+            assert_eq!(app.shown_thread_worktrees(&sb(n)).await, [], "{n}");
+            let (at, repos) = app.worktree_graph(&sb(n)).await.unwrap();
+            assert!(at == ws.path() && repos.is_empty(), "{n}: its workspace, no thread to draw: {}", repos.len());
+        }
     }
 
     /// Rule (the Codex plan, S1): the create dialog reads the agents it

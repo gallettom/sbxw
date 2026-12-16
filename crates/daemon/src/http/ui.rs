@@ -2218,7 +2218,12 @@ async fn sandbox_fs_list(State(app): S, Path(name): Path<String>, Query(q): Quer
     // Browsed inside the sandbox: a folder added at a path of its own there
     // is shown at that path.
     let mounts: Vec<Value> = app.store.get(&sb).mounts.iter().map(|m| json!({ "path": m.inside(), "readonly": m.readonly })).collect();
-    let worktrees = thread_worktrees(&app, &sb).await;
+    // Shown, so none for an agent without threads; what may be deleted
+    // (`sandbox_fs_delete`) still counts every worktree on the disk.
+    let worktrees = match app.unsupported(&sb, sbxw_core::agent_kind::Feature::Threads) {
+        Some(_) => vec![],
+        None => thread_worktrees(&app, &sb).await,
+    };
     Ok(ok_with(json!({
         "path": l.path, "parent": l.parent, "entries": l.entries, "offline": l.offline,
         "workspace": ws_s, "artifacts": artifacts, "home": sandbox_fs::SANDBOX_HOME, "mounts": mounts,
