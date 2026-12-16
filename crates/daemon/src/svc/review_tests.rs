@@ -100,7 +100,7 @@ impl Rig {
     }
 
     fn reviews_file(&self) -> std::path::PathBuf {
-        self.state.path().join("state").join("reviews").join(format!("{}.json", self.sb))
+        super::reviews_dir(&self.app.store.paths).join(format!("{}.json", self.sb))
     }
 }
 
@@ -257,7 +257,9 @@ async fn a_thread_branch_review_opens_takes_remarks_marks_files_and_follows_the_
     assert_eq!((v["reanchored"]["placed"].as_u64(), v["reanchored"]["newly_outdated"].as_u64()), (Some(1), Some(1)), "{v}");
     assert!(v["reanchored"]["line"].as_str().unwrap().ends_with("1 remark outdated"), "{v}");
     let r1 = v["remarks"].as_array().unwrap().iter().find(|x| x["id"] == "r1").unwrap();
-    assert_eq!((r1["lines"].clone(), r1["outdated"].as_bool()), (json!([3, 3]), Some(false)));
+    assert_eq!((r1["lines"].clone(), r1["outdated"].as_bool().unwrap_or(false)), (json!([3, 3]), false), "placed again, on its new line");
+    let r2 = v["remarks"].as_array().unwrap().iter().find(|x| x["id"] == "r2").unwrap();
+    assert_eq!(r2["outdated"].as_bool(), Some(true), "its line is gone");
     assert_eq!(v["progress"]["line"], "0 of 2 files viewed", "the file changed under its mark");
     // Read again: nothing moves twice.
     let (_, v) = r.ui("GET", &review, json!({})).await;
@@ -337,7 +339,7 @@ async fn a_ci_review_reads_the_tip_a_rebuild_reanchors_and_a_batch_member_is_ref
     r.app.plans.lock().unwrap().propose_batch("b-1".into(), "myapp", vec![sbxw_core::plans::BatchThread::new("p2", "b")], "", &[], &|_, _| Ok(()), 8).unwrap();
     let (st, e) = r.ui("GET", &format!("{}/p2/review/ci", r.base()), json!({})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert!(e["error"].as_str().unwrap().contains("plan p2 is in batch b-1") && e["error"].as_str().unwrap().contains("review its threads' branches"), "{e}");
+    assert!(e["error"].as_str().unwrap().contains("plan p2 is in batch b-1") && e["error"].as_str().unwrap().contains("Review its threads' branches"), "{e}");
     // Its threads' branches are read as any other.
     assert_eq!(r.ui("GET", &format!("{}/p2/review/thread:b", r.base()), json!({})).await.0, StatusCode::OK);
 }
@@ -506,7 +508,7 @@ async fn the_reviews_file_loads_entry_by_entry_and_goes_with_a_pruned_plan() {
     assert!(app.reviews.lock().unwrap().of_sandbox("myapp").is_empty());
     drop(app);
     // One good review, one of a newer kind, one bad entry; a file not a list.
-    let dir = state.path().join("state").join("reviews");
+    let dir = state.path().join(".sbxw").join("state").join("reviews");
     std::fs::create_dir_all(&dir).unwrap();
     let good = stored_review("p1", "myapp", Source::Ci, 2);
     let newer = stored_review("p1", "myapp", "pull:12".parse().unwrap(), 1);

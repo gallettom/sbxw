@@ -1791,10 +1791,6 @@ struct ReviewViewedBody {
     viewed: bool,
 }
 
-fn yes() -> bool {
-    true
-}
-
 /// The person marks a file viewed, or not.
 async fn review_viewed(State(app): S, Path((name, id, source)): Path<(String, String, String)>, Json(b): Json<ReviewViewedBody>) -> ApiResult {
     let (sb, source) = review_path(&name, &source)?;
