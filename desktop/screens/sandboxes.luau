@@ -372,8 +372,11 @@ local function model_of(sb, data)
   local words = (name and name ~= "" and string.lower(name)) or short_model(id)
   local vendor = vendor_of(id or name, sb.agent)
   local by = vendor and (", by " .. VENDOR_NAMES[vendor]) or ""
-  if not words then return sb.agent or "", (sb.agent or "") .. " (model not reported)" .. by, vendor end
-  return words, (sb.agent or "agent") .. ": " .. (id or name) .. by, vendor
+  -- The agent's word: the row's label when it has one ("Codex" rather than
+  -- "codex"), as text; sbx's word otherwise (an older daemon).
+  local agent = (type(sb.agent_label) == "string" and sb.agent_label ~= "") and sb.agent_label or sb.agent
+  if not words then return agent or "", (agent or "") .. " (model not reported)" .. by, vendor end
+  return words, (agent or "agent") .. ": " .. (id or name) .. by, vendor
 end
 
 -- The thread a session report stands for: its `thread`, else the worktree

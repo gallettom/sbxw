@@ -1,0 +1,632 @@
+{
+  "daemon": {
+    "sandboxes": [
+      {
+        "name": "web-app",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/web-app"
+      },
+      {
+        "name": "web-api",
+        "agent": "claude",
+        "status": "stopped",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/web-api"
+      },
+      {
+        "name": "docs",
+        "agent": "claude",
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 1,
+        "old_sbx": false,
+        "workspace": "/Users/ana/dev/docs"
+      }
+    ],
+    "accounts": {
+      "ok": true,
+      "accounts": [
+        {
+          "id": "claude-ai",
+          "label": "claude.ai sign-in",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "claude_ai",
+          "kind_label": "claude.ai sign-in",
+          "global": true,
+          "secret": {
+            "at": "sbx"
+          },
+          "mark": "claude",
+          "mark_label": "Claude"
+        },
+        {
+          "id": "a-00000000c0de",
+          "label": "Work key",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "api_key",
+          "kind_label": "API key",
+          "global": false,
+          "position": 0,
+          "may_propose": false,
+          "added_at": 1765000000,
+          "secret": {
+            "at": "keychain"
+          },
+          "present": true,
+          "mark": "anthropic",
+          "mark_label": "Anthropic",
+          "secret_label": "API key"
+        },
+        {
+          "id": "a-00000000beef",
+          "label": "Team key",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "api_key",
+          "kind_label": "API key",
+          "global": false,
+          "position": 1,
+          "may_propose": true,
+          "added_at": 1765000100,
+          "secret": {
+            "at": "reference",
+            "reference": "op://vault/item/field",
+            "reference_kind": "one_password"
+          },
+          "present": null,
+          "mark": "anthropic",
+          "mark_label": "Anthropic",
+          "secret_label": "API key"
+        },
+        {
+          "id": "a-00000000ca7e",
+          "label": "Team gateway",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "gateway",
+          "kind_label": "Anthropic-compatible gateway",
+          "mark": "gateway",
+          "mark_label": "Gateway",
+          "global": false,
+          "position": 2,
+          "may_propose": false,
+          "added_at": 1765000202,
+          "secret": {
+            "at": "keychain"
+          },
+          "secret_label": "Gateway token",
+          "present": true,
+          "base_url": "https://gateway.example.com"
+        },
+        {
+          "id": "a-0000000bed00",
+          "label": "Bedrock EU",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "bedrock",
+          "kind_label": "Amazon Bedrock",
+          "mark": "aws",
+          "mark_label": "Amazon Web Services",
+          "global": false,
+          "position": 3,
+          "may_propose": false,
+          "added_at": 1765000203,
+          "secret": {
+            "at": "reference",
+            "reference": "op://vault/item/field",
+            "reference_kind": "one_password"
+          },
+          "secret_label": "Bedrock API key",
+          "present": null,
+          "region": "eu-west-1"
+        },
+        {
+          "id": "a-00000000face",
+          "label": "Vertex EU",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "kind": "vertex",
+          "kind_label": "Google Vertex AI",
+          "mark": "google-cloud",
+          "mark_label": "Google Cloud",
+          "global": false,
+          "position": 4,
+          "may_propose": false,
+          "added_at": 1765000204,
+          "secret": {
+            "at": "gcloud",
+            "words": "No secret stored: the token will come from gcloud on this Mac."
+          },
+          "secret_label": null,
+          "present": null,
+          "project": "example-project",
+          "region": "europe-west1"
+        },
+        {
+          "id": "a-000000000a1a",
+          "label": "OpenAI key",
+          "provider": "openai",
+          "provider_label": "OpenAI",
+          "kind": "openai_api_key",
+          "kind_label": "API key",
+          "mark": "openai",
+          "mark_label": "OpenAI",
+          "global": false,
+          "position": 5,
+          "may_propose": false,
+          "added_at": 1765000205,
+          "secret": {
+            "at": "keychain"
+          },
+          "secret_label": "API key",
+          "present": true
+        },
+        {
+          "id": "a-00000000feed",
+          "label": "Gemini key",
+          "provider": "google",
+          "provider_label": "Google Gemini",
+          "kind": "gemini_api_key",
+          "kind_label": "API key",
+          "mark": "google-gemini",
+          "mark_label": "Google Gemini",
+          "global": false,
+          "position": 6,
+          "may_propose": false,
+          "added_at": 1765000206,
+          "secret": {
+            "at": "keychain"
+          },
+          "secret_label": "API key",
+          "present": true
+        }
+      ],
+      "kinds": [
+        {
+          "kind": "api_key",
+          "label": "API key",
+          "full_label": "Anthropic: API key",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "mark": "anthropic",
+          "mark_label": "Anthropic",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [],
+          "secret": {
+            "label": "API key",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "An Anthropic Console API key."
+          },
+          "no_secret": null
+        },
+        {
+          "kind": "bedrock",
+          "label": "Amazon Bedrock",
+          "full_label": "Amazon Bedrock",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "mark": "aws",
+          "mark_label": "Amazon Web Services",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [
+            {
+              "name": "region",
+              "label": "AWS region",
+              "placeholder": "eu-west-1",
+              "note": "The AWS region where Bedrock serves the models, as eu-west-1 or us-gov-west-1."
+            }
+          ],
+          "secret": {
+            "label": "Bedrock API key",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "A Bedrock API key (the token AWS_BEARER_TOKEN_BEDROCK holds), never AWS access keys."
+          },
+          "no_secret": null
+        },
+        {
+          "kind": "vertex",
+          "label": "Google Vertex AI",
+          "full_label": "Google Vertex AI",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "mark": "google-cloud",
+          "mark_label": "Google Cloud",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [
+            {
+              "name": "project",
+              "label": "Project ID",
+              "placeholder": "example-project",
+              "note": "The Google Cloud project's ID (not its name or number): 6 to 30 lower-case letters, digits and dashes."
+            },
+            {
+              "name": "region",
+              "label": "Region",
+              "placeholder": "global",
+              "note": "global, or the Google Cloud region that serves the models, as europe-west1 or us-east5."
+            }
+          ],
+          "secret": null,
+          "no_secret": "No secret stored: the token will come from gcloud on this Mac."
+        },
+        {
+          "kind": "gateway",
+          "label": "Anthropic-compatible gateway",
+          "full_label": "Anthropic-compatible gateway",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "mark": "gateway",
+          "mark_label": "Gateway",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [
+            {
+              "name": "base_url",
+              "label": "Base URL",
+              "placeholder": "https://gateway.example.com",
+              "note": "The gateway's address: https, a host, an optional port and path. http://host.docker.internal:PORT reaches a gateway on this Mac."
+            }
+          ],
+          "secret": {
+            "label": "Gateway token",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "The token the gateway takes as a bearer token (ANTHROPIC_AUTH_TOKEN)."
+          },
+          "no_secret": null
+        },
+        {
+          "kind": "second_claude_ai",
+          "label": "Second claude.ai subscription",
+          "full_label": "Second claude.ai subscription",
+          "provider": "anthropic",
+          "provider_label": "Anthropic",
+          "mark": "claude",
+          "mark_label": "Claude",
+          "enabled": false,
+          "reason": "Not possible with sbx 0.54: its proxy uses the one claude.ai sign-in for every sandbox.",
+          "may_propose": true,
+          "fields": [],
+          "secret": null,
+          "no_secret": null
+        },
+        {
+          "kind": "openai_api_key",
+          "label": "API key",
+          "full_label": "OpenAI: API key",
+          "provider": "openai",
+          "provider_label": "OpenAI",
+          "mark": "openai",
+          "mark_label": "OpenAI",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [],
+          "secret": {
+            "label": "API key",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "An OpenAI API key, from the OpenAI platform's API keys page."
+          },
+          "no_secret": null
+        },
+        {
+          "kind": "gemini_api_key",
+          "label": "API key",
+          "full_label": "Google Gemini: API key",
+          "provider": "google",
+          "provider_label": "Google Gemini",
+          "mark": "google-gemini",
+          "mark_label": "Google Gemini",
+          "enabled": true,
+          "reason": null,
+          "may_propose": false,
+          "fields": [],
+          "secret": {
+            "label": "API key",
+            "placeholder": "Paste it: it goes to the macOS Keychain",
+            "note": "A Gemini API key, from Google AI Studio."
+          },
+          "no_secret": null
+        }
+      ],
+      "keychain": {
+        "available": true,
+        "reason": null
+      }
+    },
+    "secrets": {
+      "ok": true,
+      "secrets": [
+        {
+          "scope": "global",
+          "kind": "service",
+          "name": "anthropic"
+        },
+        {
+          "scope": "global",
+          "kind": "service",
+          "name": "github"
+        }
+      ],
+      "unreadable": 0,
+      "sign_ins": [
+        {
+          "agent": "claude",
+          "label": "Claude Code",
+          "provider": "Anthropic",
+          "service": "anthropic",
+          "state": "present",
+          "line": "sbx holds an Anthropic entry for every sandbox",
+          "command": null
+        },
+        {
+          "agent": "codex",
+          "label": "Codex",
+          "provider": "OpenAI",
+          "service": "openai",
+          "state": "absent",
+          "line": "Not signed in for every sandbox: run this command in a terminal on this Mac",
+          "command": "sbx secret set openai --oauth"
+        }
+      ]
+    },
+    "github_token": {
+      "ok": true,
+      "set": true,
+      "gh": "/opt/homebrew/bin/gh"
+    },
+    "kits": {
+      "ok": true,
+      "files": [
+        {
+          "path": "/Users/ana/dev/web/sbxw.toml",
+          "exists": true,
+          "daemon": true,
+          "sandboxes": [
+            "web-app",
+            "web-api"
+          ],
+          "kits": [
+            "sbxw:codemap",
+            "/Users/ana/.sbxw/state/kits/jarvis-notes"
+          ],
+          "error": null
+        },
+        {
+          "path": "/Users/ana/dev/docs/sbxw.toml",
+          "exists": true,
+          "daemon": false,
+          "sandboxes": [
+            "docs"
+          ],
+          "kits": null,
+          "error": null
+        }
+      ],
+      "bundled": [
+        {
+          "ref": "sbxw:codemap",
+          "name": "codemap",
+          "default": true,
+          "about": "/codemap and /codemap-lens: agents read a repo's code map before its source"
+        },
+        {
+          "ref": "sbxw:agent-skills",
+          "name": "agent-skills",
+          "default": true,
+          "about": "/archify, /brag, /i-have-adhd, /handoff, /grilling, /frontend-design, /modern-web-guidance, with Chromium and FFmpeg"
+        },
+        {
+          "ref": "sbxw:md-to-pdf-tools",
+          "name": "md-to-pdf-tools",
+          "default": true,
+          "about": "/md-to-pdf, with WeasyPrint, poppler-utils and Pillow"
+        },
+        {
+          "ref": "sbxw:retro",
+          "name": "retro",
+          "default": true,
+          "about": "/retro: past sessions read back for what should become a script, hook, skill, rule or kit"
+        },
+        {
+          "ref": "sbxw:k8s-tools",
+          "name": "k8s-tools",
+          "default": false,
+          "about": "kubectl, k3d and skaffold in ~/.local/bin"
+        },
+        {
+          "ref": "sbxw:git-identity",
+          "name": "git-identity",
+          "default": false,
+          "about": "your host's Git user.name and user.email in the sandbox"
+        },
+        {
+          "ref": "sbxw:ssh-agent",
+          "name": "ssh-agent",
+          "default": false,
+          "about": "your host's SSH agent, restricted to signing commits and the common Git hosts"
+        },
+        {
+          "ref": "sbxw:terminal-mac",
+          "name": "terminal-mac",
+          "default": false,
+          "about": "a virtual Mac the agent drives (Safari, Mac apps) through the host's terminal-mac; Apple silicon hosts"
+        },
+        {
+          "ref": "sbxw:dev-ports",
+          "name": "dev-ports",
+          "default": false,
+          "about": "the agent publishes a dev server on a loopback port sbx picks, without a prompt (sbx 0.53; at creation only)"
+        }
+      ],
+      "defaults": [
+        "sbxw:codemap",
+        "sbxw:agent-skills",
+        "sbxw:md-to-pdf-tools",
+        "sbxw:retro"
+      ]
+    },
+    "my_skills": {
+      "ok": true,
+      "dir": "/Users/ana/.sbxw/my-skills",
+      "skills": [
+        {
+          "name": "release-notes",
+          "description": "Write release notes from the merged pull requests since the last tag.",
+          "sandbox": "web-app",
+          "path": "/home/agent/workspace/.claude/skills/release-notes",
+          "saved": 1762000000
+        }
+      ]
+    },
+    "sandbox_skills_of": {
+      "web-app": {
+        "ok": true,
+        "skills": [
+          {
+            "name": "deploy",
+            "origin": "project",
+            "path": ".claude/skills/deploy",
+            "description": "Deploy the web app to staging, then smoke test it.",
+            "files": 3,
+            "bytes": 4210,
+            "kept": false,
+            "keepable": true
+          },
+          {
+            "name": "release-notes",
+            "origin": "project",
+            "path": ".claude/skills/release-notes",
+            "description": "Write release notes from the merged pull requests since the last tag.",
+            "files": 1,
+            "bytes": 1800,
+            "kept": true,
+            "keepable": true
+          },
+          {
+            "name": "Bad Name",
+            "origin": "home",
+            "path": "~/.claude/skills/Bad Name",
+            "description": null,
+            "files": 1,
+            "bytes": 300,
+            "kept": false,
+            "keepable": false
+          }
+        ]
+      }
+    },
+    "mcp": {
+      "ok": true,
+      "servers": [
+        {
+          "name": "linear",
+          "type": "remote"
+        },
+        {
+          "name": "playwright",
+          "type": "stdio"
+        }
+      ]
+    },
+    "mcp_inspect_of": {
+      "linear": "Server: linear (remote)\nURL: https://mcp.linear.app/mcp\nHeaders:\n  Authorization: Bearer ${TOKEN}  (secret set)"
+    },
+    "remote_hosts": {
+      "ok": true,
+      "sbxw": "/usr/local/bin/sbxw",
+      "hosts": [
+        {
+          "name": "build-box",
+          "ssh": "build-box",
+          "trust_secrets": true,
+          "address": "build-box",
+          "link": "up",
+          "latency_ms": 38,
+          "sandboxes": 2
+        },
+        {
+          "name": "spare",
+          "host": "10.0.0.12",
+          "user": "ana",
+          "port": 2222,
+          "trust_secrets": false,
+          "address": "10.0.0.12",
+          "link": "never",
+          "sandboxes": 0
+        }
+      ]
+    },
+    "voice": {
+      "ok": true,
+      "compiled": true,
+      "ready": true,
+      "models": [
+        {
+          "id": "parakeet-tdt-0.6b-v3-int8",
+          "role": "stt",
+          "label": "Parakeet TDT 0.6B v3 (int8)",
+          "license": "CC-BY-4.0",
+          "approx_mb": 670,
+          "installed": {
+            "state": "ready",
+            "bytes": 670000000
+          }
+        },
+        {
+          "id": "voxtral-tts-4bit",
+          "role": "tts",
+          "label": "Voxtral TTS 4B (MLX, 4-bit)",
+          "license": "CC-BY-NC-4.0",
+          "approx_mb": 2550,
+          "installed": {
+            "state": "ready",
+            "bytes": 2550000000
+          }
+        }
+      ],
+      "approx_mb": 3220,
+      "speech": {
+        "supported": true,
+        "runtime": "mlx-audio==0.2.6",
+        "runtime_ready": true,
+        "voice": "neutral_female"
+      },
+      "job": null,
+      "hint": "sbxw voice install",
+      "push_to_talk_key": "F8",
+      "dictate_key": "F9",
+      "dir": "/Users/ana/.sbxw/models"
+    },
+    "standin_voice_steps": true
+  },
+  "app": {
+    "modal": [
+      "setup",
+      "secrets"
+    ]
+  }
+}
