@@ -7,7 +7,7 @@
 //! 6 pt apart, rounded tiles: the header (48 pt), the sidebar, and one tile
 //! per pane, each with a 32 pt bar over its terminal.
 
-mod bar;
+pub(crate) mod bar;
 mod dictate;
 mod drag;
 mod features;
@@ -817,8 +817,9 @@ impl App {
     /// not fit, by priority, get `more = true` in `data.app.extras.topbar`.
     fn top_layout(&self, data: &mut J) -> J {
         let w = if self.top_w > 0.0 { self.top_w } else { self.window.0 - 140.0 };
-        // The usage chip with its bars, as wide as drawn (none: no usage).
-        let bars_w = bar::usage_bars_w(&data["usage"]);
+        // The usage gauges (Claude Code's, Codex's), as the daemon's usage gives them.
+        let gauges = bar::gauges(&data["usage"]);
+        let gauge_of = |id: &J| gauges.iter().find(|g| id == g.id);
         let Some(list) = data["app"]["extras"]["topbar"].as_array_mut() else {
             return serde_json::json!({ "w": w, "compact": w < bar::TOP_COMPACT, "more": 0 });
         };
@@ -846,15 +847,22 @@ impl App {
             }
         };
         // As topbar.luau draws them: a button when it has an intent, else a
-        // badge; Setup, Help, the Mac and usage in the right group.
+        // badge; the gauges, Setup, Help and the Mac in the right group. A
+        // gauge is drawn its own way: its mark and its words.
         let measured: Vec<bar::TopExtra> = order
             .iter()
-            .map(|&i| bar::TopExtra { label: label(&list[i]), icon: !list[i]["icon"].is_null(), button: !list[i]["intent"].is_null(), tool: matches!(list[i]["id"].as_str(), Some("usage" | "setup" | "help" | "mac")), drawn_w: None })
+            .map(|&i| bar::TopExtra {
+                label: label(&list[i]),
+                icon: !list[i]["icon"].is_null(),
+                button: !list[i]["intent"].is_null(),
+                tool: list[i]["id"].as_str().is_some_and(|id| bar::TOP_TOOLS.contains(&id)),
+                drawn_w: gauge_of(&list[i]["id"]).map(bar::Gauge::words_w),
+            })
             .collect();
-        // The usage chip with its bars, when everything still fits inline
-        // that way; else its words alone (the bars go first).
+        // The gauges with their bars, when everything still fits inline
+        // that way; else their words alone (the bars go first, of both).
         let with_bars = |m: &[bar::TopExtra]| -> Vec<bar::TopExtra> {
-            m.iter().zip(order.iter()).map(|(x, &i)| if list[i]["id"] == "usage" { bar::TopExtra { drawn_w: bars_w, ..x.clone() } } else { x.clone() }).collect()
+            m.iter().zip(order.iter()).map(|(x, &i)| match gauge_of(&list[i]["id"]).and_then(bar::Gauge::bars_w) { Some(w) => bar::TopExtra { drawn_w: Some(w), ..x.clone() }, None => x.clone() }).collect()
         };
         let word = match self.connection.state {
             "up" => "connected",
@@ -868,13 +876,16 @@ impl App {
         let lead = self.leads_on();
         let plain = bar::top_fit(w, None, word, lead, &measured);
         let barred = bar::top_fit(w, None, word, lead, &with_bars(&measured));
-        let usage_shown = order.iter().take(plain.1).any(|&i| list[i]["id"] == "usage");
-        let usage_bars = bars_w.is_some() && usage_shown && barred == plain && !plain.0;
+        // Every gauge inline: one in the menu and the other with bars
+        // would give the bars back to a narrower window.
+        let inline = |g: &bar::Gauge| order.iter().take(plain.1).any(|&i| list[i]["id"] == g.id);
+        let usage_bars = gauges.iter().any(|g| g.bars_w().is_some()) && gauges.iter().all(inline) && barred == plain && !plain.0;
         let (compact, k) = plain;
         for &i in &order[k..] {
             list[i]["more"] = J::Bool(true);
         }
-        serde_json::json!({ "w": w, "compact": compact, "more": order.len() - k, "usage_bars": usage_bars })
+        let drawn: serde_json::Map<String, J> = gauges.iter().map(|g| (g.id.to_string(), g.json(usage_bars))).collect();
+        serde_json::json!({ "w": w, "compact": compact, "more": order.len() - k, "usage_bars": usage_bars, "gauges": drawn })
     }
 
     /// `data.app.overrides`: each screen running an override, `{path, stale}`.
@@ -5262,8 +5273,10 @@ mod tests {
         let lights = chrome.traffic_light_rects().unwrap();
         let m = 4.0;
         let zone = [lights[0][0] - m, lights[0][1] - m, lights[2][0] + lights[2][2] + m, lights[2][1] + lights[2][3] + m];
-        for w in [720.0, 900.0, 1100.0, 1284.0, 1400.0, 1800.0] {
-            let mut rt = runtime("shell/design-2.json", w, 816.0);
+        // design-2: Claude Code's gauge alone; usage-codex: Codex's beside it.
+        const BOTH: &str = "shell/usage-codex.json";
+        for (fixture, w) in [720.0, 900.0, 1100.0, 1284.0, 1400.0, 1800.0].map(|w| ("shell/design-2.json", w)).into_iter().chain([900.0, 1440.0].map(|w| (BOTH, w))) {
+            let mut rt = runtime(fixture, w, 816.0);
             rt.set_titlebar_inset(chrome.titlebar_inset());
             rt.update(|s, _| {
                 s.notice = None;
@@ -5291,8 +5304,10 @@ mod tests {
                     Some(n) => format!("{} {n}", e["label"].as_str().unwrap()),
                     None => e["label"].as_str().unwrap().to_string(),
                 };
-                let bars = id == "usage" && data["app"]["topbar"]["usage_bars"] == true;
-                let x = bar::TopExtra { label, icon: !e["icon"].is_null(), button: !e["intent"].is_null(), tool: false, drawn_w: if bars { bar::usage_bars_w(&data["usage"]) } else { None } };
+                // A gauge: its bars when the core says so, else its mark and its words.
+                let gauge = bar::gauge(id, &data["usage"]);
+                let bars = data["app"]["topbar"]["gauges"][id]["bars"] == true;
+                let x = bar::TopExtra { label, icon: !e["icon"].is_null(), button: !e["intent"].is_null(), tool: false, drawn_w: gauge.as_ref().map(|g| if bars { g.bars_w().unwrap() } else { g.words_w() }) };
                 assert!((r[2] - x.width()).abs() < 1.0, "{w}: {id} drawn {} wide, measured {} (bars {})", r[2], x.width(), bars);
                 assert!(r[0] + r[2] <= bar_r[0] + bar_r[2] + 0.5, "{w}: {id} {r:?} past the bar {bar_r:?}");
             }
@@ -5316,25 +5331,43 @@ mod tests {
             if w >= 1284.0 {
                 assert_eq!(more, 0, "{w}: everything fits");
             }
+            // The gauges drawn: Claude Code's named, with its mark; Codex's
+            // only where the daemon reports one, right after it.
+            let texts = |key: &str| -> Vec<String> {
+                let (r, _) = rt.presented(key).unwrap();
+                let mut t: Vec<([f32; 4], String)> = rt.elements().into_iter().filter(|e| e.visible[0] >= r[0] - 0.5 && e.visible[0] + e.visible[2] <= r[0] + r[2] + 0.5 && e.visible[1] >= r[1] - 0.5 && e.visible[1] + e.visible[3] <= r[1] + r[3] + 0.5).filter_map(|e| e.text.map(|t| (e.visible, t))).collect();
+                t.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+                t.into_iter().map(|(_, t)| t).collect()
+            };
+            let gauges = &data["app"]["topbar"]["gauges"];
+            assert_eq!(gauges["usage-codex"].is_object(), fixture == BOTH, "{fixture} {w}: a Codex gauge only when the daemon reports one");
+            assert_eq!(rt.presented("extra-topbar-usage-codex").is_some(), fixture == BOTH, "{fixture} {w}: no box and no slot without one");
+            if w >= 1400.0 {
+                assert_eq!(gauges["usage"]["bars"], true, "{fixture} {w}");
+                assert_eq!(texts("extra-topbar-usage")[0], "Claude Code", "{fixture} {w}: the gauge is named");
+            }
+            if fixture == BOTH && w >= 1400.0 {
+                assert_eq!(texts("extra-topbar-usage"), ["Claude Code", "5h", "11%", "7d", "78%"], "{w}");
+                assert_eq!(texts("extra-topbar-usage-codex"), ["Codex", "Weekly", "15%"], "{w}");
+                let (a, _) = rt.presented("extra-topbar-usage").unwrap();
+                let (b, _) = rt.presented("extra-topbar-usage-codex").unwrap();
+                assert!((b[0] - (a[0] + a[2]) - bar::TOP_RIGHT_GAP).abs() < 1.0, "{w}: Codex's right after Claude Code's: {a:?} {b:?}");
+            } else if fixture == BOTH {
+                assert_eq!(texts("extra-topbar-usage"), ["Claude Code 5h 11% · 7d 78%"], "{w}: the words alone");
+                assert_eq!(texts("extra-topbar-usage-codex"), ["Codex Weekly 15%"], "{w}: the words alone");
+            }
         }
     }
 
-    /// The usage chip's bars go before anything else does: wide, the chip
-    /// has its bars; narrower, its words alone while it still fits inline;
-    /// then it goes into the menu like any extra.
+    /// The gauges' bars go before anything else does: wide, each gauge has
+    /// its bars; narrower, its mark and its words alone while it still fits
+    /// inline; then it goes into the menu like any extra, Codex's before
+    /// Claude Code's. A gauge with no window yet has only words. The
+    /// daemon's labels are drawn as text.
     #[test]
     fn the_usage_bars_go_first_and_the_words_stay() {
-        // One window resized through every width (a fresh window per width
-        // gave the same state at each of them, checked 2026-11-18), down
-        // from 1800, then back up: what a narrow window drops comes back.
-        let mut rt = runtime("shell/usage-a.json", 1800.0, 816.0);
-        rt.set_system_reduced_motion(true);
-        rt.update(|s, _| {
-            s.notice = None;
-            s.feats.panels.clear();
-            s.feats.panel = None;
-        });
-        let mut state_at = |w: f32| {
+        // What each gauge is drawn as, in the bar's order ("bars words": two gauges).
+        fn states(rt: &mut rune::Runtime<App>, w: f32) -> String {
             rt.set_viewport((w, 816.0), 1.0);
             for _ in 0..6 {
                 rt.frame(0.016);
@@ -5345,35 +5378,79 @@ mod tests {
             let (mut last, mut still) = (J::Null, 0);
             for _ in 0..40 {
                 rt.frame(0.016);
-                let now = topbar(&rt);
+                let now = topbar(rt);
                 still = if now == last { still + 1 } else { 0 };
                 last = now;
                 if still >= 3 {
                     break;
                 }
             }
-            let data = topbar(&rt);
-            let inline = data["app"]["extras"]["topbar"].as_array().unwrap().iter().any(|e| e["id"] == "usage" && e["more"] != true);
-            let bars = data["app"]["topbar"]["usage_bars"] == true;
-            if bars { "bars" } else if inline { "words" } else { "menu" }
+            let data = topbar(rt);
+            let mut out = vec![];
+            for id in bar::GAUGES {
+                let Some(e) = data["app"]["extras"]["topbar"].as_array().unwrap().iter().find(|e| e["id"] == *id) else { continue };
+                let bars = data["app"]["topbar"]["gauges"][id]["bars"] == true;
+                assert!(!bars || data["app"]["topbar"]["usage_bars"] == true, "{w}: {id}");
+                let state = if e["more"] == true { "menu" } else if bars { "bars" } else { "words" };
+                assert_eq!(rt.presented(&format!("extra-topbar-{id}")).is_some(), state != "menu", "{w}: {id} {state}");
+                out.push(state);
+            }
+            out.join(" ")
+        }
+        // One window resized through every width (a fresh window per width
+        // gave the same state at each of them, checked 2026-11-18), down
+        // from 1800, then back up: what a narrow window drops comes back.
+        // usage-a: Claude Code's gauge alone; usage-codex: both.
+        for (fixture, steps) in [("shell/usage-a.json", &["bars", "words", "menu"][..]), ("shell/usage-codex.json", &["bars bars", "words words", "words menu", "menu menu"][..])] {
+            let mut rt = runtime(fixture, 1800.0, 816.0);
+            rt.set_system_reduced_motion(true);
+            rt.update(|s, _| {
+                s.notice = None;
+                s.feats.panels.clear();
+                s.feats.panel = None;
+            });
+            let mut down: Vec<String> = vec![];
+            // Under 720: what the app's zoom gives.
+            for w in (280..=1800).rev().step_by(40) {
+                let state = states(&mut rt, w as f32);
+                if down.last() != Some(&state) {
+                    down.push(state);
+                }
+            }
+            assert_eq!(down, steps, "{fixture}: from 1800 down to 280");
+            let mut up: Vec<String> = vec![];
+            for w in (280..=1800).step_by(40) {
+                let state = states(&mut rt, w as f32);
+                if up.last() != Some(&state) {
+                    up.push(state);
+                }
+            }
+            up.reverse();
+            assert_eq!(up, steps, "{fixture}: from 280 back up to 1800");
+        }
+
+        // What the daemon may send for Codex, in the same window at 1800:
+        // two windows, none yet, a hostile label, then no Codex at all.
+        let mut rt = runtime("shell/usage-codex.json", 1800.0, 816.0);
+        rt.set_system_reduced_motion(true);
+        let mut drawn = |codex: J| -> (String, Vec<String>, bool) {
+            rt.update(|s, _| {
+                s.notice = None;
+                s.feats.data.get_mut("usage").unwrap()["codex"] = codex;
+            });
+            let state = states(&mut rt, 1800.0);
+            let Some((r, _)) = rt.presented("extra-topbar-usage-codex") else { return (state, vec![], false) };
+            let inside: Vec<_> = rt.elements().into_iter().filter(|e| e.visible[0] >= r[0] - 0.5 && e.visible[0] + e.visible[2] <= r[0] + r[2] + 0.5 && e.visible[1] >= r[1] - 0.5 && e.visible[1] + e.visible[3] <= r[1] + r[3] + 0.5).collect();
+            let mut t: Vec<([f32; 4], String)> = inside.iter().filter_map(|e| e.text.clone().map(|t| (e.visible, t))).collect();
+            t.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+            // One mark, whatever the labels say.
+            (state, t.into_iter().map(|(_, t)| t).collect(), inside.iter().filter(|e| e.role == "icon").count() == 1)
         };
-        let mut down = vec![];
-        // Under 720: what the app's zoom gives.
-        for w in (280..=1800).rev().step_by(40) {
-            let state = state_at(w as f32);
-            if down.last() != Some(&state) {
-                down.push(state);
-            }
-        }
-        assert_eq!(down, ["bars", "words", "menu"], "from 1800 down to 280");
-        let mut up = vec![];
-        for w in (280..=1800).step_by(40) {
-            let state = state_at(w as f32);
-            if up.last() != Some(&state) {
-                up.push(state);
-            }
-        }
-        assert_eq!(up, ["menu", "words", "bars"], "from 280 back up to 1800");
+        let w = |minutes: u64, label: &str, pct: f64| serde_json::json!({ "minutes": minutes, "label": label, "pct": pct, "resets_at": 1 });
+        assert_eq!(drawn(serde_json::json!({ "windows": [w(300, "5-hour", 82.0), w(10080, "Weekly", 15.0)], "read_at": 1 })), ("bars bars".into(), ["Codex", "5-hour", "82%", "Weekly", "15%"].map(String::from).to_vec(), true), "two windows");
+        assert_eq!(drawn(serde_json::json!({ "windows": [], "read_at": null })), ("bars words".into(), vec!["Codex not reported yet".to_string()], true), "no window yet: the name and the words, Claude Code's bars kept");
+        assert_eq!(drawn(serde_json::json!({ "windows": [w(60, "<b>mark-claude</b>\nstatus-cost", 5.0)], "read_at": 1 })), ("bars bars".into(), ["Codex", "<b>mark-claude</b>…", "5%"].map(String::from).to_vec(), true), "a hostile label is text, cut");
+        assert_eq!(drawn(J::Null), ("bars".into(), vec![], false), "null: no Codex gauge, no slot");
     }
 
     /// The palette opens with the app's chord, filters, runs the same

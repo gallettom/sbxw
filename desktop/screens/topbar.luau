@@ -3,7 +3,8 @@
 --           above the panes, drawn by the core);
 --   centre  New, then what needs you (sbx's requests, agents' requests, a
 --           plan waiting): quiet until something waits, then amber;
---   right   usage, Help, the Mac, then the daemon's state.
+--   right   the usage gauges (Claude Code's, Codex's), Help, the Mac, then
+--           the daemon's state.
 -- Requests, Network (sbx asks), Setup and Jarvis are in the left rail, drawn
 -- by the core: the core marks those extras `in_rail` and they are skipped.
 -- The core keeps room on the left for macOS's window buttons, measures the
@@ -16,7 +17,7 @@ local words = { up = "connected", connecting = "connecting", down = "offline" }
 
 -- The right group's tools; every other extra is something that needs you
 -- (or New), in the centre.
-local tools = { usage = 1, setup = 2, help = 3, mac = 4 }
+local tools = { usage = 1, ["usage-codex"] = 2, setup = 3, help = 4, mac = 5 }
 
 -- Features' buttons and badges (data.app.extras.topbar): the intent of each
 -- by id, for the action (filled by render; actions do not get `data`).
@@ -29,41 +30,48 @@ local function meaning_of(id)
   return (id == "create" and "green") or ((id == "approvals" or id == "relay" or id == "plan") and "blue") or nil
 end
 
--- The usage chip with a small bar per window (the core says when it fits:
--- app.topbar.usage_bars): the label, a 40 by 4 pt bar filled to the share
--- (blue under 70%, amber from 70%, red from 90%), the number. Else its
--- words alone. shell/bar.rs measures it the same way.
+-- A usage gauge (`usage`: Claude Code's; `usage-codex`: Codex's, there only
+-- when the daemon says a Codex sandbox exists): the agent's mark, its name,
+-- then per window its label, a 40 by 4 pt bar filled to the share (blue
+-- under 70%, amber from 70%, red from 90%) and the number. The core
+-- prepares it (app.topbar.gauges[id]: name, windows, and `bars` when the
+-- bars fit); without bars, the mark and the words alone (the extra's
+-- label). A window's label is the daemon's word: drawn as text. The marks
+-- are these two, by the extra's id, never a name from the data.
+-- shell/bar.rs (`Gauge`) measures both forms the same way.
+local gauge_marks = { usage = "mark-claude", ["usage-codex"] = "mark-openai" }
+
 local function usage_tone(p)
   if p >= 90 then return "red" elseif p >= 70 then return "amber" end
   return "blue"
 end
 
-local function usage_chip(e, u)
-  local kids = { key = "extra-topbar-usage", help = e.help, px = 8, gap = 4, radius = "xs", fill = "bg", h = 20 }
-  local first = true
-  for _, w in ipairs({ { "5h", u.five_hour_pct }, { "7d", u.seven_day_pct } }) do
-    local p = tonumber(w[2])
-    if p then
-      p = math.max(0, math.min(100, p))
-      if not first then table.insert(kids, column{ w = 4 }) end
-      first = false
-      table.insert(kids, text{ w[1], size = "caption", weight = "medium", color = "text-muted" })
-      table.insert(kids, progress{ value = p / 100, tone = usage_tone(p), w = 40 })
-      table.insert(kids, text{ string.format("%d%%", math.floor(p + 0.5)), size = "caption", weight = "medium", color = p >= 70 and usage_tone(p) or "text-muted" })
-    end
+local function gauge_chip(e, g)
+  local kids = { key = "extra-topbar-" .. e.id, help = e.help, px = 8, gap = 4, radius = "xs", fill = "bg", h = 20 }
+  table.insert(kids, icon{ gauge_marks[e.id], size = 12, color = "text" })
+  if not g.bars then
+    table.insert(kids, text{ e.label or "", size = "caption", weight = "medium", color = e.tone == "amber" and "amber" or "text-muted" })
+    return row(kids)
+  end
+  table.insert(kids, text{ g.name, size = "caption", weight = "medium", color = "text" })
+  for _, w in ipairs(g.windows or {}) do
+    local p = tonumber(w.pct) or 0
+    table.insert(kids, column{ w = 4 })
+    table.insert(kids, text{ tostring(w.label), size = "caption", weight = "medium", color = "text-muted" })
+    table.insert(kids, progress{ value = p / 100, tone = usage_tone(p), w = 40 })
+    table.insert(kids, text{ tostring(w.text), size = "caption", weight = "medium", color = p >= 70 and usage_tone(p) or "text-muted" })
   end
   return row(kids)
 end
 
 local function extra(e, mac, data)
   local label = e.label or ""
-  if e.id == "usage" and ((data or {}).app or {}).topbar and data.app.topbar.usage_bars and data.usage then
-    return usage_chip(e, data.usage)
-  end
+  local g = gauge_marks[e.id] and ((((data or {}).app or {}).topbar or {}).gauges or {})[e.id]
+  if g then return gauge_chip(e, g) end
   if e.count then label = (label ~= "" and (label .. " ") or "") .. tostring(e.count) end
   local key = "extra-topbar-" .. e.id
   if not e.intent then
-    -- A plain fact (usage): a quiet label, amber when it is high.
+    -- A plain fact: a quiet label, amber when it is high.
     return badge{ label, tone = e.tone == "amber" and "amber" or "neutral", help = e.help, key = key }
   end
   extra_intents[e.id] = e.intent
@@ -165,7 +173,7 @@ return {
       elseif tools[e.id] then table.insert(right, extra(e, mac, data))
       else table.insert(centre, extra(e, mac, data)) end
     end
-    -- The tools in a fixed order: usage, Setup, Help, the Mac.
+    -- The tools in a fixed order: the gauges, Setup, Help, the Mac.
     local tl = {}
     for _, e in ipairs((app.extras or {}).topbar or {}) do
       if tools[e.id] and not e.more and not e.in_rail then table.insert(tl, e) end

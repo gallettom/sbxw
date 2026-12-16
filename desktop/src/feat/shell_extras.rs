@@ -156,39 +156,43 @@ fn resets(v: &J) -> Option<String> {
     })
 }
 
-/// The usage chip's tooltip: each window's share, and when it resets.
-fn usage_help(u: &J) -> String {
-    let mut t = "Share of the subscription windows used".to_string();
-    for (name, pct, at) in [("5 hours", &u["five_hour_pct"], &u["five_hour_resets_at"]), ("7 days", &u["seven_day_pct"], &u["seven_day_resets_at"])] {
-        if let Some(p) = pct.as_f64() {
-            t.push_str(&format!("\n{name}: {}% used", p.round()));
-            if let Some(r) = resets(at) {
-                t.push_str(&format!(", {r}"));
-            }
+/// A gauge's tooltip: whose windows they are, then each window's share and
+/// when it resets (a reset that has passed reads "resets now").
+fn usage_help(g: &crate::shell::bar::Gauge) -> String {
+    use crate::shell::bar;
+    let mut t = match g.id {
+        bar::USAGE_CODEX => "Codex: the ChatGPT plan's limit as Codex reports it, for the whole account".to_string(),
+        _ => format!("{}: share of the subscription windows used", g.name),
+    };
+    if g.windows.is_empty() {
+        t.push_str(&format!("\n{}{}", bar::USAGE_NONE[..1].to_uppercase(), &bar::USAGE_NONE[1..]));
+    }
+    for w in &g.windows {
+        let name = match (g.id, w.label.as_str()) {
+            (bar::USAGE, "5h") => "5 hours",
+            (bar::USAGE, "7d") => "7 days",
+            (_, l) => l,
+        };
+        t.push_str(&format!("\n{name}: {} used", w.number()));
+        if let Some(r) = resets(&w.resets_at) {
+            t.push_str(&format!(", {r}"));
         }
     }
     t
 }
 
-/// `42%`, or nothing.
-fn pct(v: &J) -> Option<String> {
-    v.as_f64().map(|p| format!("{}%", p.round()))
-}
-
 fn extras(cx: &Ctx) -> Vec<Extra> {
     let mut v = vec![];
-    let u = cx.get("usage");
-    let (five, week) = (pct(&u["five_hour_pct"]), pct(&u["seven_day_pct"]));
-    if u["updated_ms"].as_u64().unwrap_or(0) > 0 && (five.is_some() || week.is_some()) {
-        let label = [five.map(|p| format!("5h {p}")), week.map(|p| format!("7d {p}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let high = [u["five_hour_pct"].as_f64(), u["seven_day_pct"].as_f64()].into_iter().flatten().any(|p| p >= 80.0);
+    // The usage gauges: Claude Code's, and Codex's when the daemon says a
+    // Codex sandbox exists (`codex` an object). Plain facts, no intent.
+    for g in crate::shell::bar::gauges(cx.get("usage")) {
         v.push(Extra {
             place: Place::Topbar,
-            id: "usage".into(),
-            label,
-            icon: None,
-            tone: if high { "amber".into() } else { "muted".into() },
-            help: usage_help(u),
+            id: g.id.into(),
+            label: g.label(),
+            icon: Some(g.mark.into()),
+            tone: if g.high() { "amber".into() } else { "muted".into() },
+            help: usage_help(&g),
             count: None,
             intent: None,
         });
@@ -305,8 +309,27 @@ mod tests {
         let d = data();
         let x = extras(&Ctx { data: &d });
         let u = x.iter().find(|e| e.id == "usage").unwrap();
-        assert_eq!((u.label.as_str(), u.tone.as_str()), ("5h 42% · 7d 81%", "amber"));
+        assert_eq!((u.label.as_str(), u.tone.as_str(), u.icon.as_deref()), ("Claude Code 5h 42% · 7d 81%", "amber", Some("mark-claude")));
+        assert!(u.help.starts_with("Claude Code: share of the subscription windows used\n5 hours: 42% used") && u.help.contains("\n7 days: 81% used"), "{}", u.help);
+        assert!(x.iter().all(|e| e.id != "usage-codex"), "no `codex` key: no Codex gauge");
         let d = json!({ "sandboxes": [], "usage": { "updated_ms": 0 } });
-        assert!(extras(&Ctx { data: &d }).iter().all(|e| e.id != "usage"));
+        assert!(extras(&Ctx { data: &d }).iter().all(|e| !e.id.starts_with("usage")));
+        // Codex's gauge, with Claude Code's hidden: its words, its help with
+        // the daemon's label as text and each reset (one long past, one unknown).
+        let d = json!({ "sandboxes": [], "usage": { "updated_ms": 0, "codex": { "read_at": 1, "windows": [
+            { "minutes": 300, "label": "5-hour", "pct": 12.0, "resets_at": 1000 },
+            { "minutes": 10080, "label": "<i>Weekly</i>", "pct": 15.4, "resets_at": null } ] } } });
+        let x = extras(&Ctx { data: &d });
+        let ids: Vec<&str> = x.iter().filter(|e| e.place == Place::Topbar).map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["usage-codex"]);
+        let c = &x[0];
+        assert_eq!((c.label.as_str(), c.tone.as_str(), c.icon.as_deref(), c.intent.is_none()), ("Codex 5-hour 12% · <i>Weekly</i> 15%", "muted", Some("mark-openai"), true));
+        assert_eq!(c.help, "Codex: the ChatGPT plan's limit as Codex reports it, for the whole account\n5-hour: 12% used, resets now\n<i>Weekly</i>: 15% used");
+        // No window yet; `codex` null: no gauge.
+        let d = json!({ "sandboxes": [], "usage": { "codex": { "windows": [], "read_at": null } } });
+        let x = extras(&Ctx { data: &d });
+        assert_eq!((x[0].label.as_str(), x[0].help.as_str()), ("Codex not reported yet", "Codex: the ChatGPT plan's limit as Codex reports it, for the whole account\nNot reported yet"));
+        let d = json!({ "sandboxes": [], "usage": { "codex": null } });
+        assert!(extras(&Ctx { data: &d }).is_empty());
     }
 }

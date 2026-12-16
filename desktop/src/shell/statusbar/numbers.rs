@@ -177,13 +177,14 @@ pub struct Estimate {
     pub unpriced: Vec<String>,
 }
 
-/// A Codex sandbox's tokens, as GET /api/sandboxes gives them.
+/// A Codex sandbox's tokens, as GET /api/sandboxes gives them: each count
+/// a number or null (not reported, which is not 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
-    pub input: f64,
-    pub cached_input: f64,
-    pub output: f64,
-    pub reasoning_output: f64,
+    pub input: Option<f64>,
+    pub cached_input: Option<f64>,
+    pub output: Option<f64>,
+    pub reasoning_output: Option<f64>,
 }
 
 impl Tokens {
@@ -191,8 +192,7 @@ impl Tokens {
         if !v.is_object() {
             return None;
         }
-        let n = |k: &str| num(&v[k]).unwrap_or(0.0);
-        Some(Tokens { input: n("input"), cached_input: n("cached_input"), output: n("output"), reasoning_output: n("reasoning_output") })
+        Some(Tokens { input: num(&v["input"]), cached_input: num(&v["cached_input"]), output: num(&v["output"]), reasoning_output: num(&v["reasoning_output"]) })
     }
 }
 
@@ -202,6 +202,8 @@ pub const BY_SBXW: &str = "sbxw";
 pub const EST: &str = "est.";
 /// In place of a figure: tokens were read and no model of them has a price.
 pub const NO_PRICE: &str = "no price set";
+/// Where the person sets the prices sbxw estimates with.
+pub const PRICES_FILE: &str = "~/.sbxw/prices.toml";
 
 /// A count of tokens, compact: "14", "13.9k", "14k", "1.2M".
 pub fn compact(n: f64) -> String {
@@ -218,9 +220,12 @@ pub fn compact(n: f64) -> String {
     }
 }
 
-/// "13.9k in, 14 out".
+/// "13.9k in, 14 out" (`input` is taken to hold the cached part). A count
+/// the daemon gives as null is left out, never drawn as 0; neither known:
+/// "tokens not reported".
 pub fn tokens_text(t: &Tokens) -> String {
-    format!("{} in, {} out", compact(t.input), compact(t.output))
+    let parts: Vec<String> = [(t.input, "in"), (t.output, "out")].into_iter().filter_map(|(n, w)| n.map(|n| format!("{} {w}", compact(n)))).collect();
+    if parts.is_empty() { "tokens not reported".into() } else { parts.join(", ") }
 }
 
 /// A sandbox line's figure: "$1.20", "$0.04 est.", "no price set", "–".
@@ -362,9 +367,9 @@ pub fn cost_what(c: &Cost) -> &'static str {
     }
 }
 
-/// "1 Codex sandbox has tokens and no price set: it is left out of the total."
+/// "1 Codex sandbox has tokens and no price set (prices: ~/.sbxw/prices.toml): it is left out of the total."
 pub fn unpriced_note(c: &Cost) -> Option<String> {
-    (c.unpriced > 0).then(|| format!("{} Codex sandbox{} tokens and no price set: {} left out of the total.", c.unpriced, if c.unpriced == 1 { " has" } else { "es have" }, if c.unpriced == 1 { "it is" } else { "they are" }))
+    (c.unpriced > 0).then(|| format!("{} Codex sandbox{} tokens and no price set (prices: {PRICES_FILE}): {} left out of the total.", c.unpriced, if c.unpriced == 1 { " has" } else { "es have" }, if c.unpriced == 1 { "it is" } else { "they are" }))
 }
 
 pub fn cost_help(c: &Cost) -> String {

@@ -136,7 +136,7 @@ fn cost_sums_the_sandboxes_and_lists_sessions_and_what_ended() {
     let est = line.est.as_ref().unwrap();
     assert_eq!((tokens_text(est.tokens.as_ref().unwrap()).as_str(), unpriced_text(&est.unpriced).as_deref()), ("13.9k in, 14 out", Some("no price for gpt-5.2-codex")), "unpriced");
     assert_eq!(cost_text(&un), "$–", "unpriced: no figure in the bar");
-    assert!(cost_help(&un).contains("as Claude Code estimates it") && cost_help(&un).contains("1 Codex sandbox has tokens and no price set: it is left out of the total."), "unpriced: {}", cost_help(&un));
+    assert!(cost_help(&un).contains("as Claude Code estimates it") && cost_help(&un).contains("1 Codex sandbox has tokens and no price set (prices: ~/.sbxw/prices.toml): it is left out of the total."), "unpriced: {}", cost_help(&un));
 
     // Priced: the estimate is the total, and the help says whose it is.
     let pr = cost(&[codex("cx", tokens.clone(), json!(0.04), json!([]))], Some(&live));
@@ -160,6 +160,11 @@ fn cost_sums_the_sandboxes_and_lists_sessions_and_what_ended() {
     // break stay characters of one line; a name that is not text is dropped.
     let hostile = cost(&[codex("cx", tokens, J::Null, json!(["<b>mark-openai</b>", "a\nb\u{1b}[31m", 7, "  "]))], None);
     assert_eq!(unpriced_text(&hostile.sandboxes[0].est.as_ref().unwrap().unpriced).as_deref(), Some("no price for <b>mark-openai</b>, a b [31m"), "hostile model names");
+    // A count the daemon gives as null is not reported, never 0; "unknown" is a name like another.
+    let part = cost(&[codex("cx", json!({ "input": null, "cached_input": null, "output": 14, "reasoning_output": null }), J::Null, json!(["unknown"])), codex("cy", json!({ "input": null, "output": null }), J::Null, json!([]))], None);
+    let texts: Vec<String> = part.sandboxes.iter().map(|s| tokens_text(s.est.as_ref().unwrap().tokens.as_ref().unwrap())).collect();
+    assert_eq!(texts, ["14 out", "tokens not reported"], "null counts");
+    assert_eq!(unpriced_text(&part.sandboxes[0].est.as_ref().unwrap().unpriced).as_deref(), Some("no price for unknown"));
     // Tokens that are not an object, a negative figure: nothing read.
     assert!(cost(&[codex("cx", json!("many"), json!(-1), J::Null)], None).sandboxes.is_empty(), "tokens that are not an object");
     assert_eq!([0.0, 14.0, 999.0, 1000.0, 13_912.0, 14_000.0, 999_949.0, 999_950.0, 1_250_000.0].map(compact), ["0", "14", "999", "1k", "13.9k", "14k", "999.9k", "1M", "1.2M"]);
