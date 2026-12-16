@@ -355,6 +355,16 @@ mod tests {
         assert!(yaml.contains("workspace: ./myapp"));
         assert!(yaml.contains("sbx policy allow network"));
         assert!(yaml.contains("myapp.local:4200"));
+        // The agent is the config's kind, as sbx names it, and the sign-in
+        // note is that agent's: Claude Code's export is what it was.
+        assert_eq!(f.agent, "claude");
+        assert!(yaml.contains("agent: claude\n") && yaml.contains("CLAUDE_CODE_OAUTH_TOKEN") && yaml.contains("ANTHROPIC_DEFAULT_MODEL"), "{yaml}");
+        let cfg = Config { agent: AgentKind::Codex, ..myapp() };
+        let f = env_file_for("myapp", &cfg, Path::new("/d/myapp"), ports_from_config(&cfg), Path::new("/d"));
+        let yaml = f.render("sbxw test");
+        assert_eq!(f.agent, "codex");
+        assert!(yaml.contains("agent: codex\n") && yaml.contains("`sbx secret set openai`"), "{yaml}");
+        assert!(!yaml.contains("CLAUDE_CODE_OAUTH_TOKEN") && !yaml.contains("claude.ai") && !yaml.contains("ANTHROPIC_DEFAULT_MODEL"), "{yaml}");
     }
 
     #[test]
@@ -368,5 +378,9 @@ mod tests {
         assert_eq!(cfg.ports[0].alias, "myapp.local", "the alias survives the merge");
         assert!(report.iter().any(|r| r.contains("myapp.local → :4300")));
         assert!(report.iter().any(|r| r.contains("egress allowlist")));
+        // The model is reported as passed only to an agent it is passed to.
+        assert!(report.iter().any(|r| r.contains("passed as ANTHROPIC_DEFAULT_MODEL")), "{report:?}");
+        let (_, report) = config_from_spec(&spec, Config { agent: AgentKind::Codex, ..myapp() });
+        assert!(report.iter().all(|r| !r.contains("ANTHROPIC_DEFAULT_MODEL")), "{report:?}");
     }
 }

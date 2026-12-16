@@ -72,3 +72,33 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::{agent_sbx, app_with};
+    use sbxw_core::agent_kind::AgentKind;
+    use sbxw_core::SandboxRef;
+
+    /// Rule (the Codex plan, S1): the usage and model polls ask Anthropic
+    /// through a running sandbox, whose proxy adds the credentials of the
+    /// agent it runs. A sandbox of another agent, or of one sbxw does not
+    /// run, is skipped; Claude Code's are asked as before.
+    #[tokio::test]
+    async fn the_polls_ask_only_through_a_claude_code_sandbox() {
+        let (_d, app, fake) = app_with(agent_sbx(Some("0.55.0"), &[("cx", "codex"), ("theirs", "copilot"), ("made", "claude"), ("cl", "claude")]));
+        // Created by sbxw with Codex: its record says so.
+        app.store.update(SandboxRef::parse("made").unwrap(), |r| r.agent = AgentKind::Codex).unwrap();
+        // The fake answers nothing Anthropic would: each sandbox asked is tried and named.
+        let usage = app.fetch_usage().await.unwrap_err();
+        let models = app.fetch_models().await.err().unwrap();
+        assert!(usage.starts_with("cl:") && models.starts_with("via cl:"), "{usage} / {models}");
+        let asked: Vec<String> = fake.log().into_iter().filter(|c| c.starts_with("exec")).collect();
+        assert!(!asked.is_empty() && asked.iter().all(|c| c.starts_with("exec cl ")), "{asked:?}");
+
+        // With no Claude Code sandbox running there is nobody to ask through.
+        let (_d, app, fake) = app_with(agent_sbx(Some("0.55.0"), &[("cx", "codex"), ("theirs", "copilot")]));
+        assert_eq!(app.fetch_usage().await.unwrap_err(), "no sandbox is running to ask through");
+        assert_eq!(app.fetch_models().await.err().as_deref(), Some("no sandbox is running to ask through"));
+        assert!(fake.log().iter().all(|c| !c.starts_with("exec")), "{:?}", fake.log());
+    }
+}

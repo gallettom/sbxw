@@ -802,6 +802,30 @@ mod tests {
         on.store(false, std::sync::atomic::Ordering::SeqCst);
         let args = app.spawn_here(&SessionKey::agent(&sb)).await.unwrap().args.join(" ");
         assert!(!args.contains("--chrome"), "switched off on the host: {args}");
+
+        // `--chrome` is Claude Code's flag: a sandbox of another agent is
+        // attached without it and without asking sbx, whatever its record
+        // or its config say, and with no model variable of Claude Code's.
+        on.store(true, std::sync::atomic::Ordering::SeqCst);
+        let cx = SandboxRef::parse("cx").unwrap();
+        app.store
+            .update(&cx, |r| {
+                r.agent = sbxw_core::agent_kind::AgentKind::Codex;
+                r.chrome = true;
+                r.config_snapshot = Some(Box::new(Config { chrome: true, agent: r.agent, ..Config::default() }));
+            })
+            .unwrap();
+        let asked = fake.log().iter().filter(|c| c.starts_with("settings")).count();
+        let args = app.spawn_here(&SessionKey::agent(&cx)).await.unwrap().args.join(" ");
+        assert!(args.starts_with("run --name cx") && !args.contains("--chrome") && !args.contains("ANTHROPIC_DEFAULT_MODEL"), "{args}");
+        assert_eq!(fake.log().iter().filter(|c| c.starts_with("settings")).count(), asked, "sbx's setting is not read for it");
+        // And a thread of it is refused with the core's sentence, before
+        // the sandbox is started or a worktree made.
+        let before = fake.log().len();
+        let thread = SessionKey::thread(&cx, &sbxw_core::ThreadName::parse("api").unwrap());
+        let e = app.spawn_here(&thread).await.err().map(|e| format!("{e:#}"));
+        assert_eq!(e.as_deref(), Some("Threads of a Codex sandbox are not built yet"));
+        assert_eq!(fake.log().len(), before, "nothing asked of sbx: {:?}", &fake.log()[before..]);
     }
 
     /// `sbx run` on a stopped sandbox: a line, a long silence while the

@@ -1450,6 +1450,139 @@ mod tests {
         assert_eq!(fake.log().iter().filter(|c| c.starts_with("inspect")).count(), 2, "once each: {:?}", fake.log());
     }
 
+    /// Rule (the Codex plan, S1): which agent a sandbox runs is what sbxw
+    /// recorded at its creation, else what `sbx ls` names; an agent sbxw
+    /// does not run is listed with its name and is no kind at all. Each
+    /// Claude-only feature asks the kind: refused for Codex and for an
+    /// unknown agent with the core's sentence, before the sandbox is asked
+    /// anything, and allowed for Claude Code.
+    #[tokio::test]
+    async fn a_sandbox_s_agent_decides_what_sbxw_offers_it() {
+        use sbxw_core::agent_kind::{AgentKind, Feature};
+        use sbxw_core::session::SessionKind;
+        let (_d, app, fake) = app_with(crate::testing::agent_sbx(Some("0.55.0"), &[("cl", "claude"), ("cx", "codex"), ("theirs", "copilot"), ("made", "claude")]));
+        let sb = |n: &str| SandboxRef::parse(n).unwrap();
+        // "made" was created by sbxw with Codex: the record says so, and wins.
+        app.store.update(sb("made"), |r| r.agent = AgentKind::Codex).unwrap();
+        assert_eq!(app.kind_of(&sb("made")), Some(AgentKind::Codex));
+        assert_eq!(app.kind_of(&sb("cx")), Some(AgentKind::Claude), "not listed yet and no record: what every sandbox of an older sbxw runs");
+
+        // Listed with the agent sbx names, an unknown one included.
+        let items = app.sandboxes().await;
+        let agent = |n: &str| items.iter().find(|i| i.name == n).unwrap().agent.clone();
+        assert_eq!([agent("cl"), agent("cx"), agent("theirs")], ["claude", "codex", "copilot"]);
+        let kinds = ["cl", "cx", "theirs", "made"].map(|n| app.kind_of(&sb(n)));
+        assert_eq!(kinds, [Some(AgentKind::Claude), Some(AgentKind::Codex), None, Some(AgentKind::Codex)], "an agent sbxw does not run is never Claude Code");
+
+        let said = |f: Feature, n: &str| app.unsupported(&sb(n), f);
+        for f in Feature::ALL {
+            assert_eq!(said(f, "cl"), None, "Claude Code has {f}");
+            assert_eq!(said(f, "cx"), AgentKind::Codex.refusal(f), "{f}");
+            assert_eq!(said(f, "theirs"), Some(format!("{} needs an agent sbxw runs (claude, codex)", f.label())), "{f}");
+        }
+
+        // Each way in, refused with the sentence and nothing asked of sbx.
+        let asked = fake.log().len();
+        let thread = sbxw_core::ThreadName::parse("api").unwrap();
+        for (n, threads, remote, lead) in [
+            ("cx", "Threads of a Codex sandbox are not built yet", "Remote Control is a Claude Code feature", "Team mode of a Codex sandbox is not built yet"),
+            ("theirs", "A thread needs an agent sbxw runs (claude, codex)", "Remote Control needs an agent sbxw runs (claude, codex)", "Team mode needs an agent sbxw runs (claude, codex)"),
+        ] {
+            assert_eq!(app.settle_thread_repo(&sb(n), &thread, None).await, Err(threads.to_string()), "{n}");
+            assert_eq!(app.settle_same_worktree(&sb(n), &thread).await, Err(threads.to_string()), "{n}");
+            assert_eq!(app.remote_state(&sb(n), &SessionKind::Agent).await.map(|_| ()).map_err(|e| format!("{e:#}")), Err(remote.to_string()), "{n}");
+            assert_eq!(app.remote_control(&sb(n), SessionKind::Agent).await.map_err(|e| format!("{e:#}")), Err(remote.to_string()), "{n}");
+            assert_eq!(app.switch_to_login(&sb(n), SessionKind::Agent).await.map_err(|e| format!("{e:#}")), Err(remote.to_string()), "{n}");
+            assert_eq!(app.lead_request(&sb(n)).await, Err(lead.to_string()), "{n}");
+            assert_eq!(app.lead_install(&sb(n)).await, Err(lead.to_string()), "{n}");
+            assert!(app.store.get(sb(n)).threads.is_empty() && !app.store.get(sb(n)).remote_control, "{n}: nothing recorded");
+        }
+        assert_eq!(fake.log().len(), asked, "{:?}", &fake.log()[asked..]);
+        assert!(app.lead_states().is_empty(), "no lead waits");
+        // The same doors are open for Claude Code.
+        assert_eq!(app.settle_thread_repo(&sb("cl"), &thread, None).await, Ok(String::new()));
+        assert_eq!(app.lead_install(&sb("cl")).await, Ok(()));
+        let state = app.remote_state(&sb("cl"), &SessionKind::Agent).await.map(|_| ()).map_err(|e| format!("{e:#}"));
+        assert!(!format!("{state:?}").contains("Claude Code feature"), "{state:?}");
+        assert!(fake.log().iter().any(|c| c.starts_with("exec cl ")), "its sandbox was asked: {:?}", fake.log());
+
+        // A template is taken from Claude Code only: where another agent
+        // keeps its sign-in is not verified.
+        let taken = |n: &'static str| {
+            let app = app.clone();
+            async move { app.save_template(&SandboxRef::parse(n).unwrap(), "mine:1").await.map(|_| ()).map_err(|e| format!("{e:#}")) }
+        };
+        let codex = "a template cannot be taken from a Codex sandbox yet: where Codex keeps its sign-in is not verified, so it could not be kept out of the template";
+        assert_eq!(taken("cx").await, Err(codex.to_string()));
+        assert_eq!(taken("made").await, Err(codex.to_string()), "the record's kind, whatever sbx lists");
+        assert_eq!(taken("theirs").await, Err("a template cannot be taken from a sandbox that runs \"copilot\", an agent sbxw does not run".to_string()));
+        assert!(fake.log().iter().all(|c| !c.starts_with("template") && !c.contains("rm -f")), "nothing taken out or saved: {:?}", fake.log());
+        assert_eq!(taken("cl").await, Ok(()));
+        assert!(fake.log().iter().any(|c| c.starts_with("template save cl")), "{:?}", fake.log());
+
+        // A sandbox made again under a name may run another agent.
+        app.remove(&[sb("cx")]).await.unwrap();
+        assert_eq!(app.kind_of(&sb("cx")), Some(AgentKind::Claude), "what sbx said of the removed one is forgotten");
+    }
+
+    /// Rule (the Codex plan, S1): the create dialog reads the agents it
+    /// offers from `GET /api/template/status`, key `agents`: the core's
+    /// list in order, each with its name and the features it lacks with
+    /// their sentence. Its `agent` is the person's own pick: applied with
+    /// no question, over the daemon config's, whose own `agent` is used
+    /// only by a request without the field, after its grant.
+    #[tokio::test]
+    async fn the_dialog_reads_the_agents_and_its_pick_asks_nothing() {
+        use sbxw_core::agent_kind::AgentKind;
+        use sbxw_core::config::Config;
+        let d = tempfile::tempdir().unwrap();
+        let ws = d.path().join("w");
+        std::fs::create_dir_all(&ws).unwrap();
+        let cfg = Config { agent: AgentKind::Codex, template: String::new(), ..Config::default() };
+        let (app, fake) = crate::testing::app_in_with_config(d.path(), cfg, crate::testing::agent_sbx(Some("0.55.0"), &[]));
+
+        let defaults = app.create_defaults();
+        assert_eq!(defaults["auto"], false, "the template's answer is still there");
+        assert_eq!(
+            defaults["agents"],
+            serde_json::json!([
+                { "id": "claude", "label": "Claude Code", "unsupported": [] },
+                { "id": "codex", "label": "Codex", "unsupported": [
+                    { "feature": "remote_control", "reason": "Remote Control is a Claude Code feature" },
+                    { "feature": "chrome", "reason": "Claude in Chrome is a Claude Code feature" },
+                    { "feature": "threads", "reason": "Threads of a Codex sandbox are not built yet" },
+                    { "feature": "lead", "reason": "Team mode of a Codex sandbox is not built yet" },
+                    { "feature": "api_key", "reason": "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none" },
+                ] },
+            ])
+        );
+
+        let path = ws.to_string_lossy().into_owned();
+        let form = |agent: Option<AgentKind>, approved: Vec<String>| super::CreateForm { agent, approved, ..Default::default() };
+        let created = |name: &str| fake.log().into_iter().find(|c| c.starts_with("create") && c.contains(&format!(" --name {name} ")));
+        let line = "agent: Codex (this project's code and prompts go to OpenAI)".to_string();
+        // No pick: the file's Codex, which is a grant. Refused with its
+        // line, nothing created.
+        let e = app.create(SandboxRef::parse("asked").unwrap(), &path, form(None, vec![]), None).await.unwrap_err();
+        assert_eq!(crate::store::needs_approval(&e).unwrap().grants, [line.clone()]);
+        assert!(created("asked").is_none());
+        // An explicit Claude Code over the file's Codex: created, no
+        // question, no grant recorded.
+        app.create(SandboxRef::parse("picked-cl").unwrap(), &path, form(Some(AgentKind::Claude), vec![]), None).await.unwrap();
+        assert!(created("picked-cl").unwrap().starts_with("create claude "));
+        assert!(app.store.all_approved_grants().values().all(|lines| !lines.contains(&line)), "{:?}", app.store.all_approved_grants());
+        // A picked Codex: created, no question either.
+        app.create(SandboxRef::parse("picked-cx").unwrap(), &path, form(Some(AgentKind::Codex), vec![]), None).await.unwrap();
+        assert!(created("picked-cx").unwrap().starts_with("create codex "));
+        assert_eq!(app.store.get(SandboxRef::parse("picked-cx").unwrap()).agent, AgentKind::Codex);
+        // The daemon's standing API key (this app was built with one) is
+        // Claude Code's: not stored for the Codex sandbox, and not refused.
+        assert!(fake.log().iter().all(|c| !c.starts_with("secret")), "{:?}", fake.log());
+        // With the grant, the file's agent is used.
+        app.create(SandboxRef::parse("granted").unwrap(), &path, form(None, vec![line]), None).await.unwrap();
+        assert!(created("granted").unwrap().starts_with("create codex "));
+    }
+
     #[tokio::test]
     async fn a_chat_is_never_recreated() {
         let (_d, app, fake) = app_with(sbx_answer);

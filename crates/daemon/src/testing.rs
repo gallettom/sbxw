@@ -36,6 +36,35 @@ pub fn sbx_answer_booting() -> impl Fn(&[String]) -> Output + Send + Sync + 'sta
     }
 }
 
+/// An sbx that says `version` (`None`: its `--version` fails), lists as
+/// running the sandboxes of `existing` (`(name, agent)`) and every one it
+/// was asked to `create`, each with the agent it was created with, and
+/// forgets one it removes. For the rest, [`sbx_answer`].
+pub fn agent_sbx(version: Option<&'static str>, existing: &[(&str, &str)]) -> impl Fn(&[String]) -> Output + Send + Sync + 'static {
+    let made = std::sync::Mutex::new(existing.iter().map(|(n, a)| (n.to_string(), a.to_string())).collect::<Vec<_>>());
+    move |a: &[String]| match a.first().map(String::as_str) {
+        Some("--version") => match version {
+            Some(v) => Output::ok(&format!("sbx version {v}\n")),
+            None => Output::fail(1, "no version"),
+        },
+        Some("create") => {
+            if let Some(n) = a.iter().position(|x| x == "--name").and_then(|i| a.get(i + 1)) {
+                made.lock().unwrap().push((n.clone(), a[1].clone()));
+            }
+            Output::ok("")
+        }
+        Some("rm") => {
+            made.lock().unwrap().retain(|(n, _)| !a.contains(n));
+            Output::ok("")
+        }
+        Some("ls") => {
+            let rows: Vec<_> = made.lock().unwrap().iter().map(|(n, agent)| serde_json::json!({ "name": n, "agent": agent, "status": "running" })).collect();
+            Output::ok(&serde_json::Value::Array(rows).to_string())
+        }
+        _ => sbx_answer(a),
+    }
+}
+
 /// `sbx ls --format json` listing `(name, status)` Claude sandboxes.
 pub fn ls(rows: &[(&str, &str)]) -> Output {
     let rows: Vec<_> = rows.iter().map(|(n, st)| serde_json::json!({ "name": n, "agent": "claude", "status": st })).collect();

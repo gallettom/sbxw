@@ -1241,6 +1241,12 @@ mod tests {
         let e = ask_host_access("/p/sbxw.toml", &g, false, false, std::io::empty()).unwrap_err().to_string();
         assert!(e.contains("/p/sbxw.toml") && e.contains("    mount (read-write): /Users/me/data") && e.contains("--allow-host-access"), "{e}");
         assert_eq!(ask_host_access("/p/sbxw.toml", &g, true, false, std::io::empty()).unwrap(), g);
+        // The agent's line is asked the same way, by the same flag, in
+        // words that do not call it host access.
+        let agent = vec!["agent: Codex (this project's code and prompts go to OpenAI)".to_string()];
+        let e = ask_host_access("/p/sbxw.toml", &agent, false, false, std::io::empty()).unwrap_err().to_string();
+        assert!(e.starts_with("/p/sbxw.toml asks for access you have not approved yet:\n    agent: Codex") && e.contains("--allow-host-access") && !e.contains("host access"), "{e}");
+        assert_eq!(ask_host_access("/p/sbxw.toml", &agent, true, false, std::io::empty()).unwrap(), agent);
     }
 
     #[test]

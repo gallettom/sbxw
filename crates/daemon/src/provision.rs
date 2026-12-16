@@ -2818,6 +2818,26 @@ mod tests {
         write("");
         app.provision(req(vec![]), None).await.unwrap();
         assert!(!app.store.paths.approved_grants().starts_with(&ws), "approvals live outside the workspace");
+        // Another agent named by the file is a grant too, and the file's
+        // agent is not read before it: sbx is not asked a thing.
+        write("agent = \"codex\"\n");
+        let line = "agent: Codex (this project's code and prompts go to OpenAI)".to_string();
+        let asked = fake.log().len();
+        let e = app.provision(req(vec![]), None).await.unwrap_err();
+        assert_eq!(crate::store::needs_approval(&e).unwrap().grants, [line.clone()]);
+        // (The daemon's own template build may still run beside this test:
+        // only what names this sandbox, or reads sbx's version, counts.)
+        assert!(fake.log()[asked..].iter().all(|c| !c.contains("myapp") && c != "--version"), "refused before sbx is asked about it: {:?}", &fake.log()[asked..]);
+        // The person's own pick stands in for the file's agent: an explicit
+        // Claude Code over a file that says Codex asks nothing.
+        let w = app.provision(BringUp { agent: Some(AgentKind::Claude), ..req(vec![]) }, None).await.unwrap();
+        assert!(w.iter().all(|w| !w.contains("the agent is fixed")), "it runs what was picked: {w:?}");
+        // With the grant the file's agent is used: this sandbox exists and
+        // runs Claude Code, so it is reused as it is, and said.
+        let w = app.provision(req(vec![line]), None).await.unwrap();
+        assert!(w.iter().any(|w| w.contains("'myapp' runs Claude Code, not Codex: the agent is fixed when a sandbox is created, so it is reused as it is")), "{w:?}");
+        assert!(fake.log().iter().all(|c| !(c.starts_with("rm") && c.ends_with(" myapp"))), "never removed");
+        assert_eq!(app.store.get(SandboxRef::parse("myapp").unwrap()).agent, AgentKind::Claude, "never switched");
     }
 
     /// A strict carve of the workspace: sbx gets a stub as its workspace and
@@ -3170,6 +3190,8 @@ mod tests {
         let log = fake.log();
         let create = log.iter().find(|c| c.starts_with("create")).unwrap();
         assert!(create.contains("--kit /kits/codemap") && !create.contains("-oauth"), "sbx signs Claude in itself: {create}");
+        // Claude Code, named to sbx as before there was a choice.
+        assert!(create.starts_with(&format!("create claude {} --name myapp ", ws.display())), "{create}");
         // `4200:4200`, with or without a host IP in front.
         assert!(create.contains("4200:4200 ") || create.ends_with("4200:4200"), "{create}");
         assert!(create.contains("-e ANTHROPIC_DEFAULT_MODEL=claude-sonnet-5-5"));
@@ -3188,6 +3210,28 @@ mod tests {
         let token = rec.token.unwrap();
         assert!(log.iter().all(|c| !c.contains(&token)));
         assert!(fake.stdins.lock().unwrap().iter().any(|s| String::from_utf8_lossy(s).contains(&token)));
+        // The tooling of a Claude Code sandbox is the batch it always was,
+        // byte for byte: the chain below is the one the bring-up ran before
+        // a sandbox could run another agent.
+        let name = SandboxRef::parse("myapp").unwrap();
+        let port = app.agent_port_for(&name).await.unwrap();
+        let as_before = Tooling::new()
+            .agent_token(&token)
+            .trust_workspace(&ws.to_string_lossy())
+            .artifact_hook()
+            .status_hooks(&port)
+            .usage_statusline(&port)
+            .relay(&port)
+            .lead_command()
+            .emphasis(app.emphasis_guidance(&name).as_deref())
+            .firecrawl(false)
+            .script();
+        let scripts: Vec<String> = fake.stdins.lock().unwrap().iter().map(|s| String::from_utf8_lossy(s).into_owned()).filter(|s| s.contains(&token)).collect();
+        assert_eq!(scripts, [as_before], "one tooling batch, unchanged");
+        // And its record names no agent, as a record from before the field.
+        let written = serde_json::to_string(&app.store.get(&name)).unwrap();
+        assert!(!written.contains("\"agent\""), "{written}");
+        assert_eq!((rec.agent, snap.agent), (AgentKind::Claude, AgentKind::Claude));
         // Jarvis's role and tools are Jarvis's alone.
         let stdins = fake.stdins.lock().unwrap();
         assert!(stdins.iter().all(|s| {
@@ -3195,6 +3239,186 @@ mod tests {
             !s.contains(sbxw_core::tooling::JARVIS_DOC_BEGIN) && !s.contains(sbxw_core::tooling::CONFIG_MCP_NAME)
         }));
         assert_eq!(crate::svc::jarvis_sandbox::setup(&app.store.paths), Default::default(), "nothing recorded for Jarvis");
+    }
+
+    /// A bring-up as the create dialog or a Recreate sends it (its grants
+    /// checked by the caller), on `ws`, with `agent` as the person's pick.
+    fn agent_request(ws: &std::path::Path, name: &str, config: Config, agent: Option<AgentKind>) -> BringUp {
+        BringUp {
+            name: SandboxRef::parse(name).unwrap(),
+            workspace: ws.to_path_buf(),
+            ro: vec![],
+            rw: vec![],
+            carve: vec![],
+            config,
+            extra_ports: vec![],
+            chat: false,
+            api_key: None,
+            template: Default::default(),
+            remote_control: false,
+            chrome: false,
+            git: None,
+            consent: Consent::Checked(vec![]),
+            agent,
+            standing_api_key: false,
+        }
+    }
+
+    /// Rule (the Codex plan, S1): a sandbox is created with the agent the
+    /// person picked, else the file's once its grant is approved, else
+    /// Claude Code. For Codex: refused before any step on an sbx that was
+    /// not checked with it; `sbx create codex`, otherwise the command of a
+    /// Claude Code sandbox; the token and nothing of Claude Code's tooling;
+    /// no template; each Claude-only thing asked for refused with its
+    /// sentence before anything is created; the kind recorded, and used by
+    /// Recreate and Duplicate; a sandbox that exists never switched.
+    #[tokio::test]
+    async fn a_codex_sandbox_is_created_with_its_agent_the_token_only_and_no_claude_only_feature() {
+        let codex = || Some(AgentKind::Codex);
+        let sb = |n: &str| SandboxRef::parse(n).unwrap();
+        let quiet = |log: &[String]| log.iter().all(|c| ["create", "exec", "policy", "template", "kit", "secret", "settings", "run"].iter().all(|w| !c.starts_with(w)));
+
+        // An sbx older than the one checked with Codex, or whose version
+        // cannot be read: refused before any step, picked or from the file.
+        for (version, said) in [(Some("0.54.9"), "this is sbx 0.54.9"), (None, "the version of this sbx could not be read")] {
+            let (dir, app, fake) = app_with(crate::testing::agent_sbx(version, &[]));
+            let ws = dir.path().join("w");
+            std::fs::create_dir_all(&ws).unwrap();
+            let from_file = Config { agent: AgentKind::Codex, ..Config::default() };
+            for req in [agent_request(&ws, "cx", Config::default(), codex()), agent_request(&ws, "cx", from_file, None)] {
+                let e = format!("{:#}", app.provision(req, None).await.unwrap_err());
+                assert!(e.starts_with("a Codex sandbox needs sbx 0.55.0 or newer") && e.ends_with(said), "{e}");
+            }
+            assert!(quiet(&fake.log()), "{version:?}: nothing ran: {:?}", fake.log());
+            assert!(!app.store.exists(sb("cx")) && !ws.join(".sbxw-artifacts").exists(), "{version:?}: nothing recorded or written");
+            // Claude Code is not gated: created on the same sbx.
+            app.provision(agent_request(&ws, "cl", Config::default(), None), None).await.unwrap();
+            assert!(fake.log().iter().any(|c| c.starts_with("create claude ")), "{:?}", fake.log());
+        }
+
+        let (dir, app, fake) = app_with(crate::testing::agent_sbx(Some("0.55.0"), &[("theirs", "copilot")]));
+        let ws = dir.path().join("w");
+        std::fs::create_dir_all(&ws).unwrap();
+        // No automatic template unless a case asks: none is built beside the test.
+        let cfg = || Config { kits: vec!["/kits/codemap".into()], template: String::new(), ..with_port() };
+        let creates = |name: &str| fake.log().into_iter().filter(|c| c.starts_with("create") && c.contains(&format!(" --name {name} "))).collect::<Vec<_>>();
+
+        // What the request asks for itself and Codex does not have: refused
+        // with the core's sentence, before anything is created or recorded.
+        for (req, said) in [
+            (BringUp { remote_control: true, ..agent_request(&ws, "cx", cfg(), codex()) }, "Remote Control is a Claude Code feature"),
+            (BringUp { chrome: true, ..agent_request(&ws, "cx", cfg(), codex()) }, "Claude in Chrome is a Claude Code feature"),
+            (BringUp { api_key: Some("sk-key".into()), ..agent_request(&ws, "cx", cfg(), codex()) }, "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none"),
+        ] {
+            assert_eq!(format!("{:#}", app.provision(req, None).await.unwrap_err()), said);
+        }
+        assert!(quiet(&fake.log()) && !app.store.exists(sb("cx")), "{:?}", fake.log());
+
+        // Created. The file's `chrome` and the daemon's standing API key are
+        // Claude Code's: left out, each with its line, never refused.
+        let req = BringUp { api_key: Some("sk-key".into()), standing_api_key: true, ..agent_request(&ws, "cx", Config { chrome: true, ..cfg() }, codex()) };
+        let warnings = app.provision(req, None).await.unwrap();
+        assert!(warnings.iter().any(|w| w == "Claude in Chrome is a Claude Code feature: 'cx' starts without --chrome"), "{warnings:?}");
+        assert!(warnings.iter().all(|w| !w.contains("tooling") && !w.contains("token")), "{warnings:?}");
+        let log = fake.log();
+        assert!(log.iter().all(|c| !c.starts_with("secret") && !c.starts_with("settings") && !c.starts_with("template")), "{log:?}");
+        let rec = app.store.get(sb("cx"));
+        assert_eq!((rec.agent, rec.chrome, rec.remote_control), (AgentKind::Codex, false, false));
+        assert_eq!(rec.config_snapshot.as_deref().map(|c| c.agent), Some(AgentKind::Codex), "later attaches run with Codex's environment");
+        // The tooling: the token only. Nothing of Claude Code's settings,
+        // hooks, status line, trust entry or commands, and nothing of Codex's.
+        let token = rec.token.clone().unwrap();
+        let scripts: Vec<String> = fake.stdins.lock().unwrap().iter().map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        assert_eq!(scripts, [Tooling::new().agent_token(&token).script()], "the token and nothing else");
+        assert!(scripts.iter().all(|s| !s.contains(".claude") && !s.contains(".codex") && !s.contains("statusLine") && !s.contains("hooks")), "{scripts:?}");
+
+        // The same command as a Claude Code sandbox of the same request,
+        // but for the agent's word and Claude Code's model variable.
+        app.provision(agent_request(&ws, "cl", cfg(), None), None).await.unwrap();
+        let (cx, cl) = (creates("cx"), creates("cl"));
+        assert_eq!((cx.len(), cl.len()), (1, 1), "{:?}", fake.log());
+        assert!(cx[0].starts_with(&format!("create codex {} --name cx ", ws.display())), "{}", cx[0]);
+        assert!(cl[0].contains(" -e ANTHROPIC_DEFAULT_MODEL=claude-sonnet-5-5") && !cx[0].contains("ANTHROPIC"), "{}\n{}", cl[0], cx[0]);
+        let as_codex = cl[0].replacen("create claude ", "create codex ", 1).replacen(" --name cl ", " --name cx ", 1).replacen(" -e ANTHROPIC_DEFAULT_MODEL=claude-sonnet-5-5", "", 1);
+        assert_eq!(cx[0], as_codex, "nothing else differs");
+        assert!(app.store.get(sb("cl")).agent.is_default());
+
+        // A sandbox that exists keeps its agent: reused as it is and said in
+        // one sentence, whichever way the request or the file now points;
+        // never switched, never removed. A request that names none says nothing.
+        let w = app.provision(agent_request(&ws, "cx", cfg(), Some(AgentKind::Claude)), None).await.unwrap();
+        assert!(w.iter().any(|w| w.starts_with("'cx' runs Codex, not Claude Code: the agent is fixed when a sandbox is created, so it is reused as it is.")), "{w:?}");
+        let w = app.provision(agent_request(&ws, "cl", Config { agent: AgentKind::Codex, ..cfg() }, None), None).await.unwrap();
+        assert!(w.iter().any(|w| w.starts_with("'cl' runs Claude Code, not Codex: the agent is fixed when a sandbox is created, so it is reused as it is.")), "{w:?}");
+        let w = app.provision(agent_request(&ws, "cx", cfg(), None), None).await.unwrap();
+        assert!(w.iter().all(|w| !w.contains("the agent is fixed")), "{w:?}");
+        assert_eq!((creates("cx").len(), creates("cl").len()), (1, 1));
+        assert!(fake.log().iter().all(|c| !c.starts_with("rm")), "{:?}", fake.log());
+        assert_eq!((app.store.get(sb("cx")).agent, app.store.get(sb("cl")).agent), (AgentKind::Codex, AgentKind::Claude));
+        assert_eq!(app.store.get(sb("cl")).config_snapshot.as_deref().map(|c| c.agent), Some(AgentKind::Claude), "its attaches stay Claude Code's");
+        // Each reuse of the Codex sandbox wrote the token again and no more.
+        let last = String::from_utf8_lossy(fake.stdins.lock().unwrap().last().unwrap()).into_owned();
+        assert_eq!(last, Tooling::new().agent_token(&token).script());
+        // A Claude-only thing asked of the existing Codex sandbox is refused
+        // the same, though the request did not name Codex.
+        let e = app.provision(BringUp { chrome: true, ..agent_request(&ws, "cx", cfg(), None) }, None).await.unwrap_err();
+        assert_eq!(format!("{e:#}"), "Claude in Chrome is a Claude Code feature");
+
+        // A template is Claude Code's: with a fresh automatic one for these
+        // kits, a Codex sandbox starts from sbx's image, the record is left
+        // alone, and a rebuild asked for is said to be skipped.
+        let kits = kits::with_base(&cfg().kits);
+        app.store.set_templates(&[fresh_record(&app, &kits)]).unwrap();
+        let auto = || Config { template: "auto".into(), ..cfg() };
+        let w = app.provision(BringUp { template: templates::Choice::Rebuild, ..agent_request(&ws, "cx-auto", auto(), codex()) }, None).await.unwrap();
+        assert!(w.iter().any(|w| w.starts_with("the automatic template is not rebuilt from 'cx-auto'")), "{w:?}");
+        let w = app.provision(agent_request(&ws, "cx-tag", Config { template: "mine:1".into(), ..cfg() }, codex()), None).await.unwrap();
+        assert!(w.iter().any(|w| w.starts_with("template mine:1 is not used: a template is a snapshot of a Claude Code sandbox")), "{w:?}");
+        for name in ["cx-auto", "cx-tag"] {
+            let made = creates(name);
+            assert!(made.len() == 1 && made[0].starts_with("create codex ") && !made[0].contains("--template"), "{made:?}");
+        }
+        assert!(fake.log().iter().all(|c| !c.starts_with("template")), "sbx's templates are not asked about: {:?}", fake.log());
+        assert_eq!(app.store.templates().len(), 1, "Claude Code's template is kept");
+
+        // Recreate and Duplicate use the recorded kind, not a file read
+        // again: the record's config names no agent here.
+        app.store.update(sb("cx"), |r| r.config_snapshot = Some(Box::new(cfg()))).unwrap();
+        app.recreate(&sb("cx")).await.unwrap();
+        assert!(fake.log().iter().any(|c| c.starts_with("rm") && c.ends_with(" cx")), "{:?}", fake.log());
+        let again = creates("cx");
+        assert!(again.len() == 2 && again[1].starts_with("create codex "), "{again:?}");
+        assert_eq!(app.store.get(sb("cx")).agent, AgentKind::Codex);
+        app.duplicate(&sb("cx"), sb("cx-2")).await.unwrap();
+        assert!(creates("cx-2")[0].starts_with("create codex "), "{:?}", creates("cx-2"));
+        assert_eq!(app.store.get(sb("cx-2")).agent, AgentKind::Codex);
+
+        // The consent order on a file read for this bring-up: the file's
+        // Codex without its grant is refused with the line and creates
+        // nothing; with it, Codex is created; a pick asks nothing.
+        let file = ws.join("sbxw.toml");
+        std::fs::write(&file, "agent = \"codex\"\n").unwrap();
+        let line = "agent: Codex (this project's code and prompts go to OpenAI)".to_string();
+        let read = |name: &str, approved: Vec<String>, agent: Option<AgentKind>| BringUp { consent: Consent::Check(approved), ..agent_request(&ws, name, Config::load(&file, &ws).unwrap(), agent) };
+        let e = app.provision(read("fx", vec![], None), None).await.unwrap_err();
+        assert_eq!(crate::store::needs_approval(&e).unwrap().grants, [line.clone()]);
+        assert!(creates("fx").is_empty() && !app.store.exists(sb("fx")));
+        app.provision(read("fx", vec![line], None), None).await.unwrap();
+        assert!(creates("fx")[0].starts_with("create codex "));
+        std::fs::write(&file, "").unwrap();
+        app.provision(read("px", vec![], codex()), None).await.unwrap();
+        assert!(creates("px")[0].starts_with("create codex "), "a picked Codex is not a grant to approve");
+
+        // An agent sbxw does not run: reused with its terminal, said, given
+        // the token only, and never taken for Claude Code.
+        let w = app.provision(agent_request(&ws, "theirs", cfg(), None), None).await.unwrap();
+        assert!(w.iter().any(|w| w.starts_with("'theirs' runs \"copilot\", an agent sbxw does not run (claude, codex)")), "{w:?}");
+        let theirs = app.store.get(sb("theirs")).token.unwrap();
+        let last = String::from_utf8_lossy(fake.stdins.lock().unwrap().last().unwrap()).into_owned();
+        assert_eq!(last, Tooling::new().agent_token(&theirs).script());
+        let e = app.provision(BringUp { remote_control: true, ..agent_request(&ws, "theirs", cfg(), None) }, None).await.unwrap_err();
+        assert_eq!(format!("{e:#}"), "Remote Control needs an agent sbxw runs (claude, codex)");
+        assert!(creates("theirs").is_empty());
     }
 
     #[tokio::test]

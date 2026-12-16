@@ -35,7 +35,7 @@ impl App {
 
     /// One whole list, through whichever running sandbox answers first.
     /// The error is a reason class, safe to log.
-    async fn fetch_models(&self) -> Result<Read, String> {
+    pub(crate) async fn fetch_models(&self) -> Result<Read, String> {
         // Asked of Anthropic: through a sandbox whose agent signs in there.
         let running: Vec<String> = self.sbx.ls().await.into_iter().filter(|s| s.is_running() && self.asks_anthropic(s)).map(|s| s.name).collect();
         if running.is_empty() {

@@ -152,10 +152,25 @@ async fn failures_carry_a_status_and_the_old_envelope() {
     let (_d, app) = app();
     let body = json!({"name": "bad name!", "path": "/"});
     let req = json_req(post("/api/sandboxes/create", body.clone()).header("host", HOST), body);
-    let (s, v) = call(signed_in(app), req).await;
+    let (s, v) = call(signed_in(app.clone()), req).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(v["ok"], false);
     assert!(v["error"].as_str().unwrap().contains("letters, digits and hyphens"));
+    // An `agent` outside the core's list is refused the same way, with the
+    // core's sentence, by the dialog's route and by the CLI's: the word
+    // goes no further.
+    for (path, body) in [("/api/sandboxes/create", json!({"name": "x", "path": "/", "agent": "gemini"})), ("/api/sandboxes/x/up", json!({"path": "/", "agent": "Codex"}))] {
+        let req = json_req(post(path, body.clone()).header("host", HOST), body);
+        let (s, v) = call(signed_in(app.clone()), req).await;
+        assert_eq!((s, v["ok"].as_bool()), (StatusCode::BAD_REQUEST, Some(false)), "{path}: {v}");
+        assert!(v["error"].as_str().unwrap().ends_with("is not an agent sbxw runs: expected one of claude, codex"), "{path}: {v}");
+    }
+    // What the create dialog reads when it opens carries the agents it
+    // offers, in the core's order (their shape: `svc::sandboxes`' test).
+    let (s, v) = call(signed_in(app), Request::builder().uri("/api/template/status").header("host", HOST).body(Body::empty()).unwrap()).await;
+    assert_eq!(s, StatusCode::OK);
+    let ids: Vec<&str> = v["agents"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["claude", "codex"], "{v}");
 }
 
 #[tokio::test]
