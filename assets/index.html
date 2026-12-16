@@ -336,6 +336,17 @@
 
         <div class="create-optional" role="group" aria-labelledby="create-optional-title">
           <div class="create-optional-title" id="create-optional-title">Optional</div>
+          <!-- Which agent the sandbox runs. Shown by /js/create.js only when
+               the daemon offers more than one; its choices and labels are the
+               daemon's words. An option below that the chosen agent does not
+               have is taken out (class agent-off, beside any rule of its own). -->
+          <div class="create-opt hidden" id="agent-option">
+            <label class="create-opt-text" for="inp-agent">
+              <span class="create-opt-title">Agent</span>
+              <span class="create-opt-desc">The coding agent this sandbox runs. Fixed at creation.</span>
+            </label>
+            <select id="inp-agent" class="field-input create-agent-select"></select>
+          </div>
 
           <!-- The repos this sandbox mounts. Empty means the folder browsed to
                above, alone — the one-repo case costs no extra click. The first

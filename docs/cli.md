@@ -29,6 +29,7 @@ Every command takes `--help`. Commands that read the project config take
 |---|---|
 | `--ro DIR` | Mount an extra directory read-only (repeatable). |
 | `--add-sandbox` | With no name, derive one from the workspace folder's name (`-copy`, `-copy-1`… on a clash with another path). |
+| `--agent claude\|codex` | The agent a new sandbox runs: Claude Code (the default) or Codex. Without it, the `agent` of `sbxw.toml`. Typed by you, it wins over the file and asks no grant. Fixed at creation. A Codex sandbox starts logged out until `sbx secret set openai --oauth` on the host. See [Getting started](getting-started.md#your-first-sandbox). |
 | `--use-api-key` | Store `ANTHROPIC_API_KEY` as the global `anthropic` secret. See [Authentication](getting-started.md#authentication). |
 | `--allow-host-access` | Approve the host access the config asks for (mounts, env files, kits, network hosts, ports, the Monitor pane's command, the listeners) as shown, without asking. For scripts: off a terminal, `sbxw up` otherwise fails with the list. See [Approving host access](configuration.md#approving-host-access). |
 | `--no-web` | Run the pipeline in this process and attach the agent in this terminal. No daemon. |

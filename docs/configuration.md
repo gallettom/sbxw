@@ -64,6 +64,7 @@ Read **at creation only**. Changing them doesn't affect existing sandboxes.
 
 | Key | Default | Meaning |
 |---|---|---|
+| `agent` | `"claude"` | The agent a new sandbox runs: `"claude"` (Claude Code) or `"codex"`. Any other value is refused when the file is read. `"codex"` is a grant to approve. See [below](#the-agent-of-a-sandbox) |
 | `claude_model` | `claude-sonnet-5-5` | Default model, passed as `ANTHROPIC_DEFAULT_MODEL`. Empty: don't set it. See [below](#the-default-model) |
 | `models` | Sonnet 5.5, Opus 5.5, Haiku 5.5 | `{ id, label }`: the fallback and the pins of the model list. Every selector also offers the Claude models the daemon reads from Anthropic once an hour. See [below](#the-model-list) |
 | `phone_skills` | `["code-review", "codemap", "retro", "grill-me"]` | Skills the [phone page](security.md#remote-access) may invoke, by name (lower-case letters, digits, hyphens, at most 64; anything else is refused at load). The phone never sends a `/` line: the daemon types `/<name> <text>` for a name of this list, at an idle prompt |
@@ -110,6 +111,34 @@ No ports are published by default. `ip_per_app` decides how aliases resolve:
 
 Writing `/etc/hosts` needs `sudo`. See [what `sbxw up` does](cli.md#what-sbxw-up-does)
 and `sbxw hosts`.
+
+## The agent of a sandbox
+
+```toml
+agent = "codex"
+```
+
+- **Default:** Claude Code. A file without the key behaves as before, and
+  `agent = "claude"` is the same as leaving it out.
+- **Where it applies:** `sbxw up` without `--agent`, and any creation that
+  does not name an agent. The create dialogs always send the choice you made
+  there, which wins over the file and asks nothing.
+- **Fixed at creation.** A sandbox that exists keeps its agent.
+- **The grant.** `agent = "codex"` in a file adds one line to
+  [what you approve](#approving-host-access) at the first bring-up:
+
+  ```
+  agent: Codex (this project's code and prompts go to OpenAI)
+  ```
+
+  Claude Code, written or left out, adds no line. Going back to Claude Code
+  asks nothing.
+- **With Codex,** `claude_model` is not passed (`ANTHROPIC_DEFAULT_MODEL` is
+  set for Claude Code only), and `chrome`, Remote Control, threads and Team
+  mode do not apply yet. What `[env]` spells is passed as written.
+
+Signing in, and what a Codex sandbox has and has not:
+[Getting started](getting-started.md#your-first-sandbox).
 
 ## The default model
 
