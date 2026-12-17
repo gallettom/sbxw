@@ -185,11 +185,11 @@ impl AgentKind {
     pub fn supports(self, feature: Feature) -> bool {
         match self {
             AgentKind::Claude => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput | Feature::SessionFiles => true,
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput | Feature::SessionFiles | Feature::SessionCommands => true,
             },
             AgentKind::Codex => match feature {
                 Feature::SessionInput => true,
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionFiles => false,
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionFiles | Feature::SessionCommands => false,
             },
         }
     }
@@ -314,7 +314,7 @@ impl AgentKind {
         match self {
             // Claude Code has every feature: said only if `supports` changes.
             AgentKind::Claude => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput | Feature::SessionFiles => "Not available with Claude Code",
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput | Feature::SessionFiles | Feature::SessionCommands => "Not available with Claude Code",
             },
             AgentKind::Codex => match feature {
                 Feature::RemoteControl => "Remote Control is a Claude Code feature",
@@ -327,6 +327,7 @@ impl AgentKind {
                 // Codex has it: said only if `supports` changes.
                 Feature::SessionInput => "Not available with Codex",
                 Feature::SessionFiles => "Attaching files to a Codex message from sbxw is not built yet",
+                Feature::SessionCommands => "sbxw's skills and commands are not installed for Codex",
             },
         }
     }
@@ -425,11 +426,14 @@ pub enum Feature {
     /// sandbox, then named in the message by a fixed block
     /// ([`crate::uploads::ATTACH_HEADER`]).
     SessionFiles,
+    /// Skills and slash commands offered in a composer's message (its "/"
+    /// list): sbxw installs none for an agent that lacks it.
+    SessionCommands,
 }
 
 impl Feature {
     /// Every feature, in the order above.
-    pub const ALL: [Feature; 9] = [
+    pub const ALL: [Feature; 10] = [
         Feature::RemoteControl,
         Feature::Chrome,
         Feature::Threads,
@@ -439,6 +443,7 @@ impl Feature {
         Feature::Template,
         Feature::SessionInput,
         Feature::SessionFiles,
+        Feature::SessionCommands,
     ];
 
     /// The feature's word, for a listing sent to a screen. Snake case.
@@ -453,6 +458,7 @@ impl Feature {
             Feature::Template => "template",
             Feature::SessionInput => "session_input",
             Feature::SessionFiles => "session_files",
+            Feature::SessionCommands => "session_commands",
         }
     }
 }
@@ -470,6 +476,7 @@ impl Feature {
             Feature::Template => "A template",
             Feature::SessionInput => "Typing into a session",
             Feature::SessionFiles => "Attaching files to a message",
+            Feature::SessionCommands => "Skills and commands in a message",
         }
     }
 }
@@ -594,13 +601,13 @@ mod tests {
                 assert!(remote.contains("in a terminal on host 'box';") && !remote.contains("this Mac"), "{remote}");
             }),
             ("claude_code_has_every_feature_and_codex_the_person_s_words_only", &|| {
-                assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template", "session_input", "session_files"]);
+                assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template", "session_input", "session_files", "session_commands"]);
                 for f in Feature::ALL {
                     assert!(AgentKind::Claude.supports(f), "Claude Code has {f}");
                     assert_eq!(AgentKind::Codex.supports(f), f == Feature::SessionInput, "Codex: {f}");
                     assert_eq!(serde_json::to_string(&f).unwrap(), format!("\"{f}\""), "written as its word");
                 }
-                assert_eq!((Feature::SessionInput.label(), Feature::SessionFiles.label()), ("Typing into a session", "Attaching files to a message"));
+                assert_eq!((Feature::SessionInput.label(), Feature::SessionFiles.label(), Feature::SessionCommands.label()), ("Typing into a session", "Attaching files to a message", "Skills and commands in a message"));
                 // What stays closed for Codex whatever `session_input` says:
                 // sbxw's own lines, an answer, the phone. Each with its
                 // sentence, kept here; Claude Code has none to say.
@@ -630,6 +637,7 @@ mod tests {
                     (Feature::Template, Some("A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image")),
                     (Feature::SessionInput, None),
                     (Feature::SessionFiles, Some("Attaching files to a Codex message from sbxw is not built yet")),
+                    (Feature::SessionCommands, Some("sbxw's skills and commands are not installed for Codex")),
                 ];
                 assert_eq!(codex.map(|row| row.0), Feature::ALL, "a sentence per feature");
                 for (f, said) in codex {

@@ -508,6 +508,11 @@ Refused through the same route, for a Codex sandbox:
   (`POST /api/sandboxes/:name/upload`) is the Files upload box's as well and
   stays open for a Codex sandbox.
 
+A third feature word, `session_commands` ("Skills and commands in a
+message"), is one Codex lacks ("sbxw's skills and commands are not installed
+for Codex"): it is in the same lists, so a composer drops its "/" list. No
+route changes with it.
+
 **Everything sbxw types itself stays refused**, by a check that does not read
 `session_input` (`AgentKind::takes_sbxw_lines`, false for Codex, not a feature
 word and in no list), with "sbxw types into a Codex session only the words you

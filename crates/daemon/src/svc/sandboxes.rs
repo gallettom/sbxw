@@ -1584,7 +1584,7 @@ mod tests {
         // is not listed any more); files with a message are not.
         let cx_row = row("cx");
         let lacks: Vec<&str> = cx_row["unsupported"].as_array().unwrap().iter().map(|u| u["feature"].as_str().unwrap()).collect();
-        assert_eq!(lacks, ["remote_control", "chrome", "threads", "lead", "api_key", "template", "session_files"]);
+        assert_eq!(lacks, ["remote_control", "chrome", "threads", "lead", "api_key", "template", "session_files", "session_commands"]);
         assert_eq!(row("cx")["unsupported"][6]["reason"], "Attaching files to a Codex message from sbxw is not built yet");
         // An agent sbxw does not run: its own word, and every feature with
         // the core's sentence. The tooling batch is no screen's control.
@@ -1722,6 +1722,7 @@ mod tests {
                     { "feature": "api_key", "reason": "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none" },
                     { "feature": "template", "reason": "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image" },
                     { "feature": "session_files", "reason": "Attaching files to a Codex message from sbxw is not built yet" },
+                    { "feature": "session_commands", "reason": "sbxw's skills and commands are not installed for Codex" },
                 ] },
             ])
         );
