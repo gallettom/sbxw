@@ -255,8 +255,9 @@ enum Entry<'a> {
 }
 
 /// The rows from a log's items, oldest first: day separators, the
-/// person's prompts, messages typed in by another session, Claude's text,
-/// steps (consecutive ones folded into a group), system lines.
+/// person's prompts, messages typed in by another session, the agent's
+/// text (`t: "claude"`, whoever the agent is: the screen names it from the
+/// session's `agent`), steps (consecutive ones folded into a group), system lines.
 pub fn build<'a>(items: impl Iterator<Item = &'a J>, open: &HashSet<String>, now_s: u64) -> Vec<J> {
     let items: Vec<&J> = items.collect();
     // A question the session asked is drawn from its `question` item: its tool call is not a step.
@@ -353,7 +354,7 @@ pub fn build<'a>(items: impl Iterator<Item = &'a J>, open: &HashSet<String>, now
                         Some(json!({ "t": "from", "id": id, "name": name, "text": if is_open || !long { body.clone() } else { head }, "long": long, "open": is_open, "at": at }))
                     }
                     "assistant_text" => Some(json!({ "t": "claude", "id": id, "text": text, "at": at, "provisional": i["provisional"] == true })),
-                    "compact_marker" => Some(json!({ "t": "system", "id": id, "icon": "history", "text": "Conversation compacted: what came before is summarised for Claude", "at": at })),
+                    "compact_marker" => Some(json!({ "t": "system", "id": id, "icon": "history", "text": "Conversation compacted: what came before is summarised for Claude", "compact": true, "at": at })),
                     "notice" => Some(json!({ "t": "system", "id": id, "icon": "info", "text": if text.is_empty() { "A notice" } else { text }, "at": at })),
                     "question" => {
                         let q = i["steps"][0]["text"].as_str().or(Some(text)).filter(|t| !t.is_empty()).unwrap_or("a question");

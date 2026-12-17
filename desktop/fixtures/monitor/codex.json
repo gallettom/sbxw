@@ -1,0 +1,240 @@
+{
+  "about": "Codex sessions beside a Claude Code one, read only (made-up content). ledger-api (Codex) is Working in a turn: no tool, no question. docs-tools (Codex) is Idle with a conversation: a prompt, a text, a command with its result, a final text. web-shop (Claude Code) is idle with its composer. Both Codex rows list `session_input` in `unsupported`: no composer, one quiet line.",
+  "daemon": {
+    "sandboxes": [
+      {
+        "name": "ledger-api",
+        "agent": "codex",
+        "agent_label": "Codex",
+        "unsupported": [
+          {
+            "feature": "remote_control",
+            "reason": "Remote Control is a Claude Code feature"
+          },
+          {
+            "feature": "chrome",
+            "reason": "Claude in Chrome is a Claude Code feature"
+          },
+          {
+            "feature": "threads",
+            "reason": "Threads of a Codex sandbox are not built yet"
+          },
+          {
+            "feature": "lead",
+            "reason": "Team mode of a Codex sandbox is not built yet"
+          },
+          {
+            "feature": "session_input",
+            "label": "Typing into a session",
+            "reason": "Typing into a Codex session from sbxw is not built yet"
+          }
+        ],
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/ledger"
+      },
+      {
+        "name": "docs-tools",
+        "agent": "codex",
+        "agent_label": "Codex",
+        "unsupported": [
+          {
+            "feature": "remote_control",
+            "reason": "Remote Control is a Claude Code feature"
+          },
+          {
+            "feature": "chrome",
+            "reason": "Claude in Chrome is a Claude Code feature"
+          },
+          {
+            "feature": "threads",
+            "reason": "Threads of a Codex sandbox are not built yet"
+          },
+          {
+            "feature": "lead",
+            "reason": "Team mode of a Codex sandbox is not built yet"
+          },
+          {
+            "feature": "session_input",
+            "label": "Typing into a session",
+            "reason": "Typing into a Codex session from sbxw is not built yet"
+          }
+        ],
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/docs-tools"
+      },
+      {
+        "name": "web-shop",
+        "agent": "claude",
+        "agent_label": "Claude Code",
+        "unsupported": [],
+        "status": "running",
+        "chat": false,
+        "detached": false,
+        "remote_control": false,
+        "approvals": 0,
+        "kits_waiting": 0,
+        "old_sbx": false,
+        "workspace": "/Users/me/dev/web-shop",
+        "model": "claude-sonnet-5-5",
+        "model_name": "Sonnet 5.5",
+        "cost_usd": 0.42
+      }
+    ],
+    "sessions": [
+      {
+        "sandbox": "ledger-api",
+        "mode": "claude",
+        "agent": "codex",
+        "reports": "turns",
+        "state": "working",
+        "model": "gpt-5.2-codex",
+        "effort": "high",
+        "started_ms": 1763461100000,
+        "ts": 1763462880000,
+        "last_input": "Add a monthly totals endpoint to the ledger API, with a test.",
+        "last_input_from": "person",
+        "session_id": "cx-ledger-1",
+        "cwd": "/Users/me/dev/ledger",
+        "origin": "tty",
+        "answerable": false,
+        "unanswerable": {
+          "reason": "session_input"
+        }
+      },
+      {
+        "sandbox": "docs-tools",
+        "mode": "claude",
+        "agent": "codex",
+        "reports": "turns",
+        "state": "idle",
+        "model": "gpt-5.2-codex",
+        "started_ms": 1763458400000,
+        "ts": 1763462600000,
+        "last_input": "Find the broken links in the guides and fix the ones that only moved.",
+        "last_input_from": "person",
+        "reply": "Two links had moved and are fixed; one page is gone.\n\n- `guides/install.md`: the setup link now points to `setup/quickstart.md`\n- `guides/faq.md`: the pricing link now points to `plans.md`\n- `guides/legacy.md` links to a page that no longer exists: I left it, tell me what it should say",
+        "session_id": "cx-docs-1",
+        "cwd": "/Users/me/dev/docs-tools",
+        "origin": "tty",
+        "answerable": false,
+        "unanswerable": {
+          "reason": "session_input"
+        }
+      },
+      {
+        "sandbox": "web-shop",
+        "mode": "claude",
+        "agent": "claude",
+        "state": "idle",
+        "started_ms": 1763454800000,
+        "ts": 1763462300000,
+        "last_input": "Rename the cart badge component and update its tests.",
+        "last_input_from": "person",
+        "reply": "[[Done]] The badge is now `CartCount`, and its three tests pass.",
+        "session_id": "s-shop-1",
+        "cwd": "/Users/me/dev/web-shop",
+        "origin": "tty",
+        "answerable": true,
+        "model": "claude-sonnet-5-5",
+        "model_name": "Sonnet 5.5",
+        "cost_usd": 0.42,
+        "duration_ms": 1500000,
+        "lines_added": 24,
+        "lines_removed": 24
+      }
+    ],
+    "history": {
+      "docs-tools/cx-docs-1": {
+        "items": [
+          {
+            "seq": 1,
+            "at": 1763462420000,
+            "kind": "user_prompt",
+            "text": "Find the broken links in the guides and fix the ones that only moved."
+          },
+          {
+            "seq": 2,
+            "at": 1763462432000,
+            "kind": "assistant_text",
+            "text": "I will list every link in `guides/` and check each target exists before changing anything."
+          },
+          {
+            "seq": 3,
+            "at": 1763462440000,
+            "kind": "tool_call",
+            "tool": {
+              "name": "Bash",
+              "summary": "$ grep -rn \"](\" guides/ | ./scripts/check-links.sh",
+              "id": "cmd_1"
+            }
+          },
+          {
+            "seq": 4,
+            "at": 1763462447000,
+            "kind": "tool_result",
+            "result": {
+              "status": "ok",
+              "size": 214,
+              "head": "guides/install.md:12: ../setup.md  MISSING (moved to setup/quickstart.md)\nguides/faq.md:40: ../pricing.md  MISSING (moved to plans.md)\nguides/legacy.md:7: ../v1/overview.md  MISSING\n3 broken of 58 links",
+              "id": "cmd_1"
+            }
+          },
+          {
+            "seq": 5,
+            "at": 1763462600000,
+            "kind": "assistant_text",
+            "text": "Two links had moved and are fixed; one page is gone.\n\n- `guides/install.md`: the setup link now points to `setup/quickstart.md`\n- `guides/faq.md`: the pricing link now points to `plans.md`\n- `guides/legacy.md` links to a page that no longer exists: I left it, tell me what it should say"
+          }
+        ]
+      },
+      "ledger-api/cx-ledger-1": {
+        "items": [
+          {
+            "seq": 1,
+            "at": 1763462870000,
+            "kind": "user_prompt",
+            "text": "Add a monthly totals endpoint to the ledger API, with a test."
+          }
+        ]
+      },
+      "web-shop/s-shop-1": {
+        "items": [
+          {
+            "seq": 1,
+            "at": 1763462200000,
+            "kind": "user_prompt",
+            "text": "Rename the cart badge component and update its tests."
+          },
+          {
+            "seq": 2,
+            "at": 1763462300000,
+            "kind": "assistant_text",
+            "text": "[[Done]] The badge is now `CartCount`, and its three tests pass."
+          }
+        ]
+      }
+    }
+  },
+  "app": {
+    "selected": "docs-tools",
+    "panes": 2,
+    "split": "columns",
+    "open": [
+      "docs-tools",
+      "web-shop"
+    ],
+    "focused": 1
+  }
+}

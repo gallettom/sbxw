@@ -343,6 +343,16 @@ local function detail(data, ui, r)
 end
 
 -- An agent waiting on a multiple-choice question.
+-- Who waits, by the session's `agent` word (the closed pairs of the pane
+-- bar's marks); today's word with none; another word as it is, as text.
+local function agent_label(a)
+  local w = type(a.agent) == "string" and string.lower(a.agent) or ""
+  if w == "" or string.find(w, "claude", 1, true) then return "Claude" end
+  if string.find(w, "codex", 1, true) then return "Codex" end
+  if string.find(w, "gemini", 1, true) then return "Gemini" end
+  return string.sub((string.gsub(a.agent, "%c", "")), 1, 40)
+end
+
 local function ask_card(a)
   local label = a.thread and (a.sandbox .. " · " .. a.thread) or a.sandbox
   local base = "agent-" .. a.sandbox .. (a.thread and ("-" .. a.thread) or "")
@@ -350,7 +360,7 @@ local function ask_card(a)
     row{ gap = 8, w = "full", badge{ label, tone = "blue" }, text{ "asks", size = "sm", color = "text-muted", grow = 1 } } }
   if not a.answerable or #(a.steps or {}) == 0 then
     local first = (a.steps or {})[1]
-    kids[#kids + 1] = text{ (first and first.text) or a.activity or "Claude is waiting for you.", wrap = true, size = "sm", pills = a.sandbox }
+    kids[#kids + 1] = text{ (first and first.text) or a.activity or (agent_label(a) .. " is waiting for you."), wrap = true, size = "sm", pills = a.sandbox }
     kids[#kids + 1] = row{ w = "full", spacer{}, button{ "Answer in its terminal", icon = "terminal", tone = "green", on = "terminal", arg = { sandbox = a.sandbox, thread = a.thread }, key = base .. "-terminal" } }
     return column(kids)
   end

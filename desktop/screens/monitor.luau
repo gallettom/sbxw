@@ -1,4 +1,4 @@
--- Sessions (the feature `monitor`): every Claude session in one view, who
+-- Sessions (the feature `monitor`): every agent session in one view, who
 -- needs you first (left), the selected one's conversation with its question
 -- and a composer (middle). With the Sandboxes sidebar shown and room enough,
 -- the sidebar is the list and the conversation is drawn alone (`alone`
@@ -106,6 +106,14 @@ local function bubble(label, mark, ic, right, body, mine)
   return column{ gap = 4, w = "full", align = mine and "end" or nil, head, body }
 end
 
+-- Who answers in this session: its label, mark and colour, from the Rust
+-- (model.rs `agent_look`: the closed pairs of the pane bar, by the report's
+-- `agent` word); today's words for a view without them.
+local function agent_of(d)
+  local a = d.agent or {}
+  return a.label or "Claude", a.mark or "sparkle", a.color or "vendor-anthropic"
+end
+
 local function when_of(t)
   return text{ t, size = "caption", color = "text-muted" }
 end
@@ -164,7 +172,8 @@ local function summary(d, now, kids)
         text{ d.from.text ~= "" and d.from.text or "A message from another session.", wrap = true, color = "text-muted", selectable = true } })
   end
   if d.reply then
-    kids[#kids + 1] = bubble("Claude", "sparkle", "vendor-anthropic", when_of("· last reply, " .. ago(d.ts, now)),
+    local label, mark, color = agent_of(d)
+    kids[#kids + 1] = bubble(label, mark, color, when_of("· last reply, " .. ago(d.ts, now)),
       column{ w = "full", key = "monitor-reply", markdown{ d.reply, size = "read", pills = d.sandbox, selectable = true } })
   end
 end
@@ -229,8 +238,10 @@ local function conv_row(r, d, now)
     return column{ key = "monitor-from-" .. r.id, w = "full",
       bubble("From " .. r.name, "people", "text-muted", when_of("· " .. ago(r.at, now)), column(kids)) }
   elseif r.t == "claude" then
+    -- The agent's text, whoever the agent is (the row's kind keeps its name).
+    local label, mark, color = agent_of(d)
     return column{ key = "monitor-claude-" .. r.id, w = "full",
-      bubble("Claude", "sparkle", "vendor-anthropic", when_of("· " .. ago(r.at, now)),
+      bubble(label, mark, color, when_of("· " .. ago(r.at, now)),
         column{ w = "full", key = "monitor-body-claude-" .. r.id, markdown{ r.text, size = "read", pills = d.sandbox, selectable = true } }) }
   elseif r.t == "step" then
     return step_row(r, d.key)
@@ -250,7 +261,9 @@ local function conv_row(r, d, now)
     end
     return column(kids)
   elseif r.t == "system" then
-    return quiet_line("monitor-sys-" .. r.id, r.icon or "info", r.text)
+    local t = r.text
+    if r.compact then t = "Conversation compacted: what came before is summarised for " .. agent_of(d) end
+    return quiet_line("monitor-sys-" .. r.id, r.icon or "info", t)
   end
   return false
 end
@@ -280,9 +293,11 @@ local function feed(d, now, data, stick)
     if c.continues and not c.earlier then
       kids[#kids + 1] = quiet_line("monitor-continues", "history", "This session continues an earlier one, not shown here")
     end
+    -- Who answers is part of a row's signature (its name and mark are drawn).
+    local alabel, amark = agent_of(d)
     for _, r in ipairs(c.rows) do
       local mk = d.key .. "|" .. r.id
-      local sig = r.sig .. "|" .. BW .. "|" .. (r.at and ago(r.at, now) or "")
+      local sig = r.sig .. "|" .. BW .. "|" .. (r.at and ago(r.at, now) or "") .. "|" .. alabel .. "|" .. amark
       local m = cmemo[mk]
       if not (m and m.sig == sig) then
         cbuilt = cbuilt + 1
@@ -413,6 +428,12 @@ end
 -- inside it, Attach, where the words go, the microphone and Send.
 local function composer(state, d, data)
   local c = d.compose
+  -- Read only (its sandbox's agent takes no typed words from sbxw): no
+  -- field, no Attach, no Send; one quiet line where they would be. The
+  -- sentence is the daemon's or the Rust's: data, drawn as text.
+  if c.read_only then
+    return text{ c.why, key = "monitor-readonly", size = "caption", color = "text-muted", wrap = true, px = 16 }
+  end
   local covered = (data.app or {}).covered == true
   local can = c.can and not covered and not d.sending
   local draft = draft_of(state, d)
@@ -481,6 +502,7 @@ end
 -- The session's head: who it is and its state, then where it works, what
 -- it cost and the ways to its terminal, commits, files and worktree.
 local function header(d, data)
+  local _, _, agent_color = agent_of(d)
   return column{ gap = 4, w = "full", key = "monitor-head",
     row{ gap = 8, w = "full", min_w = 0,
       square(data, d.sandbox),
@@ -488,7 +510,7 @@ local function header(d, data)
       text{ d.name, color = "text-muted" },
       badge{ d.word, tone = d.tone },
       spacer{},
-      d.model and text{ d.model, size = "caption", color = "vendor-anthropic" } or false,
+      d.model and text{ d.effort and (d.model .. " · " .. d.effort) or d.model, key = "monitor-model", size = "caption", color = agent_color } or false,
       text{ d.cost or "–", size = "caption", color = "text-muted", help = d.cost_help } },
     row{ gap = 4, w = "full", min_w = 0,
       text{ d.strip, size = "caption", color = "text-muted", truncate = true, grow = 1 },
@@ -519,7 +541,7 @@ end
 
 local function empty(view)
   if view then
-    return centred("monitor-empty", "No session yet", "A Claude session that starts in a sandbox shows here: who needs you first, then who works.")
+    return centred("monitor-empty", "No session yet", "A session that starts in a sandbox shows here: who needs you first, then who works.")
   end
   return centred("monitor-empty", "Loading the sessions", nil, button{ "Show the sessions", key = "monitor-load", on = "load", tone = "blue", large = true })
 end
