@@ -223,7 +223,9 @@ local function state_of(sb, data)
   local wants, working = false, false
   for _, s in ipairs(data.sessions or {}) do
     if s.sandbox == sb.name then
-      if s.state == "attention" then wants = true elseif s.state == "working" then working = true end
+      -- A session that reports turns only (`reports` "turns", a Codex
+      -- session) is working or idle: it has no question to want you for.
+      if s.state == "attention" and s.reports ~= "turns" then wants = true elseif s.state == "working" then working = true end
     end
   end
   for _, e in ipairs(extras(sb, data.app)) do

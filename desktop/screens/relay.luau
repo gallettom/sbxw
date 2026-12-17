@@ -418,7 +418,7 @@ return {
         local key = th and (i.sandbox .. "::" .. th) or i.sandbox
         local steps = i.steps
         if not steps or #steps == 0 then steps = i.question and { i.question } or {} end
-        local a = { key = key, sandbox = i.sandbox, thread = th, answerable = i.answerable == true, activity = i.activity, steps = steps,
+        local a = { key = key, sandbox = i.sandbox, thread = th, answerable = i.answerable == true, activity = i.activity, agent = i.agent, steps = steps,
           picks = (ui.picks or {})[key] or {}, sending = (ui.sending or {})[key], ts = i.ts or 0 }
         if not by[key] then
           by[key] = a
