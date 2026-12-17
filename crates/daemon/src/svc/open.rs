@@ -477,10 +477,22 @@ impl App {
             .map_err(|e| format!("could not record the effort of thread {thread}: {e:#}"))
     }
 
+    /// Refuse typing into an agent's session (the main pane or a thread's)
+    /// of a sandbox whose agent takes none from sbxw (`session_input`:
+    /// Codex), with the feature's sentence, before anything is opened or
+    /// recorded. A shell pane is not a session: never refused here.
+    fn may_type_into(&self, sandbox: &SandboxRef, kind: &SessionKind) -> Result<(), String> {
+        match kind {
+            SessionKind::Agent | SessionKind::Thread(_) => self.session_input_refusal(sandbox).map_or(Ok(()), Err),
+            _ => Ok(()),
+        }
+    }
+
     /// Type a line sbxw wrote itself into a session and submit it, opening the
     /// session first if it is not running. The line is recorded as sbxw's, so
     /// the conversation does not show it as the person's.
     pub async fn push_text(self: &Arc<Self>, sandbox: &SandboxRef, kind: SessionKind, text: &str) -> Result<(), String> {
+        self.may_type_into(sandbox, &kind)?;
         self.note_typed(&sandbox.to_string(), text);
         self.push_as_person(sandbox, kind, text).await
     }
@@ -488,6 +500,7 @@ impl App {
     /// Type text into a session and submit it, recording nothing: the
     /// person's own words (the composer), or a caller that recorded already.
     pub async fn push_as_person(self: &Arc<Self>, sandbox: &SandboxRef, kind: SessionKind, text: &str) -> Result<(), String> {
+        self.may_type_into(sandbox, &kind)?;
         let key = SessionKey::new(sandbox.clone(), kind.clone());
         let cold = kind == SessionKind::Agent
             && !self.sessions.is_live(&key)

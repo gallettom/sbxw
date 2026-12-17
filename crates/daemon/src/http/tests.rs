@@ -694,6 +694,20 @@ async fn a_sessions_model_reaches_sessions_and_sandboxes() {
     assert!(item(&v, "tuned").get("model_name").is_none());
     // Another agent that reports none: left out.
     assert!(item(&v, "cx").get("model").is_none() && item(&v, "cx").get("model_name").is_none());
+    // A Codex session's report names its model (the Codex plan, S3): on the
+    // session and on its sandbox's row, as a Claude Code session's is. The
+    // sandbox is known as Codex's by `sbx ls` alone here.
+    let cx_token = app.store.token(SandboxRef::parse("cx").unwrap()).unwrap();
+    let said = json!({"agent": "codex", "session_id": "c1", "event": "alive", "cwd": null, "model": "gpt-5.2-codex", "effort": "high", "title": null, "reply": null, "at_ms": 1});
+    let req = json_req(post("/api/agent/report", said.clone()).header("authorization", format!("Bearer {cx_token}")), said);
+    assert_eq!(call(agent_router(app.clone()), req).await, (StatusCode::OK, json!({"ok": true})));
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    let c1 = session(&v, "c1");
+    assert_eq!((c1["model"].as_str(), c1.get("model_name"), c1["effort"].as_str(), c1["agent"].as_str()), (Some("gpt-5.2-codex"), None, Some("high"), Some("codex")));
+    let (_, v) = call(signed_in(app.clone()), get("/api/sandboxes")).await;
+    assert_eq!(item(&v, "cx")["model"], "gpt-5.2-codex");
+    assert!(item(&v, "cx").get("model_name").is_none());
+    assert_eq!(item(&v, "myapp")["model"], "claude-haiku-5-5", "the Claude Code row is what it was");
 }
 
 /// A session's cost: reported by its status line, on the session and summed
@@ -1063,6 +1077,142 @@ async fn a_sessions_history_is_its_own_sandboxs_bounded_masked_and_ui_only() {
     let end = json!({"hook_event_name": "SessionEnd", "session_id": "s1", "hook_version": 3, "reason": "other"});
     call(agent_router(app.clone()), agent("/api/hook", &shop, end)).await;
     let (_, v) = call(signed_in(app.clone()), get(path)).await;
+    assert_eq!(v["page"]["ended"], true);
+
+    // ── A Codex session (the Codex plan, S3) ─────────────────────────────
+    // Its follow program reports its turns on `/api/agent/report` and posts
+    // its conversation on the history route as it is. Served where a Claude
+    // Code session's is, masked on the way in; never typed into.
+    use sbxw_core::agent_kind::AgentKind;
+    let cx_ref = SandboxRef::parse("cx").unwrap();
+    app.store.update(&cx_ref, |r| r.agent = AgentKind::Codex).unwrap();
+    let cx = token_of("cx");
+    let said = |event: &str, extra: Value| {
+        let mut b = json!({"agent": "codex", "session_id": "c1", "event": event, "cwd": null, "model": null, "effort": null, "title": null, "reply": null, "at_ms": 1763546400000u64, "a_key_from_next_year": [1]});
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        b
+    };
+    // `ts` is the read's own clock: left out of the comparison.
+    let without_ts = |mut v: Value| {
+        for s in v.as_array_mut().unwrap() {
+            s.as_object_mut().unwrap().remove("ts");
+        }
+        v
+    };
+    let sessions_before = without_ts(call(signed_in(app.clone()), get("/api/sessions")).await.1);
+    // Refused: no token, a Claude Code sandbox's token (this sandbox's
+    // sessions are its hooks' to tell), another agent's word, an unknown
+    // event, no session id. Nothing of a refused report is kept.
+    let no_token = json_req(post("/api/agent/report", json!({})), said("alive", json!({})));
+    assert_eq!(call(agent_router(app.clone()), no_token).await.0, StatusCode::UNAUTHORIZED);
+    let (s, v) = call(agent_router(app.clone()), agent("/api/agent/report", &shop, said("alive", json!({})))).await;
+    assert_eq!((s, v), (StatusCode::FORBIDDEN, json!({"ok": false, "error": "'shop' is not a Codex sandbox"})));
+    let (s, v) = call(agent_router(app.clone()), agent("/api/agent/report", &cx, said("alive", json!({"agent": "claude"})))).await;
+    assert_eq!((s, v), (StatusCode::BAD_REQUEST, json!({"ok": false, "error": "Claude Code reports through its hooks, not here"})));
+    for bad in [json!({"agent": "gemini"}), json!({"agent": null}), json!({"event": "tool"}), json!({"event": "SessionStart"}), json!({"event": 3}), json!({"session_id": ""}), json!({"session_id": "x".repeat(129)}), json!({"session_id": null})] {
+        let (s, v) = call(agent_router(app.clone()), agent("/api/agent/report", &cx, said("turn_end", bad.clone()))).await;
+        assert_eq!((s, &v["ok"]), (StatusCode::BAD_REQUEST, &json!(false)), "{bad}");
+        assert!(v["error"].as_str().is_some_and(|e| e.len() < 200), "{bad}: {v}");
+    }
+    let big = said("turn_end", json!({"reply": "x".repeat(300 * 1024)}));
+    assert_eq!(call(agent_router(app.clone()), agent("/api/agent/report", &cx, big)).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(without_ts(call(signed_in(app.clone()), get("/api/sessions")).await.1), sessions_before, "a refused report changes nothing");
+
+    // Each event, as `GET /api/sessions` then shows the session.
+    let c1 = |v: &Value| v.as_array().unwrap().iter().find(|s| s["sandbox"] == "cx" && s["session_id"] == "c1").cloned();
+    let report = |b: Value| call(agent_router(app.clone()), agent("/api/agent/report", &cx, b));
+    assert_eq!(report(said("alive", json!({"cwd": "/w/cx", "model": "gpt-5.2-codex", "effort": "medium"}))).await, (StatusCode::OK, json!({"ok": true})));
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    let i = c1(&v).expect("the session is listed");
+    assert_eq!((&i["agent"], &i["state"], &i["reports"], &i["model"], &i["effort"], &i["cwd"]), (&json!("codex"), &json!("idle"), &json!("turns"), &json!("gpt-5.2-codex"), &json!("medium"), &json!("/w/cx")));
+    assert_eq!((&i["answerable"], &i["unanswerable"]["reason"], &i["mode"]), (&json!(false), &json!("session_input"), &json!("claude")));
+    for absent in ["question", "steps", "reply", "title", "background", "stopped", "cost_usd", "model_name", "last_input"] {
+        assert!(i.get(absent).is_none(), "{absent}: {i}");
+    }
+    let mut bus = app.bus.subscribe();
+    report(said("turn_start", json!({}))).await;
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    assert_eq!(c1(&v).unwrap()["state"], "working");
+    assert!(std::iter::from_fn(|| bus.try_recv().ok()).any(|e| matches!(e, crate::bus::Event::Session(i) if i.agent == "codex" && i.state == sbxw_core::agents::SessionState::Working)), "broadcast as any session");
+    report(said("alive", json!({}))).await;
+    assert!(!std::iter::from_fn(|| bus.try_recv().ok()).any(|e| matches!(e, crate::bus::Event::Session(_))), "an alive with no news wakes nobody");
+    let reply = format!("Deployed with {fake} for anna@example.org.\n{}", "more\n".repeat(300));
+    let title = format!("Deploy with {fake}\nfor anna@example.org {}", "x".repeat(200));
+    report(said("turn_end", json!({"reply": reply, "title": title}))).await;
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    let i = c1(&v).unwrap();
+    assert_eq!(i["state"], "idle");
+    let (r, t) = (i["reply"].as_str().unwrap(), i["title"].as_str().unwrap());
+    assert!(r.starts_with("Deployed with [secret] for [email].\nmore\n") && r.lines().count() <= 80 && r.chars().count() <= 4001, "{r}");
+    assert!(t.starts_with("Deploy with [secret] for [email] xxx") && t.chars().count() == 120, "{t}");
+    assert!(!v.to_string().contains(fake) && !v.to_string().contains("anna@"), "masked on the way in");
+    assert!(!serde_json::to_string(&app.hook_log()).unwrap().contains("Deployed"), "a report is never kept raw");
+
+    // Its conversation: the history route takes it as it is, serves it
+    // where a Claude Code session's is, and says 409 on a wrong offset.
+    let items = json!([
+        {"t": "user", "text": format!("deploy with {fake}"), "at": 1763546400000u64},
+        {"t": "tool_use", "id": "call_1", "name": "Bash", "input": {"command": "make deploy"}},
+        {"t": "tool_result", "id": "call_1", "head": "ok", "size": 2},
+        {"t": "assistant", "text": "Deployed."},
+    ]);
+    let (s, v) = call(agent_router(app.clone()), agent("/api/hook/history", &cx, json!({"session_id": "c1", "from": 0, "to": 900, "items": items}))).await;
+    assert_eq!((s, v["next"].as_u64()), (StatusCode::OK, Some(900)));
+    let (s, v) = call(agent_router(app.clone()), agent("/api/hook/history", &cx, json!({"session_id": "c1", "from": 500, "to": 950, "items": [{"t": "assistant", "text": "twice"}]}))).await;
+    assert_eq!((s, v["next"].as_u64(), &v["ok"]), (StatusCode::CONFLICT, Some(900), &json!(false)));
+    let (s, v) = call(signed_in(app.clone()), get("/api/sessions/cx/c1/history")).await;
+    assert_eq!(s, StatusCode::OK);
+    let kinds: Vec<&str> = v["page"]["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user_prompt", "tool_call", "tool_result", "assistant_text"]);
+    assert_eq!((&v["page"]["items"][1]["tool"]["summary"], &v["page"]["partial"], &v["page"]["ended"]), (&json!("$ make deploy"), &json!(false), &json!(false)));
+    assert!(!v.to_string().contains(fake) && !v.to_string().contains("twice") && v.to_string().contains("[secret]"), "{v}");
+    assert_eq!(call(signed_in(app.clone()), get("/api/sessions/shop/c1/history")).await.0, StatusCode::NOT_FOUND, "its own sandbox's only");
+
+    // Never typed into, at each door, with the feature's sentence; the
+    // Claude Code sandbox beside it passes the same check.
+    let why = "Typing into a Codex session from sbxw is not built yet";
+    use sbxw_core::session::SessionKind;
+    assert_eq!(app.session_input_refusal(&cx_ref).as_deref(), Some(why));
+    assert_eq!(app.session_input_refusal(&SandboxRef::parse("shop").unwrap()), None);
+    // sbxw's own lines (team notes, relay and canvas notices, commands) and
+    // the person's (the composer): refused before anything is recorded.
+    assert_eq!(app.push_text(&cx_ref, SessionKind::Agent, "a note waits").await, Err(why.to_string()));
+    assert_eq!(app.push_as_person(&cx_ref, SessionKind::Agent, "hello").await, Err(why.to_string()));
+    let thread = sbxw_core::ThreadName::parse("api").unwrap();
+    assert_eq!(app.push_as_person(&cx_ref, SessionKind::Thread(thread), "hello").await, Err(why.to_string()));
+    // (The composer's `chat_push` to an existing Codex sandbox: the Codex
+    // creation test in `provision`, where sbx lists one.)
+    // An answer (the Monitor, the island): the existing 409.
+    let answer = json!({"sandbox": "cx", "index": 1});
+    let res = signed_in(app.clone()).oneshot(json_req(post("/api/answer", answer.clone()).header("host", HOST), answer)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(matches!(app.answer(&cx_ref, SessionKind::Agent, vec![vec![1]]).await, Err(crate::svc::agents::AnswerError::Ambiguous(w)) if w == why));
+    // The phone: read only, by the feature's word; a message is refused
+    // before anything is copied or typed. Its other doors (model, skill,
+    // canvas) refuse on `read_only`.
+    assert_eq!(app.remote_read_only(&cx_ref), Some("session_input"));
+    assert_ne!(app.remote_read_only(&SandboxRef::parse("shop").unwrap()), Some("session_input"));
+    let device = crate::svc::remote_access::DeviceCtx { id: "d1".into(), name: "phone".into() };
+    match app.remote_message(&device, &cx_ref, "hello", &[]).await {
+        Err(crate::svc::remote_access::Refusal::Conflict(w)) => assert_eq!(w, why),
+        other => panic!("the phone's message is refused: {:?}", other.map(|_| ())),
+    }
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions/cx/c1/history")).await;
+    assert_eq!(v["page"]["items"].as_array().unwrap().len(), 4, "nothing was typed or recorded as sbxw's");
+
+    // `ended`: its last payload, as at SessionEnd, and its history expires.
+    let mut bus = app.bus.subscribe();
+    report(said("ended", json!({}))).await;
+    let last = std::iter::from_fn(|| bus.try_recv().ok()).find_map(|e| match e {
+        crate::bus::Event::Session(i) if i.ended => Some(i),
+        _ => None,
+    });
+    assert_eq!(last.map(|i| (i.agent, i.state, i.end_reason)), Some(("codex", sbxw_core::agents::SessionState::Exited, Some("session_end".to_string()))));
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
+    assert!(c1(&v).is_none(), "gone from the list");
+    let (_, v) = call(signed_in(app.clone()), get("/api/sessions/cx/c1/history")).await;
     assert_eq!(v["page"]["ended"], true);
 }
 

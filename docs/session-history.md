@@ -402,3 +402,161 @@ in an error message. It goes when the session ends (its last payload still
 carries it) or its sandbox goes. It is not in the hook events, so
 `GET /api/hook/log` does not hold it, and the hook's own log line says counts
 only.
+
+## Codex
+
+A Codex session has no hooks sbxw installs, and sbxw writes nothing in
+`~/.codex`. What sbxw knows of it comes from a program of its own, the
+**follow program** (`assets/codex-follow.js`, installed as
+`~/.sbxw/codex-follow.js`), which follows the session files Codex writes
+(its rollouts) and posts two kinds of request to the agent listener, with the
+sandbox's token as the status hook does:
+
+- **A report**, `POST /api/agent/report`: one event of one session.
+- **The conversation**, `POST /api/hook/history`: the route above, with the
+  same body, offsets and answers (`200 {next}`, `409 {next}`, `413`, `400`).
+  Nothing in it is tied to Claude Code: a Codex session is taken as it is.
+
+Code: `sbxw_core::agents` (`Report`, `ReportEvent`, `AgentBook::apply_report`),
+`App::ingest_report` in `crates/daemon/src/svc/agents.rs`, the route in
+`http/agent.rs`, the install and the launcher in `sbxw_core::tooling`
+(`Tooling::codex_follow`, `codex_follow_launcher`).
+
+### The report
+
+```
+POST /api/agent/report        (agent listener, Authorization: Bearer <token>)
+{ "agent": "codex", "session_id": "...", "event": "turn_start" | "turn_end" | "alive" | "ended",
+  "cwd": string|null, "model": string|null, "effort": string|null,
+  "title": string|null, "reply": string|null, "at_ms": number }
+```
+
+A closed shape: unknown keys are ignored, and the body is 256 KB at most.
+`200 {"ok": true}` and nothing the program acts on: the route carries no
+decision (no deny, no inbox, no context for a new conversation), which is why
+it is not `/api/hook`. Refusals: `400` for an agent other than `codex`, an
+unknown event, a missing session id or one over 128 characters; `401` without
+a known token; `403` when the token's sandbox is not a Codex sandbox (a Claude
+Code sandbox's sessions are told by its hooks alone); `413` past the size.
+
+A report folds into the same per-session record the hooks feed, so the
+session is listed by `GET /api/sessions`, sent as `session` events and counted
+for its sandbox's row as any other:
+
+| Event | Effect |
+|---|---|
+| `turn_start` | `working`; the last reply is cleared |
+| `turn_end` | `idle`, with `reply` |
+| `alive` | `idle` when the session is new, no change otherwise |
+| `ended` | the session's last payload (`ended`, `end_reason: "session_end"`), then gone; its history expires as any ended session's |
+
+Any event makes a session nobody had heard of, except `ended`. `cwd`,
+`model`, `effort` and `title` are taken from any event when given; `null`
+means no news, never an erasure. `reply` is read at `turn_end` only. `at_ms`
+is accepted and not used: the daemon stamps arrival, as it does for hooks. A
+report that changes nothing a screen shows (an `alive` repeated) sends no
+event.
+
+On `SessionInfo`, for such a session: `agent` is `codex` (the session's kind
+word; `claude` for a Claude Code session, as before), `reports` is `"turns"`
+(absent for Claude Code, whose hooks report everything), `effort` is the
+word Codex names (absent when unknown), `model` is the id reported (no
+`model_name`), `title` the reported title. `origin` is `tty` when the
+reported `cwd` is the sandbox's workspace, else `unknown`; never `remote`.
+`mode` stays `claude`.
+
+### What is not reported
+
+- **No question, no steps, never "waiting for the person".** With approvals
+  off, the end of a turn is when a Codex session waits. `state` is `working`
+  or `idle`, never `attention`.
+- **No activity** (which tool runs), no `last_input`, no background work, no
+  stop on a usage limit, no cost (the sandbox row's tokens and estimate come
+  from another reader, see `desktop/docs/daemon-api.md`).
+- **Nothing between turns.** A session nobody has started a turn in is known
+  from the program's `alive` only.
+
+### Never typed into
+
+`answerable` is always `false`, with `unanswerable.reason: "session_input"`:
+the word of the feature a Codex sandbox lacks (`unsupported` of its row and of
+the agents list carries its sentence, "Typing into a Codex session from sbxw
+is not built yet"). The daemon refuses with that sentence wherever it would
+type into the agent's pane of a Codex sandbox: the composer (`POST
+/api/chat/push`), every line sbxw types itself (team notes, relay and canvas
+notices, the Remote Control and `/lead` commands), an answer (`POST
+/api/answer`, `409`), the phone's message (`409`), and the phone's model,
+skill and canvas doors (the sandbox is `read_only: "session_input"` there).
+The inbox's fixed line is not typed either. The terminal itself is untouched:
+a person types in the pane, raw input (`POST /api/input`) and the Esc
+interrupt work as for any agent. A sandbox of an agent sbxw does not run is
+typed into as before.
+
+### Masking and bounds
+
+`title` and `reply` are the agent's or the person's text: masked **on
+ingest** with the person's anonymise rules, as history texts are (see
+Masking, and its gaps), then cut. The title is one line of at most 120
+characters (`clean_title`); the reply at most 80 lines and 4000 characters,
+as a Claude Code reply is cut (a Claude Code `reply` is not masked; a Codex
+one is). `model` is cut at 120 characters, `effort` at 40 on one line, `cwd`
+at 1024. Neither text is parsed, kept raw (a report is not in `GET
+/api/hook/log`) or logged: the daemon logs two lengths at most. In memory
+only, like the rest of the record.
+
+### The conversation
+
+Items the follow program posts are the hook's kinds (`user`, `assistant`,
+`tool_use`, `tool_result`), read, masked and bounded as above. A command
+Codex ran is posted as a `tool_use` named `Bash` with `input.command`, so its
+summary reads `$ <command>`; any other name shows as the name alone. A user
+text is classified by the same rules as Claude Code's (a text wholly wrapped
+in a tag reads as `injected`). The log is not `partial`. No provisional reply
+is kept from `turn_end`: the reply arrives with the program's next post.
+
+### Installing and running the program
+
+The tooling batch of a Codex sandbox is two pieces, both files of sbxw's own:
+the agent token, and `codex-follow` (the program, with the daemon's agent
+port in place of `__PORT__`, written when missing or different, mode 0644).
+A Claude Code batch never carries it. An existing Codex sandbox gets it at
+its next bring-up while it runs, as tooling updates reach any sandbox.
+
+The daemon keeps it running with one `sbx exec <sandbox> -- sh -c
+<launcher>`: nothing when the file is missing, nothing when a process whose
+command line starts with `node /home/agent/.sbxw/codex-follow.js` exists
+(read from `/proc`), else the program started in a session of its own, with
+no terminal and no output. It is asked:
+
+- after the tooling batch of a bring-up of a running Codex sandbox;
+- from the pass that lists running sandboxes every 15 s
+  (`App::follow_tick`): when a Codex sandbox is first seen running, then
+  again every 5 minutes while it runs (`FOLLOW_EVERY_MS`), never sooner. The
+  program ends for good on an error of its own and does not restart itself;
+  the launcher starts nothing when one runs. A sandbox that stopped is
+  forgotten and asked at once at its next run; a daemon restart asks each
+  running one at once.
+
+Never for a Claude Code sandbox (no sbx call), never for a sandbox that is
+not listed running (`sbx exec` would start it). A start that fails is logged
+and waits for the next ask. The program keeps a lock of its own
+(`/tmp/sbxw-codex-follow.pid`), so a second copy ends at once. A sandbox on a
+remote host goes through that host's sbx, and its program reaches the daemon
+through the link's tunnel, as the hooks do.
+
+### Limits
+
+- A process started this way outliving its `sbx exec` was checked once on
+  sbx 0.55.0 (a backgrounded `sleep` was still listed afterwards); two
+  entries matched, so it is very likely, not proven to the pid.
+- If the program dies while its sandbox keeps running, it is back within 5
+  minutes; until then the sessions keep their last state. It ends for good
+  on a `403` (the sandbox is not Codex's).
+- After a daemon restart the sessions are unknown until the program's next
+  report (its `alive`), and the history answers `409 {next: 0}` until it
+  backfills.
+- A Codex sandbox made outside sbxw has no token and no program: its
+  sessions are not shown.
+- The rollout's format is Codex's own and may change with a release; what
+  the program reads of it is described with the program.
+

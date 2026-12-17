@@ -32,6 +32,7 @@ pub fn routes() -> Router<Arc<App>> {
             "/api/hook/history",
             post(hook_history).layer(axum::extract::DefaultBodyLimit::max(sbxw_core::history::limits::POST_MAX_BYTES)),
         )
+        .route("/api/agent/report", post(agent_report).layer(axum::extract::DefaultBodyLimit::max(REPORT_MAX_BYTES)))
         .route("/api/usage", post(usage))
         .route("/api/relay/ask", post(ask))
         .route("/api/relay/shot", post(shot))
@@ -133,6 +134,38 @@ async fn hook_history(State(app): S, Agent(me): Agent, Json(body): Json<Value>) 
         Err(PostError::TooLarge) => (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({ "ok": false, "error": "too many items" }))),
         Err(PostError::NoSession) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "no session_id" }))),
     }
+}
+
+/// The largest report body: a reply is cut to 4000 characters once read.
+const REPORT_MAX_BYTES: usize = 256 * 1024;
+
+/// What a session of an agent without hooks reports of itself (Codex: the
+/// follow program sbxw installs). A closed shape: `{agent, session_id,
+/// event, cwd, model, effort, title, reply, at_ms}`, unknown keys ignored,
+/// an unknown agent or event refused (400), and a sandbox whose agent is
+/// not the reporting kind refused (403): Claude Code's sessions are told by
+/// its hooks alone. It answers `{ok: true}` and carries no decision: no
+/// deny, no inbox, no context, which is why it is not `/api/hook`. `at_ms`
+/// is accepted and not used: the daemon stamps arrival, as for hooks.
+async fn agent_report(State(app): S, Agent(me): Agent, Json(body): Json<Value>) -> ApiResult {
+    use sbxw_core::agent_kind::AgentKind;
+    use sbxw_core::agents::{Report, ReportEvent};
+    let text = |k: &str| body.get(k).and_then(Value::as_str);
+    let kind = AgentKind::parse(text("agent").unwrap_or("")).map_err(|e| ApiError::bad(e.to_string()))?;
+    if !kind.reports_by_program() {
+        return Err(ApiError::bad(format!("{} reports through its hooks, not here", kind.label())));
+    }
+    let event = text("event").and_then(ReportEvent::parse).ok_or_else(|| ApiError::bad(format!("event: expected one of {}", ReportEvent::ALL.map(ReportEvent::as_str).join(", "))))?;
+    let session_id = text("session_id").map(str::trim).unwrap_or("");
+    if session_id.is_empty() || session_id.len() > 128 {
+        return Err(ApiError::bad("no session_id"));
+    }
+    if app.kind_of(&me) != Some(kind) {
+        return Err(ApiError::forbidden(format!("'{me}' is not a {} sandbox", kind.label())));
+    }
+    let report = Report { session_id, event, cwd: text("cwd"), model: text("model"), effort: text("effort"), title: text("title"), reply: text("reply") };
+    app.ingest_report(&me, kind, &report);
+    Ok(ok())
 }
 
 /// What the status line POSTs: the account's usage windows and, from a

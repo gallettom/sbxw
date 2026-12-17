@@ -1688,6 +1688,7 @@ mod tests {
                     { "feature": "lead", "reason": "Team mode of a Codex sandbox is not built yet" },
                     { "feature": "api_key", "reason": "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none" },
                     { "feature": "template", "reason": "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image" },
+                    { "feature": "session_input", "reason": "Typing into a Codex session from sbxw is not built yet" },
                 ] },
             ])
         );

@@ -25,6 +25,13 @@ pub enum AnswerError {
 /// the prompt). Claude Code fires it right after the last Return.
 pub const ANSWER_TAKEN_WITHIN: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(1500) } else { std::time::Duration::from_secs(5) };
 
+/// How often a running Codex sandbox is asked again to start the program
+/// that reports its sessions (`App::follow_tick`): the program ends for good
+/// on an error of its own, and nothing else would bring it back before the
+/// sandbox's next run. One `sbx exec` each time, which starts nothing when
+/// the program runs.
+pub const FOLLOW_EVERY_MS: u64 = 5 * 60 * 1000;
+
 impl App {
     /// One hook event from `sandbox` (its identity, from its token).
     pub fn ingest_hook(&self, sandbox: &SandboxRef, mut body: serde_json::Value) {
@@ -104,6 +111,112 @@ impl App {
         // its conversation told they do not lead (svc::lead).
         if ev.thread().is_none() && !ev.harness_background() && !ev.subagent() {
             self.lead_hook_seen(sandbox, ev.agent_proc(), ev.agent_session_name().as_deref());
+        }
+    }
+
+    /// One report from `sandbox` (its identity, from its token), a sandbox
+    /// of `kind`: folded into the session record the hooks feed
+    /// ([`agents::AgentBook::apply_report`]). The title and the reply are
+    /// conversation text: masked with the person's anonymise rules on the way
+    /// in (else the built-in shapes), never kept raw (not in the hook log
+    /// either) and never logged: counts at most.
+    pub fn ingest_report(&self, sandbox: &SandboxRef, kind: sbxw_core::agent_kind::AgentKind, report: &agents::Report<'_>) {
+        tracing::debug!(
+            "report: sandbox={sandbox} agent={kind} event={} title={} reply={} chars",
+            report.event.as_str(),
+            report.title.map_or(0, str::len),
+            report.reply.map_or(0, str::len)
+        );
+        // Started where sbxw attaches its agent: the terminal's, as far as
+        // a working directory says. Anything else is not known, never a
+        // client's: a report carries no evidence of one.
+        let workspace = self.store.workspace(sandbox);
+        let at_workspace = match (report.cwd, workspace.as_ref().and_then(|p| p.to_str())) {
+            (Some(c), Some(w)) => !c.is_empty() && !w.is_empty() && c.trim_end_matches('/') == w.trim_end_matches('/'),
+            _ => false,
+        };
+        let origin = if at_workspace { SessionOrigin::Tty } else { SessionOrigin::Unknown };
+        let rules = self.anonymise_rules().unwrap_or_default();
+        let has_pty = self.sessions.is_live(&SessionKey::agent(sandbox));
+        let infos = self.agents.lock().unwrap().apply_report(&sandbox.to_string(), kind, report, origin, &rules, has_pty, now_ms());
+        for info in infos {
+            self.send(Event::Session(info));
+        }
+    }
+
+    /// Why sbxw types nothing into `sandbox`'s sessions, as the sentence to
+    /// show, or `None` when it may: the sandbox's agent is one sbxw runs and
+    /// lacks `session_input` (Codex). An agent sbxw does not run is typed
+    /// into as before: nothing is known of it.
+    pub fn session_input_refusal(&self, sandbox: &SandboxRef) -> Option<String> {
+        self.kind_of(sandbox).and_then(|k| k.refusal(sbxw_core::agent_kind::Feature::SessionInput))
+    }
+
+    /// Keep the program that reports a sandbox's sessions running, for the
+    /// sandboxes `sbx ls` just listed running (`running`, as refs). Each is
+    /// looked at once per run; one whose agent has such a program (Codex) is
+    /// asked to start it ([`Self::follow_start`]) when it is first seen
+    /// running, then again every [`FOLLOW_EVERY_MS`] while it runs, never
+    /// sooner: the program does not restart itself, and the launcher starts
+    /// nothing when one runs. A sandbox that stopped is forgotten, so its
+    /// next run asks at once; so does a daemon restart. Claude Code
+    /// sandboxes cost one record read per run and no sbx call. Never a
+    /// sandbox that is not listed running: `sbx exec` would start it. An
+    /// empty list is a failed `sbx ls`: nothing is done.
+    pub(crate) async fn follow_tick(&self, running: &[String], now: u64) {
+        if running.is_empty() {
+            return;
+        }
+        let due: Vec<SandboxRef> = {
+            let mut seen = self.follow.lock().unwrap();
+            seen.retain(|sb, _| running.contains(&sb.to_string()));
+            let mut due = Vec::new();
+            for sb in running.iter().filter_map(|r| SandboxRef::parse(r).ok()) {
+                let asked = match seen.get(&sb) {
+                    Some(None) => continue,
+                    Some(Some(at)) => Some(*at),
+                    // The record alone: a Codex sandbox sbxw did not create
+                    // has no token and no program to start.
+                    None if self.store.get(&sb).agent.reports_by_program() => None,
+                    None => {
+                        seen.insert(sb, None);
+                        continue;
+                    }
+                };
+                if asked.is_none_or(|at| now.saturating_sub(at) >= FOLLOW_EVERY_MS) {
+                    seen.insert(sb.clone(), Some(now));
+                    due.push(sb);
+                }
+            }
+            due
+        };
+        for sb in due {
+            self.follow_start(&sb).await;
+        }
+    }
+
+    /// After the tooling batch of a bring-up wrote the program into a
+    /// running sandbox: start it now, whatever an earlier pass found (the
+    /// file may not have been there yet).
+    pub(crate) async fn follow_after_tooling(&self, sandbox: &SandboxRef) {
+        self.follow.lock().unwrap().insert(sandbox.clone(), Some(now_ms()));
+        self.follow_start(sandbox).await;
+    }
+
+    /// One `sbx exec` of the launcher ([`sbxw_core::tooling::codex_follow_launcher`]):
+    /// it starts the program detached unless it runs already or is not
+    /// installed. A failure is logged and not retried: the next run of the
+    /// sandbox, or its next bring-up, asks again.
+    async fn follow_start(&self, sandbox: &SandboxRef) {
+        let launcher = sbxw_core::tooling::codex_follow_launcher();
+        let out = match self.sbx_for(sandbox).await {
+            Ok(sbx) => sbx.exec(&sandbox.name, &["sh", "-c", &launcher], None).await,
+            Err(e) => Err(e),
+        };
+        match out {
+            Ok(out) if out.success() => tracing::info!("'{sandbox}': the program that reports its sessions is {}", out.stdout_str().trim()),
+            Ok(out) => tracing::warn!("'{sandbox}': could not start the program that reports its sessions: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) => tracing::warn!("'{sandbox}': could not start the program that reports its sessions: {e:#}"),
         }
     }
 
@@ -241,6 +354,10 @@ impl App {
     /// [`ANSWER_TAKEN_WITHIN`], or [`AnswerError::NotTaken`]: a caller never
     /// reports success for keys Claude Code did not take.
     pub async fn answer(self: &Arc<Self>, sandbox: &SandboxRef, kind: SessionKind, answers: Vec<Vec<u32>>) -> Result<(), AnswerError> {
+        // An agent sbxw types nothing into has no question to answer.
+        if let Some(why) = self.session_input_refusal(sandbox) {
+            return Err(AnswerError::Ambiguous(why));
+        }
         let Some(session) = self.sessions.live(&SessionKey::new(sandbox.clone(), kind)) else {
             return Err(AnswerError::NoSession);
         };

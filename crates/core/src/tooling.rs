@@ -33,6 +33,37 @@ pub const THREAD_START_PATH: &str = "/home/agent/.sbxw/thread-start.js";
 /// The tools Team mode's guard checks before they run.
 pub const TEAM_GUARD_MATCHER: &str = "Edit|Write|MultiEdit|NotebookEdit|Bash";
 pub const TOKEN_PATH: &str = "/home/agent/.sbxw/token";
+/// The program that reports a Codex session to the daemon: it follows
+/// Codex's session files and posts what it reads (`POST /api/agent/report`,
+/// `POST /api/hook/history`). Installed in a Codex sandbox only
+/// ([`Tooling::codex_follow`]); nothing is written in `~/.codex`.
+pub const CODEX_FOLLOW_PATH: &str = "/home/agent/.sbxw/codex-follow.js";
+/// The command line the program runs as: what [`codex_follow_launcher`]
+/// starts, and how it finds one already running.
+pub const CODEX_FOLLOW_COMMAND: &str = "node /home/agent/.sbxw/codex-follow.js";
+/// What [`codex_follow_launcher`] prints, alone on a line.
+pub const CODEX_FOLLOW_RUNNING: &str = "running";
+pub const CODEX_FOLLOW_STARTED: &str = "started";
+pub const CODEX_FOLLOW_MISSING: &str = "missing";
+
+/// A `sh -c` script that keeps the Codex follow program running: one call,
+/// safe to repeat. It prints [`CODEX_FOLLOW_MISSING`] and does nothing when
+/// the program is not installed, [`CODEX_FOLLOW_RUNNING`] when a process
+/// whose command line starts with [`CODEX_FOLLOW_COMMAND`] exists (read from
+/// `/proc`, as [`crate::templates::PROCESS_LIST`] does: no `ps`), else starts
+/// it in a session of its own, with no terminal and no output, so that it
+/// outlives the call, and prints [`CODEX_FOLLOW_STARTED`]. Always exits 0.
+pub fn codex_follow_launcher() -> String {
+    format!(
+        r#"f={path}; [ -f "$f" ] || {{ echo {missing}; exit 0; }}; for p in /proc/[0-9]*; do c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null) || continue; case "$c" in "{cmd}"|"{cmd} "*) echo {running}; exit 0;; esac; done; s=; command -v setsid >/dev/null 2>&1 && s=setsid; (cd {home} && HOME={home} $s nohup {cmd} >/dev/null 2>&1 </dev/null &); echo {started}"#,
+        path = CODEX_FOLLOW_PATH,
+        cmd = CODEX_FOLLOW_COMMAND,
+        home = HOME,
+        missing = CODEX_FOLLOW_MISSING,
+        running = CODEX_FOLLOW_RUNNING,
+        started = CODEX_FOLLOW_STARTED,
+    )
+}
 pub const RELAY_MCP_NAME: &str = "sbxw-relay";
 /// Jarvis's own MCP server: proposals to change sbxw's configuration. The
 /// script is image content of the `sbxw:jarvis` kit, copied at creation; the
@@ -87,6 +118,8 @@ const RELAY_MCP: &str = include_str!("../../../assets/relay-mcp.js");
 const TEAM_GUARD: &str = include_str!("../../../assets/team-guard.js");
 const THREAD_START: &str = include_str!("../../../assets/thread-start.js");
 pub const LEAD_COMMAND: &str = include_str!("../../../assets/lead.md");
+/// The Codex follow program ([`CODEX_FOLLOW_PATH`]).
+const CODEX_FOLLOW: &str = include_str!("../../../assets/codex-follow.js");
 /// The `sbxw:jarvis` kit's server, the file the daemon's `build.rs` embeds in
 /// the kit too: one source, so a refresh writes what a creation would copy.
 pub const CONFIG_MCP: &str = include_str!("../../../assets/jarvis/files/home/agent/.sbxw/jarvis/config-mcp.js");
@@ -94,6 +127,7 @@ pub const CONFIG_MCP: &str = include_str!("../../../assets/jarvis/files/home/age
 /// Names a failed piece is reported under.
 pub mod piece {
     pub const TOKEN: &str = "token";
+    pub const CODEX_FOLLOW: &str = "codex-follow";
     pub const TRUST: &str = "trust";
     pub const ARTIFACT_HOOK: &str = "artifact-hook";
     pub const STATUS_HOOKS: &str = "status-hooks";
@@ -363,6 +397,17 @@ impl Tooling {
     pub fn agent_token(self, token: &str) -> Self {
         let body = format!("put({},{},0o600);", js(TOKEN_PATH), js(&format!("{token}\n")));
         self.piece(piece::TOKEN, body)
+    }
+
+    /// The Codex follow program ([`CODEX_FOLLOW_PATH`]), with the daemon's
+    /// agent port in it, written when it is missing or differs (atomic, mode
+    /// 0644, the agent user's), so an update of sbxw reaches an existing
+    /// Codex sandbox at its next bring-up. For a Codex sandbox only. It
+    /// writes that one file: nothing of Codex's own. Starting the program is
+    /// not the batch's ([`codex_follow_launcher`]).
+    pub fn codex_follow(self, agent_port: &str) -> Self {
+        let body = format!("refresh({},{},0o644);", js(CODEX_FOLLOW_PATH), js(&CODEX_FOLLOW.replace("__PORT__", agent_port)));
+        self.piece(piece::CODEX_FOLLOW, body)
     }
 
     /// Pre-trust the workspace, or Claude Code shows the trust dialog and
@@ -643,6 +688,7 @@ impl ToolingOutcome {
 pub fn consequence(piece: &str) -> &'static str {
     match piece {
         piece::TOKEN => "could not install the agent token (hooks and the relay will be refused)",
+        piece::CODEX_FOLLOW => "could not install the program that reports Codex sessions (they will not show in sbxw)",
         piece::TRUST => "could not pre-trust the workspace (accept the trust dialog manually)",
         piece::ARTIFACT_HOOK => "could not install the artifacts hook",
         piece::STATUS_HOOKS => "could not install the status hooks",
@@ -906,6 +952,95 @@ mod tests {
         // Only Jarvis's batch carries it.
         let plain = Tooling::new().relay("7682").lead_command().script();
         assert!(!plain.contains(CONFIG_MCP_PATH));
+    }
+
+    /// Rule (the Codex plan, S3): the program that reports Codex sessions is
+    /// one file of sbxw's own, written by the Codex batch only, refreshed
+    /// when this build's copy differs; and the launcher starts it once,
+    /// detached, however often it is asked.
+    #[test]
+    fn the_codex_follow_program_is_installed_refreshed_and_started_once() {
+        if Command::new("node").arg("--version").output().is_err() {
+            eprintln!("node not found — skipping");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let here = |s: &str| s.replace("/home/agent", &h.display().to_string());
+        let file = h.join(".sbxw/codex-follow.js");
+        let batch = Tooling::new().agent_token("tok").codex_follow("7682");
+        assert_eq!(batch.names(), [piece::TOKEN, piece::CODEX_FOLLOW]);
+        let script = here(&batch.script());
+        assert!(!script.contains(".claude"), "nothing of Claude Code's; the program only reads Codex's folder");
+        let run = || batch.parse_report(&run_node(&script).unwrap()).unwrap();
+        // The launcher before the file exists: nothing started.
+        let launch = || {
+            let out = Command::new("sh").arg("-c").arg(here(&codex_follow_launcher())).output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(launch(), CODEX_FOLLOW_MISSING);
+        let r = run();
+        assert_eq!((r.failed.clone(), r.changed.clone()), (vec![], vec![piece::CODEX_FOLLOW]), "{r:?}");
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(written, here(&CODEX_FOLLOW.replace("__PORT__", "7682")), "this build's copy, with the port");
+        // The installed file is the embedded one, its one `__PORT__` (a
+        // quoted string in the script) replaced by the port's digits.
+        assert_eq!(CODEX_FOLLOW.matches("__PORT__").count(), 1);
+        assert!(CODEX_FOLLOW.contains("const PORT = \"__PORT__\";") && written.contains("const PORT = \"7682\";") && !written.contains("__PORT__"));
+        assert_eq!(std::fs::read_to_string(h.join(".sbxw/token")).unwrap(), "tok\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o644);
+        }
+        // Current: left as it is. Stale: replaced.
+        assert_eq!(run().changed, Vec::<&str>::new());
+        std::fs::write(&file, "// an older build's\n").unwrap();
+        assert_eq!(run().changed, vec![piece::CODEX_FOLLOW]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+        // No Claude Code batch carries it, and the Codex batch carries
+        // nothing of Claude Code's.
+        let claude = Tooling::new().agent_token("tok").trust_workspace("/w").artifact_hook().status_hooks("7682").usage_statusline("7682").relay("7682").lead_command();
+        assert!(!claude.script().contains("codex-follow") && !claude.names().contains(&piece::CODEX_FOLLOW));
+        assert_eq!(consequence(piece::CODEX_FOLLOW), "could not install the program that reports Codex sessions (they will not show in sbxw)");
+
+        // The launcher: a shell one-liner that reads /proc (Linux only).
+        let launcher = codex_follow_launcher();
+        assert!(!launcher.contains('\n') && launcher.contains(CODEX_FOLLOW_COMMAND) && launcher.contains(CODEX_FOLLOW_PATH));
+        if !Path::new("/proc/self/cmdline").exists() {
+            eprintln!("no /proc: the launcher's run is skipped");
+            return;
+        }
+        // A stand-in that stays alive and says who started it.
+        std::fs::write(&file, "require('fs').appendFileSync(__dirname+'/started', process.pid+'\\n');setInterval(()=>{},1000);").unwrap();
+        let started = || std::fs::read_to_string(h.join(".sbxw/started")).unwrap_or_default();
+        assert_eq!(launch(), CODEX_FOLLOW_STARTED);
+        // It outlived the shell that started it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while started().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let pid: i32 = started().trim().parse().expect("the program started");
+        let alive = || Path::new(&format!("/proc/{pid}/cmdline")).exists();
+        assert!(alive());
+        for _ in 0..3 {
+            assert_eq!(launch(), CODEX_FOLLOW_RUNNING, "asked again: the one running is found");
+        }
+        assert_eq!(started().lines().count(), 1, "started once");
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // Gone (a sandbox restarted): the next ask starts it again.
+        assert_eq!(launch(), CODEX_FOLLOW_STARTED);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while started().lines().count() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let again: i32 = started().lines().nth(1).expect("started again").trim().parse().unwrap();
+        let _ = Command::new("kill").arg(again.to_string()).status();
     }
 
     #[test]

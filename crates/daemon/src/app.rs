@@ -160,6 +160,11 @@ pub struct App {
     pub(crate) lead_threads_due: Mutex<HashSet<SandboxRef>>,
     pub(crate) hook_log: Mutex<VecDeque<serde_json::Value>>,
     pub(crate) stale_hooks: Mutex<HashSet<String>>,
+    /// The running sandboxes looked at for the program that reports their
+    /// sessions (`svc::agents`, `follow_tick`): for one whose agent has such
+    /// a program (Codex), when its start was last asked (ms); `None` for any
+    /// other. An entry goes when its sandbox stops.
+    pub(crate) follow: Mutex<HashMap<SandboxRef, Option<u64>>>,
     /// An approved plan's briefing, for a thread whose session has not
     /// started yet — handed to `open_session`, never typed into a boot.
     pub(crate) briefings: Mutex<HashMap<(SandboxRef, String), String>>,
@@ -336,6 +341,7 @@ impl AppBuilder {
             lead_threads_due: Mutex::new(HashSet::new()),
             hook_log: Mutex::new(VecDeque::new()),
             stale_hooks: Mutex::new(HashSet::new()),
+            follow: Mutex::new(HashMap::new()),
             briefings: Mutex::new(HashMap::new()),
             kit_approvals: Mutex::new(HashMap::new()),
             template_builds: Mutex::new(HashMap::new()),
@@ -603,6 +609,9 @@ impl App {
         }
         self.keep_remote_running(&running);
         self.stats.lock().unwrap().set_running(&running);
+        // A running Codex sandbox without the program that reports its
+        // sessions is asked to start it, once per run.
+        self.follow_tick(&running, now_ms()).await;
         let gone = self.agents.lock().unwrap().reconcile(&running, now_ms());
         for info in gone {
             tracing::info!("reconcile: dropped stale session of '{}' (sandbox gone)", info.sandbox);
