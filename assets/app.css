@@ -4080,6 +4080,8 @@
 
   .cd-composer { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2); border-top: 1px solid var(--c-elevated); }
   .cd-row { display: flex; align-items: flex-end; gap: var(--sp-1); }
+  /* No text field for a sandbox sbxw may not type into (chat-dock.js). */
+  .cd-row[hidden] { display: none; }
   .cd-composer textarea {
     flex: 1; min-height: 34px; max-height: 120px; resize: none; field-sizing: content;
     padding: var(--sp-2) var(--sp-2); background: var(--c-bg); color: var(--c-text-bright);

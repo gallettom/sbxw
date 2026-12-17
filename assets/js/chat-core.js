@@ -28,6 +28,51 @@ function chatNew() {
   return { log: [], state: 'idle', steps: null, answerable: false, activity: null, handled: null };
 }
 
+// BEGIN chat agent rules: tests/js/chat-drop.test.mjs runs them.
+// What a chat shows of the agent its sandbox runs, from the sandbox's row
+// (`GET /api/sandboxes`): `agent` (sbx's word), `agent_label` and
+// `unsupported: [{ feature, reason }]`. Every word of a row is data: it
+// reaches the page as text only.
+
+// The word a sentence names the agent by. A Claude Code sandbox, and a row
+// that names no agent, read "Claude" as they always did; another agent reads
+// its label, or its own word when the row has none (the rule of the pane
+// tab's mainTabWord, panes.js, which the side panel does not load).
+function chatAgentWord(row) {
+  const agent = row && row.agent;
+  if (typeof agent !== 'string' || !agent || agent === 'claude') return 'Claude';
+  return typeof row.agent_label === 'string' && row.agent_label ? row.agent_label : agent;
+}
+
+// The row names an agent that is not Claude Code: a message to it is the
+// person's text and nothing else (no thread, no session, no command).
+function chatOtherAgent(row) {
+  return !!row && typeof row.agent === 'string' && !!row.agent && row.agent !== 'claude';
+}
+
+// The daemon's sentence for a feature the row's agent lacks, or null when it
+// has it. A lacking feature with no sentence gets a plain one.
+function chatLacks(row, feature) {
+  for (const u of (row && Array.isArray(row.unsupported) ? row.unsupported : [])) {
+    if (u && u.feature === feature) return typeof u.reason === 'string' && u.reason ? u.reason : 'This agent does not have it.';
+  }
+  return null;
+}
+
+// May the page draw a control that types into this sandbox's session? Not
+// for a row listing `session_input` (an older daemon's Codex row).
+const chatTypes = row => chatLacks(row, 'session_input') === null;
+// May a file or an image go with a message? Not with `session_files`: then
+// nothing is uploaded for a message and the attachment block is never built.
+const chatTakesFiles = row => chatLacks(row, 'session_files') === null;
+
+// What `POST /api/chat/push` gets for a message to a sandbox: another agent
+// takes `{ text, name }` only; Claude Code's body is what it always was.
+function chatPushBody(row, text, name, thread) {
+  return chatOtherAgent(row) ? { text, name } : { text, name, thread };
+}
+// END chat agent rules
+
 // The one rule for "this event brings a reply to announce", the same as the
 // desktop's (`reply_ready`, desktop/src/jarvis.rs); both are checked against
 // tests/fixtures/reply-ready.json. `inTurn`: the reader last saw the session
@@ -46,10 +91,12 @@ function chatReplyReady(inTurn, info, last) {
 // about: `{ reply }` when a turn just ended with an answer, `{ asked }` when a
 // question just appeared, or null.
 //
+// `who` is the agent's word (chatAgentWord) for the one sentence made here.
+//
 // `seed` is the first look, from `GET /api/sessions`: a chat with no
 // transcript of its own starts from what the daemon knows, the last prompt
 // and, once the turn ended, its answer.
-function chatIngest(c, info, seed = false) {
+function chatIngest(c, info, seed = false, who = 'Claude') {
   const prev = c.state;
   c.state = info.state === 'exited' ? 'idle' : info.state;
   c.activity = info.activity || null;
@@ -75,7 +122,7 @@ function chatIngest(c, info, seed = false) {
     return { reply };
   }
   if (info.state === 'attention' && prev !== 'attention') {
-    return { asked: c.steps?.[0]?.text || info.activity || 'Claude is waiting for you.' };
+    return { asked: c.steps?.[0]?.text || info.activity || `${who} is waiting for you.` };
   }
   return null;
 }
@@ -412,7 +459,8 @@ function chatStatus(text) {
 
 // The "working" line, or the pending question, under a transcript.
 function chatTail(c, questionOpts) {
-  if (c.state === 'working') return chatStatus(c.activity ? `Claude is working · ${c.activity}` : 'Claude is working…');
+  const who = questionOpts.who || 'Claude';
+  if (c.state === 'working') return chatStatus(c.activity ? `${who} is working · ${c.activity}` : `${who} is working…`);
   if (c.state === 'attention') return chatQuestion(c, questionOpts);
   return null;
 }
@@ -424,12 +472,13 @@ function chatTail(c, questionOpts) {
 //
 // `sandbox`/`mode` address the session for `POST /api/answer`; `onChange` runs
 // after an answer is sent or refused, for the caller to save and re-render.
-function chatQuestion(c, { sandbox, mode = 'claude', openLabel, onOpen, onChange }) {
+// `who`: the agent's word (chatAgentWord), "Claude" when not given.
+function chatQuestion(c, { sandbox, mode = 'claude', openLabel, onOpen, onChange, who = 'Claude' }) {
   const box = document.createElement('div');
   box.className = 'cd-question';
   if (!c.steps?.length || !c.answerable) {
     const p = document.createElement('p');
-    p.textContent = c.steps?.[0]?.text || c.activity || 'Claude is waiting for you.';
+    p.textContent = c.steps?.[0]?.text || c.activity || `${who} is waiting for you.`;
     const open = document.createElement('button');
     open.type = 'button';
     open.textContent = openLabel;

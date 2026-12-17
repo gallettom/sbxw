@@ -398,9 +398,18 @@ async function vcTargets() {
     const fresh = await fetch('/api/sandboxes').then(r => r.json());
     if (Array.isArray(fresh)) list = fresh;
   } catch (_) {}
-  const live = list.filter(s => s.status === 'running' && !s.unreachable_since && s.name !== JARVIS).map(s => s.name);
+  return vcLiveTargets(list, JARVIS);
+}
+// BEGIN jarvis targets: tests/js/chat-drop.test.mjs runs it.
+// The sandboxes words can go to: running, reachable, and whose row does not
+// list `session_input` (chat-core.js's chatTypes): a sandbox sbxw may not
+// type into is not offered. Another agent's sandbox (Codex) gets
+// `{ text, name }` like any other, and the daemon's refusal is shown as text.
+function vcLiveTargets(list, skip) {
+  const live = list.filter(s => s.status === 'running' && !s.unreachable_since && s.name !== skip && chatTypes(s)).map(s => s.name);
   return [...new Set(live)].sort();
 }
+// END jarvis targets
 
 // What the person reads for a target: Jarvis is a name, not a sandbox.
 function vcLabel(name) { return name === JARVIS ? 'Jarvis' : name; }

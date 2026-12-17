@@ -21,6 +21,11 @@
 // lose it. That fits what these sandboxes are; "Open in a pane" is the way to
 // the real, complete session when it matters.
 //
+// A sandbox of another agent (Codex) is a tab too, when it runs and its row
+// allows typing: the person's text goes to its terminal session as
+// `{ text, name }`, and nothing that agent lacks is drawn for it (see "Other
+// agents" below). A Claude Code project sandbox is not a tab, as before.
+//
 // Loaded after main.js: it listens on `sbxwStream` and reads `sandboxes`. The
 // conversation itself (events, transcript pieces, the composer) is
 // chat-core.js, shared with the browser side panel.
@@ -86,16 +91,40 @@ function cdLabel(key) {
   return thread || sandbox;
 }
 
+// ── Other agents ──────────────────────────────────────────────────────────
+// The row of a tab's sandbox in the list last read (`agent`, `agent_label`,
+// `unsupported`), or null. The rules read from it are chat-core.js's ("chat
+// agent rules"): what the row's agent lacks is not drawn, never greyed.
+function cdRow(key) {
+  if (key === null) return null;
+  const { sandbox } = cdSplit(key);
+  return sandboxes.find(s => s.name === sandbox) || null;
+}
+// A sandbox of another agent that is a tab: it runs, it is reachable, and its
+// row does not list `session_input` (an older daemon's row does: no tab then,
+// since a tab is a place to type). A row with no agent word is never one.
+function cdAgentTab(s) {
+  return !CHAT_DOCK_RE.test(s.name) && chatOtherAgent(s) && chatTypes(s)
+    && s.status === 'running' && !s.unreachable_since;
+}
+// The tabs the person sent a message to from this dock, in this page. Another
+// agent's sandbox is someone's project: its turns move the launcher and the
+// reply peek only once the person spoke to it here. A chat always does.
+const cdSpoke = new Set();
+const cdMine = key => CHAT_DOCK_RE.test(cdSplit(key).sandbox) || cdSpoke.has(key);
+
 // Chats are the sandboxes that exist under a chat name, and the sessions seen
-// in them. A chat whose sandbox was removed leaves the dock with it.
+// in them; after them, the sandboxes of another agent. A chat whose sandbox
+// was removed leaves the dock with it, and so does an agent's that stopped.
 function cdNames() {
   const live = sandboxes.map(s => s.name).filter(n => CHAT_DOCK_RE.test(n));
   const sessions = [...cdChats.keys()].filter(k => k.includes('::') && live.includes(cdSplit(k).sandbox));
   const num = s => +(s.split('-').pop()) || 1;
-  return [...live, ...sessions].sort((a, b) => {
+  const chats = [...live, ...sessions].sort((a, b) => {
     const x = cdSplit(a), y = cdSplit(b);
     return num(x.sandbox) - num(y.sandbox) || (x.thread ? num(x.thread) : 0) - (y.thread ? num(y.thread) : 0);
   });
+  return [...chats, ...sandboxes.filter(cdAgentTab).map(s => s.name).sort()];
 }
 
 // ── Avatar ────────────────────────────────────────────────────────────────
@@ -119,6 +148,14 @@ function cdRenderTabs() {
     const dot = document.createElement('span');
     dot.className = 'cd-dot ' + c.state;
     b.append(dot, cdLabel(name));
+    // Another agent's tab says which, as the sidebar's row does. Text.
+    const row = cdRow(name);
+    if (chatOtherAgent(row)) {
+      const tag = document.createElement('span');
+      tag.className = 'sbx-agent';
+      tag.textContent = chatAgentWord(row);
+      b.append(' ', tag);
+    }
     b.addEventListener('click', () => { cdActive = name; cdRender(); cdInput.focus(); });
     // A session can be closed; the sandbox's own agent is the chat itself and
     // goes with `sbxw rm`. A sibling of the tab, not inside it: a button
@@ -159,10 +196,13 @@ function cdRenderLog() {
   }
   const c = cdChat(cdActive);
   if (!c.log.length) cdLog.appendChild(chatLine('ai', 'No messages in this tab yet. Earlier turns of this chat are in its pane.', cdLabel(cdActive)));
-  c.log.forEach(m => cdLog.appendChild(chatLine(m.who, m.text, m.who === 'ai' ? 'claude' : null, cdSplit(cdActive).sandbox)));
+  const who = chatAgentWord(cdRow(cdActive));
+  const over = who === 'Claude' ? 'claude' : who;
+  c.log.forEach(m => cdLog.appendChild(chatLine(m.who, m.text, m.who === 'ai' ? over : null, cdSplit(cdActive).sandbox)));
   const name = cdActive;
   const { sandbox, thread } = cdSplit(name);
   const tail = chatTail(c, {
+    who,
     sandbox,
     mode: thread ? `thread:${thread}` : 'claude',
     openLabel: 'Answer in a pane',
@@ -173,13 +213,17 @@ function cdRenderLog() {
   cdLog.scrollTop = cdLog.scrollHeight;
 }
 
+// The text field and Send are not drawn for a row listing `session_input`:
+// the daemon's sentence stands where the hint was.
 function cdRenderHint() {
-  cdHint.textContent = 'Enter to send · Shift+Enter for a new line';
+  const no = chatLacks(cdRow(cdActive), 'session_input');
+  cdInput.parentElement.hidden = no !== null;
+  cdHint.textContent = no !== null ? no : 'Enter to send · Shift+Enter for a new line';
   cdEl('cd-to-pane').hidden = cdActive === null;
 }
 
 function cdRenderLauncher() {
-  const states = cdNames().map(n => cdChat(n).state);
+  const states = cdNames().filter(cdMine).map(n => cdChat(n).state);
   cdSetWorking(states.includes('working') || !!cdSendingNew);
   cdLauncher.classList.toggle('attention', states.includes('attention'));
   cdLauncher.setAttribute('aria-expanded', String(cdOpen));
@@ -216,11 +260,13 @@ document.addEventListener('focusin', e => {
 
 function cdRender() {
   cdRenderLauncher();
-  if (cdOpen) cdAttach.render();
   if (!cdOpen) return;
   // Pruned only while open: the list is refreshed on every open, and before
   // main.js's first load it is empty, which would drop a restored tab.
   if (cdActive !== null && !cdNames().includes(cdActive)) cdActive = cdNames()[0] ?? null;
+  // No Attach for a target that takes no file with a message.
+  cdAttachBtn.hidden = !!cdCurrent().off;
+  cdAttach.render();
   cdRenderTabs();
   cdRenderLog();
   cdRenderHint();
@@ -271,12 +317,18 @@ async function cdCloseSession(key) {
 // ── Attachments ───────────────────────────────────────────────────────────
 // Files dropped on the panel, or picked with Attach, upload to the tab's own
 // sandbox and wait as chips until Send (chat-core.js, "Files dropped on a
-// chat"). The "＋ New chat" tab has no sandbox yet, so it takes none.
+// chat"). The "＋ New chat" tab has no sandbox yet, so it takes none. A tab
+// whose row lists `session_files` has no tray either (`off`): no Attach, no
+// upload for a message, and so no attachment block in what is sent; a file
+// dropped on the panel is refused with the daemon's sentence.
 const cdTrays = new Map(); // tab key → tray
 function cdCurrent() {
   if (cdActive === null) return { tray: null, why: 'a new chat has no sandbox yet. Send a first message, then attach the file.' };
   const { sandbox } = cdSplit(cdActive);
-  if (!sandboxes.some(s => s.name === sandbox)) return { tray: null, why: `${sandbox} is not in the list of sandboxes.` };
+  const row = cdRow(cdActive);
+  if (!row) return { tray: null, why: `${sandbox} is not in the list of sandboxes.` };
+  const no = chatLacks(row, 'session_files');
+  if (no !== null) return { tray: null, why: no, off: true };
   const key = cdActive;
   if (!cdTrays.has(key)) cdTrays.set(key, chatAttachTray({ sandbox: () => sandbox, onChange: () => cdAttach.render() }));
   return { tray: cdTrays.get(key), sandbox };
@@ -292,6 +344,8 @@ const cdAttach = chatAttachMount({ form: cdForm, panel: cdPanel, button: cdAttac
 // ── Sending ───────────────────────────────────────────────────────────────
 async function cdSend(shown) {
   const target = cdActive;
+  const row = cdRow(target);
+  if (!chatTypes(row)) return; // no field is drawn for it: nothing is typed
   const tray = target === null ? null : cdCurrent().tray;
   const chips = tray ? tray.take() : [];
   // The person's words first, then one fixed block of the daemon's paths.
@@ -305,10 +359,11 @@ async function cdSend(shown) {
     c.log.push({ who: 'me', text: note });
     c.state = 'working';
     c.activity = null;
+    cdSpoke.add(target);
   }
   cdRender();
   const to = target === null ? null : cdSplit(target);
-  const res = await postJsonOrError('/api/chat/push', to === null ? { text, session: true } : { text, name: to.sandbox, thread: to.thread });
+  const res = await postJsonOrError('/api/chat/push', to === null ? { text, session: true } : chatPushBody(row, text, to.sandbox, to.thread));
   if (target === null) {
     cdSendingNew = null;
     if (res.ok && res.name) {
@@ -317,6 +372,7 @@ async function cdSend(shown) {
       c.log.push({ who: 'me', text: note });
       if (c.state !== 'idle' || !c.log.some(m => m.who === 'ai')) c.state = 'working';
       // Only follow it if nobody switched tabs while it booted.
+      cdSpoke.add(key);
       if (cdActive === null) cdActive = key;
       await loadSandboxes();
     } else {
@@ -346,16 +402,22 @@ chatComposer(cdForm, cdInput, cdSend, {
 
 // ── Session events ────────────────────────────────────────────────────────
 // A chat's agents, its own and its sessions (a worktree cwd), but not a
-// bash pane.
+// bash pane; and the session of another agent's sandbox (the event's `agent`
+// says so before the list of sandboxes is read), which has no thread.
 function cdIngest(info, seed = false) {
-  if (!info || !CHAT_DOCK_RE.test(info.sandbox || '')) return;
+  if (!info) return;
+  const chat = CHAT_DOCK_RE.test(info.sandbox || '');
+  if (!chat && !(info.sandbox && chatOtherAgent(info))) return;
   if ((info.mode || 'claude') !== 'claude' || !chatOwnSession(info)) return;
-  const key = cdKey(info.sandbox, threadOfSession(info));
+  const key = cdKey(info.sandbox, chat ? threadOfSession(info) : null);
   // The end of a session closed here would otherwise bring its tab back.
   if (info.state === 'exited' && !cdChats.has(key)) return;
-  const news = chatIngest(cdChat(key), info, seed);
-  if (news?.reply && (!cdOpen || cdActive !== key)) cdNotify(key, news.reply);
-  else if (news?.asked && !cdOpen) cdNotify(key, news.asked);
+  const news = chatIngest(cdChat(key), info, seed, chatAgentWord(cdRow(key) || info));
+  // Another agent's turns are told only once the person spoke to it here.
+  if (cdMine(key)) {
+    if (news?.reply && (!cdOpen || cdActive !== key)) cdNotify(key, news.reply);
+    else if (news?.asked && !cdOpen) cdNotify(key, news.asked);
+  }
   cdSave();
   cdRender();
 }

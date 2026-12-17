@@ -105,6 +105,9 @@ let spResolved = null;     // last `/api/embed/resolve` answer
 let spSandbox = null;      // who the chat talks to…
 let spThread = null;       // …and which of its threads; null is the main agent
 let spThreads = [];        // its open threads, for the picker
+let spRow = null;          // its row in `GET /api/sandboxes` (agent, unsupported), or null
+let spRowPending = false;  // the row is being read: the chat is not drawn yet
+let spNoSaid = false;      // the hint holds the reason no field is drawn
 let spPicking = false;     // the developer asked to change sandbox
 let spShot = null;         // a screenshot waiting for the next message (data URL)
 let spResolveSeq = 0;
@@ -294,10 +297,27 @@ function spIsRunning(name) {
   return !spResolved?.running || spResolved.running.includes(name);
 }
 
+// The sandbox's row, for what its agent lacks (chat-core.js, "chat agent
+// rules"). `/api/embed/resolve` names sandboxes only, so the list every page
+// reads is read here too. No row (the call failed, an older daemon): the
+// panel is the one it always was.
+async function spReadRow(name) {
+  const list = await spJson('/api/sandboxes');
+  return (Array.isArray(list) && list.find(s => s && s.name === name)) || null;
+}
+
 async function spSetSandbox(name) {
   if (name !== spSandbox) spThread = null;
   spSandbox = name;
   spPicking = false;
+  // Before the first drawing: a control the agent lacks is never on screen.
+  spRow = null;
+  spRowPending = true;
+  const row = await spReadRow(name);
+  if (name !== spSandbox) return;
+  spRowPending = false;
+  spRow = row;
+  if (chatOtherAgent(spRow)) spThread = null;
   spRender();
   spLoadThreads();
   const list = await spJson('/api/sessions');
@@ -310,7 +330,8 @@ async function spLoadThreads() {
   const name = spSandbox;
   const r = await spJson(`/api/sandboxes/${encodeURIComponent(name)}/threads`);
   if (name !== spSandbox) return;
-  spThreads = (r.threads || []).filter(t => t.open).map(t => t.name);
+  // Another agent's sandbox takes the person's text in its own session only.
+  spThreads = chatOtherAgent(spRow) ? [] : (r.threads || []).filter(t => t.open).map(t => t.name);
   if (spThread && !spThreads.includes(spThread)) spThread = null;
   spRenderHead();
 }
@@ -347,6 +368,7 @@ function spShow(which) {
 function spRender() {
   if (!spResolved) return;
   if (!spSandbox || spPicking) return spRenderPicker();
+  if (spRowPending) return;
   spShow('chat');
   spRenderHead();
   spRenderLog();
@@ -462,6 +484,24 @@ function spRenderHead() {
   spEl('sp-reload').disabled = !spFramed;
   spEl('sp-capture').disabled = !spFramed;
   spEl('sp-autoshot').disabled = !spFramed;
+  spRenderAgent();
+}
+
+// What the sandbox's agent lacks is not drawn (never greyed): no camera and
+// no Attach when no file goes with a message (`session_files`), no automatic
+// screenshot switch for an agent that is not Claude Code (it has no
+// `ask_user_for_screenshot`), and no text field for a row listing
+// `session_input`, where the daemon's sentence stands instead, as text.
+function spRenderAgent() {
+  const files = chatTakesFiles(spRow);
+  spEl('sp-capture').hidden = !files;
+  spAttachBtn.hidden = !files;
+  if (!files) { spShot = null; }
+  spEl('sp-autoshot').parentElement.hidden = chatOtherAgent(spRow);
+  const no = chatLacks(spRow, 'session_input');
+  spEl('sp-composer').hidden = no !== null;
+  if (no !== null) { spHint(no, true); spNoSaid = true; }
+  else if (spNoSaid) { spHint(); spNoSaid = false; }
 }
 
 // What an empty conversation says: who is listening, and what goes along.
@@ -474,11 +514,12 @@ function spEmpty() {
     ? `Tell the ${spThread} thread of ${spSandbox} what you see on this page.`
     : `Tell ${spSandbox} what you see on this page.`;
   const more = document.createElement('p');
-  more.textContent = spFramed && spAutoShot()
-    ? 'The page address goes with every message, and the screenshots Claude asks for are sent without asking you, one per 10 seconds at most.'
-    : spFramed
-      ? 'The page address goes with every message. The camera attaches a screenshot. When Claude asks to see the page, you send it with one click.'
-      : 'The page address goes with every message.';
+  // Another agent gets the address and the person's words: no screenshot.
+  more.textContent = chatOtherAgent(spRow) || !spFramed
+    ? 'The page address goes with every message.'
+    : spAutoShot()
+      ? 'The page address goes with every message, and the screenshots Claude asks for are sent without asking you, one per 10 seconds at most.'
+      : 'The page address goes with every message. The camera attaches a screenshot. When Claude asks to see the page, you send it with one click.';
   box.append(lead, more);
   return box;
 }
@@ -491,6 +532,7 @@ function spRenderLog() {
   // Claude's as plain prose. No name over every reply.
   c.log.forEach(m => spLog.appendChild(m.thumb ? spShotNote(m) : chatLine(m.who, m.text, m.who === 'ai' ? null : m.meta)));
   const tail = c.state === 'working' ? chatStatus(c.activity || 'Working…') : chatTail(c, {
+    who: chatAgentWord(spRow),
     sandbox: spSandbox,
     mode: spMode(),
     openLabel: 'Answer in sbxw',
@@ -534,14 +576,28 @@ async function spOpenInSbxw() {
 //
 // When the panel answers screenshot requests, the header says so: an agent
 // told only a URL replies "I can't see your screen" before it thinks of
-// asking, and the developer reads that while the panel stands ready to show it.
-function spCompose(text, url, shotPath) {
-  const sight = !spFramed ? ''
-    : spAutoShot() ? ' · you can see this tab: ask_user_for_screenshot captures it (one per 10 seconds; more wait for the person)'
+//
+// Another agent (`plain`) has no such tool and takes no image: its header is
+// the page address and nothing else, then the person's words.
+// BEGIN side panel message: tests/js/chat-drop.test.mjs runs it.
+function spComposeText(text, url, shotPath, { framed, auto, plain }) {
+  const sight = !framed || plain ? ''
+    : auto ? ' · you can see this tab: ask_user_for_screenshot captures it (one per 10 seconds; more wait for the person)'
     : ' · ask_user_for_screenshot shows the person a button that sends this tab';
   let message = `[sbxw side panel · ${url}${sight}]\n${text}`;
-  if (shotPath) message += `\n\nScreenshot of the page: ${shotPath}`;
+  if (shotPath && !plain) message += `\n\nScreenshot of the page: ${shotPath}`;
   return message;
+}
+// The body of `POST /api/chat/push`: `{ text, name }`, and the thread for a
+// Claude Code sandbox that has one picked.
+function spPushBody(row, text, name, thread) {
+  const body = { text, name };
+  if (thread && !chatOtherAgent(row)) body.thread = thread;
+  return body;
+}
+// END side panel message
+function spCompose(text, url, shotPath) {
+  return spComposeText(text, url, shotPath, { framed: spFramed, auto: spAutoShot(), plain: chatOtherAgent(spRow) });
 }
 
 async function spUploadShot(dataUrl) {
@@ -557,11 +613,14 @@ async function spUploadShot(dataUrl) {
 }
 
 async function spSend(text) {
+  if (!chatTypes(spRow)) return; // no field is drawn for it: nothing is typed
   const sandbox = spSandbox;
   const thread = spThread;
+  const row = spRow;
   const c = spChat();
   const url = spUrl;
-  const shot = spShot;
+  // No image goes with a message to an agent that takes no file.
+  const shot = chatTakesFiles(row) ? spShot : null;
   spShot = null;
   // Files dropped or attached: already in the sandbox, named by their paths.
   const tray = spCurrent().tray;
@@ -587,8 +646,7 @@ async function spSend(text) {
       c.log.push({ who: 'err', text: `Screenshot not attached: ${e.message}. The message goes without it.` });
     }
   }
-  const body = { text: spCompose(chatWithAttachments(text, chips.map(f => f.path)), url, shotPath), name: sandbox };
-  if (thread) body.thread = thread;
+  const body = spPushBody(row, spCompose(chatWithAttachments(text, chips.map(f => f.path)), url, shotPath), sandbox, thread);
   const res = await spJson('/api/chat/push', body);
   if (!res.ok) {
     c.state = 'idle';
@@ -612,6 +670,10 @@ async function spSend(text) {
 const spTrays = new Map(); // "<sandbox>::<thread>" → tray
 function spCurrent() {
   if (!spSandbox) return { tray: null, why: 'sbxw does not know which sandbox serves this tab yet. Pick one first.' };
+  // No tray for a row listing `session_files`: nothing is uploaded for a
+  // message, so the attachment block is never built; a drop says why.
+  const no = chatLacks(spRow, 'session_files');
+  if (no !== null) return { tray: null, why: no };
   const sandbox = spSandbox;
   const key = spKey();
   if (!spTrays.has(key)) spTrays.set(key, chatAttachTray({ sandbox: () => sandbox, onChange: () => spAttach.render() }));
@@ -744,7 +806,7 @@ function spIngest(info, seed = false) {
   if (!info || info.sandbox !== spSandbox || (info.mode || 'claude') !== 'claude' || !chatOwnSession(info)) return;
   const thread = spThreadOf(info);
   const c = spChat(`${info.sandbox}::${thread || ''}`);
-  const news = chatIngest(c, info, seed);
+  const news = chatIngest(c, info, seed, chatAgentWord(spRow));
   // Answering types keystrokes into a PTY, and sbxw only knows it is typing
   // into the right one for a sandbox's main agent (see `is_answerable`).
   if (thread) c.answerable = false;
@@ -789,6 +851,7 @@ spMenu.addEventListener('keydown', e => {
   if (e.key === 'Escape') { spMenu.open = false; spMenu.querySelector('summary').focus(); }
 });
 spEl('sp-capture').addEventListener('click', async () => {
+  if (!chatTakesFiles(spRow)) return;
   const b = spEl('sp-capture');
   b.disabled = true;
   const r = await spCapture();
