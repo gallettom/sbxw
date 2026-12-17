@@ -1603,13 +1603,13 @@ fn hostile_history_text_makes_no_control() {
     let c2 = count(items);
     assert_eq!(c1, c2, "hostile words in every kind add or change no control");
     assert!(plain > 0);
-    // A Codex session (read only): the same words in its prompt, its text,
-    // its command and its result, its report and its row's sentence make no
-    // control, and the words are drawn as they are.
+    // A Codex session (it takes words only): the same words in its prompt,
+    // its text, its command and its result, its report, its row's sentence
+    // and the daemon's refusal make no control, and are drawn as they are.
     let (mut d, _) = on_session_of("codex", "docs-tools:cx-docs-1");
     let h = host();
     let calm = controls(&h.render(&d).unwrap());
-    assert!(!calm.is_empty() && calm.iter().all(|c| !c.contains("send") && !c.contains("typed") && !c.contains("choose")), "{calm:?}");
+    assert!(calm.iter().any(|c| c.contains("send")) && calm.iter().all(|c| !c.contains("attach") && !c.contains("choose")), "{calm:?}");
     put_log(&mut d, "docs-tools", "cx-docs-1", json!({ "items": [
         it(1, "user_prompt", json!({ "text": bad })),
         it(2, "assistant_text", json!({ "text": bad })),
@@ -1620,7 +1620,7 @@ fn hostile_history_text_makes_no_control() {
     let a = on_event(&Ctx { data: &d }, "history", &json!({ "sandbox": "docs-tools", "session_id": "cx-docs-1", "seq": 5 }));
     serve(&mut d, a);
     for sb in d["sandboxes"].as_array_mut().unwrap() {
-        for u in sb["unsupported"].as_array_mut().into_iter().flatten().filter(|u| u["feature"] == "session_input") {
+        for u in sb["unsupported"].as_array_mut().into_iter().flatten().filter(|u| u["feature"] == "session_files") {
             u["reason"] = bad.into();
         }
     }
@@ -1634,18 +1634,40 @@ fn hostile_history_text_makes_no_control() {
     let n = h.render(&d).unwrap();
     assert_eq!(controls(&n), calm, "hostile words in a Codex session add or change no control");
     assert_eq!(find(&n, "monitor-body-you-1").map(|b| { let mut all = vec![]; walk(b, &mut all); all.iter().any(|x| x.text == bad) }), Some(true), "the prompt's words as they are");
+    assert!(find(&n, "monitor-question").is_none() && find(&n, "monitor-attach").is_none() && find(&n, "monitor-compose").is_some());
+    // The row's sentence, in the refusal of a file: text in a notice, nothing else.
+    let e = run(&d, "monitor_attach", json!({ "key": "docs-tools:cx-docs-1" })).unwrap_err();
+    assert!(e.contains("<b>x</b>") && e.contains("sbxw://intent/monitor_send"), "{e}");
+    // The daemon's refusal of a send, hostile: one error notice with the words as they came, and the view; nothing runs.
+    let push = Call::post("/api/chat/push", json!({}), "send your words to docs-tools \u{b7} main").tag("send:docs-tools:cx-docs-1");
+    let out = on_answer(&Ctx { data: &d }, &push, Ok((409, json!({ "ok": false, "error": bad }))));
+    assert!(matches!(out.as_slice(), [Action::Notice { text, error: true, .. }, Action::Set { key, .. }] if text.contains(bad) && key == KEY), "{out:?}");
+    d["monitor"] = view(&out);
+    assert_eq!(controls(&h.render(&d).unwrap()), calm, "a hostile refusal adds or changes no control");
+    // A row of an older daemon (`session_input`), its sentence hostile: read only, the sentence as text.
+    for sb in d["sandboxes"].as_array_mut().unwrap() {
+        for u in sb["unsupported"].as_array_mut().into_iter().flatten().filter(|u| u["feature"] == "session_files") {
+            u["feature"] = "session_input".into();
+        }
+    }
+    d["monitor"] = view(&run(&d, "monitor_refresh", json!({})).unwrap());
+    let n = h.render(&d).unwrap();
     assert!(find(&n, "monitor-readonly").unwrap().text.contains("<b>x</b>"), "the row's sentence is text");
     assert!(find(&n, "monitor-question").is_none() && find(&n, "monitor-compose").is_none());
+    assert!(controls(&n).iter().all(|c| !c.contains("send") && !c.contains("typed") && !c.contains("choose")), "{:?}", controls(&n));
 }
 
 /// Codex sessions beside a Claude Code one (fixtures/monitor/codex.json):
 /// listed and drawn as they report (Working in a turn, Idle with its
-/// conversation), named and marked by their agent, read only: no composer,
-/// no option to press, and no intent that types, whatever asks. The Claude
-/// Code session beside them keeps its composer; a session with no agent
+/// conversation), named and marked by their agent. Their rows list
+/// `session_files`: the composer is drawn without Attach, the person's
+/// words go as a Claude Code session's do (also during a turn), a file is
+/// refused however it comes, and there is no option to press. A row of an
+/// older daemon (`session_input`) is read only as before. The Claude Code
+/// session beside them keeps its whole composer; a session with no agent
 /// word draws as before.
 #[test]
-fn a_codex_session_shows_as_it_reports_and_is_read_only() {
+fn a_codex_session_shows_as_it_reports_and_takes_words_only() {
     let (mut d, v) = on_session_of("codex", "docs-tools:cx-docs-1");
     // Listed: the one in a turn first, then the idle ones, the latest first.
     assert_eq!(keys(&v), ["ledger-api:cx-ledger-1", "docs-tools:cx-docs-1", "web-shop:s-shop-1"]);
@@ -1660,7 +1682,8 @@ fn a_codex_session_shows_as_it_reports_and_is_read_only() {
     // Named and marked by its agent; its model and effort as reported.
     assert_eq!(dt["agent"], json!({ "label": "Codex", "mark": "mark-openai", "color": "vendor-openai" }));
     assert_eq!((dt["model"].as_str(), dt["effort"].is_null(), dt["cost"].as_str()), (Some("gpt-5.2-codex"), true, Some("\u{2013}")));
-    assert_eq!(dt["compose"], json!({ "can": false, "read_only": true, "why": "Read only. Typing into a Codex session from sbxw is not built yet.", "target": "docs-tools \u{b7} main" }));
+    let no_files = "Attaching files to a Codex message from sbxw is not built yet";
+    assert_eq!(dt["compose"], json!({ "can": true, "why": null, "target": "docs-tools \u{b7} main", "no_files": no_files, "no_commands": true }));
     let h = host();
     let n = h.render(&d).unwrap();
     let said = |n: &Node, key: &str| {
@@ -1673,12 +1696,39 @@ fn a_codex_session_shows_as_it_reports_and_is_read_only() {
         assert!(t.contains(&"Codex".to_string()) && t.contains(&"mark-openai".to_string()) && !t.iter().any(|x| x == "Claude" || x == "sparkle"), "{k}: {t:?}");
     }
     assert!(find(&n, "monitor-step-s3").is_some() && find(&n, "monitor-you-1").is_some());
-    assert_eq!(find(&n, "monitor-readonly").unwrap().text, "Read only. Typing into a Codex session from sbxw is not built yet.");
-    for k in ["monitor-box", "monitor-compose", "monitor-send", "monitor-attach", "monitor-dictate", "monitor-target", "monitor-question", "monitor-permission", "monitor-now"] {
-        assert!(find(&n, k).is_none(), "{k} is not drawn for a read-only session");
+    // Its composer: the field, the microphone and Send, to the sandbox's one
+    // session (no thread is offered); no Attach, not a greyed one.
+    for k in ["monitor-box", "monitor-compose", "monitor-send", "monitor-dictate", "monitor-target", "monitor-terminal"] {
+        assert!(find(&n, k).is_some(), "{k} is drawn for a Codex session");
     }
-    assert!(find(&n, "monitor-terminal").is_some(), "its terminal stays");
-    assert!(controls(&n).iter().all(|c| !["send", "submit", "typed", "attach", "choose", "dictate"].iter().any(|a| c.contains(&format!("Some(\"{a}\")")))), "{:?}", controls(&n));
+    for k in ["monitor-attach", "monitor-readonly", "monitor-question", "monitor-permission", "monitor-now"] {
+        assert!(find(&n, k).is_none(), "{k} is not drawn for a Codex session");
+    }
+    assert!(!find(&n, "monitor-compose").unwrap().disabled);
+    assert_eq!(find(&n, "monitor-target").unwrap().text, "docs-tools \u{b7} main");
+    let acts = |n: &Node, a: &str| controls(n).iter().any(|c| c.contains(&format!("Some(\"{a}\")")));
+    assert!(acts(&n, "send") && acts(&n, "submit") && acts(&n, "typed") && acts(&n, "dictate") && !acts(&n, "attach") && !acts(&n, "choose"), "{:?}", controls(&n));
+    // No list of skills (its row's `session_commands`): the placeholder says
+    // nothing of one, "/" asks the Rust nothing and opens no list, the intent
+    // is refused, and a text that starts with "/" goes as the person's words.
+    let ta = find(&n, "monitor-compose").unwrap().clone();
+    assert_eq!(ta.placeholder.as_deref(), Some("Write to docs-tools \u{b7} main\u{2026} Enter sends, Shift+Enter starts a new line"));
+    assert!(dt["commands"].is_null());
+    for t in ["/", "/rev", "/review now"] {
+        assert_eq!(h.act("typed", &ta.arg, &t.into()).unwrap(), J::Null, "{t:?}");
+        assert!(find(&h.render(&d).unwrap(), "monitor-cmds").is_none(), "{t:?} opens no list");
+    }
+    let it = h.act("submit", &ta.arg, &"/review now".into()).unwrap();
+    assert_eq!((it["name"].as_str(), &it["args"]), (Some("monitor_say"), &json!({ "key": "docs-tools:cx-docs-1", "text": "/review now" })));
+    assert_eq!(run(&d, "monitor_commands", json!({ "key": "docs-tools:cx-docs-1" })).unwrap_err(), "docs-tools's agent has no skills or commands to list");
+    assert!(STATE().lock().unwrap().cmds.is_none());
+    // A list that came all the same is not drawn.
+    let mut listed = d.clone();
+    listed["monitor"]["detail"]["commands"] = json!({ "state": "ready", "items": [{ "name": "review", "desc": "Review the diff" }] });
+    let h2 = host();
+    let ta2 = find(&h2.render(&listed).unwrap(), "monitor-compose").unwrap().clone();
+    h2.act("typed", &ta2.arg, &"/rev".into()).unwrap();
+    assert!(find(&h2.render(&listed).unwrap(), "monitor-cmds").is_none());
     // In a turn: "working", nothing invented (no tool, no question), and no reply yet.
     let a = run(&d, "monitor_select", json!({ "key": "ledger-api:cx-ledger-1" })).unwrap();
     serve(&mut d, a);
@@ -1688,7 +1738,9 @@ fn a_codex_session_shows_as_it_reports_and_is_read_only() {
     assert_eq!((row["group"].as_str(), row["line"].as_str(), row["mono"].as_bool(), row.get("ask")), (Some("working"), Some("Working"), Some(false), None));
     let n = h.render(&d).unwrap();
     assert_eq!(find(&n, "monitor-model").unwrap().text, "gpt-5.2-codex \u{b7} high");
-    assert!(find(&n, "monitor-now").is_some() && find(&n, "monitor-readonly").is_some() && find(&n, "monitor-compose").is_none());
+    // The composer stays usable during a turn; nothing is said of a queue.
+    assert_eq!(w["compose"], json!({ "can": true, "why": null, "target": "ledger-api \u{b7} main", "no_files": no_files, "no_commands": true }));
+    assert!(find(&n, "monitor-now").is_some() && find(&n, "monitor-readonly").is_none() && !find(&n, "monitor-compose").unwrap().disabled && find(&n, "monitor-attach").is_none());
     // A report that says more than turns can (a tool line, a question, "attention")
     // is not believed: still no activity line, no card, never "needs you".
     let mut info = STATE().lock().unwrap().cards["ledger-api:cx-ledger-1"].info.clone();
@@ -1704,22 +1756,92 @@ fn a_codex_session_shows_as_it_reports_and_is_read_only() {
     assert_eq!((w["word"].as_str(), w["question"].is_null(), w["permission"].is_null(), d["monitor"]["counts"]["you"].as_u64()), (Some("idle"), true, true, Some(0)));
     let n = h.render(&d).unwrap();
     assert!(find(&n, "monitor-question").is_none() && find(&n, "monitor-opt-1-1").is_none() && find(&n, "monitor-next").is_none());
-    // No intent types into it, whatever asks: words, words with files, a file, a pick.
+    // Its words go, during the turn too, as a Claude Code session's do: masked, then pushed to the sandbox, no thread.
     let k = "ledger-api:cx-ledger-1";
+    let go = |d: &J, key: &str| {
+        let a = run(d, "monitor_say", json!({ "key": key, "text": "go on" })).unwrap();
+        let [Action::Call(mask)] = a.as_slice() else { panic!("{a:?}") };
+        assert_eq!((mask.path.as_str(), &mask.body), ("/api/voice/anonymise", &json!({ "text": "go on" })));
+        let b = on_answer(&Ctx { data: d }, mask, Ok((200, json!({ "ok": true, "text": "go on" }))));
+        let [Action::Call(push)] = b.as_slice() else { panic!("{b:?}") };
+        push.clone()
+    };
+    let push = go(&d, k);
+    assert_eq!((push.path.as_str(), &push.body, push.tag.as_str()), ("/api/chat/push", &json!({ "text": "go on", "name": "ledger-api" }), "send:ledger-api:cx-ledger-1"));
+    // The daemon refuses (no live terminal session): its sentence as it comes, the words kept.
+    let out = on_answer(&Ctx { data: &d }, &push, Ok((409, json!({ "ok": false, "error": "Open ledger-api's terminal first, then send again." }))));
+    assert!(matches!(out.as_slice(), [Action::Notice { text, error: true, .. }, Action::Set { .. }] if text == "send your words to ledger-api \u{b7} main: Open ledger-api's terminal first, then send again. Your words are still in the box."), "{out:?}");
+    assert!(STATE().lock().unwrap().saying.is_empty() && STATE().lock().unwrap().sent.get(k).is_none());
+    // Sent: the draft leaves.
+    let push = go(&d, k);
+    let out = on_answer(&Ctx { data: &d }, &push, Ok((200, json!({ "ok": true }))));
+    assert!(matches!(&out[0], Action::Notice { error: false, .. }) && STATE().lock().unwrap().sent.get(k) == Some(&1), "{out:?}");
+    // Words through the dialog's path (no file): masked first, as for any session.
+    assert!(matches!(run(&d, "monitor_send", json!({ "key": k, "text": "go on" })).unwrap().as_slice(), [Action::Prepare(_)]));
+    // A file is refused however it comes (Attach, a drop, a paste), before anything is uploaded.
+    let e = run(&d, "monitor_attach", json!({ "key": k })).unwrap_err();
+    assert_eq!(e, format!("Nothing attached: ledger-api \u{b7} main takes your words only. {no_files}."));
+    let dir = std::env::temp_dir().join(format!("sbxw-monitor-codex-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let brief = dir.join("brief.md");
+    std::fs::write(&brief, "# Brief\n").unwrap();
+    for inc in [Incoming::Files(vec![brief.clone()]), Incoming::Png(png_of(4, 4))] {
+        let dropped = matches!(inc, Incoming::Files(_));
+        let out = on_files(&Ctx { data: &d }, inc);
+        assert!(matches!(&out[0], Action::Notice { error: true, text, .. } if *text == e) && !sends(&out), "{out:?}");
+        assert_eq!(out.iter().any(|a| matches!(a, Action::ForgetFiles(p) if *p == vec![brief.clone()])), dropped, "{out:?}");
+        assert_eq!(out.len(), 1 + dropped as usize, "nothing else: {out:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(STATE().lock().unwrap().att.is_empty() && STATE().lock().unwrap().pick_for.is_none());
+    // A file that waits there all the same (its row changed since): a send with it is refused, nothing uploaded.
+    STATE().lock().unwrap().att.insert(k.to_string(), vec![Att::of_png(1, 1, png_of(4, 4))]);
+    let e = run(&d, "monitor_send", json!({ "key": k, "text": "go on" })).unwrap_err();
+    assert!(e.starts_with("Not sent: ledger-api \u{b7} main takes your words only.") && e.ends_with("Remove the files first."), "{e}");
+    STATE().lock().unwrap().att.clear();
+    // No option to press: it reports turns, whatever its row or the daemon's list says.
+    let mut asking = d.clone();
+    for i in asking["sessions"].as_array_mut().unwrap().iter_mut().filter(|i| i["sandbox"] == "ledger-api") {
+        i["state"] = "attention".into();
+        i["answerable"] = true.into();
+    }
+    let e = run(&asking, "monitor_pick", json!({ "key": k, "step": 1, "option": 1 })).unwrap_err();
+    assert_eq!(e, "Not answered: ledger-api \u{b7} main reports its turns only and has no question to answer.");
+    // A row of an older daemon still lists `session_input`: read only as before,
+    // no composer, one quiet line, and no intent types, whatever asks.
+    let mut old = d.clone();
+    for sb in old["sandboxes"].as_array_mut().unwrap() {
+        for u in sb["unsupported"].as_array_mut().into_iter().flatten().filter(|u| u["feature"] == "session_files") {
+            *u = json!({ "feature": "session_input", "label": "Typing into a session", "reason": "Typing into a Codex session from sbxw is not built yet" });
+        }
+    }
+    old["monitor"] = view(&run(&old, "monitor_refresh", json!({})).unwrap());
+    assert_eq!(old["monitor"]["detail"]["compose"], json!({ "can": false, "read_only": true, "why": "Read only. Typing into a Codex session from sbxw is not built yet.", "target": "ledger-api \u{b7} main" }));
+    let n = h.render(&old).unwrap();
+    assert_eq!(find(&n, "monitor-readonly").unwrap().text, "Read only. Typing into a Codex session from sbxw is not built yet.");
+    for key in ["monitor-box", "monitor-compose", "monitor-send", "monitor-attach", "monitor-dictate", "monitor-target", "monitor-question", "monitor-permission"] {
+        assert!(find(&n, key).is_none(), "{key} is not drawn for a read-only session");
+    }
+    assert!(find(&n, "monitor-terminal").is_some(), "its terminal stays");
+    assert!(controls(&n).iter().all(|c| !["send", "submit", "typed", "attach", "choose", "dictate"].iter().any(|a| c.contains(&format!("Some(\"{a}\")")))), "{:?}", controls(&n));
     for (name, args) in [("monitor_say", json!({ "key": k, "text": "go on" })), ("monitor_send", json!({ "key": k, "text": "go on" })), ("monitor_attach", json!({ "key": k })), ("monitor_pick", json!({ "key": k, "step": 1, "option": 1 }))] {
-        let e = run(&d, name, args).unwrap_err();
+        let e = run(&old, name, args).unwrap_err();
         assert!(e.contains("Typing into a Codex session from sbxw is not built yet"), "{name}: {e}");
     }
-    let out = on_files(&Ctx { data: &d }, Incoming::Png(png_of(4, 4)));
+    let out = on_files(&Ctx { data: &old }, Incoming::Png(png_of(4, 4)));
     assert!(out.iter().any(|a| matches!(a, Action::Notice { error: true, text, .. } if text.starts_with("Nothing attached"))) && !sends(&out), "{out:?}");
     assert!(STATE().lock().unwrap().att.is_empty() && STATE().lock().unwrap().saying.is_empty());
-    // A row from a daemon that lists no `unsupported`: the report's own word is enough.
-    let mut old = d.clone();
+    // A row that lists no `unsupported`, a report that says `session_input` (both from an older daemon): the report's own word is enough.
     for sb in old["sandboxes"].as_array_mut().unwrap() {
         sb.as_object_mut().unwrap().remove("unsupported");
     }
+    let now = STATE().lock().unwrap().cards[k].info.clone();
+    let mut was = now.clone();
+    was["unanswerable"] = json!({ "reason": "session_input" });
+    on_event(&Ctx { data: &old }, "session", &was);
     assert!(run(&old, "monitor_say", json!({ "key": k, "text": "go on" })).unwrap_err().contains("not built yet"));
     assert_eq!(view(&run(&old, "monitor_refresh", json!({})).unwrap())["detail"]["compose"]["read_only"], true);
+    on_event(&Ctx { data: &d }, "session", &now);
     // The Claude Code session beside them: its composer, its name, its words go.
     let a = run(&d, "monitor_select", json!({ "key": "web-shop:s-shop-1" })).unwrap();
     serve(&mut d, a);
@@ -1731,6 +1853,13 @@ fn a_codex_session_shows_as_it_reports_and_is_read_only() {
     assert!(said(&n, "monitor-claude-2").contains(&"Claude".to_string()));
     assert_eq!(find(&n, "monitor-model").unwrap().text, "Sonnet 5.5");
     assert!(matches!(run(&d, "monitor_say", json!({ "key": "web-shop:s-shop-1", "text": "thanks" })).unwrap().as_slice(), [Action::Call(c)] if c.path == "/api/voice/anonymise"));
+    // Its list of skills is as before: said in the placeholder, read at the first "/".
+    let ta = find(&n, "monitor-compose").unwrap().clone();
+    assert_eq!(ta.placeholder.as_deref(), Some("Write to web-shop \u{b7} main\u{2026} Enter sends, Shift+Enter starts a new line, / lists the skills"));
+    let it = h.act("typed", &ta.arg, &"/".into()).unwrap();
+    assert_eq!((it["name"].as_str(), &it["args"]), (Some("monitor_commands"), &json!({ "key": "web-shop:s-shop-1" })));
+    assert!(run(&d, "monitor_commands", it["args"].clone()).unwrap().iter().any(|x| matches!(x, Action::Call(c) if c.path == "/api/sandboxes/web-shop/commands")));
+    STATE().lock().unwrap().cmds = None;
     // A session with no agent word (an older daemon): today's name and mark.
     let mut info = STATE().lock().unwrap().cards["web-shop:s-shop-1"].info.clone();
     info.as_object_mut().unwrap().remove("agent");

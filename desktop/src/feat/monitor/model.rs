@@ -149,15 +149,41 @@ pub fn agent_look(info: &J) -> (String, &'static str, &'static str) {
 /// sandbox's row lists `session_input` in `unsupported` (the daemon's
 /// sentence, its `reason`), or the report itself says so
 /// (`unanswerable.reason: "session_input"`). No final period. `None`: it
-/// may (a row from an older daemon lists nothing).
+/// may (a row from an older daemon lists nothing; a Codex row of a daemon
+/// that types into it lists `session_files` instead, [`no_files`]).
 pub fn read_only(row: Option<&J>, info: &J) -> Option<String> {
     let row = row.filter(|r| crate::feat::lacks(r, "session_input"));
     if row.is_none() && info["unanswerable"]["reason"] != "session_input" {
         return None;
     }
-    let said = row.and_then(|r| r["unsupported"].as_array()).and_then(|l| l.iter().find(|u| u["feature"] == "session_input")).and_then(|u| opt(u, "reason"))
-        .map(|r| r.chars().filter(|c| !c.is_control()).take(240).collect::<String>().trim().trim_end_matches('.').to_string()).filter(|r| !r.is_empty());
-    Some(said.unwrap_or_else(|| format!("Typing into a {} session from sbxw is not built yet", agent_look(info).0)))
+    Some(said(row, "session_input").unwrap_or_else(|| format!("Typing into a {} session from sbxw is not built yet", agent_look(info).0)))
+}
+
+/// Why no file goes with a message to that session, when none does: its
+/// sandbox's row lists `session_files` in `unsupported` (the daemon's
+/// sentence, its `reason`; ours when it gives none). No final period.
+/// `None`: files go (a row that lists nothing, a Claude Code row).
+pub fn no_files(row: Option<&J>, info: &J) -> Option<String> {
+    let row = row.filter(|r| crate::feat::lacks(r, "session_files"))?;
+    Some(said(Some(row), "session_files").unwrap_or_else(|| format!("Attaching files to a {} message from sbxw is not built yet", agent_look(info).0)))
+}
+
+/// The word a sandbox's row lists in `unsupported` when its agent has no
+/// skills and slash commands of sbxw's to put in a message.
+pub const NO_COMMANDS: &str = "session_commands";
+
+/// That session's agent has no list of skills and commands to complete
+/// from: its sandbox's row lists [`NO_COMMANDS`]. A row that lists nothing
+/// (an older daemon, a Claude Code row) has one.
+pub fn no_commands(row: Option<&J>) -> bool {
+    row.is_some_and(|r| crate::feat::lacks(r, NO_COMMANDS))
+}
+
+/// The row's own sentence for a feature it lists in `unsupported`: text,
+/// 240 characters, no control character, no final period.
+fn said(row: Option<&J>, feature: &str) -> Option<String> {
+    row.and_then(|r| r["unsupported"].as_array()).and_then(|l| l.iter().find(|u| u["feature"] == feature)).and_then(|u| opt(u, "reason"))
+        .map(|r| r.chars().filter(|c| !c.is_control()).take(240).collect::<String>().trim().trim_end_matches('.').to_string()).filter(|r| !r.is_empty())
 }
 
 /// A report the daemon marks `ended: true` (when it serves that field) is an end.
@@ -186,6 +212,12 @@ pub fn unreachable_line(info: &J) -> Option<String> {
     if reason != "background" && (thread_of(info).is_some() || info["answerable"] == true) {
         return None;
     }
+    // A session that reports its turns has no question to answer, which is
+    // all `no_question` says: the daemon types the person's words into it
+    // (or answers why not, shown as it comes).
+    if reason == "no_question" && turns(info) {
+        return None;
+    }
     let n = u["sessions"].as_u64().unwrap_or(0);
     Some(match reason {
         "background" => "This is a background session of Claude Code; it has no terminal to type into".to_string(),
@@ -199,7 +231,8 @@ pub fn unreachable_line(info: &J) -> Option<String> {
         "session_input" => format!("Typing into a {} session from sbxw is not built yet", agent_look(info).0),
         "old_hook" => format!("This sandbox runs an older sbxw hook, so sbxw cannot tell its sessions apart: run sbxw up {sb}"),
         "several_sessions" if n > 1 => format!(
-            "{n} Claude sessions are open in {sb}'s main checkout; sbxw cannot tell which terminal is this one's. Close the others, or answer in its terminal"
+            "{n} {} sessions are open in {sb}'s main checkout; sbxw cannot tell which terminal is this one's. Close the others, or answer in its terminal",
+            agent_look(info).0
         ),
         // A daemon from before T-49 read a main session that worked in a
         // thread's worktree as not its terminal's, and said so this way.
