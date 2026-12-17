@@ -119,9 +119,7 @@ const TEAM_GUARD: &str = include_str!("../../../assets/team-guard.js");
 const THREAD_START: &str = include_str!("../../../assets/thread-start.js");
 pub const LEAD_COMMAND: &str = include_str!("../../../assets/lead.md");
 /// The Codex follow program ([`CODEX_FOLLOW_PATH`]).
-// STUB until assets/codex-follow.js (the script thread's file) is on this
-// branch: then `include_str!("../../../assets/codex-follow.js")`.
-const CODEX_FOLLOW: &str = "// sbxw: the Codex follow program is not in this build\nconst PORT = __PORT__;\nsetInterval(() => {}, 60000);\n";
+const CODEX_FOLLOW: &str = include_str!("../../../assets/codex-follow.js");
 /// The `sbxw:jarvis` kit's server, the file the daemon's `build.rs` embeds in
 /// the kit too: one source, so a refresh writes what a creation would copy.
 pub const CONFIG_MCP: &str = include_str!("../../../assets/jarvis/files/home/agent/.sbxw/jarvis/config-mcp.js");
@@ -973,7 +971,7 @@ mod tests {
         let batch = Tooling::new().agent_token("tok").codex_follow("7682");
         assert_eq!(batch.names(), [piece::TOKEN, piece::CODEX_FOLLOW]);
         let script = here(&batch.script());
-        assert!(!script.contains(".codex") && !script.contains(".claude"), "one file of sbxw's own, nothing of an agent's");
+        assert!(!script.contains(".claude"), "nothing of Claude Code's; the program only reads Codex's folder");
         let run = || batch.parse_report(&run_node(&script).unwrap()).unwrap();
         // The launcher before the file exists: nothing started.
         let launch = || {
@@ -986,7 +984,10 @@ mod tests {
         assert_eq!((r.failed.clone(), r.changed.clone()), (vec![], vec![piece::CODEX_FOLLOW]), "{r:?}");
         let written = std::fs::read_to_string(&file).unwrap();
         assert_eq!(written, here(&CODEX_FOLLOW.replace("__PORT__", "7682")), "this build's copy, with the port");
-        assert!(!written.contains("__PORT__") && written.contains("7682"));
+        // The installed file is the embedded one, its one `__PORT__` (a
+        // quoted string in the script) replaced by the port's digits.
+        assert_eq!(CODEX_FOLLOW.matches("__PORT__").count(), 1);
+        assert!(CODEX_FOLLOW.contains("const PORT = \"__PORT__\";") && written.contains("const PORT = \"7682\";") && !written.contains("__PORT__"));
         assert_eq!(std::fs::read_to_string(h.join(".sbxw/token")).unwrap(), "tok\n");
         #[cfg(unix)]
         {

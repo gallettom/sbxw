@@ -3442,23 +3442,29 @@ mod tests {
         let claude_scripts = fake.stdins.lock().unwrap().iter().filter(|s| String::from_utf8_lossy(s).contains("codex-follow")).count();
         assert_eq!(claude_scripts, 3, "the program is in the Codex batches only");
         // The pass over running sandboxes (every 15 s): a running Codex
-        // sandbox is asked once per run, a Claude Code one never, and one
-        // that is not listed running never (`sbx exec` would start it).
+        // sandbox is asked when first seen running, then again every five
+        // minutes and never sooner; a Claude Code one never; one that is
+        // not listed running never (`sbx exec` would start it).
         let running = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        app.follow_tick(&running(&["cx", "cl"])).await;
-        assert_eq!(launches(&fake.log(), "cx"), 3, "its bring-up asked already");
+        let every = crate::svc::agents::FOLLOW_EVERY_MS;
+        let t0 = crate::app::now_ms();
+        app.follow_tick(&running(&["cx", "cl"]), t0).await;
+        assert_eq!(launches(&fake.log(), "cx"), 3, "its bring-up asked a moment ago");
         app.follow.lock().unwrap().clear(); // a daemon restart
-        for _ in 0..3 {
-            app.follow_tick(&running(&["cx", "cl"])).await;
+        for dt in [0, 15_000, every - 1] {
+            app.follow_tick(&running(&["cx", "cl"]), t0 + dt).await;
         }
-        assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (4, 0), "once, however many passes");
-        app.follow_tick(&[]).await; // a failed `sbx ls`: nothing forgotten
-        app.follow_tick(&running(&["cx", "cl"])).await;
+        assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (4, 0), "once, however many passes within the interval");
+        app.follow_tick(&[], t0 + every).await; // a failed `sbx ls`: nothing done, nothing forgotten
         assert_eq!(launches(&fake.log(), "cx"), 4);
-        app.follow_tick(&running(&["cl"])).await; // it stopped
-        assert_eq!(launches(&fake.log(), "cx"), 4, "never a sandbox that is not running");
-        app.follow_tick(&running(&["cx", "cl"])).await; // and runs again
-        assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (5, 0), "asked again at its next run");
+        app.follow_tick(&running(&["cx", "cl"]), t0 + every).await;
+        assert_eq!(launches(&fake.log(), "cx"), 5, "asked again after the interval: the program does not restart itself");
+        app.follow_tick(&running(&["cx", "cl"]), t0 + every + 15_000).await;
+        assert_eq!(launches(&fake.log(), "cx"), 5, "and not before the next one");
+        app.follow_tick(&running(&["cl"]), t0 + 3 * every).await; // it stopped
+        assert_eq!(launches(&fake.log(), "cx"), 5, "never a sandbox that is not running");
+        app.follow_tick(&running(&["cx", "cl"]), t0 + 3 * every + 1).await; // and runs again
+        assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (6, 0), "asked at once at its next run");
         // A Claude-only thing asked of the existing Codex sandbox is refused
         // the same, though the request did not name Codex.
         let e = app.provision(BringUp { chrome: true, ..agent_request(&ws, "cx", cfg(), None) }, None).await.unwrap_err();

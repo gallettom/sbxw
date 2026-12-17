@@ -529,25 +529,29 @@ command line starts with `node /home/agent/.sbxw/codex-follow.js` exists
 no terminal and no output. It is asked:
 
 - after the tooling batch of a bring-up of a running Codex sandbox;
-- once per run of a Codex sandbox, from the pass that lists running
-  sandboxes every 15 s (`App::follow_tick`): a sandbox is looked at once,
-  forgotten when it stops, and asked again at its next run. A daemon restart
-  asks each running one once more.
+- from the pass that lists running sandboxes every 15 s
+  (`App::follow_tick`): when a Codex sandbox is first seen running, then
+  again every 5 minutes while it runs (`FOLLOW_EVERY_MS`), never sooner. The
+  program ends for good on an error of its own and does not restart itself;
+  the launcher starts nothing when one runs. A sandbox that stopped is
+  forgotten and asked at once at its next run; a daemon restart asks each
+  running one at once.
 
 Never for a Claude Code sandbox (no sbx call), never for a sandbox that is
-not listed running (`sbx exec` would start it), and never twice in a row: a
-start that fails is logged and waits for the next run or bring-up. A sandbox
-on a remote host goes through that host's sbx, and its program reaches the
-daemon through the link's tunnel, as the hooks do.
+not listed running (`sbx exec` would start it). A start that fails is logged
+and waits for the next ask. The program keeps a lock of its own
+(`/tmp/sbxw-codex-follow.pid`), so a second copy ends at once. A sandbox on a
+remote host goes through that host's sbx, and its program reaches the daemon
+through the link's tunnel, as the hooks do.
 
 ### Limits
 
 - A process started this way outliving its `sbx exec` was checked once on
   sbx 0.55.0 (a backgrounded `sleep` was still listed afterwards); two
   entries matched, so it is very likely, not proven to the pid.
-- If the program dies while its sandbox keeps running, nothing restarts it
-  before the sandbox's next run or bring-up: the sessions keep their last
-  state.
+- If the program dies while its sandbox keeps running, it is back within 5
+  minutes; until then the sessions keep their last state. It ends for good
+  on a `403` (the sandbox is not Codex's).
 - After a daemon restart the sessions are unknown until the program's next
   report (its `alive`), and the history answers `409 {next: 0}` until it
   backfills.

@@ -25,6 +25,13 @@ pub enum AnswerError {
 /// the prompt). Claude Code fires it right after the last Return.
 pub const ANSWER_TAKEN_WITHIN: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(1500) } else { std::time::Duration::from_secs(5) };
 
+/// How often a running Codex sandbox is asked again to start the program
+/// that reports its sessions (`App::follow_tick`): the program ends for good
+/// on an error of its own, and nothing else would bring it back before the
+/// sandbox's next run. One `sbx exec` each time, which starts nothing when
+/// the program runs.
+pub const FOLLOW_EVERY_MS: u64 = 5 * 60 * 1000;
+
 impl App {
     /// One hook event from `sandbox` (its identity, from its token).
     pub fn ingest_hook(&self, sandbox: &SandboxRef, mut body: serde_json::Value) {
@@ -146,31 +153,42 @@ impl App {
     }
 
     /// Keep the program that reports a sandbox's sessions running, for the
-    /// sandboxes `sbx ls` just listed running (`running`, as refs): each is
-    /// looked at once per run, and one whose agent has such a program
-    /// (Codex) is asked to start it, once ([`Self::follow_start`]). A
-    /// sandbox that stopped is forgotten, so its next run asks again; a
-    /// daemon restart asks once more, which starts nothing twice. Claude
-    /// Code sandboxes cost one record read per run and no sbx call. Never a
+    /// sandboxes `sbx ls` just listed running (`running`, as refs). Each is
+    /// looked at once per run; one whose agent has such a program (Codex) is
+    /// asked to start it ([`Self::follow_start`]) when it is first seen
+    /// running, then again every [`FOLLOW_EVERY_MS`] while it runs, never
+    /// sooner: the program does not restart itself, and the launcher starts
+    /// nothing when one runs. A sandbox that stopped is forgotten, so its
+    /// next run asks at once; so does a daemon restart. Claude Code
+    /// sandboxes cost one record read per run and no sbx call. Never a
     /// sandbox that is not listed running: `sbx exec` would start it. An
     /// empty list is a failed `sbx ls`: nothing is done.
-    pub(crate) async fn follow_tick(&self, running: &[String]) {
+    pub(crate) async fn follow_tick(&self, running: &[String], now: u64) {
         if running.is_empty() {
             return;
         }
         let due: Vec<SandboxRef> = {
             let mut seen = self.follow.lock().unwrap();
             seen.retain(|sb, _| running.contains(&sb.to_string()));
-            let new: Vec<SandboxRef> = running.iter().filter_map(|r| SandboxRef::parse(r).ok()).filter(|sb| !seen.contains_key(sb)).collect();
-            new.into_iter()
-                .filter(|sb| {
+            let mut due = Vec::new();
+            for sb in running.iter().filter_map(|r| SandboxRef::parse(r).ok()) {
+                let asked = match seen.get(&sb) {
+                    Some(None) => continue,
+                    Some(Some(at)) => Some(*at),
                     // The record alone: a Codex sandbox sbxw did not create
                     // has no token and no program to start.
-                    let follows = self.store.get(sb).agent.reports_by_program();
-                    seen.insert(sb.clone(), follows);
-                    follows
-                })
-                .collect()
+                    None if self.store.get(&sb).agent.reports_by_program() => None,
+                    None => {
+                        seen.insert(sb, None);
+                        continue;
+                    }
+                };
+                if asked.is_none_or(|at| now.saturating_sub(at) >= FOLLOW_EVERY_MS) {
+                    seen.insert(sb.clone(), Some(now));
+                    due.push(sb);
+                }
+            }
+            due
         };
         for sb in due {
             self.follow_start(&sb).await;
@@ -181,7 +199,7 @@ impl App {
     /// running sandbox: start it now, whatever an earlier pass found (the
     /// file may not have been there yet).
     pub(crate) async fn follow_after_tooling(&self, sandbox: &SandboxRef) {
-        self.follow.lock().unwrap().insert(sandbox.clone(), true);
+        self.follow.lock().unwrap().insert(sandbox.clone(), Some(now_ms()));
         self.follow_start(sandbox).await;
     }
 
