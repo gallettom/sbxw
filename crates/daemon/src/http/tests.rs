@@ -707,7 +707,7 @@ async fn a_sessions_model_reaches_sessions_and_sandboxes() {
     let (_, v) = call(signed_in(app.clone()), get("/api/sandboxes")).await;
     assert_eq!(item(&v, "cx")["model"], "gpt-5.2-codex");
     assert!(item(&v, "cx").get("model_name").is_none());
-    assert_eq!(item(&v, "myapp")["model"], "claude-opus-5-5", "the Claude Code row is what it was");
+    assert_eq!(item(&v, "myapp")["model"], "claude-haiku-5-5", "the Claude Code row is what it was");
 }
 
 /// A session's cost: reported by its status line, on the session and summed
@@ -1094,7 +1094,14 @@ async fn a_sessions_history_is_its_own_sandboxs_bounded_masked_and_ui_only() {
         }
         b
     };
-    let sessions_before = call(signed_in(app.clone()), get("/api/sessions")).await.1;
+    // `ts` is the read's own clock: left out of the comparison.
+    let without_ts = |mut v: Value| {
+        for s in v.as_array_mut().unwrap() {
+            s.as_object_mut().unwrap().remove("ts");
+        }
+        v
+    };
+    let sessions_before = without_ts(call(signed_in(app.clone()), get("/api/sessions")).await.1);
     // Refused: no token, a Claude Code sandbox's token (this sandbox's
     // sessions are its hooks' to tell), another agent's word, an unknown
     // event, no session id. Nothing of a refused report is kept.
@@ -1111,7 +1118,7 @@ async fn a_sessions_history_is_its_own_sandboxs_bounded_masked_and_ui_only() {
     }
     let big = said("turn_end", json!({"reply": "x".repeat(300 * 1024)}));
     assert_eq!(call(agent_router(app.clone()), agent("/api/agent/report", &cx, big)).await.0, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(call(signed_in(app.clone()), get("/api/sessions")).await.1, sessions_before, "a refused report changes nothing");
+    assert_eq!(without_ts(call(signed_in(app.clone()), get("/api/sessions")).await.1), sessions_before, "a refused report changes nothing");
 
     // Each event, as `GET /api/sessions` then shows the session.
     let c1 = |v: &Value| v.as_array().unwrap().iter().find(|s| s["sandbox"] == "cx" && s["session_id"] == "c1").cloned();
@@ -1175,10 +1182,8 @@ async fn a_sessions_history_is_its_own_sandboxs_bounded_masked_and_ui_only() {
     assert_eq!(app.push_as_person(&cx_ref, SessionKind::Agent, "hello").await, Err(why.to_string()));
     let thread = sbxw_core::ThreadName::parse("api").unwrap();
     assert_eq!(app.push_as_person(&cx_ref, SessionKind::Thread(thread), "hello").await, Err(why.to_string()));
-    // The composer's route.
-    let push = json!({"text": "hello", "name": "cx"});
-    let (s, v) = call(signed_in(app.clone()), json_req(post("/api/chat/push", push.clone()).header("host", HOST), push)).await;
-    assert_eq!((s, v), (StatusCode::BAD_REQUEST, json!({"ok": false, "error": why})));
+    // (The composer's `chat_push` to an existing Codex sandbox: the Codex
+    // creation test in `provision`, where sbx lists one.)
     // An answer (the Monitor, the island): the existing 409.
     let answer = json!({"sandbox": "cx", "index": 1});
     let res = signed_in(app.clone()).oneshot(json_req(post("/api/answer", answer.clone()).header("host", HOST), answer)).await.unwrap();

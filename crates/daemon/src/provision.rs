@@ -3465,6 +3465,12 @@ mod tests {
         assert_eq!(launches(&fake.log(), "cx"), 5, "never a sandbox that is not running");
         app.follow_tick(&running(&["cx", "cl"]), t0 + 3 * every + 1).await; // and runs again
         assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (6, 0), "asked at once at its next run");
+        // The composer (`POST /api/chat/push`) to this sandbox: refused with
+        // the feature's sentence, nothing typed, nothing created.
+        let cx = sbxw_core::SandboxRef::parse("cx").unwrap();
+        let before = fake.log().len();
+        assert_eq!(app.chat_push("hello", Some(cx), false, false, None).await, Err("Typing into a Codex session from sbxw is not built yet".to_string()));
+        assert!(fake.log()[before..].iter().all(|l| !l.starts_with("create") && !l.starts_with("exec")), "{:?}", &fake.log()[before..]);
         // A Claude-only thing asked of the existing Codex sandbox is refused
         // the same, though the request did not name Codex.
         let e = app.provision(BringUp { chrome: true, ..agent_request(&ws, "cx", cfg(), None) }, None).await.unwrap_err();
