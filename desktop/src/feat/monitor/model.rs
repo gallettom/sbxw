@@ -168,6 +168,17 @@ pub fn no_files(row: Option<&J>, info: &J) -> Option<String> {
     Some(said(Some(row), "session_files").unwrap_or_else(|| format!("Attaching files to a {} message from sbxw is not built yet", agent_look(info).0)))
 }
 
+/// The word a sandbox's row lists in `unsupported` when its agent has no
+/// skills and slash commands of sbxw's to put in a message.
+pub const NO_COMMANDS: &str = "session_commands";
+
+/// That session's agent has no list of skills and commands to complete
+/// from: its sandbox's row lists [`NO_COMMANDS`]. A row that lists nothing
+/// (an older daemon, a Claude Code row) has one.
+pub fn no_commands(row: Option<&J>) -> bool {
+    row.is_some_and(|r| crate::feat::lacks(r, NO_COMMANDS))
+}
+
 /// The row's own sentence for a feature it lists in `unsupported`: text,
 /// 240 characters, no control character, no final period.
 fn said(row: Option<&J>, feature: &str) -> Option<String> {

@@ -35,7 +35,9 @@
 //!   session) takes the person's words and no file: Attach is not drawn, and
 //!   `monitor_attach`, a dropped file, a pasted picture and a send with files
 //!   are refused with the row's sentence ([`no_files`]). A session that
-//!   reports its turns has no question: `monitor_pick` refuses it.
+//!   reports its turns has no question: `monitor_pick` refuses it. A row
+//!   that lists `session_commands` has no skills to complete from: no list,
+//!   no word of one, `monitor_commands` refused ([`model::no_commands`]).
 //! * **Agent text is data.** Prompts, replies, steps, questions and options
 //!   are drawn as text; an option's act is its index, never its words; a
 //!   conversation row's only act is its own fold, by its id.
@@ -124,7 +126,7 @@ pub const INTENTS: &[Spec] = &[
         "Picks option `option` of question `step` the session waits on: the relay's `agent_pick` (the Requests panel's path). Refused while anything covers the view or a Jarvis proposal waits.",
     ),
     d("monitor_attach", &[("key", Arg::Str, true)], "The system's file dialog, to attach a file to what you write to that session (the one shown). The file waits as a chip under the box until Send; files dropped on Sessions or a picture pasted there are attached the same way. Refused while the composer is, and for a session whose sandbox takes no files (its row's `session_files`)."),
-    d("monitor_commands", &[("key", Arg::Str, true)], "Reads the skills and slash commands of that session's sandbox for the composer's completion list (once per sandbox; a stopped sandbox is not started). View state only: nothing is sent."),
+    d("monitor_commands", &[("key", Arg::Str, true)], "Reads the skills and slash commands of that session's sandbox for the composer's completion list (once per sandbox; a stopped sandbox is not started). View state only: nothing is sent. Refused for a sandbox whose agent has none (its row's `session_commands`)."),
     d("monitor_picture", &[("key", Arg::Str, true)], "Opens a picture the person sent, large, in a dialog over the window: `key` is the key of its preview under their prompt in the session shown (the path is the one Sessions found in that prompt). Read again from the sandbox; refused while anything covers the view or a Jarvis proposal waits."),
     d("monitor_picture_close", &[], "Closes the picture dialog; the large picture is forgotten."),
     d("monitor_attach_remove", &[("key", Arg::Str, true), ("id", Arg::Int(1, 1_000_000_000), true)], "Removes attached file `id` from that session's waiting files."),
@@ -172,13 +174,20 @@ pub fn view_action(m: &mut Model, cx: &Ctx) -> Action {
         v["detail"]["sending"] = sending.into();
         v["detail"]["attach_max"] = (files.len() >= attach::MAX).into();
         let sb = m.cards.get(&k).and_then(|c| c.info["sandbox"].as_str()).unwrap_or("").to_string();
-        v["detail"]["commands"] = cmds::view(m.cmds.as_ref(), &sb);
+        // An agent with no skills and commands of sbxw's (its row says so):
+        // no list, and the composer does not speak of one.
+        let no_commands = model::no_commands(cx.sandbox(&sb));
+        v["detail"]["commands"] = if no_commands { J::Null } else { cmds::view(m.cmds.as_ref(), &sb) };
+        if no_commands {
+            v["detail"]["compose"]["no_commands"] = true.into();
+        }
         // A sandbox whose agent takes no typed words from sbxw (its row's
         // `unsupported` lists `session_input`, or its report says so): read only. No composer and no
         // option to press are drawn, one quiet line says why.
         if let Some(why) = m.cards.get(&k).and_then(|c| model::read_only(cx.sandbox(&sb), &c.info)) {
             let target = v["detail"]["compose"]["target"].clone();
             v["detail"]["compose"] = json!({ "can": false, "read_only": true, "why": format!("Read only. {why}."), "target": target });
+            v["detail"]["commands"] = J::Null;
             if v["detail"]["question"].is_object() {
                 v["detail"]["question"]["answerable"] = false.into();
             }
@@ -740,6 +749,10 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
         "monitor_commands" => {
             let k = a.req("key");
             let sb = m.cards.get(k).and_then(|c| c.info["sandbox"].as_str()).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| format!("{k} is not a session Sessions lists"))?;
+            // An agent with no skills and commands of sbxw's: nothing to read.
+            if model::no_commands(cx.sandbox(&sb)) {
+                return Err(format!("{sb}'s agent has no skills or commands to list"));
+            }
             // Held for that sandbox already (read, under way or failed): nothing.
             if m.cmds.as_ref().is_some_and(|c| c.sandbox == sb) {
                 return Ok(vec![]);

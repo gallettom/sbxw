@@ -1868,13 +1868,15 @@ greyed control, no reason line.
 | `lead` | the Team control: the name pill is a plain name (`PaneFit.team` is `None`) |
 | `remote_control` | the Remote chip (`pane-<n>-x-remote`) |
 | `session_input` | the person's own words typed from a composer. In Sessions (GUI mode): the composer and a question's option buttons; one quiet line says why, the only reason that is shown ("monitor (Sessions)", "A Codex session"). A Codex row lists it only from an older daemon: Codex now takes the person's words |
+| `session_commands` | "Skills and commands in a message". In Sessions (GUI mode): the composer's completion list behind "/" (`monitor-cmds`) and the placeholder's ", / lists the skills"; `monitor_commands` is not sent and is refused. A text that starts with "/" still goes as the person's words. For Codex "sbxw's skills and commands are not installed for Codex", not shown ("monitor (Sessions)", "A Codex session") |
 | `session_files` | "Attaching files to a message". In Sessions (GUI mode): the composer's Attach (`monitor-attach`); a dropped file, a pasted picture and `monitor_attach` are refused with the reason, for Codex "Attaching files to a Codex message from sbxw is not built yet" ("monitor (Sessions)", "A Codex session") |
 
 Esc, the microphone, Bash and every other extra stay; the card's "+"
 (`add-<name>`, the agent's terminal in a new pane) stays too. A row from an
 older daemon has neither field: every control is drawn as before. The
 reasons are data for the daemon's refusals and are not shown (but
-`session_input`'s, in Sessions); an intent
+`session_input`'s, in Sessions' quiet line, and `session_files`'s, in the
+notice that refuses a file there); an intent
 that still arrives for such a feature is refused by the daemon, as before.
 Fixtures: `fixtures/shell/agents-2` (a Claude Code and a Codex sandbox on one
 workspace, two panes), `agents-claude` and `agents-codex` (one pane each).
@@ -4158,7 +4160,7 @@ what is open, each with a `sig`; the screen memoises a row by session, id
 and sig.
 
 **A Codex session** (and any session of an agent that is not Claude Code).
-The daemon serves it through the same routes and shapes; four things
+The daemon serves it through the same routes and shapes; five things
 differ, and each is read from the data, never from a fixed word.
 
 - **Who it is.** A report's `agent` word names the agent: `detail.agent`
@@ -4205,6 +4207,14 @@ differ, and each is read from the data, never from a fixed word.
   <name>'s terminal first ..."), shown as it comes, as text, where any
   failed send is: the error notice "send your words to <session>:
   <the daemon's sentence>. Your words are still in the box."
+- **No list of skills.** When the sandbox's row lists `session_commands`
+  in `unsupported`, the agent has no skills and slash commands of sbxw's:
+  `detail.compose.no_commands` is true and `detail.commands` stays null.
+  The placeholder ends at "Shift+Enter starts a new line" (no ", / lists
+  the skills"), typing "/" opens no list (`monitor-cmds`) and sends no
+  `monitor_commands`, and the handler refuses that intent ("<sandbox>'s
+  agent has no skills or commands to list"). A text that starts with "/"
+  is sent as the person's words, like any other.
 - **No option to press.** A session that reports turns has no question:
   no card is drawn, and `monitor_pick` refuses it ("... reports its turns
   only and has no question to answer."), whatever its row or the daemon's

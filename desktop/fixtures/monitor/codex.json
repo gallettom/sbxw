@@ -1,5 +1,5 @@
 {
-  "about": "Codex sessions beside a Claude Code one (made-up content). ledger-api (Codex) is Working in a turn: no tool, no question. docs-tools (Codex) is Idle with a conversation: a prompt, a text, a command with its result, a final text. web-shop (Claude Code) is idle with its composer. Both Codex rows list `session_files` in `unsupported` and not `session_input`, and their reports say `no_question`: the composer is drawn, without Attach; the person's words go, no file does.",
+  "about": "Codex sessions beside a Claude Code one (made-up content). ledger-api (Codex) is Working in a turn: no tool, no question. docs-tools (Codex) is Idle with a conversation: a prompt, a text, a command with its result, a final text. web-shop (Claude Code) is idle with its composer. Both Codex rows list `session_files` in `unsupported` and not `session_input`, and their reports say `no_question`: the composer is drawn, without Attach; the person's words go, no file does. They list `session_commands` too: no list of skills behind \"/\".",
   "daemon": {
     "sandboxes": [
       {
@@ -22,6 +22,11 @@
           {
             "feature": "lead",
             "reason": "Team mode of a Codex sandbox is not built yet"
+          },
+          {
+            "feature": "session_commands",
+            "label": "Skills and commands in a message",
+            "reason": "sbxw's skills and commands are not installed for Codex"
           },
           {
             "feature": "session_files",
@@ -58,6 +63,11 @@
           {
             "feature": "lead",
             "reason": "Team mode of a Codex sandbox is not built yet"
+          },
+          {
+            "feature": "session_commands",
+            "label": "Skills and commands in a message",
+            "reason": "sbxw's skills and commands are not installed for Codex"
           },
           {
             "feature": "session_files",

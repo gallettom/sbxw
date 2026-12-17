@@ -462,7 +462,7 @@ local function composer(state, d, data)
   end
   -- The completion list: shown while the draft is a partial name with
   -- matches and Escape did not close it for this very draft.
-  local matches = c.can and slash_matches(d, draft) or {}
+  local matches = (c.can and not c.no_commands) and slash_matches(d, draft) or {}
   local esc = state.esc
   local open = #matches > 0 and not (esc and esc.key == d.key and esc.text == draft)
   local sel = open and list_sel(state, d, draft, #matches) or 1
@@ -475,9 +475,10 @@ local function composer(state, d, data)
       -- Enter sends (the Send press, its checks in the Rust), Shift+Enter is
       -- a new line; while the list is open its keys are the list's.
       textarea{ id = "monitor-compose", rows = 2, size = "read", value = draft, disabled = not c.can, tone = "compose", enter = "send",
-        placeholder = c.can and ("Write to " .. c.target .. "… Enter sends, Shift+Enter starts a new line, / lists the skills") or "",
+        -- An agent with no skills of sbxw's (`compose.no_commands`): no word of a list.
+        placeholder = c.can and ("Write to " .. c.target .. "… Enter sends, Shift+Enter starts a new line" .. (c.no_commands and "" or ", / lists the skills")) or "",
         on = "typed", on_submit = "submit", on_list_key = open and "list_key" or nil,
-        arg = { key = d.key, gen = d.sent, can = c.can, files = #files, need = d.commands == nil, names = names, sel = sel, text = draft } },
+        arg = { key = d.key, gen = d.sent, can = c.can, files = #files, need = d.commands == nil and not c.no_commands, names = names, sel = sel, text = draft } },
       listening,
       row{ gap = 8, w = "full",
         -- A session that takes words only (`compose.no_files`, its row's

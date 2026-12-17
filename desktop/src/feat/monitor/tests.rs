@@ -1683,7 +1683,7 @@ fn a_codex_session_shows_as_it_reports_and_takes_words_only() {
     assert_eq!(dt["agent"], json!({ "label": "Codex", "mark": "mark-openai", "color": "vendor-openai" }));
     assert_eq!((dt["model"].as_str(), dt["effort"].is_null(), dt["cost"].as_str()), (Some("gpt-5.2-codex"), true, Some("\u{2013}")));
     let no_files = "Attaching files to a Codex message from sbxw is not built yet";
-    assert_eq!(dt["compose"], json!({ "can": true, "why": null, "target": "docs-tools \u{b7} main", "no_files": no_files }));
+    assert_eq!(dt["compose"], json!({ "can": true, "why": null, "target": "docs-tools \u{b7} main", "no_files": no_files, "no_commands": true }));
     let h = host();
     let n = h.render(&d).unwrap();
     let said = |n: &Node, key: &str| {
@@ -1708,6 +1708,27 @@ fn a_codex_session_shows_as_it_reports_and_takes_words_only() {
     assert_eq!(find(&n, "monitor-target").unwrap().text, "docs-tools \u{b7} main");
     let acts = |n: &Node, a: &str| controls(n).iter().any(|c| c.contains(&format!("Some(\"{a}\")")));
     assert!(acts(&n, "send") && acts(&n, "submit") && acts(&n, "typed") && acts(&n, "dictate") && !acts(&n, "attach") && !acts(&n, "choose"), "{:?}", controls(&n));
+    // No list of skills (its row's `session_commands`): the placeholder says
+    // nothing of one, "/" asks the Rust nothing and opens no list, the intent
+    // is refused, and a text that starts with "/" goes as the person's words.
+    let ta = find(&n, "monitor-compose").unwrap().clone();
+    assert_eq!(ta.placeholder.as_deref(), Some("Write to docs-tools \u{b7} main\u{2026} Enter sends, Shift+Enter starts a new line"));
+    assert!(dt["commands"].is_null());
+    for t in ["/", "/rev", "/review now"] {
+        assert_eq!(h.act("typed", &ta.arg, &t.into()).unwrap(), J::Null, "{t:?}");
+        assert!(find(&h.render(&d).unwrap(), "monitor-cmds").is_none(), "{t:?} opens no list");
+    }
+    let it = h.act("submit", &ta.arg, &"/review now".into()).unwrap();
+    assert_eq!((it["name"].as_str(), &it["args"]), (Some("monitor_say"), &json!({ "key": "docs-tools:cx-docs-1", "text": "/review now" })));
+    assert_eq!(run(&d, "monitor_commands", json!({ "key": "docs-tools:cx-docs-1" })).unwrap_err(), "docs-tools's agent has no skills or commands to list");
+    assert!(STATE().lock().unwrap().cmds.is_none());
+    // A list that came all the same is not drawn.
+    let mut listed = d.clone();
+    listed["monitor"]["detail"]["commands"] = json!({ "state": "ready", "items": [{ "name": "review", "desc": "Review the diff" }] });
+    let h2 = host();
+    let ta2 = find(&h2.render(&listed).unwrap(), "monitor-compose").unwrap().clone();
+    h2.act("typed", &ta2.arg, &"/rev".into()).unwrap();
+    assert!(find(&h2.render(&listed).unwrap(), "monitor-cmds").is_none());
     // In a turn: "working", nothing invented (no tool, no question), and no reply yet.
     let a = run(&d, "monitor_select", json!({ "key": "ledger-api:cx-ledger-1" })).unwrap();
     serve(&mut d, a);
@@ -1718,7 +1739,7 @@ fn a_codex_session_shows_as_it_reports_and_takes_words_only() {
     let n = h.render(&d).unwrap();
     assert_eq!(find(&n, "monitor-model").unwrap().text, "gpt-5.2-codex \u{b7} high");
     // The composer stays usable during a turn; nothing is said of a queue.
-    assert_eq!(w["compose"], json!({ "can": true, "why": null, "target": "ledger-api \u{b7} main", "no_files": no_files }));
+    assert_eq!(w["compose"], json!({ "can": true, "why": null, "target": "ledger-api \u{b7} main", "no_files": no_files, "no_commands": true }));
     assert!(find(&n, "monitor-now").is_some() && find(&n, "monitor-readonly").is_none() && !find(&n, "monitor-compose").unwrap().disabled && find(&n, "monitor-attach").is_none());
     // A report that says more than turns can (a tool line, a question, "attention")
     // is not believed: still no activity line, no card, never "needs you".
@@ -1832,6 +1853,13 @@ fn a_codex_session_shows_as_it_reports_and_takes_words_only() {
     assert!(said(&n, "monitor-claude-2").contains(&"Claude".to_string()));
     assert_eq!(find(&n, "monitor-model").unwrap().text, "Sonnet 5.5");
     assert!(matches!(run(&d, "monitor_say", json!({ "key": "web-shop:s-shop-1", "text": "thanks" })).unwrap().as_slice(), [Action::Call(c)] if c.path == "/api/voice/anonymise"));
+    // Its list of skills is as before: said in the placeholder, read at the first "/".
+    let ta = find(&n, "monitor-compose").unwrap().clone();
+    assert_eq!(ta.placeholder.as_deref(), Some("Write to web-shop \u{b7} main\u{2026} Enter sends, Shift+Enter starts a new line, / lists the skills"));
+    let it = h.act("typed", &ta.arg, &"/".into()).unwrap();
+    assert_eq!((it["name"].as_str(), &it["args"]), (Some("monitor_commands"), &json!({ "key": "web-shop:s-shop-1" })));
+    assert!(run(&d, "monitor_commands", it["args"].clone()).unwrap().iter().any(|x| matches!(x, Action::Call(c) if c.path == "/api/sandboxes/web-shop/commands")));
+    STATE().lock().unwrap().cmds = None;
     // A session with no agent word (an older daemon): today's name and mark.
     let mut info = STATE().lock().unwrap().cards["web-shop:s-shop-1"].info.clone();
     info.as_object_mut().unwrap().remove("agent");
