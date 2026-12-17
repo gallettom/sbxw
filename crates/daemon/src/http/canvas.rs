@@ -195,6 +195,11 @@ async fn ask(State(app): S, Json(b): Json<AskBody>) -> ApiResult {
     if text.is_empty() {
         return Err(ApiError::bad("empty prompt"));
     }
+    // The prompt carries a line of sbxw's own: never typed into an agent
+    // that takes none (Codex), and no canvas is made for it.
+    if let Some(why) = app.sbxw_lines_refusal(&sb) {
+        return Err(ApiError::bad(why));
+    }
     let (id, created) = match b.canvas.filter(|c| !c.is_empty()) {
         Some(id) => {
             checked(&id)?;

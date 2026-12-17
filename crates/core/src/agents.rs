@@ -23,7 +23,7 @@
 //! | `Stop` listing background work of its own | working, [`Background`] set, until a turn or [`BACKGROUND_MAX_MS`] |
 //! | `SessionEnd` | exited, dropped |
 
-use crate::agent_kind::{AgentKind, Feature};
+use crate::agent_kind::AgentKind;
 use crate::anonymise::Rules;
 use crate::limits::{StopKind, Stopped};
 use crate::usage::Usage;
@@ -227,8 +227,8 @@ pub struct Unanswerable {
     /// hook older than v3, whose dead records cannot be told from live ones.
     /// `several_sessions`: several sessions share the sandbox and none or
     /// more than one could be sbxw's terminal's.
-    /// `session_input`: the session's agent takes no typing from sbxw
-    /// ([`Feature::SessionInput`]: the word of the feature it lacks).
+    /// `no_question`: the session's agent reports no question to answer
+    /// ([`AgentKind::reports_questions`]: Codex, known by its turns only).
     pub reason: &'static str,
     /// Sessions the daemon counts in that sandbox's main checkout (no
     /// thread, not background), this one included when it is one.
@@ -959,6 +959,9 @@ fn apply(event: &HookEvent<'_>, st: &mut Status, now: u64, usage: &Usage, sbxw_t
 /// [`SessionInfo::reports`] of a session known by reports of its turns.
 pub const REPORTS_TURNS: &str = "turns";
 
+/// `unanswerable.reason` of a session whose agent reports no question.
+pub const NO_QUESTION: &str = "no_question";
+
 /// The longest effort word a report sets, in characters ([`SessionInfo::effort`]).
 pub const EFFORT_MAX: usize = 40;
 
@@ -1628,8 +1631,8 @@ impl AgentBook {
             why.reason = "background";
             return Err(why);
         }
-        if me.is_some_and(|s| !s.agent.supports(Feature::SessionInput)) {
-            why.reason = Feature::SessionInput.as_str();
+        if me.is_some_and(|s| !s.agent.reports_questions()) {
+            why.reason = NO_QUESTION;
             return Err(why);
         }
         if !has_pty {
@@ -2638,7 +2641,7 @@ mod tests {
                     assert_eq!(ReportEvent::parse(bad), None, "{bad:?}");
                 }
             }),
-            ("it_is_never_typed_into_and_says_why", &|| {
+            ("it_has_no_question_to_answer_and_says_why", &|| {
                 let rules = Rules::default();
                 let mut book = AgentBook::new();
                 let out = book.apply_report("cx", AgentKind::Codex, &rep("s1", ReportEvent::TurnEnd), SessionOrigin::Tty, &rules, true, 1);
@@ -2646,11 +2649,14 @@ mod tests {
                 // Claude Code session would be answerable.
                 assert!(!out[0].answerable);
                 let why = serde_json::to_value(&out[0]).unwrap()["unanswerable"].clone();
-                assert_eq!(why, json!({"reason": "session_input", "sessions": 1, "tty": 1, "hook_version": 0}));
-                assert_eq!(why["reason"], Feature::SessionInput.as_str(), "the word of the feature it lacks");
+                assert_eq!(why, json!({"reason": "no_question", "sessions": 1, "tty": 1, "hook_version": 0}));
+                assert_eq!(why["reason"], NO_QUESTION);
+                // The person's words may be typed into it: the composer's
+                // check on the sandbox's sessions passes as for Claude Code.
+                assert!(AgentKind::Codex.supports(crate::agent_kind::Feature::SessionInput) && book.can_type_into("cx").is_ok());
                 assert!(book.answerable("cx").is_err(), "no session of it can be answered");
                 let no_pty = book.snapshot(|_| false, 2);
-                assert_eq!(no_pty[0].unanswerable.as_deref().map(|u| u.reason), Some("session_input"), "the agent, before the terminal");
+                assert_eq!(no_pty[0].unanswerable.as_deref().map(|u| u.reason), Some("no_question"), "the agent, before the terminal");
             }),
             ("title_and_reply_are_masked_then_bounded", &|| {
                 let rules = Rules::parse("[replace]\n\"Jeanne Martin\" = \"Client A\"\n").unwrap();

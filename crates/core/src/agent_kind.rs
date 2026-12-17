@@ -179,16 +179,77 @@ impl AgentKind {
     }
 
     /// Whether a sandbox of this kind has `feature`. Claude Code has every
-    /// one. Codex has none for now: none was built or checked for it. Each
-    /// kind names every feature, so a new one is decided for both.
+    /// one. Codex has one: the person's own words typed from a composer
+    /// (`session_input`); no other was built or checked for it. Each kind
+    /// names every feature, so a new one is decided for both.
     pub fn supports(self, feature: Feature) -> bool {
         match self {
             AgentKind::Claude => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput => true,
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput | Feature::SessionFiles => true,
             },
             AgentKind::Codex => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput => false,
+                Feature::SessionInput => true,
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionFiles => false,
             },
+        }
+    }
+
+    /// Whether sbxw types lines of its own into this kind's agent pane: the
+    /// fixed line that says messages wait (team notes, relay and canvas
+    /// notices), a command (`/lead`, Remote Control's, a skill, `/model`),
+    /// a canvas prompt, an answer's keystrokes. Claude Code: yes. Codex: no,
+    /// none was checked against its terminal; only the person's own words
+    /// are typed there ([`Feature::SessionInput`]). Not a feature word: no
+    /// screen lists it.
+    pub fn takes_sbxw_lines(self) -> bool {
+        match self {
+            AgentKind::Claude => true,
+            AgentKind::Codex => false,
+        }
+    }
+
+    /// The sentence for a line of sbxw's own refused by
+    /// [`Self::takes_sbxw_lines`], or `None` when the kind takes them.
+    pub fn sbxw_lines_refusal(self) -> Option<&'static str> {
+        match self {
+            AgentKind::Claude => None,
+            AgentKind::Codex => Some("sbxw types into a Codex session only the words you send from a composer, once its terminal runs"),
+        }
+    }
+
+    /// Whether this kind's sessions tell sbxw a question to answer. Claude
+    /// Code's hooks do. Codex's program reports turns only.
+    pub fn reports_questions(self) -> bool {
+        match self {
+            AgentKind::Claude => true,
+            AgentKind::Codex => false,
+        }
+    }
+
+    /// The sentence for an answer refused by [`Self::reports_questions`],
+    /// or `None` when the kind reports its questions.
+    pub fn no_question_refusal(self) -> Option<&'static str> {
+        match self {
+            AgentKind::Claude => None,
+            AgentKind::Codex => Some("A Codex session reports no question to answer"),
+        }
+    }
+
+    /// Whether the phone (remote access) types into this kind's sessions.
+    /// Codex: no, it stays read only there.
+    pub fn takes_phone_input(self) -> bool {
+        match self {
+            AgentKind::Claude => true,
+            AgentKind::Codex => false,
+        }
+    }
+
+    /// The sentence for a phone's message refused by
+    /// [`Self::takes_phone_input`], or `None` when the kind takes it.
+    pub fn phone_input_refusal(self) -> Option<&'static str> {
+        match self {
+            AgentKind::Claude => None,
+            AgentKind::Codex => Some("Typing into a Codex session from the phone is not built yet"),
         }
     }
 }
@@ -253,7 +314,7 @@ impl AgentKind {
         match self {
             // Claude Code has every feature: said only if `supports` changes.
             AgentKind::Claude => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput => "Not available with Claude Code",
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput | Feature::SessionFiles => "Not available with Claude Code",
             },
             AgentKind::Codex => match feature {
                 Feature::RemoteControl => "Remote Control is a Claude Code feature",
@@ -263,7 +324,9 @@ impl AgentKind {
                 Feature::ApiKey => "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none",
                 Feature::ClaudeTooling => "Claude Code's settings, hooks and status line are not written into a Codex sandbox",
                 Feature::Template => "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image",
-                Feature::SessionInput => "Typing into a Codex session from sbxw is not built yet",
+                // Codex has it: said only if `supports` changes.
+                Feature::SessionInput => "Not available with Codex",
+                Feature::SessionFiles => "Attaching files to a Codex message from sbxw is not built yet",
             },
         }
     }
@@ -352,16 +415,21 @@ pub enum Feature {
     /// A starting template: the snapshot of a sandbox a new one is created
     /// from, and its rebuild ([`crate::templates`]).
     Template,
-    /// Typing into a session from sbxw: the composer, an answer to its
-    /// question from the Monitor, the island or the phone, and every line
-    /// sbxw types itself. The terminal pane is not it: a person types there
-    /// whatever the agent.
+    /// The person's own words typed into a running session from a composer
+    /// (the Sessions view, the chat dock): text only. Not the lines sbxw
+    /// types itself ([`AgentKind::takes_sbxw_lines`]), not an answer to a
+    /// question, not the phone. The terminal pane is not it: a person types
+    /// there whatever the agent.
     SessionInput,
+    /// Files attached to a message typed from a composer: uploaded into the
+    /// sandbox, then named in the message by a fixed block
+    /// ([`crate::uploads::ATTACH_HEADER`]).
+    SessionFiles,
 }
 
 impl Feature {
     /// Every feature, in the order above.
-    pub const ALL: [Feature; 8] = [
+    pub const ALL: [Feature; 9] = [
         Feature::RemoteControl,
         Feature::Chrome,
         Feature::Threads,
@@ -370,6 +438,7 @@ impl Feature {
         Feature::ClaudeTooling,
         Feature::Template,
         Feature::SessionInput,
+        Feature::SessionFiles,
     ];
 
     /// The feature's word, for a listing sent to a screen. Snake case.
@@ -383,6 +452,7 @@ impl Feature {
             Feature::ClaudeTooling => "claude_tooling",
             Feature::Template => "template",
             Feature::SessionInput => "session_input",
+            Feature::SessionFiles => "session_files",
         }
     }
 }
@@ -399,6 +469,7 @@ impl Feature {
             Feature::ClaudeTooling => "Claude Code's tooling",
             Feature::Template => "A template",
             Feature::SessionInput => "Typing into a session",
+            Feature::SessionFiles => "Attaching files to a message",
         }
     }
 }
@@ -522,30 +593,50 @@ mod tests {
                 let remote = AgentKind::Codex.logged_out_warning("cx", Some("box")).unwrap();
                 assert!(remote.contains("in a terminal on host 'box';") && !remote.contains("this Mac"), "{remote}");
             }),
-            ("claude_code_has_every_feature_and_codex_none_yet", &|| {
-                assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template", "session_input"]);
+            ("claude_code_has_every_feature_and_codex_the_person_s_words_only", &|| {
+                assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template", "session_input", "session_files"]);
                 for f in Feature::ALL {
                     assert!(AgentKind::Claude.supports(f), "Claude Code has {f}");
-                    assert!(!AgentKind::Codex.supports(f), "Codex has no {f} yet");
+                    assert_eq!(AgentKind::Codex.supports(f), f == Feature::SessionInput, "Codex: {f}");
                     assert_eq!(serde_json::to_string(&f).unwrap(), format!("\"{f}\""), "written as its word");
                 }
+                assert_eq!((Feature::SessionInput.label(), Feature::SessionFiles.label()), ("Typing into a session", "Attaching files to a message"));
+                // What stays closed for Codex whatever `session_input` says:
+                // sbxw's own lines, an answer, the phone. Each with its
+                // sentence, kept here; Claude Code has none to say.
+                assert_eq!(AgentKind::ALL.map(AgentKind::takes_sbxw_lines), [true, false]);
+                assert_eq!(AgentKind::ALL.map(AgentKind::reports_questions), [true, false]);
+                assert_eq!(AgentKind::ALL.map(AgentKind::takes_phone_input), [true, false]);
+                assert_eq!(
+                    AgentKind::ALL.map(|k| (k.sbxw_lines_refusal(), k.no_question_refusal(), k.phone_input_refusal())),
+                    [
+                        (None, None, None),
+                        (
+                            Some("sbxw types into a Codex session only the words you send from a composer, once its terminal runs"),
+                            Some("A Codex session reports no question to answer"),
+                            Some("Typing into a Codex session from the phone is not built yet"),
+                        ),
+                    ]
+                );
             }),
             ("a_feature_a_kind_lacks_is_refused_in_one_sentence_kept_here", &|| {
                 let codex = [
-                    (Feature::RemoteControl, "Remote Control is a Claude Code feature"),
-                    (Feature::Chrome, "Claude in Chrome is a Claude Code feature"),
-                    (Feature::Threads, "Threads of a Codex sandbox are not built yet"),
-                    (Feature::Lead, "Team mode of a Codex sandbox is not built yet"),
-                    (Feature::ApiKey, "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none"),
-                    (Feature::ClaudeTooling, "Claude Code's settings, hooks and status line are not written into a Codex sandbox"),
-                    (Feature::Template, "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image"),
-                    (Feature::SessionInput, "Typing into a Codex session from sbxw is not built yet"),
+                    (Feature::RemoteControl, Some("Remote Control is a Claude Code feature")),
+                    (Feature::Chrome, Some("Claude in Chrome is a Claude Code feature")),
+                    (Feature::Threads, Some("Threads of a Codex sandbox are not built yet")),
+                    (Feature::Lead, Some("Team mode of a Codex sandbox is not built yet")),
+                    (Feature::ApiKey, Some("An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none")),
+                    (Feature::ClaudeTooling, Some("Claude Code's settings, hooks and status line are not written into a Codex sandbox")),
+                    (Feature::Template, Some("A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image")),
+                    (Feature::SessionInput, None),
+                    (Feature::SessionFiles, Some("Attaching files to a Codex message from sbxw is not built yet")),
                 ];
                 assert_eq!(codex.map(|row| row.0), Feature::ALL, "a sentence per feature");
                 for (f, said) in codex {
                     assert_eq!(AgentKind::Claude.refusal(f), None, "Claude Code has {f}: nothing to say");
-                    assert_eq!(AgentKind::Codex.refusal(f).as_deref(), Some(said), "{f}");
-                    assert_eq!(refusal(Some(AgentKind::Codex), f).as_deref(), Some(said), "{f}: the same from the free function");
+                    assert_eq!(AgentKind::Codex.refusal(f).as_deref(), said, "{f}");
+                    assert_eq!(refusal(Some(AgentKind::Codex), f).as_deref(), said, "{f}: the same from the free function");
+                    let said = said.unwrap_or("");
                     // An agent sbxw does not run has no feature, and is never
                     // answered for as Claude Code.
                     let none = refusal(None, f).expect("refused");

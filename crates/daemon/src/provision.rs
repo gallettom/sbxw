@@ -3465,12 +3465,69 @@ mod tests {
         assert_eq!(launches(&fake.log(), "cx"), 5, "never a sandbox that is not running");
         app.follow_tick(&running(&["cx", "cl"]), t0 + 3 * every + 1).await; // and runs again
         assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (6, 0), "asked at once at its next run");
-        // The composer (`POST /api/chat/push`) to this sandbox: refused with
-        // the feature's sentence, nothing typed, nothing created.
+        // The composer (`POST /api/chat/push`) to this sandbox: the one door
+        // for the person's own words. Its terminal is not open: refused,
+        // nothing typed, nothing started, sbx asked nothing at all.
         let cx = sbxw_core::SandboxRef::parse("cx").unwrap();
+        let cx_key = sbxw_core::session::SessionKey::agent(&cx);
         let before = fake.log().len();
-        assert_eq!(app.chat_push("hello", Some(cx), false, false, None).await, Err("Typing into a Codex session from sbxw is not built yet".to_string()));
-        assert!(fake.log()[before..].iter().all(|l| !l.starts_with("create") && !l.starts_with("exec")), "{:?}", &fake.log()[before..]);
+        let closed = "Open cx's terminal first: sbxw types into a Codex session only once it runs";
+        assert_eq!(app.chat_push("hello", Some(cx.clone()), false, false, None).await, Err(closed.to_string()));
+        assert!(!app.sessions.is_live(&cx_key), "no session was opened for it");
+        // Its terminal runs (a fake pane that records every byte it reads):
+        // the text, then Return as its own keystroke. Still no sbx call.
+        let got = dir.path().join("typed");
+        let pane = crate::pty::Spawn {
+            program: "sh".into(),
+            args: vec!["-c".into(), format!("stty raw -echo; printf 'codex> '; timeout --foreground 20 dd bs=1 of={} 2>/dev/null", got.display())],
+            env: vec![],
+        };
+        let (pty, _) = app.sessions.get_or_open(&cx_key, 0, || async { Ok(pane) }).await.unwrap();
+        for _ in 0..100 {
+            if pty.replay().ends_with(b"codex> ") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(app.chat_push("  hello codex\nsecond line ", Some(cx.clone()), false, false, None).await, Ok((cx.clone(), false, None)));
+        let mut typed = Vec::new();
+        for _ in 0..100 {
+            typed = std::fs::read(&got).unwrap_or_default();
+            if typed.ends_with(b"\r") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(String::from_utf8_lossy(&typed), "hello codex\nsecond line\r", "the person's words, then Return");
+        // Everything else through that route stays refused, pane live or
+        // not: a thread, a message carrying the composer's block of attached
+        // files (the `session_files` sentence; the same words without the
+        // block's line go through, checked above), and nothing more is typed.
+        let api = sbxw_core::ThreadName::parse("api").unwrap();
+        assert_eq!(app.chat_push("hello", Some(cx.clone()), false, false, Some(api)).await, Err("Threads of a Codex sandbox are not built yet".to_string()));
+        let with_files = sbxw_core::uploads::with_attachments("read this", &["/tmp/sbxw-uploads/1/notes.txt".to_string()]);
+        assert_eq!(app.chat_push(&with_files, Some(cx.clone()), false, false, None).await, Err("Attaching files to a Codex message from sbxw is not built yet".to_string()));
+        // sbxw's own lines and a slash command (`push_as_person` is what a
+        // skill and `/model` are typed with) never reach the live pane.
+        let lines = "sbxw types into a Codex session only the words you send from a composer, once its terminal runs";
+        assert_eq!(app.push_text(&cx, sbxw_core::session::SessionKind::Agent, "[sbxw] a note waits").await, Err(lines.to_string()));
+        assert_eq!(app.push_as_person(&cx, sbxw_core::session::SessionKind::Agent, "/model gpt-5.2").await, Err(lines.to_string()));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(std::fs::read(&got).unwrap_or_default(), typed, "nothing more reached the pane");
+        // (`port publish` is the bring-ups' own background task above,
+        // which may land here: the only sbx call there may be.)
+        let quiet = |fake: &sbxw_sbx::runner::Fake| fake.log()[before..].iter().all(|l| l.starts_with("port publish"));
+        assert!(quiet(&fake), "no sbx call for any of it, no `ls`, `run`, `create` or `exec`: {:?}", &fake.log()[before..]);
+        pty.kill();
+        // A pane that ended is not typed into, and is not started again.
+        for _ in 0..100 {
+            if !app.sessions.is_live(&cx_key) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(app.chat_push("hello", Some(cx.clone()), false, false, None).await, Err(closed.to_string()));
+        assert!(quiet(&fake), "{:?}", &fake.log()[before..]);
         // A Claude-only thing asked of the existing Codex sandbox is refused
         // the same, though the request did not name Codex.
         let e = app.provision(BringUp { chrome: true, ..agent_request(&ws, "cx", cfg(), None) }, None).await.unwrap_err();

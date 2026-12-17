@@ -751,9 +751,16 @@ impl App {
             }
             None => (SandboxRef::local(SandboxName::parse(names::EPHEMERAL_CHAT).expect("valid")), true),
         };
+        // An agent that takes the person's words and no line of sbxw's
+        // (Codex): one door, below. Its kind is read from sbxw's record and
+        // the last `sbx ls`: sbx is asked nothing.
+        let words_only = self.kind_of(&name).filter(|k| !k.takes_sbxw_lines());
         if let Some(thread) = thread {
             if may_create {
                 return Err("a thread is named together with its sandbox".into());
+            }
+            if let Some(why) = words_only.and_then(|_| self.unsupported(&name, Feature::Threads)) {
+                return Err(why);
             }
             // A chat's conversations are opened from here; any other thread
             // is opened in sbxw, where its repo and model are chosen.
@@ -765,11 +772,31 @@ impl App {
             self.push_as_person(&name, SessionKind::Thread(thread.clone()), text).await?;
             return Ok((name, false, Some(thread.to_string())));
         }
+        // The block the composer puts under a message for its files: not
+        // typed into an agent whose messages take none.
+        if let Some(why) = words_only.and_then(|k| k.refusal(Feature::SessionFiles)) {
+            if text.lines().any(|l| l.trim() == sbxw_core::uploads::ATTACH_HEADER) {
+                return Err(why);
+            }
+        }
         self.agents
             .lock()
             .unwrap()
             .can_type_into(&name.to_string())
             .map_err(|e| format!("'{name}': {e}"))?;
+        // The door: a named sandbox, its main agent pane, already running.
+        // Nothing is created, started or opened for it; a name the daemon
+        // picked (`fresh`, none) is a create path, refused.
+        if let Some(kind) = words_only {
+            if may_create {
+                return Err(kind.sbxw_lines_refusal().unwrap_or_default().to_string());
+            }
+            if let Some(why) = kind.refusal(Feature::SessionInput) {
+                return Err(why);
+            }
+            self.type_person_words(&name, text).await?;
+            return Ok((name, false, None));
+        }
         // A live session is proof enough that the sandbox exists.
         let exists = self.sessions.is_live(&SessionKey::agent(&name))
             || self.sbx_for(&name).await.map_err(|e| format!("{e:#}"))?.exists(&name.name).await;
@@ -1553,6 +1580,12 @@ mod tests {
         }
         assert_eq!(row("made")["agent"], "claude", "`agent` stays what sbx names, whatever the record says");
         assert_eq!(row("cx")["unsupported"][2], serde_json::json!({ "feature": "threads", "reason": "Threads of a Codex sandbox are not built yet" }));
+        // The person's words are typed into a Codex session (`session_input`
+        // is not listed any more); files with a message are not.
+        let cx_row = row("cx");
+        let lacks: Vec<&str> = cx_row["unsupported"].as_array().unwrap().iter().map(|u| u["feature"].as_str().unwrap()).collect();
+        assert_eq!(lacks, ["remote_control", "chrome", "threads", "lead", "api_key", "template", "session_files"]);
+        assert_eq!(row("cx")["unsupported"][6]["reason"], "Attaching files to a Codex message from sbxw is not built yet");
         // An agent sbxw does not run: its own word, and every feature with
         // the core's sentence. The tooling batch is no screen's control.
         assert_eq!(row("theirs")["agent_label"], "copilot");
@@ -1688,7 +1721,7 @@ mod tests {
                     { "feature": "lead", "reason": "Team mode of a Codex sandbox is not built yet" },
                     { "feature": "api_key", "reason": "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none" },
                     { "feature": "template", "reason": "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image" },
-                    { "feature": "session_input", "reason": "Typing into a Codex session from sbxw is not built yet" },
+                    { "feature": "session_files", "reason": "Attaching files to a Codex message from sbxw is not built yet" },
                 ] },
             ])
         );
