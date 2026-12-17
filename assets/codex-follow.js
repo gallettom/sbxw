@@ -564,17 +564,23 @@ function readProcs(root) {
 
 // Options of `codex` that take a value (codex --help, 0.177.4), so the value
 // is not read as the subcommand.
-const VALUE_FLAGS = new Set(["-m", "--model", "-c", "--config", "-p", "--profile", "-C", "--cd", "--enable", "--disable", "-i", "--image", "-s", "--sandbox", "-a", "--ask-for-approval"]);
+const VALUE_FLAGS = new Set(["-m", "--model", "-c", "--config", "-p", "--profile", "-C", "--cd", "--enable", "--disable", "-i", "--image", "-s", "--sandbox", "-a", "--ask-for-approval", "--listen", "--remote", "--remote-auth-token-env"]);
 // Subcommands that are not a conversation in a terminal.
 const NOT_INTERACTIVE = new Set(["exec", "e", "mcp", "mcp-server", "app-server", "remote-control", "queue", "agents", "login", "logout", "completion", "apply", "features", "cloud", "debug", "help"]);
 
-// Whether `argv` is a Codex program, and where its own arguments start: the
-// binary by name (`codex`, or a `codex-<target>` build), or node running the
-// `codex` launcher. -1 when it is not Codex.
+// A build of the CLI named after its target: `codex-<arch>-<vendor>-<os>`,
+// with or without an ABI (`codex-aarch64-unknown-linux-musl`,
+// `codex-x86_64-apple-darwin`). Any other `codex-<words>` is a helper
+// (`codex-code-mode-host`, seen beside a running Codex 0.177.4), not a session.
+const TARGET_BUILD = /^codex-(?:aarch64|arm64|armv7|x86_64|i686)-[a-z0-9]+-[a-z0-9]+(?:-[a-z0-9]+)?$/;
+
+// Whether `argv` is Codex's CLI, and where its own arguments start: the
+// binary by name (`codex`, or a build named after its target), or node
+// running the `codex` launcher. -1 when it is not.
 function codexArgsAt(argv) {
   const base = (s) => path.basename(typeof s === "string" ? s : "");
   const a0 = base(argv[0]);
-  if (a0 === "codex" || /^codex-[a-z0-9_]+(-[a-z0-9_]+)+$/.test(a0)) return 1;
+  if (a0 === "codex" || TARGET_BUILD.test(a0)) return 1;
   if ((a0 === "node" || a0 === "nodejs") && (base(argv[1]) === "codex" || base(argv[1]) === "codex.js")) return 2;
   return -1;
 }

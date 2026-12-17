@@ -367,6 +367,20 @@ test('the interactive Codex processes are counted from the process table', () =>
   // The node launcher and the binary it started are one session.
   assert.equal(follow.countCodex([p(10, 1, 'node', '/usr/local/bin/codex'), p(11, 10, '/opt/codex/codex-aarch64-unknown-linux-musl')]), 1);
   assert.equal(follow.countCodex([p(10, 1, 'codex'), p(20, 1, 'codex', 'resume')]), 2);
+  assert.equal(follow.countCodex([p(10, 1, '/opt/codex/codex-x86_64-apple-darwin')]), 1);
+
+  // A running Codex 0.177.4 as its sandbox lists it (read 2026-12-17): the
+  // terminal's session, its app server, a helper. One session, whoever
+  // started which.
+  const release = '/home/agent/.codex/packages/app-server-daemon/releases/0.177.4-aarch64-unknown-linux-musl/bin/';
+  const real = (parents) => [
+    p(392, parents[0], 'codex', '--dangerously-bypass-approvals-and-sandbox'),
+    p(424, parents[1], release + 'codex', 'app-server', '--listen', 'unix://', '--analytics-default-enabled', '--managed-daemon'),
+    p(627, parents[2], release + 'codex-code-mode-host', '--listen', 'grpc+stdio://'),
+  ];
+  for (const parents of [[1, 1, 1], [1, 392, 424], [1, 392, 392], [300, 1, 424], [1, 1, 392]]) assert.equal(follow.countCodex(real(parents)), 1, parents.join(','));
+  // The value of --listen is not read as a prompt or a subcommand.
+  assert.equal(follow.countCodex([p(10, 1, 'codex', '--listen', 'exec')]), 1);
 
   assert.deepEqual([...follow.liveSet([{ path: 'a', mtimeMs: 1 }, { path: 'b', mtimeMs: 3 }, { path: 'c', mtimeMs: 2 }], 2)].sort(), ['b', 'c']);
   assert.equal(follow.liveSet([{ path: 'a', mtimeMs: 1 }], 0).size, 0);
