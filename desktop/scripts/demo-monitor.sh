@@ -47,7 +47,9 @@
 #            another session's message shown as such; lab's two live terminals).
 #   codex-gui      fixtures/monitor/codex.json, GUI with the sidebar shown: the idle
 #            Codex session's conversation (a prompt, a text, a command with
-#            its result, the final text), read only: one quiet line, no composer;
+#            its result, the final text) and its composer: the field, the
+#            microphone and Send, no Attach;
+#   codex-typing   the same, with words typed in the field (nothing is sent);
 #   codex-monitor  the same fixture, the sidebar hidden: Sessions' own list (a
 #            Codex session Working, one Idle, a Claude Code one) beside the
 #            Codex session's reply;
@@ -77,17 +79,22 @@ add(type="mark", name="wait:top-view-gui")
 # Every mark but these runs with the sidebar hidden: Sessions then draws its
 # own list, whose rows the steps tap (with the sidebar shown, the sidebar is
 # the list of Sessions: docs/screens.md, "The sidebar as the list").
-if m not in ("codex-gui", "codex-sidebar"):
+if m not in ("codex-gui", "codex-typing", "codex-sidebar"):
     step("sidebar-hide", "rail-sidebar")
 if m == "hidden-terms" or m == "codex-sidebar":
     pass
-elif m == "codex-gui":
+elif m in ("codex-gui", "codex-typing"):
     step("top-view-gui", "monitor-alone")
     step("row-docs-tools", "monitor-step-s3")
     step("monitor-step-s3", "monitor-out-s3")
+    add(type="mark", name="wait:monitor-box")
+    if m == "codex-typing":
+        add(type="tap", key="monitor-compose")
+        text = "The legacy guide should link to the v2 overview instead."
+        add(type="type", every=0.02, text=text); t += 0.02 * len(text)
 elif m == "codex-monitor":
     step("top-view-gui", "monitor-row-docs-tools:cx-docs-1")
-    step("monitor-row-docs-tools:cx-docs-1", "monitor-readonly")
+    step("monitor-row-docs-tools:cx-docs-1", "monitor-box")
 elif m == "switch":
     add(type="mark", name="wait:pager-view-tabs")
 elif m == "fold":

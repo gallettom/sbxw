@@ -1,5 +1,5 @@
 {
-  "about": "Codex sessions beside a Claude Code one, read only (made-up content). ledger-api (Codex) is Working in a turn: no tool, no question. docs-tools (Codex) is Idle with a conversation: a prompt, a text, a command with its result, a final text. web-shop (Claude Code) is idle with its composer. Both Codex rows list `session_input` in `unsupported`: no composer, one quiet line.",
+  "about": "Codex sessions beside a Claude Code one (made-up content). ledger-api (Codex) is Working in a turn: no tool, no question. docs-tools (Codex) is Idle with a conversation: a prompt, a text, a command with its result, a final text. web-shop (Claude Code) is idle with its composer. Both Codex rows list `session_files` in `unsupported` and not `session_input`, and their reports say `no_question`: the composer is drawn, without Attach; the person's words go, no file does.",
   "daemon": {
     "sandboxes": [
       {
@@ -24,9 +24,9 @@
             "reason": "Team mode of a Codex sandbox is not built yet"
           },
           {
-            "feature": "session_input",
-            "label": "Typing into a session",
-            "reason": "Typing into a Codex session from sbxw is not built yet"
+            "feature": "session_files",
+            "label": "Attaching files to a message",
+            "reason": "Attaching files to a Codex message from sbxw is not built yet"
           }
         ],
         "status": "running",
@@ -60,9 +60,9 @@
             "reason": "Team mode of a Codex sandbox is not built yet"
           },
           {
-            "feature": "session_input",
-            "label": "Typing into a session",
-            "reason": "Typing into a Codex session from sbxw is not built yet"
+            "feature": "session_files",
+            "label": "Attaching files to a message",
+            "reason": "Attaching files to a Codex message from sbxw is not built yet"
           }
         ],
         "status": "running",
@@ -110,7 +110,7 @@
         "origin": "tty",
         "answerable": false,
         "unanswerable": {
-          "reason": "session_input"
+          "reason": "no_question"
         }
       },
       {
@@ -130,7 +130,7 @@
         "origin": "tty",
         "answerable": false,
         "unanswerable": {
-          "reason": "session_input"
+          "reason": "no_question"
         }
       },
       {

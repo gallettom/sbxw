@@ -27,9 +27,15 @@
 //!   proposal, the palette) or while a Jarvis proposal waits: checked here,
 //!   whatever the screen draws.
 //! * **Read only.** A session whose sandbox row lists `session_input` in
-//!   `unsupported` (a Codex session) takes no typed words from sbxw: no
-//!   composer and no option button are drawn, and [`reachable`] and
-//!   `monitor_pick` refuse whatever asks ([`model::read_only`]).
+//!   `unsupported` (a Codex session of an older daemon) takes no typed words
+//!   from sbxw: no composer and no option button are drawn, and
+//!   [`reachable`] and `monitor_pick` refuse whatever asks
+//!   ([`model::read_only`]).
+//! * **Words only.** A session whose row lists `session_files` (a Codex
+//!   session) takes the person's words and no file: Attach is not drawn, and
+//!   `monitor_attach`, a dropped file, a pasted picture and a send with files
+//!   are refused with the row's sentence ([`no_files`]). A session that
+//!   reports its turns has no question: `monitor_pick` refuses it.
 //! * **Agent text is data.** Prompts, replies, steps, questions and options
 //!   are drawn as text; an option's act is its index, never its words; a
 //!   conversation row's only act is its own fold, by its id.
@@ -117,7 +123,7 @@ pub const INTENTS: &[Spec] = &[
         &[("key", Arg::Str, true), ("step", Arg::Int(1, 16), true), ("option", Arg::Int(1, 32), true)],
         "Picks option `option` of question `step` the session waits on: the relay's `agent_pick` (the Requests panel's path). Refused while anything covers the view or a Jarvis proposal waits.",
     ),
-    d("monitor_attach", &[("key", Arg::Str, true)], "The system's file dialog, to attach a file to what you write to that session (the one shown). The file waits as a chip under the box until Send; files dropped on Sessions or a picture pasted there are attached the same way. Refused while the composer is."),
+    d("monitor_attach", &[("key", Arg::Str, true)], "The system's file dialog, to attach a file to what you write to that session (the one shown). The file waits as a chip under the box until Send; files dropped on Sessions or a picture pasted there are attached the same way. Refused while the composer is, and for a session whose sandbox takes no files (its row's `session_files`)."),
     d("monitor_commands", &[("key", Arg::Str, true)], "Reads the skills and slash commands of that session's sandbox for the composer's completion list (once per sandbox; a stopped sandbox is not started). View state only: nothing is sent."),
     d("monitor_picture", &[("key", Arg::Str, true)], "Opens a picture the person sent, large, in a dialog over the window: `key` is the key of its preview under their prompt in the session shown (the path is the one Sessions found in that prompt). Read again from the sandbox; refused while anything covers the view or a Jarvis proposal waits."),
     d("monitor_picture_close", &[], "Closes the picture dialog; the large picture is forgotten."),
@@ -176,6 +182,9 @@ pub fn view_action(m: &mut Model, cx: &Ctx) -> Action {
             if v["detail"]["question"].is_object() {
                 v["detail"]["question"]["answerable"] = false.into();
             }
+        } else if let Some(why) = m.cards.get(&k).and_then(|c| model::no_files(cx.sandbox(&sb), &c.info)) {
+            // Words only (its row's `session_files`): Attach is not drawn.
+            v["detail"]["compose"]["no_files"] = why.into();
         }
     }
     // The sidebar's part (it is the list in GUI mode), handed over only when it changed.
@@ -508,7 +517,8 @@ fn on_answer_in(cx: &Ctx, call: &Call, r: Result<(u16, J), String>) -> Vec<Actio
             return out;
         }
         let kept = if m.att.get(key).is_some_and(|v| !v.is_empty()) { " Your words and files are still in the box; the files already uploaded go with the next Send." } else { " Your words are still in the box." };
-        return vec![Action::error(format!("{}: {why}.{kept}", call.what)), view_action(&mut m, cx)];
+        // The daemon's own sentence (a refusal: "Open <name>'s terminal first ..."), as it comes, as text.
+        return vec![Action::error(format!("{}: {}.{kept}", call.what, why.trim().trim_end_matches('.'))), view_action(&mut m, cx)];
     }
     vec![if ok { Action::notice(format!("{}: done", call.what)) } else { Action::error(format!("{}: {why}", call.what)) }]
 }
@@ -693,6 +703,10 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
             if let Some(why) = model::read_only(cx.sandbox(sb), &c.info) {
                 return Err(format!("Not answered: {} can only be answered in its terminal. {why}.", model::who(sb, thread)));
             }
+            // It reports its turns: it has no question, whatever its row or its report says.
+            if model::turns(&c.info) {
+                return Err(format!("Not answered: {} reports its turns only and has no question to answer.", model::who(sb, thread)));
+            }
             // The daemon's list as it stands, not the card: still waiting, still answerable.
             let live = cx.get("sessions").as_array().and_then(|l| l.iter().find(|i| i["sandbox"] == sb && model::thread_of(i) == thread && i["state"] == "attention").cloned());
             let live = live.ok_or_else(|| format!("{} is not waiting on a question any more", model::who(sb, thread)))?;
@@ -739,6 +753,9 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
                 return Err(why.replacen("Not sent", "Nothing attached", 1));
             }
             reachable(&m, cx, k).map_err(|e| e.replacen("Not sent", "Nothing attached", 1))?;
+            if let Some(why) = no_files(&m, cx, k) {
+                return Err(why);
+            }
             if m.selected().as_deref() != Some(k) {
                 return Err("Nothing attached: that session is not the one shown".into());
             }
@@ -788,6 +805,16 @@ fn reachable(m: &Model, cx: &Ctx, key: &str) -> Result<(String, Option<String>),
         return Err(format!("Not sent: {sb} is not running."));
     }
     Ok((sb, thread))
+}
+
+/// Why no file is attached for that card, or `None`: its sandbox's row
+/// lists `session_files` ([`model::no_files`]). The one gate of Attach, a
+/// drop, a paste and a send with files.
+fn no_files(m: &Model, cx: &Ctx, key: &str) -> Option<String> {
+    let c = m.cards.get(key)?;
+    let sb = c.info["sandbox"].as_str().unwrap_or("");
+    let why = model::no_files(cx.sandbox(sb), &c.info)?;
+    Some(format!("Nothing attached: {} takes your words only. {why}.", model::who(sb, model::thread_of(&c.info))))
 }
 
 /// Words alone, from the person's press (the core checked its origin,
@@ -872,6 +899,10 @@ fn send(m: &mut Model, cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
         return Err(format!("Not sent: {} cannot go: {p}. Remove it first.", attach::clipped(&f.name)));
     }
     let (sb, thread) = reachable(m, cx, key)?;
+    // Files that wait for a session that takes none (its row changed since): nothing goes.
+    if let Some(why) = no_files(m, cx, key).filter(|_| !files.is_empty()) {
+        return Err(format!("{} Remove the files first.", why.replacen("Nothing attached", "Not sent", 1)));
+    }
     let mut asked = Asked { name: "monitor_send", args: Map::new() };
     asked.args.insert("key".into(), key.into());
     asked.args.insert("text".into(), text.into());
@@ -904,6 +935,9 @@ fn confirm(m: &mut Model, cx: &Ctx, key: &str, safe: &str, n: u64) -> Result<Con
     let (sb, thread) = reachable(m, cx, key)?;
     let to = model::who(&sb, thread.as_deref());
     let files = m.att.get(key).cloned().unwrap_or_default();
+    if let Some(why) = no_files(m, cx, key).filter(|_| !files.is_empty()) {
+        return Err(format!("{} Remove the files first.", why.replacen("Nothing attached", "Not sent", 1)));
+    }
     if let Some((f, p)) = files.iter().find_map(|f| f.problem().map(|p| (f, p))) {
         return Err(format!("Not sent: {} cannot go: {p}. Remove it first.", attach::clipped(&f.name)));
     }
@@ -1128,6 +1162,9 @@ fn on_files(cx: &Ctx, inc: Incoming) -> Vec<Action> {
     }
     if let Err(e) = reachable(&m, cx, &key) {
         return refuse(e.replacen("Not sent", "Nothing attached", 1));
+    }
+    if let Some(why) = no_files(&m, cx, &key) {
+        return refuse(why);
     }
     if m.jobs.values().any(|j| j.key == key && j.sent) {
         return refuse("Nothing attached: a send of this session's files is under way".into());

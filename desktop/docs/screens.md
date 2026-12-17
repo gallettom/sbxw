@@ -3902,8 +3902,8 @@ commit in Commits (`commits_show {sandbox, branch, hash}`).
 ### monitor (Sessions)
 
 **Sessions**, the feature `monitor`: every agent session of every
-sandbox in one view (a Claude Code session, and a Codex session read only:
-"A Codex session" below), who needs the person first, the selected one's
+sandbox in one view (a Claude Code session, and a Codex session, which
+takes the person's words and no file: "A Codex session" below), who needs the person first, the selected one's
 conversation as the terminal shows it, and a composer (the "Inbox and
 detail" concept of `.sbxw-artifacts/desktop/MONITOR.md`; SESSIONS.md there
 for the conversation). Files: `src/feat/monitor/` (`mod.rs` intents, the
@@ -4157,7 +4157,7 @@ what is open, each with a `sig`; the screen memoises a row by session, id
 and sig.
 
 **A Codex session** (and any session of an agent that is not Claude Code).
-The daemon serves it through the same routes and shapes; three things
+The daemon serves it through the same routes and shapes; four things
 differ, and each is read from the data, never from a fixed word.
 
 - **Who it is.** A report's `agent` word names the agent: `detail.agent`
@@ -4182,8 +4182,34 @@ differ, and each is read from the data, never from a fixed word.
   question card and no permission card. On the sidebar its sandbox's row
   says "working" during a turn and "running" otherwise, as a Claude Code
   row does, and never "wants you" for it.
-- **Read only.** When the sandbox's row lists `session_input` in
-  `unsupported` (`feat::lacks`), or the report says so
+- **Words only.** A Codex session's report says `answerable: false` with
+  `unanswerable.reason: "no_question"`: it has no question to answer, and
+  that is all it says. For a session that reports turns it does not close
+  the composer (`model.rs` `unreachable_line`): the field, the microphone
+  and Send are drawn, idle and during a turn alike (Codex takes the line
+  when its turn ends; the app says nothing of a queue), and the person's
+  words go as a Claude Code session's do (`monitor_say`: masked, then
+  `POST /api/chat/push` with the sandbox's name and no thread; the target,
+  `monitor-target`, is "<sandbox> · main", and nothing offers a thread).
+  When the sandbox's row lists `session_files` in `unsupported`, no file
+  goes with a message: Attach (`monitor-attach`) is not drawn, not greyed
+  (`detail.compose.no_files`, the row's sentence), and `monitor_attach`, a
+  dropped file, a pasted picture (`on_files`) and a send with files that
+  wait all the same are refused before anything is uploaded, with
+  "Nothing attached: <sandbox> · main takes your words only. " and the
+  row's sentence (the entry's `reason`, as text; ours when it has none),
+  such as "Attaching files to a Codex message from sbxw is not built yet."
+  (`mod.rs` `no_files`). The daemon types the words only while the
+  sandbox's terminal session is live; else it answers a refusal ("Open
+  <name>'s terminal first ..."), shown as it comes, as text, where any
+  failed send is: the error notice "send your words to <session>:
+  <the daemon's sentence>. Your words are still in the box."
+- **No option to press.** A session that reports turns has no question:
+  no card is drawn, and `monitor_pick` refuses it ("... reports its turns
+  only and has no question to answer."), whatever its row or the daemon's
+  list says.
+- **Read only (an older daemon).** When the sandbox's row lists
+  `session_input` in `unsupported` (`feat::lacks`), or the report says so
   (`unanswerable.reason: "session_input"`, for a row from a daemon that
   lists nothing), nothing that types into the session is drawn: no
   composer (`monitor-box`, its field, Attach, the target, the microphone,
