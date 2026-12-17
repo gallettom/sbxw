@@ -1867,11 +1867,13 @@ greyed control, no reason line.
 | `threads` | the pane's Threads chip (`pane-<n>-x-threads`); on the sidebar: the card's thread count and its "Threads and plans" entry (`extra-sandbox-<name>-threads`), and every session line under the sandbox (`extra-row-<name>-*`), whatever threads the data lists for it (two sandboxes on one workspace are listed the same worktrees) |
 | `lead` | the Team control: the name pill is a plain name (`PaneFit.team` is `None`) |
 | `remote_control` | the Remote chip (`pane-<n>-x-remote`) |
+| `session_input` | in Sessions (GUI mode): the composer and a question's option buttons; one quiet line says why, the only reason that is shown ("monitor (Sessions)", "A Codex session") |
 
 Esc, the microphone, Bash and every other extra stay; the card's "+"
 (`add-<name>`, the agent's terminal in a new pane) stays too. A row from an
 older daemon has neither field: every control is drawn as before. The
-reasons are data for the daemon's refusals and are not shown; an intent
+reasons are data for the daemon's refusals and are not shown (but
+`session_input`'s, in Sessions); an intent
 that still arrives for such a feature is refused by the daemon, as before.
 Fixtures: `fixtures/shell/agents-2` (a Claude Code and a Codex sandbox on one
 workspace, two panes), `agents-claude` and `agents-codex` (one pane each).
@@ -3899,15 +3901,16 @@ commit in Commits (`commits_show {sandbox, branch, hash}`).
 
 ### monitor (Sessions)
 
-**Sessions**, the feature `monitor`: every Claude session of every
-sandbox in one view, who needs the person first, the selected one's
+**Sessions**, the feature `monitor`: every agent session of every
+sandbox in one view (a Claude Code session, and a Codex session read only:
+"A Codex session" below), who needs the person first, the selected one's
 conversation as the terminal shows it, and a composer (the "Inbox and
 detail" concept of `.sbxw-artifacts/desktop/MONITOR.md`; SESSIONS.md there
 for the conversation). Files: `src/feat/monitor/` (`mod.rs` intents, the
 gate and the history reads, `model.rs` the cards and the view, `conv.rs`
 the conversation, `attach.rs`, `tests.rs`), `screens/monitor.luau`,
 `fixtures/monitor/` (`basic` with `history` and `history_events`, `empty`,
-`idle`, `busy`, `gate`, `folding`), `scripts/demo-monitor.sh`. The names
+`idle`, `busy`, `gate`, `folding`, `codex`), `scripts/demo-monitor.sh`. The names
 code, tests and the state file use stay `monitor` (`monitor_*` intents,
 `monitor-*` keys, `base_view: "monitor"`).
 
@@ -4125,9 +4128,10 @@ bubble on the right, `bubble-you` with the `bubble` corner, at most 80
 percent of the column, at the reading size), what another session or the
 harness typed in (`injected`, `monitor-from-<seq>`, "From <sender>", a
 quiet `bubble-agent` bubble, folded past 360 characters or 5 lines with
-`monitor-fold-<seq>`; never "You", never the raw tag), Claude's text
-(`monitor-claude-<seq>`: prose on the ground, no bubble, the column's
-width at the reading size, with pills), a tool
+`monitor-fold-<seq>`; never "You", never the raw tag), the agent's text
+(`monitor-claude-<seq>`, the key whoever the agent is: prose on the ground,
+no bubble, the column's width at the reading size, with pills, under the
+agent's label and mark, `detail.agent`), a tool
 call and its result as one step (`monitor-step-s<seq>`: its family's icon,
 the one-line summary in mono, the result's size, a status mark; pressed,
 its result's head in mono, `monitor-out-s<seq>`), consecutive steps folded
@@ -4152,6 +4156,52 @@ prompt, now and reply, and `monitor-conv-note` saying why and what to do,
 what is open, each with a `sig`; the screen memoises a row by session, id
 and sig.
 
+**A Codex session** (and any session of an agent that is not Claude Code).
+The daemon serves it through the same routes and shapes; three things
+differ, and each is read from the data, never from a fixed word.
+
+- **Who it is.** A report's `agent` word names the agent: `detail.agent`
+  (`{label, mark, color}`, `model.rs` `agent_look`) is "Claude",
+  `mark-claude`, `vendor-anthropic` for `claude`; "Codex", `mark-openai`,
+  `vendor-openai` for `codex`; "Gemini", `mark-google-gemini`,
+  `vendor-google` for `gemini`: the closed pairs of the pane bar
+  (`bar::AGENT_MARKS`), the word never used as an icon's name. A report
+  with no `agent` (an older daemon) draws as before: "Claude" and the
+  sparkle. A word the pairs do not hold is drawn as text (40 characters,
+  no control character) with the sparkle, muted. The label and the mark
+  sign a reply (the summary's `monitor-reply`, each `monitor-claude-<seq>`),
+  the colour is the header's model's (`monitor-model`, the model then
+  `· <effort>` when the report has `effort`), and the label is in the
+  sentences that name the agent ("Codex needs your permission.", the
+  compaction line; in the Requests panel, "Codex is waiting for you.").
+- **Its state.** A report with `reports: "turns"` is working during a turn
+  and idle otherwise (`Group::of_report`): its `activity`, `steps` and
+  `question` are not read, and a state it cannot have (`attention`) reads
+  idle. Working, the row's line and `monitor-now` say "Working", in prose:
+  no tool name, nothing invented. It never counts in "Needs you", has no
+  question card and no permission card. On the sidebar its sandbox's row
+  says "working" during a turn and "running" otherwise, as a Claude Code
+  row does, and never "wants you" for it.
+- **Read only.** When the sandbox's row lists `session_input` in
+  `unsupported` (`feat::lacks`), or the report says so
+  (`unanswerable.reason: "session_input"`, for a row from a daemon that
+  lists nothing), nothing that types into the session is drawn: no
+  composer (`monitor-box`, its field, Attach, the target, the microphone,
+  Send), no option button on a question. Not greyed: not there. Where the
+  composer would be, one quiet line (`monitor-readonly`): "Read only. "
+  and the daemon's sentence (the entry's `reason`, as text; ours when it
+  has none), such as "Read only. Typing into a Codex session from sbxw is
+  not built yet." `detail.compose` is then `{can = false, read_only = true,
+  why, target}`. The handlers refuse too, whatever asks: `monitor_say`,
+  `monitor_send`, `monitor_attach`, a dropped file or pasted picture
+  (`on_files`) and `monitor_pick` answer with that sentence and send
+  nothing (`mod.rs` `reachable`, the one gate of every typing path). Its
+  terminal (`monitor-terminal`, TUI mode) and the pane bar's Esc stay.
+
+Fixture: `fixtures/monitor/codex.json` (a Codex sandbox in a turn, one
+idle with a conversation: a prompt, a text, a command with its result, a
+final text; a Claude Code sandbox beside them with its composer).
+
 **Reads and the subscription.** Only the selected session is read, and
 only while Sessions is drawn or the base under an overlay: selecting a
 session reads its newest page (which subscribes it for 120 s); the
@@ -4168,11 +4218,11 @@ memory (`conv::LRU`); nothing is logged or written to disk.
 **Data.** `data.monitor`, built in Rust: `now`, `rows` (`{key, rev,
 sandbox, name, thread, group, tone, line, mono, ts, ask}`), `count` (the
 paging block), `counts` (`you`, `working`, `idle`, `ended`, `total`),
-`sel`, `leads` (`{on, leaders, running}`), `detail` (the selected session: `strip`, `last_input`, `now`,
+`sel`, `leads` (`{on, leaders, running}`), `detail` (the selected session: `agent` (`{label, mark, color}`), `model`, `effort`, `strip`, `last_input`, `now`,
 `reply`, `conv` (above: `state`, `rows`, `hidden`, `total`, `earlier`,
 `older_loading`, `truncated`, `continues`, `partial`, `error`, `rev`),
 `question {answerable, steps: [{text, options: [{label, desc}]}]}`,
-`permission`, `compose {can, why, target}`, `sent`, `pane`, `files`
+`permission`, `compose {can, why, target, read_only}`, `sent`, `pane`, `files`
 (`[{id, name, size, state: ok|look|refused|uploaded, why, sending,
 progress, img}]`, the name already cut by the Rust; `img`: a pasted
 picture's thumbnail key), `sending`, `attach_max`). A `conv` row of the

@@ -1,5 +1,5 @@
 //! Sessions (the feature `monitor`; the name code, tests and the state
-//! file use): every Claude session of every sandbox in one view, who needs
+//! file use): every agent session of every sandbox in one view, who needs
 //! the person first, the selected one's conversation as the terminal shows
 //! it (its prompts, steps and replies, then the question it waits on), and
 //! a composer to answer it. A base view of the pane area, the top bar's
@@ -26,6 +26,10 @@
 //!   the overlay (`data.app.covered`: the core's dialog, a modal, Jarvis's
 //!   proposal, the palette) or while a Jarvis proposal waits: checked here,
 //!   whatever the screen draws.
+//! * **Read only.** A session whose sandbox row lists `session_input` in
+//!   `unsupported` (a Codex session) takes no typed words from sbxw: no
+//!   composer and no option button are drawn, and [`reachable`] and
+//!   `monitor_pick` refuse whatever asks ([`model::read_only`]).
 //! * **Agent text is data.** Prompts, replies, steps, questions and options
 //!   are drawn as text; an option's act is its index, never its words; a
 //!   conversation row's only act is its own fold, by its id.

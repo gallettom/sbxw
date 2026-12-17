@@ -1,4 +1,4 @@
-//! The monitor's model: one card per Claude session, kept from the daemon's
+//! The monitor's model: one card per agent session, kept from the daemon's
 //! `session` events one card at a time, and the view the screen draws
 //! (`data.monitor`), assembled from each card's JSON as it was last built.
 //!
