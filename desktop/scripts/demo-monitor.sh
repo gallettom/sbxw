@@ -88,8 +88,9 @@ elif m in ("codex-gui", "codex-typing"):
     step("row-docs-tools", "monitor-step-s3")
     step("monitor-step-s3", "monitor-out-s3")
     add(type="mark", name="wait:monitor-box")
+    # The pointer to the field (off the step, whose tooltip would cover its output).
+    add(type="tap", key="monitor-compose"); add(type="mark", name="hold:300")
     if m == "codex-typing":
-        add(type="tap", key="monitor-compose")
         text = "The legacy guide should link to the v2 overview instead."
         add(type="type", every=0.02, text=text); t += 0.02 * len(text)
 elif m == "codex-monitor":

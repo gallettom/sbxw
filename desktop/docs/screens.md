@@ -1867,7 +1867,8 @@ greyed control, no reason line.
 | `threads` | the pane's Threads chip (`pane-<n>-x-threads`); on the sidebar: the card's thread count and its "Threads and plans" entry (`extra-sandbox-<name>-threads`), and every session line under the sandbox (`extra-row-<name>-*`), whatever threads the data lists for it (two sandboxes on one workspace are listed the same worktrees) |
 | `lead` | the Team control: the name pill is a plain name (`PaneFit.team` is `None`) |
 | `remote_control` | the Remote chip (`pane-<n>-x-remote`) |
-| `session_input` | in Sessions (GUI mode): the composer and a question's option buttons; one quiet line says why, the only reason that is shown ("monitor (Sessions)", "A Codex session") |
+| `session_input` | the person's own words typed from a composer. In Sessions (GUI mode): the composer and a question's option buttons; one quiet line says why, the only reason that is shown ("monitor (Sessions)", "A Codex session"). A Codex row lists it only from an older daemon: Codex now takes the person's words |
+| `session_files` | "Attaching files to a message". In Sessions (GUI mode): the composer's Attach (`monitor-attach`); a dropped file, a pasted picture and `monitor_attach` are refused with the reason, for Codex "Attaching files to a Codex message from sbxw is not built yet" ("monitor (Sessions)", "A Codex session") |
 
 Esc, the microphone, Bash and every other extra stay; the card's "+"
 (`add-<name>`, the agent's terminal in a new pane) stays too. A row from an
