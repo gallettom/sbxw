@@ -240,6 +240,23 @@ fn a_new_request_is_a_notice_that_opens_the_panel() {
     assert!(a.contains(&Action::OpenPanel(SCREEN.into())));
     // Seen once only.
     assert!(!st.on_data(&Ctx { data: &d }, "relay", &one, &one).iter().any(|x| matches!(x, Action::Notice { .. })));
+    // A session that starts waiting with no question and no activity line:
+    // the notice names its agent by its report's word (today's with none),
+    // and so does the panel's card.
+    let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+    h.load(SCREEN, include_str!("../../../screens/relay.luau")).unwrap();
+    for (sb, agent, said) in [("web-app", J::Null, "Claude is waiting for you."), ("api", json!("claude"), "Claude is waiting for you."), ("docs", json!("codex"), "Codex is waiting for you."), ("ops", json!("<b>other</b>"), "<b>other</b> is waiting for you.")] {
+        let mut info = json!({ "sandbox": sb, "state": "attention", "origin": "tty", "session_id": format!("w-{sb}"), "ts": 9 });
+        if !agent.is_null() {
+            info["agent"] = agent;
+        }
+        let a = st.on_event(&Ctx { data: &d }, "session", &info);
+        assert!(a.iter().any(|x| matches!(x, Action::Notice { text, .. } if *text == format!("{sb} asks: {said}"))), "{sb}: {a:?}");
+        let data = json!({ "relay": { "requests": [] }, "relay_ui": {}, "sandboxes": d["sandboxes"], "sessions": [info], "app": {} });
+        let (mut k, mut t) = (vec![], vec![]);
+        walk(&h.render(&data).unwrap(), &mut k, &mut t);
+        assert!(t.iter().any(|x| x == said), "{sb}: the card says {said}: {t:?}");
+    }
     let x = extras(&Ctx { data: &d });
     assert!(x.iter().any(|e| e.place == Place::Topbar && e.count == Some(5)), "{x:?}");
     assert!(x.iter().any(|e| e.place == Place::Sandbox("web-app".into()) && e.count == Some(3)));

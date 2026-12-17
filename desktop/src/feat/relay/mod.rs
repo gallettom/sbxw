@@ -1007,7 +1007,7 @@ impl State {
         if !self.seen_asks.insert(format!("{key}\n{}", signature(&st))) {
             return vec![];
         }
-        let q = st.first().and_then(|q| q["text"].as_str().map(str::to_string)).or_else(|| info["activity"].as_str().map(str::to_string)).unwrap_or_else(|| "Claude is waiting for you.".into());
+        let q = st.first().and_then(|q| q["text"].as_str().map(str::to_string)).or_else(|| info["activity"].as_str().map(str::to_string)).unwrap_or_else(|| format!("{} is waiting for you.", crate::feat::monitor::model::agent_look(info).0));
         vec![Action::Notice { text: format!("{} asks: {q}", key.replace("::", " · ")), error: false, then: Some(("relay_open".into(), json!({}))) }]
     }
 

@@ -778,6 +778,46 @@ fn only_stopped_rows_have_a_remove_button() {
     assert!(d["app"]["extras"]["sandboxes"]["shop"].as_array().is_some_and(|l| l.iter().any(|e| e["id"] == "threads" && e["count"] == 5)), "shop's card counts its five threads");
     assert!(find(&n, "add-shop-codex").is_some_and(|b| b.help.as_deref().is_some_and(|h| h.contains("in a new pane"))), "its + opens the agent's terminal in a new pane: kept");
 
+    // The Codex sandbox's session, as the daemon reports it (`agent`
+    // "codex", `reports` "turns", working in a turn and idle otherwise): the
+    // row says its state in the list's words ("working", then "running" as
+    // a Claude Code row whose session is idle), its model in OpenAI's
+    // colour, and carries the OpenAI mark; a state a turn cannot have
+    // ("attention") never reads "wants you" on a session with no question.
+    // In GUI mode its press shows its conversation, as any row's.
+    let codex_row = |state: &str, gui: bool| {
+        let mut d = d.clone();
+        d["sessions"].as_array_mut().unwrap().push(serde_json::json!({ "sandbox": "shop-codex", "mode": "claude", "agent": "codex", "reports": "turns", "state": state,
+            "model": "gpt-5.2-codex", "effort": "high", "session_id": "cx-1", "origin": "tty", "answerable": false, "unanswerable": { "reason": "session_input" }, "ts": 1763290000002u64 }));
+        if gui {
+            d["app"]["base"] = "monitor".into();
+        }
+        // Not the selected row (its buttons show there, not the mark).
+        d["app"]["selected"] = "shop".into();
+        // Wide enough for the model beside the pane chip (it gives way to the chip under that).
+        d["app"]["sidebar"]["w"] = 360.into();
+        let mut l = List::new(&d);
+        let n = l.draw(&d);
+        let mut v = vec![];
+        texts(find(&n, "sb-shop-codex").unwrap(), &mut v);
+        let row = find(&n, "row-shop-codex").unwrap().clone();
+        let mark = find(&n, "agent-mark-shop-codex").map(|m| { let mut t = vec![]; texts(m, &mut t); t.into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(",") });
+        (v.into_iter().map(|(t, _)| t).collect::<Vec<_>>(), row, mark, l)
+    };
+    let (said, row, mark, _) = codex_row("working", false);
+    assert!(said.contains(&"working".to_string()) && said.contains(&"gpt-5.2-codex".to_string()) && !said.contains(&"running".to_string()), "in a turn: {said:?}");
+    assert_eq!(mark.as_deref(), Some("mark-openai"));
+    let help = row.help.clone().unwrap_or_default();
+    assert!(help.contains("shop-codex: working, gpt-5.2-codex") && help.contains("Codex, by OpenAI") && !help.contains("Claude"), "{help}");
+    let (said, _, _, _) = codex_row("idle", false);
+    assert!(said.contains(&"running".to_string()) && !said.contains(&"working".to_string()) && !said.contains(&"wants you".to_string()), "idle: {said:?}");
+    let (said, _, _, _) = codex_row("attention", false);
+    assert!(!said.contains(&"wants you".to_string()) && said.contains(&"running".to_string()), "a turn-only session never wants you: {said:?}");
+    let (_, row, _, mut l) = codex_row("working", true);
+    assert!(row.help.as_deref().is_some_and(|h| h.starts_with("Show its conversation. shop-codex: working")), "{:?}", row.help);
+    let out = l.s.act("open", &serde_json::json!("shop-codex"), &J::Null);
+    assert!(format!("{out:?}").contains("monitor_select"), "GUI: the row's press shows its conversation: {out:?}");
+
     // The sessions fold answers every press, per sandbox, even while its
     // sandbox is in a pane (both are: panes 1 and 2): a press shuts that
     // sandbox's block and no other, a second press puts back what was there.

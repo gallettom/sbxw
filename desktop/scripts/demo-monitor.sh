@@ -45,6 +45,14 @@
 #   fold     fixtures/monitor/folding.json: one row per place (studio's main
 #            checkout reported by three sessions shows once, its last prompt
 #            another session's message shown as such; lab's two live terminals).
+#   codex-gui      fixtures/monitor/codex.json, GUI with the sidebar shown: the idle
+#            Codex session's conversation (a prompt, a text, a command with
+#            its result, the final text), read only: one quiet line, no composer;
+#   codex-monitor  the same fixture, the sidebar hidden: Sessions' own list (a
+#            Codex session Working, one Idle, a Claude Code one) beside the
+#            Codex session's reply;
+#   codex-sidebar  the same fixture over the terminals: the sidebar's rows, a
+#            Codex sandbox "working" with the OpenAI mark.
 # Out: $SBXW_SHOTS/monitor/monitor-<size>-<theme>-<mark>.png, its element tree and log.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
@@ -69,9 +77,17 @@ add(type="mark", name="wait:top-view-gui")
 # Every mark but these runs with the sidebar hidden: Sessions then draws its
 # own list, whose rows the steps tap (with the sidebar shown, the sidebar is
 # the list of Sessions: docs/screens.md, "The sidebar as the list").
-step("sidebar-hide", "rail-sidebar")
-if m == "hidden-terms":
+if m not in ("codex-gui", "codex-sidebar"):
+    step("sidebar-hide", "rail-sidebar")
+if m == "hidden-terms" or m == "codex-sidebar":
     pass
+elif m == "codex-gui":
+    step("top-view-gui", "monitor-alone")
+    step("row-docs-tools", "monitor-step-s3")
+    step("monitor-step-s3", "monitor-out-s3")
+elif m == "codex-monitor":
+    step("top-view-gui", "monitor-row-docs-tools:cx-docs-1")
+    step("monitor-row-docs-tools:cx-docs-1", "monitor-readonly")
 elif m == "switch":
     add(type="mark", name="wait:pager-view-tabs")
 elif m == "fold":
@@ -155,7 +171,7 @@ PY
 theme="${THEME:-dark}"
 for size in ${SIZES:-1284x816 720x480}; do
   for m in ${MARKS:-ask choice reply send live empty idle busy switch base under back attach attach-dialog attach-sent fold hidden hidden-terms top-tui top-gui lead-tui lead-gui steps injected partial conv-live}; do
-    case "$m" in empty|idle|busy) fx="$m" ;; fold) fx=folding ;; right) fx=right ;; *) fx=basic ;; esac
+    case "$m" in empty|idle|busy) fx="$m" ;; codex-*) fx=codex ;; fold) fx=folding ;; right) fx=right ;; *) fx=basic ;; esac
     out="$shots/monitor-$size-$theme-$m"
     SIZE="$size" script "$m" >"$out-script.json"
     start_daemon "$out-standin" --fixture "$here/fixtures/monitor/$fx.json"

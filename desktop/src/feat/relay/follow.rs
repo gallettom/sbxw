@@ -150,7 +150,7 @@ impl Follow {
                 if !(self.on || is_grill_prompt(last_input)) {
                     return out;
                 }
-                let text = steps.first().and_then(|s| s["text"].as_str()).or(info["activity"].as_str()).unwrap_or("Claude is waiting for you.").to_string();
+                let text = steps.first().and_then(|s| s["text"].as_str()).or(info["activity"].as_str()).map(str::to_string).unwrap_or_else(|| format!("{} is waiting for you.", crate::feat::monitor::model::agent_look(info).0));
                 if c.asked.as_deref() == Some(text.as_str()) {
                     return out;
                 }
@@ -291,6 +291,13 @@ mod tests {
         assert!(f.ingest(&json!({ "sandbox": "api", "state": "idle", "reply": "x" })).is_empty());
         f.ingest(&sess("working", json!({ "origin": "remote" })));
         assert!(f.ingest(&sess("idle", json!({ "origin": "remote", "reply": "from an editor" }))).is_empty());
+        // Waiting with no question and no activity line: named by the
+        // report's agent word, today's word with none.
+        for (agent, said) in [(J::Null, "Claude"), (json!("codex"), "Codex")] {
+            f.ingest(&sess("working", json!({})));
+            let n = f.ingest(&sess("attention", json!({ "agent": agent })));
+            assert_eq!(n, vec![News::Say { from: "web-app".into(), text: format!("web-app waits for you in its terminal: {said} is waiting for you."), read: true }]);
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The monitor's model: one card per Claude session, kept from the daemon's
+//! The monitor's model: one card per agent session, kept from the daemon's
 //! `session` events one card at a time, and the view the screen draws
 //! (`data.monitor`), assembled from each card's JSON as it was last built.
 //!
@@ -31,6 +31,15 @@ impl Group {
             "working" => Group::Working,
             "exited" => Group::Ended,
             _ => Group::Idle,
+        }
+    }
+    /// Where a report stands. A session that reports turns only
+    /// (`reports: "turns"`, a Codex session) is working during a turn and
+    /// idle otherwise: it never waits for the person, whatever its state says.
+    pub fn of_report(info: &J) -> Group {
+        match (Group::of(s(info, "state")), turns(info)) {
+            (Group::You, true) => Group::Idle,
+            (g, _) => g,
         }
     }
     pub fn id(self) -> &'static str {
@@ -109,6 +118,48 @@ pub fn from_of(info: &J) -> Option<(String, String)> {
     }
 }
 
+/// A session that reports its turns only (`reports: "turns"`): working or
+/// idle, no question, no steps, no tool activity while a turn runs.
+pub fn turns(info: &J) -> bool {
+    s(info, "reports") == "turns"
+}
+
+/// How a session's agent is named in its conversation: its label, its mark
+/// and its colour, from the report's `agent` word through the closed pairs
+/// of the pane bar (`bar::AGENT_MARKS`); the word is never an icon's name.
+/// With no word: today's ("Claude", the sparkle). A word the pairs do not
+/// hold: the word itself, as text, with the glyph.
+pub fn agent_look(info: &J) -> (String, &'static str, &'static str) {
+    use crate::shell::bar;
+    let Some(word) = opt(info, "agent") else { return ("Claude".into(), bar::AGENT_GLYPH, "vendor-anthropic") };
+    let low = word.to_ascii_lowercase();
+    let (label, color) = if low.contains("claude") {
+        ("Claude".to_string(), "vendor-anthropic")
+    } else if low.contains("codex") {
+        ("Codex".to_string(), "vendor-openai")
+    } else if low.contains("gemini") {
+        ("Gemini".to_string(), "vendor-google")
+    } else {
+        (word.chars().filter(|c| !c.is_control()).take(40).collect(), "text-muted")
+    };
+    (label, bar::agent_icon(word), color)
+}
+
+/// Why sbxw does not type into that session, when it does not: its
+/// sandbox's row lists `session_input` in `unsupported` (the daemon's
+/// sentence, its `reason`), or the report itself says so
+/// (`unanswerable.reason: "session_input"`). No final period. `None`: it
+/// may (a row from an older daemon lists nothing).
+pub fn read_only(row: Option<&J>, info: &J) -> Option<String> {
+    let row = row.filter(|r| crate::feat::lacks(r, "session_input"));
+    if row.is_none() && info["unanswerable"]["reason"] != "session_input" {
+        return None;
+    }
+    let said = row.and_then(|r| r["unsupported"].as_array()).and_then(|l| l.iter().find(|u| u["feature"] == "session_input")).and_then(|u| opt(u, "reason"))
+        .map(|r| r.chars().filter(|c| !c.is_control()).take(240).collect::<String>().trim().trim_end_matches('.').to_string()).filter(|r| !r.is_empty());
+    Some(said.unwrap_or_else(|| format!("Typing into a {} session from sbxw is not built yet", agent_look(info).0)))
+}
+
 /// A report the daemon marks `ended: true` (when it serves that field) is an end.
 fn ended_as_exited(info: &J) -> J {
     let mut i = info.clone();
@@ -145,6 +196,7 @@ pub fn unreachable_line(info: &J) -> Option<String> {
             "This session came in over SSH or Claude Desktop, or started outside {sb}'s main checkout, so it is not the one in sbxw's terminal: answer in its own window"
         ),
         "remote" => "This session came in over SSH or Claude Desktop, and sbxw's terminal holds another one: answer in its own window".to_string(),
+        "session_input" => format!("Typing into a {} session from sbxw is not built yet", agent_look(info).0),
         "old_hook" => format!("This sandbox runs an older sbxw hook, so sbxw cannot tell its sessions apart: run sbxw up {sb}"),
         "several_sessions" if n > 1 => format!(
             "{n} Claude sessions are open in {sb}'s main checkout; sbxw cannot tell which terminal is this one's. Close the others, or answer in its terminal"
@@ -459,7 +511,7 @@ impl Model {
     fn order_all(&self) -> Vec<String> {
         let mut v: Vec<(&String, &Card)> = self.cards.iter().collect();
         v.sort_by(|(ka, a), (kb, b)| {
-            let (ga, gb) = (Group::of(s(&a.info, "state")), Group::of(s(&b.info, "state")));
+            let (ga, gb) = (Group::of_report(&a.info), Group::of_report(&b.info));
             let (ta, tb) = (a.info["ts"].as_u64().unwrap_or(0), b.info["ts"].as_u64().unwrap_or(0));
             ga.cmp(&gb).then_with(|| if ga == Group::You { ta.cmp(&tb) } else { tb.cmp(&ta) }).then_with(|| ka.cmp(kb))
         });
@@ -488,7 +540,7 @@ impl Model {
     /// (the first one when the selection does not need them). False: none does.
     pub fn next_needing(&mut self) -> bool {
         let order = self.order();
-        let you: Vec<&String> = order.iter().filter(|k| Group::of(s(&self.cards[*k].info, "state")) == Group::You).collect();
+        let you: Vec<&String> = order.iter().filter(|k| Group::of_report(&self.cards[*k].info) == Group::You).collect();
         if you.is_empty() {
             return false;
         }
@@ -514,7 +566,7 @@ impl Model {
     pub fn counts(&self) -> (usize, usize, usize, usize) {
         let mut n = (0, 0, 0, 0);
         for c in self.cards.values() {
-            match Group::of(s(&c.info, "state")) {
+            match Group::of_report(&c.info) {
                 Group::You => n.0 += 1,
                 Group::Working => n.1 += 1,
                 Group::Idle => n.2 += 1,
@@ -569,7 +621,7 @@ impl Model {
         for k in &order {
             let c = &self.cards[k];
             let sb = s(&c.info, "sandbox").to_string();
-            let g = Group::of(s(&c.info, "state"));
+            let g = Group::of_report(&c.info);
             let mut e = json!({ "key": k, "group": g.id(), "tone": g.tone(), "word": g.word(), "age": ago(c.info["ts"].as_u64().unwrap_or(0), now) });
             if let Some(chip) = c.row["chip"].as_str() {
                 e["chip"] = chip.into();
@@ -597,7 +649,7 @@ impl Model {
             let c = self.cards.get(&k)?;
             Some(json!({ "key": k, "sandbox": s(&c.info, "sandbox"), "id": ids.get(&k) }))
         });
-        let you = listed.iter().filter(|k| Group::of(s(&self.cards[*k].info, "state")) == Group::You).count();
+        let you = listed.iter().filter(|k| Group::of_report(&self.cards[*k].info) == Group::You).count();
         json!({ "shown": shown, "you": you, "lines": lines, "others": others })
     }
 
@@ -624,9 +676,11 @@ impl Model {
         let i = &c.info;
         let sb = s(i, "sandbox");
         let thread = thread_of(i);
-        let g = Group::of(s(i, "state"));
+        let g = Group::of_report(i);
         let st = steps(i);
         let waiting = g == Group::You;
+        let (agent, mark, agent_color) = agent_look(i);
+        let turns = turns(i);
         let answerable = i["answerable"] == true;
         let bg = is_background(i);
         // Typed words go to a thread's own terminal, or to the sandbox's
@@ -677,22 +731,31 @@ impl Model {
             "word": if bg { format!("background \u{b7} {}", g.word()) } else { g.word().to_string() },
             "tone": g.tone(),
             "model": opt(i, "model_name").map(str::to_string).or_else(|| opt(i, "model").map(|m| m.trim_start_matches("claude-").to_string())),
+            "effort": opt(i, "effort").map(|e| e.chars().filter(|c| !c.is_control()).take(24).collect::<String>()),
+            // Who answers in the conversation: the label, the mark and the colour.
+            "agent": { "label": &agent, "mark": mark, "color": agent_color },
             // Unknown is a dash, never $0.00.
             "cost": i["cost_usd"].as_f64().map(|c| format!("${c:.2}")).unwrap_or_else(|| "\u{2013}".to_string()),
-            "cost_help": if i["cost_usd"].is_number() { "What Claude Code estimates this session has cost (API prices)" } else { "No cost reported yet: its status line has not said" },
+            "cost_help": match (i["cost_usd"].is_number(), turns) {
+                (true, false) => "What Claude Code estimates this session has cost (API prices)",
+                (true, true) => "What this session is reported to have cost",
+                (false, false) => "No cost reported yet: its status line has not said",
+                (false, true) => "No cost is reported for this session",
+            },
             "strip": strip.join("  \u{b7}  "),
             // The person's last prompt only: a message another session or
             // the harness typed in is shown as that, quietly, never as "You".
             "last_input": opt(i, "last_input").filter(|_| from_of(i).is_none()),
             "from": from_of(i).map(|(from, body)| json!({ "name": from, "text": crate::feat::monitor::attach::clipped_text(&body, 600) })),
-            "now": if g == Group::Working { Some(opt(i, "activity").unwrap_or("Working")) } else { None },
+            // A session that reports turns says no tool: "Working", nothing invented.
+            "now": if g == Group::Working { Some(opt(i, "activity").filter(|_| !turns).unwrap_or("Working")) } else { None },
             // A tool's line is a command (mono); waiting on its own
             // background work is a sentence.
-            "now_mono": i["background"].is_null(),
+            "now_mono": i["background"].is_null() && !turns,
             "reply": opt(i, "reply"),
             "ts": i["ts"].as_u64().unwrap_or(0),
             "question": question,
-            "permission": (waiting && st.is_empty()).then(|| opt(i, "activity").unwrap_or("Claude needs your permission.")),
+            "permission": (waiting && st.is_empty()).then(|| opt(i, "activity").map(str::to_string).unwrap_or_else(|| format!("{agent} needs your permission."))),
             "compose": { "can": why.is_none(), "why": why, "target": who(sb, thread) },
             "sent": self.sent.get(key).copied().unwrap_or(0),
             "worktree": worktree,
@@ -748,7 +811,7 @@ pub fn chip_of_for_tests(line: &str) -> Option<String> {
 
 /// One row of the list, from a report.
 fn row_of(key: &str, rev: u64, i: &J) -> J {
-    let g = Group::of(s(i, "state"));
+    let g = Group::of_report(i);
     let st = steps(i);
     let reply = opt(i, "reply").and_then(first_line);
     let prompt: Option<String> = opt(i, "last_input").map(|t| match from_of(i) {
@@ -760,7 +823,7 @@ fn row_of(key: &str, rev: u64, i: &J) -> J {
         // A tool's line is a command (mono); a session waiting on its own
         // background work says a sentence ("Waiting for its background
         // command"), drawn in prose.
-        Group::Working => (opt(i, "activity").unwrap_or("Working"), i["background"].is_null()),
+        Group::Working => (opt(i, "activity").filter(|_| !turns(i)).unwrap_or("Working"), i["background"].is_null() && !turns(i)),
         Group::Ended => ("Ended", false),
         Group::Idle => (reply.or(prompt.as_deref()).unwrap_or("Idle"), false),
     };

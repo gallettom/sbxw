@@ -1,5 +1,5 @@
 //! Sessions (the feature `monitor`; the name code, tests and the state
-//! file use): every Claude session of every sandbox in one view, who needs
+//! file use): every agent session of every sandbox in one view, who needs
 //! the person first, the selected one's conversation as the terminal shows
 //! it (its prompts, steps and replies, then the question it waits on), and
 //! a composer to answer it. A base view of the pane area, the top bar's
@@ -26,6 +26,10 @@
 //!   the overlay (`data.app.covered`: the core's dialog, a modal, Jarvis's
 //!   proposal, the palette) or while a Jarvis proposal waits: checked here,
 //!   whatever the screen draws.
+//! * **Read only.** A session whose sandbox row lists `session_input` in
+//!   `unsupported` (a Codex session) takes no typed words from sbxw: no
+//!   composer and no option button are drawn, and [`reachable`] and
+//!   `monitor_pick` refuse whatever asks ([`model::read_only`]).
 //! * **Agent text is data.** Prompts, replies, steps, questions and options
 //!   are drawn as text; an option's act is its index, never its words; a
 //!   conversation row's only act is its own fold, by its id.
@@ -163,6 +167,16 @@ pub fn view_action(m: &mut Model, cx: &Ctx) -> Action {
         v["detail"]["attach_max"] = (files.len() >= attach::MAX).into();
         let sb = m.cards.get(&k).and_then(|c| c.info["sandbox"].as_str()).unwrap_or("").to_string();
         v["detail"]["commands"] = cmds::view(m.cmds.as_ref(), &sb);
+        // A sandbox whose agent takes no typed words from sbxw (its row's
+        // `unsupported` lists `session_input`, or its report says so): read only. No composer and no
+        // option to press are drawn, one quiet line says why.
+        if let Some(why) = m.cards.get(&k).and_then(|c| model::read_only(cx.sandbox(&sb), &c.info)) {
+            let target = v["detail"]["compose"]["target"].clone();
+            v["detail"]["compose"] = json!({ "can": false, "read_only": true, "why": format!("Read only. {why}."), "target": target });
+            if v["detail"]["question"].is_object() {
+                v["detail"]["question"]["answerable"] = false.into();
+            }
+        }
     }
     // The sidebar's part (it is the list in GUI mode), handed over only when it changed.
     let side = m.side(now);
@@ -675,6 +689,10 @@ fn act_on(cx: &Ctx, a: &Asked) -> Result<Vec<Action>, String> {
             let k = a.req("key");
             let c = m.cards.get(k).ok_or_else(|| format!("{k} is not a session Sessions lists"))?;
             let (sb, thread) = (c.info["sandbox"].as_str().unwrap_or(""), model::thread_of(&c.info));
+            // Read only (the row's `session_input`): no pick is handed on.
+            if let Some(why) = model::read_only(cx.sandbox(sb), &c.info) {
+                return Err(format!("Not answered: {} can only be answered in its terminal. {why}.", model::who(sb, thread)));
+            }
             // The daemon's list as it stands, not the card: still waiting, still answerable.
             let live = cx.get("sessions").as_array().and_then(|l| l.iter().find(|i| i["sandbox"] == sb && model::thread_of(i) == thread && i["state"] == "attention").cloned());
             let live = live.ok_or_else(|| format!("{} is not waiting on a question any more", model::who(sb, thread)))?;
@@ -754,7 +772,11 @@ fn reachable(m: &Model, cx: &Ctx, key: &str) -> Result<(String, Option<String>),
     let sb = c.info["sandbox"].as_str().unwrap_or("").to_string();
     let thread = model::thread_of(&c.info).map(str::to_string);
     let to = model::who(&sb, thread.as_deref());
-    match Group::of(c.info["state"].as_str().unwrap_or("")) {
+    // Read only (the row's `session_input`): nothing is typed, whatever asks.
+    if let Some(why) = model::read_only(cx.sandbox(&sb), &c.info) {
+        return Err(format!("Not sent to {to}. {why}."));
+    }
+    match Group::of_report(&c.info) {
         Group::You => return Err(format!("Not sent: {to} waits on a question or a permission; answer that first.")),
         Group::Ended => return Err(format!("Not sent: {to} has ended.")),
         _ => {}

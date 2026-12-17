@@ -1333,7 +1333,12 @@ fn calls(d: &mut J) -> Vec<String> {
 
 /// Opened on the fixture with `key` selected and its conversation read.
 fn on_session(key: &str) -> (J, J) {
-    let mut d = data_of("basic");
+    on_session_of("basic", key)
+}
+
+/// The same on another fixture.
+fn on_session_of(fixture: &str, key: &str) -> (J, J) {
+    let mut d = data_of(fixture);
     *STATE().lock().unwrap() = Model::default();
     let a = run(&d, "monitor_open", json!({})).unwrap();
     serve(&mut d, a);
@@ -1598,6 +1603,145 @@ fn hostile_history_text_makes_no_control() {
     let c2 = count(items);
     assert_eq!(c1, c2, "hostile words in every kind add or change no control");
     assert!(plain > 0);
+    // A Codex session (read only): the same words in its prompt, its text,
+    // its command and its result, its report and its row's sentence make no
+    // control, and the words are drawn as they are.
+    let (mut d, _) = on_session_of("codex", "docs-tools:cx-docs-1");
+    let h = host();
+    let calm = controls(&h.render(&d).unwrap());
+    assert!(!calm.is_empty() && calm.iter().all(|c| !c.contains("send") && !c.contains("typed") && !c.contains("choose")), "{calm:?}");
+    put_log(&mut d, "docs-tools", "cx-docs-1", json!({ "items": [
+        it(1, "user_prompt", json!({ "text": bad })),
+        it(2, "assistant_text", json!({ "text": bad })),
+        it(3, "tool_call", json!({ "tool": { "name": "Bash", "summary": bad, "id": "c1" } })),
+        it(4, "tool_result", json!({ "result": { "status": "ok", "size": 3, "head": bad, "id": "c1" } })),
+        it(5, "assistant_text", json!({ "text": bad })),
+    ] }));
+    let a = on_event(&Ctx { data: &d }, "history", &json!({ "sandbox": "docs-tools", "session_id": "cx-docs-1", "seq": 5 }));
+    serve(&mut d, a);
+    for sb in d["sandboxes"].as_array_mut().unwrap() {
+        for u in sb["unsupported"].as_array_mut().into_iter().flatten().filter(|u| u["feature"] == "session_input") {
+            u["reason"] = bad.into();
+        }
+    }
+    let mut info = STATE().lock().unwrap().cards["docs-tools:cx-docs-1"].info.clone();
+    for k in ["reply", "last_input", "activity", "model", "effort", "title"] {
+        info[k] = bad.into();
+    }
+    info["steps"] = json!([{ "text": bad, "options": [bad] }]);
+    let a = on_event(&Ctx { data: &d }, "session", &info);
+    serve(&mut d, a);
+    let n = h.render(&d).unwrap();
+    assert_eq!(controls(&n), calm, "hostile words in a Codex session add or change no control");
+    assert_eq!(find(&n, "monitor-body-you-1").map(|b| { let mut all = vec![]; walk(b, &mut all); all.iter().any(|x| x.text == bad) }), Some(true), "the prompt's words as they are");
+    assert!(find(&n, "monitor-readonly").unwrap().text.contains("<b>x</b>"), "the row's sentence is text");
+    assert!(find(&n, "monitor-question").is_none() && find(&n, "monitor-compose").is_none());
+}
+
+/// Codex sessions beside a Claude Code one (fixtures/monitor/codex.json):
+/// listed and drawn as they report (Working in a turn, Idle with its
+/// conversation), named and marked by their agent, read only: no composer,
+/// no option to press, and no intent that types, whatever asks. The Claude
+/// Code session beside them keeps its composer; a session with no agent
+/// word draws as before.
+#[test]
+fn a_codex_session_shows_as_it_reports_and_is_read_only() {
+    let (mut d, v) = on_session_of("codex", "docs-tools:cx-docs-1");
+    // Listed: the one in a turn first, then the idle ones, the latest first.
+    assert_eq!(keys(&v), ["ledger-api:cx-ledger-1", "docs-tools:cx-docs-1", "web-shop:s-shop-1"]);
+    assert_eq!(v["counts"], json!({ "you": 0, "working": 1, "idle": 2, "ended": 0, "total": 3 }));
+    // Idle, with its conversation: the prompt, a text, the command with its result, the final text.
+    let dt = &v["detail"];
+    assert_eq!((dt["word"].as_str(), dt["now"].is_null(), dt["question"].is_null(), dt["permission"].is_null()), (Some("idle"), true, true, true));
+    let rows = conv_rows(&v);
+    assert_eq!(rows.iter().map(|r| r["t"].as_str().unwrap()).collect::<Vec<_>>(), ["day", "you", "claude", "step", "claude"]);
+    assert_eq!((rows[3]["icon"].as_str(), rows[3]["status"].as_str(), rows[3]["has_head"].as_bool()), (Some("terminal"), Some("ok"), Some(true)));
+    assert!(rows[3]["summary"].as_str().unwrap().starts_with("$ grep -rn"));
+    // Named and marked by its agent; its model and effort as reported.
+    assert_eq!(dt["agent"], json!({ "label": "Codex", "mark": "mark-openai", "color": "vendor-openai" }));
+    assert_eq!((dt["model"].as_str(), dt["effort"].is_null(), dt["cost"].as_str()), (Some("gpt-5.2-codex"), true, Some("\u{2013}")));
+    assert_eq!(dt["compose"], json!({ "can": false, "read_only": true, "why": "Read only. Typing into a Codex session from sbxw is not built yet.", "target": "docs-tools \u{b7} main" }));
+    let h = host();
+    let n = h.render(&d).unwrap();
+    let said = |n: &Node, key: &str| {
+        let mut all = vec![];
+        walk(find(n, key).unwrap_or_else(|| panic!("{key} drawn")), &mut all);
+        all.iter().map(|x| x.text.clone()).filter(|t| !t.is_empty()).collect::<Vec<_>>()
+    };
+    for k in ["monitor-claude-2", "monitor-claude-5"] {
+        let t = said(&n, k);
+        assert!(t.contains(&"Codex".to_string()) && t.contains(&"mark-openai".to_string()) && !t.iter().any(|x| x == "Claude" || x == "sparkle"), "{k}: {t:?}");
+    }
+    assert!(find(&n, "monitor-step-s3").is_some() && find(&n, "monitor-you-1").is_some());
+    assert_eq!(find(&n, "monitor-readonly").unwrap().text, "Read only. Typing into a Codex session from sbxw is not built yet.");
+    for k in ["monitor-box", "monitor-compose", "monitor-send", "monitor-attach", "monitor-dictate", "monitor-target", "monitor-question", "monitor-permission", "monitor-now"] {
+        assert!(find(&n, k).is_none(), "{k} is not drawn for a read-only session");
+    }
+    assert!(find(&n, "monitor-terminal").is_some(), "its terminal stays");
+    assert!(controls(&n).iter().all(|c| !["send", "submit", "typed", "attach", "choose", "dictate"].iter().any(|a| c.contains(&format!("Some(\"{a}\")")))), "{:?}", controls(&n));
+    // In a turn: "working", nothing invented (no tool, no question), and no reply yet.
+    let a = run(&d, "monitor_select", json!({ "key": "ledger-api:cx-ledger-1" })).unwrap();
+    serve(&mut d, a);
+    let w = d["monitor"]["detail"].clone();
+    assert_eq!((w["word"].as_str(), w["now"].as_str(), w["now_mono"].as_bool(), w["reply"].is_null(), w["model"].as_str(), w["effort"].as_str()), (Some("working"), Some("Working"), Some(false), true, Some("gpt-5.2-codex"), Some("high")));
+    let row = d["monitor"]["rows"].as_array().unwrap().iter().find(|r| r["key"] == "ledger-api:cx-ledger-1").unwrap().clone();
+    assert_eq!((row["group"].as_str(), row["line"].as_str(), row["mono"].as_bool(), row.get("ask")), (Some("working"), Some("Working"), Some(false), None));
+    let n = h.render(&d).unwrap();
+    assert_eq!(find(&n, "monitor-model").unwrap().text, "gpt-5.2-codex \u{b7} high");
+    assert!(find(&n, "monitor-now").is_some() && find(&n, "monitor-readonly").is_some() && find(&n, "monitor-compose").is_none());
+    // A report that says more than turns can (a tool line, a question, "attention")
+    // is not believed: still no activity line, no card, never "needs you".
+    let mut info = STATE().lock().unwrap().cards["ledger-api:cx-ledger-1"].info.clone();
+    info["activity"] = "Bash rm -rf build".into();
+    info["steps"] = json!([{ "text": "Which one?", "options": ["a", "b"] }]);
+    let a = on_event(&Ctx { data: &d }, "session", &info);
+    serve(&mut d, a);
+    assert_eq!((d["monitor"]["detail"]["now"].as_str(), d["monitor"]["detail"]["question"].is_null()), (Some("Working"), true));
+    info["state"] = "attention".into();
+    let a = on_event(&Ctx { data: &d }, "session", &info);
+    serve(&mut d, a);
+    let w = d["monitor"]["detail"].clone();
+    assert_eq!((w["word"].as_str(), w["question"].is_null(), w["permission"].is_null(), d["monitor"]["counts"]["you"].as_u64()), (Some("idle"), true, true, Some(0)));
+    let n = h.render(&d).unwrap();
+    assert!(find(&n, "monitor-question").is_none() && find(&n, "monitor-opt-1-1").is_none() && find(&n, "monitor-next").is_none());
+    // No intent types into it, whatever asks: words, words with files, a file, a pick.
+    let k = "ledger-api:cx-ledger-1";
+    for (name, args) in [("monitor_say", json!({ "key": k, "text": "go on" })), ("monitor_send", json!({ "key": k, "text": "go on" })), ("monitor_attach", json!({ "key": k })), ("monitor_pick", json!({ "key": k, "step": 1, "option": 1 }))] {
+        let e = run(&d, name, args).unwrap_err();
+        assert!(e.contains("Typing into a Codex session from sbxw is not built yet"), "{name}: {e}");
+    }
+    let out = on_files(&Ctx { data: &d }, Incoming::Png(png_of(4, 4)));
+    assert!(out.iter().any(|a| matches!(a, Action::Notice { error: true, text, .. } if text.starts_with("Nothing attached"))) && !sends(&out), "{out:?}");
+    assert!(STATE().lock().unwrap().att.is_empty() && STATE().lock().unwrap().saying.is_empty());
+    // A row from a daemon that lists no `unsupported`: the report's own word is enough.
+    let mut old = d.clone();
+    for sb in old["sandboxes"].as_array_mut().unwrap() {
+        sb.as_object_mut().unwrap().remove("unsupported");
+    }
+    assert!(run(&old, "monitor_say", json!({ "key": k, "text": "go on" })).unwrap_err().contains("not built yet"));
+    assert_eq!(view(&run(&old, "monitor_refresh", json!({})).unwrap())["detail"]["compose"]["read_only"], true);
+    // The Claude Code session beside them: its composer, its name, its words go.
+    let a = run(&d, "monitor_select", json!({ "key": "web-shop:s-shop-1" })).unwrap();
+    serve(&mut d, a);
+    let c = d["monitor"]["detail"].clone();
+    assert_eq!(c["compose"], json!({ "can": true, "why": null, "target": "web-shop \u{b7} main" }));
+    assert_eq!(c["agent"], json!({ "label": "Claude", "mark": "mark-claude", "color": "vendor-anthropic" }));
+    let n = h.render(&d).unwrap();
+    assert!(!find(&n, "monitor-compose").unwrap().disabled && find(&n, "monitor-send").is_some() && find(&n, "monitor-attach").is_some() && find(&n, "monitor-readonly").is_none());
+    assert!(said(&n, "monitor-claude-2").contains(&"Claude".to_string()));
+    assert_eq!(find(&n, "monitor-model").unwrap().text, "Sonnet 5.5");
+    assert!(matches!(run(&d, "monitor_say", json!({ "key": "web-shop:s-shop-1", "text": "thanks" })).unwrap().as_slice(), [Action::Call(c)] if c.path == "/api/voice/anonymise"));
+    // A session with no agent word (an older daemon): today's name and mark.
+    let mut info = STATE().lock().unwrap().cards["web-shop:s-shop-1"].info.clone();
+    info.as_object_mut().unwrap().remove("agent");
+    let a = on_event(&Ctx { data: &d }, "session", &info);
+    serve(&mut d, a);
+    assert_eq!(d["monitor"]["detail"]["agent"], json!({ "label": "Claude", "mark": "sparkle", "color": "vendor-anthropic" }));
+    let t = said(&h.render(&d).unwrap(), "monitor-claude-2");
+    assert!(t.contains(&"Claude".to_string()) && t.contains(&"sparkle".to_string()), "{t:?}");
+    // An agent the pairs do not hold: its word as text, the glyph, never another's mark.
+    assert_eq!(model::agent_look(&json!({ "agent": "copilot\u{7}<b>" })), ("copilot<b>".to_string(), "sparkle", "text-muted"));
+    assert_eq!(model::agent_look(&json!({ "agent": "gemini" })), ("Gemini".to_string(), "mark-google-gemini", "vendor-google"));
 }
 
 #[test]
