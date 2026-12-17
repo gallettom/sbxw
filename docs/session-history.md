@@ -476,21 +476,69 @@ reported `cwd` is the sandbox's workspace, else `unknown`; never `remote`.
 - **Nothing between turns.** A session nobody has started a turn in is known
   from the program's `alive` only.
 
-### Never typed into
+### Typed into: the person's own words only
 
-`answerable` is always `false`, with `unanswerable.reason: "session_input"`:
-the word of the feature a Codex sandbox lacks (`unsupported` of its row and of
-the agents list carries its sentence, "Typing into a Codex session from sbxw
-is not built yet"). The daemon refuses with that sentence wherever it would
-type into the agent's pane of a Codex sandbox: the composer (`POST
-/api/chat/push`), every line sbxw types itself (team notes, relay and canvas
-notices, the Remote Control and `/lead` commands), an answer (`POST
-/api/answer`, `409`), the phone's message (`409`), and the phone's model,
-skill and canvas doors (the sandbox is `read_only: "session_input"` there).
-The inbox's fixed line is not typed either. The terminal itself is untouched:
-a person types in the pane, raw input (`POST /api/input`) and the Esc
-interrupt work as for any agent. A sandbox of an agent sbxw does not run is
-typed into as before.
+One thing is typed into a Codex session from sbxw: the words a person sends
+from a composer (the Sessions view, the chat dock). The feature word is
+`session_input`, which Codex has; it means exactly that, and no longer
+"anything sbxw types".
+
+**The one door.** `POST /api/chat/push` with `{text, name}` for a Codex
+sandbox types `text` into the sandbox's main agent pane and submits it, as it
+does for Claude Code (sanitized, a bracketed paste when bulky and the terminal
+asked for it, then Return as its own keystroke). Only when that pane's session
+already runs in sbxw (its terminal was opened): otherwise `400` with "Open
+<name>'s terminal first: sbxw types into a Codex session only once it runs".
+Nothing is created, started or opened for it, and sbx is asked nothing. The
+text is never logged and is not recorded as sbxw's. Checked by the person on a
+real Codex terminal: several pasted lines then Enter are one message, and a
+line submitted while a turn runs is queued by Codex and sent after it.
+
+Refused through the same route, for a Codex sandbox:
+
+- `thread`: "Threads of a Codex sandbox are not built yet".
+- no `name` (`fresh`, `session`, the default chat): these create a sandbox.
+  One that turns out to be Codex's is never typed into.
+- a text that carries the composer's block of attached files, that is a line
+  equal to `Attached files (uploaded to this sandbox):`: "Attaching files to a
+  Codex message from sbxw is not built yet". This is the feature word
+  `session_files`, which Codex lacks: it is in `unsupported` of a Codex row
+  and of the agents list, so a screen draws no Attach for it. Limit: a person
+  who types that exact line by hand is refused too. The upload route itself
+  (`POST /api/sandboxes/:name/upload`) is the Files upload box's as well and
+  stays open for a Codex sandbox.
+
+A third feature word, `session_commands` ("Skills and commands in a
+message"), is one Codex lacks ("sbxw's skills and commands are not installed
+for Codex"): it is in the same lists, so a composer drops its "/" list. No
+route changes with it.
+
+**Everything sbxw types itself stays refused**, by a check that does not read
+`session_input` (`AgentKind::takes_sbxw_lines`, false for Codex, not a feature
+word and in no list), with "sbxw types into a Codex session only the words you
+send from a composer, once its terminal runs": the inbox's fixed line (team
+notes, relay and canvas notices; skipped), the `/lead` and Remote Control
+commands, a slash command (a skill, `/model`), and the canvas prompt (`POST
+/api/canvas/ask`, `400` before a canvas is made: it carries a line of
+sbxw's).
+
+**No question to answer.** `answerable` is always `false`, with
+`unanswerable.reason: "no_question"` (a Codex session reports turns, never a
+question); `POST /api/answer` is `409`, "A Codex session reports no question
+to answer". A daemon from before this door said `"session_input"` there.
+
+**The phone stays read only.** The sandbox is `read_only: "phone_input"`
+there, which closes its model, skill, lead and canvas doors, and its message
+is refused (`409`, "Typing into a Codex session from the phone is not built
+yet") before anything is copied or typed. A file the phone uploads for a
+message is still spooled on the Mac and never reaches the sandbox.
+
+The terminal itself is untouched: a person types in the pane, raw input
+(`POST /api/input`) and the Esc interrupt work as for any agent. A sandbox of
+an agent sbxw does not run is typed into as before. Not checked on a real
+Codex terminal: a paste without bracketed paste markers, a line starting with
+`/` or `!`, and typing while Codex shows a screen that is not its prompt (a
+notice, a sign-in): the door types whatever the pane shows.
 
 ### Masking and bounds
 

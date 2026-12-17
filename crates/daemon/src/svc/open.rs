@@ -478,14 +478,32 @@ impl App {
     }
 
     /// Refuse typing into an agent's session (the main pane or a thread's)
-    /// of a sandbox whose agent takes none from sbxw (`session_input`:
-    /// Codex), with the feature's sentence, before anything is opened or
-    /// recorded. A shell pane is not a session: never refused here.
+    /// of a sandbox whose agent takes no line from sbxw
+    /// (`AgentKind::takes_sbxw_lines`: Codex), with the kind's sentence,
+    /// before anything is opened or recorded. A shell pane is not a session:
+    /// never refused here. Both `push_text` and `push_as_person` ask: the
+    /// second also types slash commands and starts sessions, so the person's
+    /// own words reach such an agent by [`Self::type_person_words`] only.
     fn may_type_into(&self, sandbox: &SandboxRef, kind: &SessionKind) -> Result<(), String> {
         match kind {
-            SessionKind::Agent | SessionKind::Thread(_) => self.session_input_refusal(sandbox).map_or(Ok(()), Err),
+            SessionKind::Agent | SessionKind::Thread(_) => self.sbxw_lines_refusal(sandbox).map_or(Ok(()), Err),
             _ => Ok(()),
         }
+    }
+
+    /// The person's own words, typed into `sandbox`'s main agent pane and
+    /// submitted, only when that pane's session already runs: nothing is
+    /// opened, no sandbox is started, sbx is asked nothing. Otherwise the
+    /// sentence that says to open its terminal. Asks nothing of the agent's
+    /// kind: the one caller is `chat_push`, for a named sandbox whose agent
+    /// takes the person's words and no line of sbxw's (Codex). The text is
+    /// recorded nowhere and never logged.
+    pub(crate) async fn type_person_words(&self, sandbox: &SandboxRef, text: &str) -> Result<(), String> {
+        let Some(session) = self.sessions.live(&SessionKey::agent(sandbox)) else {
+            let label = self.kind_of(sandbox).map_or("agent", |k| k.label());
+            return Err(format!("Open {sandbox}'s terminal first: sbxw types into a {label} session only once it runs"));
+        };
+        typing::type_and_submit(&session, text, false).await.map_err(|e| format!("'{sandbox}' has no live agent session: {e}"))
     }
 
     /// Type a line sbxw wrote itself into a session and submit it, opening the
@@ -498,7 +516,10 @@ impl App {
     }
 
     /// Type text into a session and submit it, recording nothing: the
-    /// person's own words (the composer), or a caller that recorded already.
+    /// person's own words (the composer), a slash command built here (a
+    /// skill, `/model`), or a caller that recorded already. Opens the
+    /// session, starting its sandbox, when it is not running. Refused for an
+    /// agent that takes no line from sbxw (Codex), whoever calls.
     pub async fn push_as_person(self: &Arc<Self>, sandbox: &SandboxRef, kind: SessionKind, text: &str) -> Result<(), String> {
         self.may_type_into(sandbox, &kind)?;
         let key = SessionKey::new(sandbox.clone(), kind.clone());

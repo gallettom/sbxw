@@ -82,7 +82,7 @@ pub async fn type_and_submit(session: &Arc<PtySession>, text: &str, fresh: bool)
         settle(&mut rx, None, SETTLE_WARM).await;
     }
     if !session.alive() {
-        return Err("its Claude Code process is not running".into());
+        return Err("its agent process is not running".into());
     }
     // Text from another agent: an ESC could close the paste and turn the
     // rest into keystrokes (a Return, a `!command`), so no control survives.

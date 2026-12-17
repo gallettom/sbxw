@@ -458,6 +458,11 @@ impl Reason {
     }
 }
 
+/// `read_only` of a sandbox whose agent takes no typing from the phone
+/// (`AgentKind::takes_phone_input`: Codex). The phone page shows "Read
+/// only" for it, as for any word it does not know.
+pub const PHONE_INPUT: &str = "phone_input";
+
 /// A tool call announced this recently may still bring a permission prompt
 /// whose hook has not arrived: no message is typed meanwhile.
 pub const TOOL_CALL_QUIET_MS: u64 = 3_000;
@@ -1049,13 +1054,15 @@ impl App {
         self.remote_question_of(sb, &info)
     }
 
-    /// Why the phone can only read `sb`, if it can: the existing rules,
+    /// Why the phone can only read `sb`, if it can: its agent takes no
+    /// typing from the phone ([`PHONE_INPUT`]), then the existing rules,
     /// looked at ahead (`can_type_into`, a live terminal of sbxw's).
     pub(crate) fn remote_read_only(&self, sb: &SandboxRef) -> Option<&'static str> {
-        // An agent sbxw types nothing into (Codex): the word of the feature
-        // it lacks, whatever its sessions and terminal.
-        if self.session_input_refusal(sb).is_some() {
-            return Some(sbxw_core::agent_kind::Feature::SessionInput.as_str());
+        // An agent the phone types nothing into (Codex): a word of its
+        // own, whatever its sessions and terminal. Not a feature word: the
+        // composer on the Mac may type there, the phone may not.
+        if self.phone_input_refusal(sb).is_some() {
+            return Some(PHONE_INPUT);
         }
         if self.agents.lock().unwrap().can_type_into(&sb.to_string()).is_err() {
             return Some("several_sessions");
@@ -1270,10 +1277,10 @@ impl App {
             M::Command => Reason::Command,
             M::Control => Reason::Control,
         };
-        // Nothing is typed into an agent that takes no typing from sbxw
-        // (Codex): refused with the feature's sentence, before a file is
-        // copied or a word is masked.
-        if let Some(why) = self.session_input_refusal(sb) {
+        // Nothing is typed from the phone into an agent that takes none
+        // from it (Codex): refused with the kind's sentence, before a file
+        // is copied or a word is masked.
+        if let Some(why) = self.phone_input_refusal(sb) {
             self.remote_record(d, Kind::Refused);
             return Err(Refusal::Conflict(why));
         }

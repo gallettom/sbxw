@@ -144,12 +144,27 @@ impl App {
         }
     }
 
-    /// Why sbxw types nothing into `sandbox`'s sessions, as the sentence to
-    /// show, or `None` when it may: the sandbox's agent is one sbxw runs and
-    /// lacks `session_input` (Codex). An agent sbxw does not run is typed
-    /// into as before: nothing is known of it.
-    pub fn session_input_refusal(&self, sandbox: &SandboxRef) -> Option<String> {
-        self.kind_of(sandbox).and_then(|k| k.refusal(sbxw_core::agent_kind::Feature::SessionInput))
+    /// Why sbxw types no line of its own into `sandbox`'s agent sessions
+    /// (the fixed inbox line, a command, a canvas prompt), as the sentence
+    /// to show, or `None` when it may: the sandbox's agent is one sbxw runs
+    /// and takes none (`AgentKind::takes_sbxw_lines`: Codex). It does not
+    /// follow `session_input`: the person's own words have their one door
+    /// (`App::chat_push`, `App::type_person_words`). An agent sbxw does not
+    /// run is typed into as before: nothing is known of it.
+    pub fn sbxw_lines_refusal(&self, sandbox: &SandboxRef) -> Option<String> {
+        self.kind_of(sandbox).and_then(|k| k.sbxw_lines_refusal()).map(str::to_string)
+    }
+
+    /// Why `sandbox`'s sessions have no question sbxw can answer, or `None`
+    /// when they report theirs (`AgentKind::reports_questions`).
+    pub fn no_question_refusal(&self, sandbox: &SandboxRef) -> Option<String> {
+        self.kind_of(sandbox).and_then(|k| k.no_question_refusal()).map(str::to_string)
+    }
+
+    /// Why the phone types nothing into `sandbox`'s sessions, or `None`
+    /// when it may (`AgentKind::takes_phone_input`).
+    pub fn phone_input_refusal(&self, sandbox: &SandboxRef) -> Option<String> {
+        self.kind_of(sandbox).and_then(|k| k.phone_input_refusal()).map(str::to_string)
     }
 
     /// Keep the program that reports a sandbox's sessions running, for the
@@ -354,8 +369,9 @@ impl App {
     /// [`ANSWER_TAKEN_WITHIN`], or [`AnswerError::NotTaken`]: a caller never
     /// reports success for keys Claude Code did not take.
     pub async fn answer(self: &Arc<Self>, sandbox: &SandboxRef, kind: SessionKind, answers: Vec<Vec<u32>>) -> Result<(), AnswerError> {
-        // An agent sbxw types nothing into has no question to answer.
-        if let Some(why) = self.session_input_refusal(sandbox) {
+        // An agent that reports no question has none to answer, and its
+        // terminal gets no keystroke of sbxw's.
+        if let Some(why) = self.no_question_refusal(sandbox) {
             return Err(AnswerError::Ambiguous(why));
         }
         let Some(session) = self.sessions.live(&SessionKey::new(sandbox.clone(), kind)) else {

@@ -1127,7 +1127,7 @@ async fn a_sessions_history_is_its_own_sandboxs_bounded_masked_and_ui_only() {
     let (_, v) = call(signed_in(app.clone()), get("/api/sessions")).await;
     let i = c1(&v).expect("the session is listed");
     assert_eq!((&i["agent"], &i["state"], &i["reports"], &i["model"], &i["effort"], &i["cwd"]), (&json!("codex"), &json!("idle"), &json!("turns"), &json!("gpt-5.2-codex"), &json!("medium"), &json!("/w/cx")));
-    assert_eq!((&i["answerable"], &i["unanswerable"]["reason"], &i["mode"]), (&json!(false), &json!("session_input"), &json!("claude")));
+    assert_eq!((&i["answerable"], &i["unanswerable"]["reason"], &i["mode"]), (&json!(false), &json!("no_question"), &json!("claude")));
     for absent in ["question", "steps", "reply", "title", "background", "stopped", "cost_usd", "model_name", "last_input"] {
         assert!(i.get(absent).is_none(), "{absent}: {i}");
     }
@@ -1170,34 +1170,57 @@ async fn a_sessions_history_is_its_own_sandboxs_bounded_masked_and_ui_only() {
     assert!(!v.to_string().contains(fake) && !v.to_string().contains("twice") && v.to_string().contains("[secret]"), "{v}");
     assert_eq!(call(signed_in(app.clone()), get("/api/sessions/shop/c1/history")).await.0, StatusCode::NOT_FOUND, "its own sandbox's only");
 
-    // Never typed into, at each door, with the feature's sentence; the
-    // Claude Code sandbox beside it passes the same check.
-    let why = "Typing into a Codex session from sbxw is not built yet";
+    // Only the person's own words from a composer are typed into it (the
+    // one door, `chat_push`: the Codex creation test in `provision`, where
+    // sbx lists one and a pane runs). Every line sbxw types itself stays
+    // refused, at each door, with the kind's sentence, which follows no
+    // feature word; the Claude Code sandbox beside it passes each check.
+    let why = "sbxw types into a Codex session only the words you send from a composer, once its terminal runs";
     use sbxw_core::session::SessionKind;
-    assert_eq!(app.session_input_refusal(&cx_ref).as_deref(), Some(why));
-    assert_eq!(app.session_input_refusal(&SandboxRef::parse("shop").unwrap()), None);
-    // sbxw's own lines (team notes, relay and canvas notices, commands) and
-    // the person's (the composer): refused before anything is recorded.
+    let shop_ref = SandboxRef::parse("shop").unwrap();
+    assert!(AgentKind::Codex.supports(sbxw_core::agent_kind::Feature::SessionInput), "the feature word no longer closes these doors");
+    assert_eq!(app.sbxw_lines_refusal(&cx_ref).as_deref(), Some(why));
+    assert_eq!((app.sbxw_lines_refusal(&shop_ref), app.no_question_refusal(&shop_ref), app.phone_input_refusal(&shop_ref)), (None, None, None));
+    // sbxw's own lines (the lead's and Remote Control's commands, which
+    // are `push_text`; in the background, `spawn_push`) and the callers of
+    // `push_as_person` (a skill's and `/model`'s slash command, a thread's
+    // composer): refused before anything is recorded or opened.
     assert_eq!(app.push_text(&cx_ref, SessionKind::Agent, "a note waits").await, Err(why.to_string()));
-    assert_eq!(app.push_as_person(&cx_ref, SessionKind::Agent, "hello").await, Err(why.to_string()));
+    assert_eq!(app.push_as_person(&cx_ref, SessionKind::Agent, "/model x").await, Err(why.to_string()));
     let thread = sbxw_core::ThreadName::parse("api").unwrap();
     assert_eq!(app.push_as_person(&cx_ref, SessionKind::Thread(thread), "hello").await, Err(why.to_string()));
-    // (The composer's `chat_push` to an existing Codex sandbox: the Codex
-    // creation test in `provision`, where sbx lists one.)
-    // An answer (the Monitor, the island): the existing 409.
+    let (failed, heard) = tokio::sync::oneshot::channel();
+    app.spawn_push(cx_ref.clone(), SessionKind::Agent, "[sbxw] a notice".into(), Some(Box::new(move |e| drop(failed.send(e)))));
+    assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), heard).await.unwrap().as_deref(), Ok(why));
+    assert!(!app.sessions.is_live(&sbxw_core::session::SessionKey::agent(&cx_ref)), "no session was opened for any of them");
+    // The canvas prompt carries a line of sbxw's: refused before a canvas
+    // is made for it.
+    let canvases = app.canvas_list().0.len();
+    let ask = json!({"sandbox": "cx", "text": "Shots of the main screens"});
+    let (s, v) = call(signed_in(app.clone()), json_req(post("/api/canvas/ask", ask.clone()).header("host", HOST), ask)).await;
+    assert_eq!((s, v["error"].as_str(), app.canvas_list().0.len()), (StatusCode::BAD_REQUEST, Some(why), canvases));
+    // An answer (the Monitor, the island): the existing 409. It reports no
+    // question.
     let answer = json!({"sandbox": "cx", "index": 1});
     let res = signed_in(app.clone()).oneshot(json_req(post("/api/answer", answer.clone()).header("host", HOST), answer)).await.unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert!(matches!(app.answer(&cx_ref, SessionKind::Agent, vec![vec![1]]).await, Err(crate::svc::agents::AnswerError::Ambiguous(w)) if w == why));
-    // The phone: read only, by the feature's word; a message is refused
+    assert!(matches!(app.answer(&cx_ref, SessionKind::Agent, vec![vec![1]]).await, Err(crate::svc::agents::AnswerError::Ambiguous(w)) if w == "A Codex session reports no question to answer"));
+    // The phone: read only, by a word of its own; a message is refused
     // before anything is copied or typed. Its other doors (model, skill,
-    // canvas) refuse on `read_only`.
-    assert_eq!(app.remote_read_only(&cx_ref), Some("session_input"));
-    assert_ne!(app.remote_read_only(&SandboxRef::parse("shop").unwrap()), Some("session_input"));
+    // lead, canvas) refuse on `read_only`.
+    assert_eq!(app.remote_read_only(&cx_ref), Some("phone_input"));
+    assert_ne!(app.remote_read_only(&shop_ref), Some("phone_input"));
     let device = crate::svc::remote_access::DeviceCtx { id: "d1".into(), name: "phone".into() };
+    use crate::svc::remote_access::Refusal;
     match app.remote_message(&device, &cx_ref, "hello", &[]).await {
-        Err(crate::svc::remote_access::Refusal::Conflict(w)) => assert_eq!(w, why),
+        Err(Refusal::Conflict(w)) => assert_eq!(w, "Typing into a Codex session from the phone is not built yet"),
         other => panic!("the phone's message is refused: {:?}", other.map(|_| ())),
+    }
+    let read_only = "'cx' is read only from the phone (phone_input)";
+    let model = app.offered_models().first().map(|m| m.id.clone()).expect("a model is offered");
+    assert!(matches!(app.remote_set_model(&device, &cx_ref, &model).await, Err(Refusal::Conflict(w)) if w == read_only));
+    if let Some(skill) = app.cfg.phone_skills.first() {
+        assert!(matches!(app.remote_run_skill(&device, &cx_ref, skill, "").await, Err(Refusal::Conflict(w)) if w == read_only));
     }
     let (_, v) = call(signed_in(app.clone()), get("/api/sessions/cx/c1/history")).await;
     assert_eq!(v["page"]["items"].as_array().unwrap().len(), 4, "nothing was typed or recorded as sbxw's");

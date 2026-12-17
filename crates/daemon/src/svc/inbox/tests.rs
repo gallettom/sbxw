@@ -225,6 +225,21 @@ async fn an_idle_session_is_typed_the_fixed_line_into_its_own_terminal_s_session
     assert_eq!(app.inbox_skip("inboxnone", &main), Some(sbxw_core::inbox::Skip::SeveralSessions));
     assert!(!shown(&pty).contains("sbxw"), "nothing typed: {:?}", shown(&pty));
     pty.kill();
+
+    // A Codex sandbox, one idle main session, its terminal live: the fixed
+    // line is sbxw's own, so it is not typed, though the person's words may
+    // be (`session_input`). The same events type it for Claude Code above.
+    let sb = SandboxRef::parse("inboxcodex").unwrap();
+    app.store.update(&sb, |r| r.agent = sbxw_core::agent_kind::AgentKind::Codex).unwrap();
+    let pty = echo_main(&app, &sb).await;
+    hook(&app, &sb, &main_ev("sid-cx", "100:1", None, "SessionStart"));
+    hook(&app, &sb, &main_ev("sid-cx", "100:1", None, "Stop"));
+    app.deliver(&sb, &SessionKind::Agent, Kind::Request, "relay request r-8", "x", None).unwrap();
+    settled(&app, &sb, &main);
+    app.inbox_pass();
+    assert_eq!(nudged_ms(&app, &sb, &main), 0, "sbxw's line is never typed into a Codex session");
+    assert!(!shown(&pty).contains("sbxw"), "nothing typed: {:?}", shown(&pty));
+    pty.kill();
 }
 
 /// A main-session hook event of agent process `proc` (hook v5), from the
