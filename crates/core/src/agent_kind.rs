@@ -173,10 +173,10 @@ impl AgentKind {
     pub fn supports(self, feature: Feature) -> bool {
         match self {
             AgentKind::Claude => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template => true,
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput => true,
             },
             AgentKind::Codex => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template => false,
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput => false,
             },
         }
     }
@@ -242,7 +242,7 @@ impl AgentKind {
         match self {
             // Claude Code has every feature: said only if `supports` changes.
             AgentKind::Claude => match feature {
-                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template => "Not available with Claude Code",
+                Feature::RemoteControl | Feature::Chrome | Feature::Threads | Feature::Lead | Feature::ApiKey | Feature::ClaudeTooling | Feature::Template | Feature::SessionInput => "Not available with Claude Code",
             },
             AgentKind::Codex => match feature {
                 Feature::RemoteControl => "Remote Control is a Claude Code feature",
@@ -252,6 +252,7 @@ impl AgentKind {
                 Feature::ApiKey => "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none",
                 Feature::ClaudeTooling => "Claude Code's settings, hooks and status line are not written into a Codex sandbox",
                 Feature::Template => "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image",
+                Feature::SessionInput => "Typing into a Codex session from sbxw is not built yet",
             },
         }
     }
@@ -340,12 +341,25 @@ pub enum Feature {
     /// A starting template: the snapshot of a sandbox a new one is created
     /// from, and its rebuild ([`crate::templates`]).
     Template,
+    /// Typing into a session from sbxw: the composer, an answer to its
+    /// question from the Monitor, the island or the phone, and every line
+    /// sbxw types itself. The terminal pane is not it: a person types there
+    /// whatever the agent.
+    SessionInput,
 }
 
 impl Feature {
     /// Every feature, in the order above.
-    pub const ALL: [Feature; 7] =
-        [Feature::RemoteControl, Feature::Chrome, Feature::Threads, Feature::Lead, Feature::ApiKey, Feature::ClaudeTooling, Feature::Template];
+    pub const ALL: [Feature; 8] = [
+        Feature::RemoteControl,
+        Feature::Chrome,
+        Feature::Threads,
+        Feature::Lead,
+        Feature::ApiKey,
+        Feature::ClaudeTooling,
+        Feature::Template,
+        Feature::SessionInput,
+    ];
 
     /// The feature's word, for a listing sent to a screen. Snake case.
     pub fn as_str(self) -> &'static str {
@@ -357,6 +371,7 @@ impl Feature {
             Feature::ApiKey => "api_key",
             Feature::ClaudeTooling => "claude_tooling",
             Feature::Template => "template",
+            Feature::SessionInput => "session_input",
         }
     }
 }
@@ -372,6 +387,7 @@ impl Feature {
             Feature::ApiKey => "An API key given at creation",
             Feature::ClaudeTooling => "Claude Code's tooling",
             Feature::Template => "A template",
+            Feature::SessionInput => "Typing into a session",
         }
     }
 }
@@ -494,7 +510,7 @@ mod tests {
                 assert!(remote.contains("in a terminal on host 'box';") && !remote.contains("this Mac"), "{remote}");
             }),
             ("claude_code_has_every_feature_and_codex_none_yet", &|| {
-                assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template"]);
+                assert_eq!(Feature::ALL.map(Feature::as_str), ["remote_control", "chrome", "threads", "lead", "api_key", "claude_tooling", "template", "session_input"]);
                 for f in Feature::ALL {
                     assert!(AgentKind::Claude.supports(f), "Claude Code has {f}");
                     assert!(!AgentKind::Codex.supports(f), "Codex has no {f} yet");
@@ -510,6 +526,7 @@ mod tests {
                     (Feature::ApiKey, "An API key given at creation is Anthropic's, for Claude Code: a Codex sandbox takes none"),
                     (Feature::ClaudeTooling, "Claude Code's settings, hooks and status line are not written into a Codex sandbox"),
                     (Feature::Template, "A template is a snapshot of a Claude Code sandbox: a Codex sandbox starts from sbx's image"),
+                    (Feature::SessionInput, "Typing into a Codex session from sbxw is not built yet"),
                 ];
                 assert_eq!(codex.map(|row| row.0), Feature::ALL, "a sentence per feature");
                 for (f, said) in codex {

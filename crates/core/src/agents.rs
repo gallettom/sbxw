@@ -23,6 +23,7 @@
 //! | `Stop` listing background work of its own | working, [`Background`] set, until a turn or [`BACKGROUND_MAX_MS`] |
 //! | `SessionEnd` | exited, dropped |
 
+use crate::agent_kind::{AgentKind, Feature};
 use crate::anonymise::Rules;
 use crate::limits::{StopKind, Stopped};
 use crate::usage::Usage;
@@ -75,6 +76,9 @@ pub struct SessionInfo {
     /// Always `"claude"` — only agents report hooks.
     pub mode: &'static str,
     pub state: SessionState,
+    /// The session's agent, as its kind's word ([`AgentKind::as_str`]):
+    /// `claude`, or `codex` for a session a report made known
+    /// ([`AgentBook::apply_report`]).
     pub agent: &'static str,
     pub started_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -185,6 +189,16 @@ pub struct SessionInfo {
     /// entry read yet, a hook older than v8, another agent or a shell).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// How much the session reports: `"turns"` for one known by reports of
+    /// its turns only (Codex: a turn started, a turn ended, with the reply),
+    /// so no tool, no question and no cost is ever told. Absent for Claude
+    /// Code, whose hooks report everything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reports: Option<&'static str>,
+    /// The reasoning effort the session runs with, as its agent names it,
+    /// when it reported one. One line, at most [`EFFORT_MAX`] characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// What a record is, when it is not an ordinary session ([`SessionInfo::kind`]).
@@ -213,6 +227,8 @@ pub struct Unanswerable {
     /// hook older than v3, whose dead records cannot be told from live ones.
     /// `several_sessions`: several sessions share the sandbox and none or
     /// more than one could be sbxw's terminal's.
+    /// `session_input`: the session's agent takes no typing from sbxw
+    /// ([`Feature::SessionInput`]: the word of the feature it lacks).
     pub reason: &'static str,
     /// Sessions the daemon counts in that sandbox's main checkout (no
     /// thread, not background), this one included when it is one.
@@ -354,6 +370,11 @@ struct Status {
     /// the generated one and the person's. [`Status::title`] picks.
     title_ai: Option<String>,
     title_custom: Option<String>,
+    /// The session's agent: Claude Code for a record the hooks made, the
+    /// reporting kind for one a report made ([`AgentBook::apply_report`]).
+    agent: AgentKind,
+    /// The reasoning effort a report named.
+    effort: Option<String>,
 }
 
 impl Status {
@@ -935,6 +956,74 @@ fn apply(event: &HookEvent<'_>, st: &mut Status, now: u64, usage: &Usage, sbxw_t
     false
 }
 
+/// [`SessionInfo::reports`] of a session known by reports of its turns.
+pub const REPORTS_TURNS: &str = "turns";
+
+/// The longest effort word a report sets, in characters ([`SessionInfo::effort`]).
+pub const EFFORT_MAX: usize = 40;
+
+/// The longest working directory a report sets, in characters.
+pub const REPORT_CWD_MAX: usize = 1024;
+
+/// What a report says happened ([`Report`]). A closed list: a word outside
+/// it is no event.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReportEvent {
+    /// A turn started: the session works.
+    TurnStart,
+    /// A turn ended: the session is idle, with its reply.
+    TurnEnd,
+    /// The session exists: idle when it is new, no change otherwise.
+    Alive,
+    /// The session is over.
+    Ended,
+}
+
+impl ReportEvent {
+    /// Every event, in the order above.
+    pub const ALL: [ReportEvent; 4] = [ReportEvent::TurnStart, ReportEvent::TurnEnd, ReportEvent::Alive, ReportEvent::Ended];
+
+    /// The event's word in a report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReportEvent::TurnStart => "turn_start",
+            ReportEvent::TurnEnd => "turn_end",
+            ReportEvent::Alive => "alive",
+            ReportEvent::Ended => "ended",
+        }
+    }
+
+    /// One of [`ReportEvent::ALL`], spelled exactly; `None` for any other word.
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.as_str() == raw)
+    }
+}
+
+/// What a session whose agent has no hooks reports of itself (Codex: a
+/// program that follows its session files). It carries no decision and asks
+/// nothing back. `title` and `reply` are conversation text: masked, bounded,
+/// never parsed. An absent field is no news, never an erasure.
+#[derive(Clone, Copy, Debug)]
+pub struct Report<'a> {
+    pub session_id: &'a str,
+    pub event: ReportEvent,
+    pub cwd: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub title: Option<&'a str>,
+    pub reply: Option<&'a str>,
+}
+
+/// A turn's reply as a report's session keeps it: masked with the person's
+/// rules, then cut to the lines and length a Claude Code reply is cut to, so
+/// the bound holds for what is shown. `None` when nothing is left.
+fn clean_reply(raw: &str, rules: &Rules) -> Option<String> {
+    // Looked at up to four times the bound: a mask may shorten the text.
+    let raw: String = raw.chars().take(16_000).collect();
+    let text = clip_lines(&crate::anonymise::mask(&raw, rules).text, 80, 4000);
+    (!text.is_empty()).then_some(text)
+}
+
 /// Why sbxw will not type into a sandbox's agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ambiguous {
@@ -1266,6 +1355,95 @@ impl AgentBook {
         out
     }
 
+    /// Fold a report in: what a session of `kind`, an agent with no hooks,
+    /// says of itself. The record is the one the hooks feed, so the session
+    /// list, the events and the sandbox's model read it as any other.
+    ///
+    /// | Event | Effect |
+    /// |---|---|
+    /// | `turn_start` | working; the last reply is stale |
+    /// | `turn_end` | idle, with the reply |
+    /// | `alive` | idle when the session is new, no change otherwise |
+    /// | `ended` | the session ends, as at `SessionEnd` |
+    ///
+    /// Such a session never waits for the person on a question (it reports
+    /// none), has no steps, no background work and no cost. Its title and
+    /// reply are masked with `rules` and bounded on the way in. `origin` is
+    /// what the caller reads from the report's working directory.
+    ///
+    /// Returns the payloads to broadcast: none when nothing a screen shows
+    /// changed (an `alive` repeated), none for a kind whose hooks report
+    /// everything (Claude Code), for an empty session id, and for a session
+    /// id that is another agent's record.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_report(&mut self, sandbox: &str, kind: AgentKind, report: &Report<'_>, origin: SessionOrigin, rules: &Rules, has_pty: bool, now: u64) -> Vec<SessionInfo> {
+        if kind == AgentKind::Claude || report.session_id.is_empty() {
+            return Vec::new();
+        }
+        let key = AgentKey { sandbox: sandbox.to_string(), session_id: report.session_id.to_string() };
+        match self.statuses.get(&key) {
+            Some(st) if st.agent != kind => return Vec::new(),
+            None if report.event == ReportEvent::Ended => return Vec::new(),
+            _ => {}
+        }
+        let new = !self.statuses.contains_key(&key);
+        // Nothing reported early (a status line, a title) is such a session's.
+        self.early.remove(&key);
+        let st = self.statuses.entry(key.clone()).or_default();
+        let before = (st.state, st.reply.clone(), st.cwd.clone(), st.model.clone(), st.effort.clone(), st.title_ai.clone(), st.origin);
+        if new {
+            st.agent = kind;
+            st.started_ms = now;
+            st.state = SessionState::Idle;
+        }
+        st.event_ms = now;
+        if let Some(cwd) = report.cwd.map(str::trim).filter(|c| !c.is_empty()) {
+            st.cwd = Some(cwd.chars().take(REPORT_CWD_MAX).collect());
+        }
+        if let Some(m) = ModelReport::new(report.model, None) {
+            st.model = Some(m);
+        }
+        if let Some(e) = report.effort.map(|e| clip(e, EFFORT_MAX)).filter(|e| !e.is_empty()) {
+            st.effort = Some(e);
+        }
+        if let Some(t) = report.title.and_then(|t| clean_title(t, rules)) {
+            st.title_ai = Some(t);
+        }
+        st.origin = fold_origin(st.origin, origin, false);
+        match report.event {
+            ReportEvent::TurnStart => {
+                st.state = SessionState::Working;
+                st.reply = None;
+            }
+            ReportEvent::TurnEnd => {
+                st.state = SessionState::Idle;
+                if let Some(r) = report.reply.and_then(|r| clean_reply(r, rules)) {
+                    st.reply = Some(r);
+                }
+            }
+            ReportEvent::Alive => {}
+            ReportEvent::Ended => {
+                let mut out = self.emit(sandbox, has_pty, now);
+                if let Some(gone) = out.iter_mut().find(|i| i.session_id.as_deref() == Some(report.session_id)) {
+                    gone.state = SessionState::Exited;
+                    gone.ended = true;
+                    gone.end_reason = Some("session_end".to_string());
+                    gone.unanswerable = None;
+                }
+                if let Some(st) = self.statuses.remove(&key) {
+                    self.retire(&key, &st);
+                }
+                out.extend(self.emit(sandbox, has_pty, now));
+                return out;
+            }
+        }
+        let after = (st.state, st.reply.clone(), st.cwd.clone(), st.model.clone(), st.effort.clone(), st.title_ai.clone(), st.origin);
+        if !new && before == after {
+            return Vec::new();
+        }
+        self.emit(sandbox, has_pty, now)
+    }
+
     /// The payloads of `sandbox`'s sessions, to broadcast: their costs are
     /// now out, so a pending cost-only change has nothing left to send.
     fn emit(&mut self, sandbox: &str, has_pty: bool, now: u64) -> Vec<SessionInfo> {
@@ -1448,6 +1626,10 @@ impl AgentBook {
         };
         if me.is_some_and(|s| s.bg) {
             why.reason = "background";
+            return Err(why);
+        }
+        if me.is_some_and(|s| !s.agent.supports(Feature::SessionInput)) {
+            why.reason = Feature::SessionInput.as_str();
             return Err(why);
         }
         if !has_pty {
@@ -1680,7 +1862,7 @@ fn build(key: &AgentKey, st: &Status, why: Result<(), Unanswerable>, now: u64) -
         sandbox: key.sandbox.clone(),
         mode: "claude",
         state: st.state,
-        agent: "claude",
+        agent: st.agent.as_str(),
         started_ms: st.started_ms,
         activity: st.activity.clone(),
         last_input: st.last_input.clone(),
@@ -1710,6 +1892,8 @@ fn build(key: &AgentKey, st: &Status, why: Result<(), Unanswerable>, now: u64) -
         unanswerable: why.err().filter(|_| st.thread.is_none()).map(Box::new),
         stopped: st.stopped.clone().map(Box::new),
         title: st.title().cloned(),
+        reports: (st.agent != AgentKind::Claude).then_some(REPORTS_TURNS),
+        effort: st.effort.clone(),
     }
 }
 
@@ -2386,6 +2570,140 @@ mod tests {
         let gone = book.reconcile(&["b".into()], 3);
         assert_eq!(gone[0].state, SessionState::Exited);
         assert!(book.snapshot(|_| true, 4).is_empty());
+    }
+
+    fn rep<'a>(id: &'a str, event: ReportEvent) -> Report<'a> {
+        Report { session_id: id, event, cwd: None, model: None, effort: None, title: None, reply: None }
+    }
+
+    /// Rule (the Codex plan, S3): a session whose agent has no hooks is known
+    /// by reports of its turns, folded into the record the hooks feed. It
+    /// works from a turn's start to its end, is idle otherwise, never asks
+    /// the person anything here and is never typed into; its texts are masked
+    /// and bounded on the way in; and a Claude Code session's payload is what
+    /// it was before the record had a kind.
+    #[test]
+    fn a_report_folds_into_the_record_the_hooks_feed() {
+        crate::cases::all(&[
+            ("each_event_moves_the_record", &|| {
+                let rules = Rules::default();
+                let mut book = AgentBook::new();
+                let mut send = |r: Report<'_>, now: u64| book.apply_report("cx", AgentKind::Codex, &r, SessionOrigin::Tty, &rules, true, now);
+                // `alive` for a session nobody heard of: it exists, idle.
+                let out = send(Report { cwd: Some("/w"), model: Some("gpt-5.2-codex"), effort: Some("high"), ..rep("s1", ReportEvent::Alive) }, 10);
+                assert_eq!(out.len(), 1);
+                let i = &out[0];
+                assert_eq!((i.state, i.agent, i.reports, i.started_ms, i.event_ms), (SessionState::Idle, "codex", Some("turns"), 10, 10));
+                assert_eq!((i.model.as_deref(), i.model_name.as_deref(), i.effort.as_deref(), i.cwd.as_deref()), (Some("gpt-5.2-codex"), None, Some("high"), Some("/w")));
+                assert_eq!((i.origin, i.mode, i.session_id.as_deref()), (SessionOrigin::Tty, "claude", Some("s1")));
+                // Repeated with nothing new: nothing to broadcast.
+                assert!(send(Report { cwd: Some("/w"), model: Some("gpt-5.2-codex"), effort: Some("high"), ..rep("s1", ReportEvent::Alive) }, 11).is_empty());
+                let out = send(rep("s1", ReportEvent::TurnStart), 12);
+                assert_eq!((out[0].state, out[0].reply.as_deref(), out[0].model.as_deref()), (SessionState::Working, None, Some("gpt-5.2-codex")), "null fields are no news");
+                assert!(send(rep("s1", ReportEvent::Alive), 13).is_empty(), "alive never ends a turn");
+                let out = send(Report { reply: Some("Done: the total is fixed."), ..rep("s1", ReportEvent::TurnEnd) }, 14);
+                assert_eq!((out[0].state, out[0].reply.as_deref(), out[0].event_ms), (SessionState::Idle, Some("Done: the total is fixed."), 14));
+                // The next turn: the reply is stale. A new model is taken.
+                let out = send(Report { model: Some("gpt-5.2"), ..rep("s1", ReportEvent::TurnStart) }, 15);
+                assert_eq!((out[0].state, out[0].reply.as_deref(), out[0].model.as_deref()), (SessionState::Working, None, Some("gpt-5.2")));
+                // A first word that is a turn's start or end makes the session too.
+                let out = send(rep("s2", ReportEvent::TurnStart), 16);
+                assert_eq!(out.iter().map(|i| (i.session_id.as_deref(), i.state)).collect::<Vec<_>>(), [(Some("s1"), SessionState::Working), (Some("s2"), SessionState::Working)]);
+                let out = send(Report { reply: Some("hi"), ..rep("s3", ReportEvent::TurnEnd) }, 17);
+                assert_eq!(out.last().map(|i| (i.state, i.reply.as_deref())), Some((SessionState::Idle, Some("hi"))));
+                // Never a question, steps, background work, a stop or a cost.
+                for i in &out {
+                    assert!(i.question.is_none() && i.steps.is_none() && i.background.is_none() && i.stopped.is_none() && i.cost_usd.is_none() && i.kind.is_none(), "{i:?}");
+                    assert_ne!(i.state, SessionState::Attention);
+                }
+                // `ended`: its last payload, as at SessionEnd, then gone.
+                let out = send(rep("s2", ReportEvent::Ended), 18);
+                let gone: Vec<_> = out.iter().filter(|i| i.ended).collect();
+                assert_eq!(gone.len(), 1);
+                assert_eq!((gone[0].session_id.as_deref(), gone[0].state, gone[0].end_reason.as_deref()), (Some("s2"), SessionState::Exited, Some("session_end")));
+                assert_eq!(out.last().map(|i| i.ended), Some(false), "the siblings are sent again after it");
+                assert!(send(rep("s2", ReportEvent::Ended), 19).is_empty(), "an unknown session's end is nothing");
+                assert!(send(rep("", ReportEvent::Alive), 19).is_empty(), "no session id, no session");
+                assert_eq!(book.snapshot(|_| true, 20).iter().map(|i| i.session_id.clone().unwrap()).collect::<Vec<_>>(), ["s1", "s3"]);
+                // A stopped sandbox drops them as any session.
+                let gone = book.reconcile(&["other".into()], 21);
+                assert_eq!(gone.iter().map(|i| (i.agent, i.end_reason.as_deref())).collect::<Vec<_>>(), [("codex", Some("sandbox_stopped")); 2]);
+            }),
+            ("the_event_words_are_a_closed_list", &|| {
+                assert_eq!(ReportEvent::ALL.map(ReportEvent::as_str), ["turn_start", "turn_end", "alive", "ended"]);
+                for e in ReportEvent::ALL {
+                    assert_eq!(ReportEvent::parse(e.as_str()), Some(e));
+                }
+                for bad in ["", "Turn_start", "turn_end ", "stop", "SessionStart", "tool"] {
+                    assert_eq!(ReportEvent::parse(bad), None, "{bad:?}");
+                }
+            }),
+            ("it_is_never_typed_into_and_says_why", &|| {
+                let rules = Rules::default();
+                let mut book = AgentBook::new();
+                let out = book.apply_report("cx", AgentKind::Codex, &rep("s1", ReportEvent::TurnEnd), SessionOrigin::Tty, &rules, true, 1);
+                // The one session of its sandbox, sbxw's terminal live: a
+                // Claude Code session would be answerable.
+                assert!(!out[0].answerable);
+                let why = serde_json::to_value(&out[0]).unwrap()["unanswerable"].clone();
+                assert_eq!(why, json!({"reason": "session_input", "sessions": 1, "tty": 1, "hook_version": 0}));
+                assert_eq!(why["reason"], Feature::SessionInput.as_str(), "the word of the feature it lacks");
+                assert!(book.answerable("cx").is_err(), "no session of it can be answered");
+                let no_pty = book.snapshot(|_| false, 2);
+                assert_eq!(no_pty[0].unanswerable.as_deref().map(|u| u.reason), Some("session_input"), "the agent, before the terminal");
+            }),
+            ("title_and_reply_are_masked_then_bounded", &|| {
+                let rules = Rules::parse("[replace]\n\"Jeanne Martin\" = \"Client A\"\n").unwrap();
+                let mut book = AgentBook::new();
+                let long_title = format!("Invoice for Jeanne Martin\n at jeanne@example.org {}", "x".repeat(500));
+                let reply = format!("Sent to Jeanne Martin (jeanne@example.org).\n{}", "line\n".repeat(200));
+                let out = book.apply_report(
+                    "cx",
+                    AgentKind::Codex,
+                    &Report { title: Some(&long_title), reply: Some(&reply), effort: Some(&format!("high\nsecond {}", "e".repeat(100))), cwd: Some(&"/d".repeat(2000)), ..rep("s1", ReportEvent::TurnEnd) },
+                    SessionOrigin::Unknown,
+                    &rules,
+                    true,
+                    1,
+                );
+                let i = &out[0];
+                let title = i.title.as_deref().unwrap();
+                assert!(title.starts_with("Invoice for Client A at [email] xxx") && title.chars().count() == TITLE_MAX && !title.contains('\n'), "{title}");
+                let said = i.reply.as_deref().unwrap();
+                assert!(said.starts_with("Sent to Client A ([email]).\nline\n"), "{said}");
+                assert!(said.lines().count() <= 80 && said.chars().count() <= 4001, "bounded as a Claude Code reply: {} lines", said.lines().count());
+                assert!(!said.contains("Jeanne") && !said.contains("example.org") && !title.contains("Jeanne"));
+                assert_eq!(i.effort.as_deref(), Some("high"), "one line");
+                assert_eq!(i.cwd.as_deref().map(|c| c.chars().count()), Some(REPORT_CWD_MAX));
+                assert_eq!(i.origin, SessionOrigin::Unknown);
+                // A reply that is only white space, a title that comes to
+                // nothing: not kept, and the last ones stay.
+                let out = book.apply_report("cx", AgentKind::Codex, &Report { title: Some(" \n "), reply: Some("  \n"), ..rep("s1", ReportEvent::TurnEnd) }, SessionOrigin::Unknown, &rules, true, 2);
+                assert!(out.is_empty(), "nothing changed");
+                assert!(book.snapshot(|_| true, 3)[0].reply.as_deref().unwrap().starts_with("Sent to Client A"));
+                // A huge reply costs a bounded look.
+                let out = book.apply_report("cx", AgentKind::Codex, &Report { reply: Some(&"y".repeat(1_000_000)), ..rep("s1", ReportEvent::TurnEnd) }, SessionOrigin::Unknown, &rules, true, 4);
+                assert_eq!(out[0].reply.as_deref().map(|r| r.chars().count()), Some(4001));
+            }),
+            ("a_claude_code_session_is_what_it_was", &|| {
+                let rules = Rules::default();
+                let mut book = AgentBook::new();
+                book.apply("cl", &ev(&json!({"hook_event_name": "SessionStart", "session_id": "c1", "cwd": "/w", "model": "claude-opus-5-5"})), SessionOrigin::Tty, true, 5);
+                let out = book.apply("cl", &ev(&json!({"hook_event_name": "Stop", "session_id": "c1", "last_assistant_message": "Done."})), SessionOrigin::Tty, true, 6);
+                // The whole payload, byte for byte: no new key, `agent` as before.
+                assert_eq!(
+                    serde_json::to_string(&out[0]).unwrap(),
+                    r#"{"sandbox":"cl","mode":"claude","state":"idle","agent":"claude","started_ms":5,"reply":"Done.","session_id":"c1","cwd":"/w","model":"claude-opus-5-5","origin":"tty","answerable":true,"ts":6,"event_ms":6}"#
+                );
+                // A report never touches it: not for Claude Code's kind, not
+                // under its session id from another kind.
+                assert!(book.apply_report("cl", AgentKind::Claude, &rep("c1", ReportEvent::TurnStart), SessionOrigin::Tty, &rules, true, 7).is_empty());
+                assert!(book.apply_report("cl", AgentKind::Claude, &rep("new", ReportEvent::Alive), SessionOrigin::Tty, &rules, true, 7).is_empty());
+                assert!(book.apply_report("cl", AgentKind::Codex, &rep("c1", ReportEvent::Ended), SessionOrigin::Tty, &rules, true, 7).is_empty());
+                let snap = book.snapshot(|_| true, 8);
+                assert_eq!((snap.len(), snap[0].state, snap[0].agent, snap[0].reports), (1, SessionState::Idle, "claude", None));
+            }),
+        ]);
     }
 
     /// The session's model: from its hooks and the status line, kept across
