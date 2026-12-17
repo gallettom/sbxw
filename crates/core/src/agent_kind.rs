@@ -167,6 +167,17 @@ impl AgentKind {
         ))
     }
 
+    /// Whether this kind's sessions are told to sbxw by a program sbxw
+    /// installs and keeps running in the sandbox, which follows the agent's
+    /// session files and reports its turns (Codex). Claude Code's are told
+    /// by its own hooks, which report everything.
+    pub fn reports_by_program(self) -> bool {
+        match self {
+            AgentKind::Claude => false,
+            AgentKind::Codex => true,
+        }
+    }
+
     /// Whether a sandbox of this kind has `feature`. Claude Code has every
     /// one. Codex has none for now: none was built or checked for it. Each
     /// kind names every feature, so a new one is decided for both.
@@ -474,6 +485,8 @@ mod tests {
                 for (kind, label, provider, service) in table {
                     assert_eq!((kind.label(), kind.provider(), kind.secret_service()), (label, provider, service), "{kind}");
                 }
+                // Whose sessions a program of sbxw's reports: Codex's only.
+                assert_eq!(AgentKind::ALL.map(AgentKind::reports_by_program), [false, true]);
             }),
             ("each_kind_says_what_sbx_s_list_shows_for_its_sign_in", &|| {
                 // The Codex plan, S2. The words are fixed: two screens draw them.

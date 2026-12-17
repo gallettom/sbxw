@@ -279,6 +279,7 @@ each group, so a later thread can read what it expects.
 | Area (web UI file) | Routes |
 |---|---|
 | Session history, for Sessions (the feature `monitor`; no web UI caller; docs/session-history.md) | `GET /api/sessions/:sandbox/:session_id/history?before=&limit=` (newest page first; reading subscribes for 120 s), `DELETE /api/sessions/:sandbox/:session_id/history/subscription`, bus event `history` `{sandbox, session_id, seq}` (a nudge without text, only while subscribed); `GET /api/sessions` items gain `ended`, `end_reason`, `continues`, `last_input_from`, `last_input_sender` |
+| Codex sessions (docs/session-history.md, "Codex") | `GET /api/sessions` items gain, additive: `agent` is the session's kind word (`claude` as before, `codex` for a Codex session), `reports: "turns"` (a session known by its turns only: `state` is `working` or `idle`, never a question, steps, activity or cost; absent for Claude Code), `effort` (the reasoning effort reported; absent when unknown). Such a session is never answerable: `answerable: false`, `unanswerable.reason: "session_input"`. Rows and the agents list carry the feature `session_input` in `unsupported` for Codex ("Typing into a Codex session from sbxw is not built yet"): `POST /api/chat/push` answers 400 with that sentence for a Codex sandbox and `POST /api/answer` 409; `POST /api/input` is unchanged. Its conversation is read by the history route above |
 | Sessions and agents (`main.js`, `panes.js`) | `GET /api/ptys`, `GET /api/hook/log`, `POST /api/focus`, `POST /api/watching`, `GET /api/events` (sessions only), `GET /api/watch-events`, `POST /api/sandboxes/:name/up` |
 | Relay events (`relay.js`) | `GET /api/relay/events` (the app reads `GET /api/relay` after the bus event `relay` instead) |
 | SSH card (`ssh.js`) | its connection details popover (no route; `GET /api/ssh` and `POST /api/ssh/setup` are covered above) |
@@ -295,8 +296,10 @@ Routes a client never calls: `GET /` and `/sidepanel` (pages), and the
 agent-listener routes the UI listener answers with "moved" (`/api/hook`,
 `/api/relay/ask`, ...). The agent listener (sandboxes calling in with their
 own token: `/api/relay/*`, `/api/plans/*`, `/api/board/*`,
-`/api/jarvis/state|propose|wait`, `/api/mac/*` actions, `/api/browser/state`)
-is not for the desktop app.
+`/api/jarvis/state|propose|wait`, `/api/mac/*` actions, `/api/browser/state`,
+and `POST /api/agent/report`, a Codex session's report of its turns, with
+`POST /api/hook/history` for its conversation: docs/session-history.md,
+"Codex") is not for the desktop app.
 
 **Sensitive routes.** Every route that answers a question for the person
 or widens access is called only from a `feat::Confirm` the core draws

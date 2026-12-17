@@ -107,6 +107,101 @@ impl App {
         }
     }
 
+    /// One report from `sandbox` (its identity, from its token), a sandbox
+    /// of `kind`: folded into the session record the hooks feed
+    /// ([`agents::AgentBook::apply_report`]). The title and the reply are
+    /// conversation text: masked with the person's anonymise rules on the way
+    /// in (else the built-in shapes), never kept raw (not in the hook log
+    /// either) and never logged: counts at most.
+    pub fn ingest_report(&self, sandbox: &SandboxRef, kind: sbxw_core::agent_kind::AgentKind, report: &agents::Report<'_>) {
+        tracing::debug!(
+            "report: sandbox={sandbox} agent={kind} event={} title={} reply={} chars",
+            report.event.as_str(),
+            report.title.map_or(0, str::len),
+            report.reply.map_or(0, str::len)
+        );
+        // Started where sbxw attaches its agent: the terminal's, as far as
+        // a working directory says. Anything else is not known, never a
+        // client's: a report carries no evidence of one.
+        let workspace = self.store.workspace(sandbox);
+        let at_workspace = match (report.cwd, workspace.as_ref().and_then(|p| p.to_str())) {
+            (Some(c), Some(w)) => !c.is_empty() && !w.is_empty() && c.trim_end_matches('/') == w.trim_end_matches('/'),
+            _ => false,
+        };
+        let origin = if at_workspace { SessionOrigin::Tty } else { SessionOrigin::Unknown };
+        let rules = self.anonymise_rules().unwrap_or_default();
+        let has_pty = self.sessions.is_live(&SessionKey::agent(sandbox));
+        let infos = self.agents.lock().unwrap().apply_report(&sandbox.to_string(), kind, report, origin, &rules, has_pty, now_ms());
+        for info in infos {
+            self.send(Event::Session(info));
+        }
+    }
+
+    /// Why sbxw types nothing into `sandbox`'s sessions, as the sentence to
+    /// show, or `None` when it may: the sandbox's agent is one sbxw runs and
+    /// lacks `session_input` (Codex). An agent sbxw does not run is typed
+    /// into as before: nothing is known of it.
+    pub fn session_input_refusal(&self, sandbox: &SandboxRef) -> Option<String> {
+        self.kind_of(sandbox).and_then(|k| k.refusal(sbxw_core::agent_kind::Feature::SessionInput))
+    }
+
+    /// Keep the program that reports a sandbox's sessions running, for the
+    /// sandboxes `sbx ls` just listed running (`running`, as refs): each is
+    /// looked at once per run, and one whose agent has such a program
+    /// (Codex) is asked to start it, once ([`Self::follow_start`]). A
+    /// sandbox that stopped is forgotten, so its next run asks again; a
+    /// daemon restart asks once more, which starts nothing twice. Claude
+    /// Code sandboxes cost one record read per run and no sbx call. Never a
+    /// sandbox that is not listed running: `sbx exec` would start it. An
+    /// empty list is a failed `sbx ls`: nothing is done.
+    pub(crate) async fn follow_tick(&self, running: &[String]) {
+        if running.is_empty() {
+            return;
+        }
+        let due: Vec<SandboxRef> = {
+            let mut seen = self.follow.lock().unwrap();
+            seen.retain(|sb, _| running.contains(&sb.to_string()));
+            let new: Vec<SandboxRef> = running.iter().filter_map(|r| SandboxRef::parse(r).ok()).filter(|sb| !seen.contains_key(sb)).collect();
+            new.into_iter()
+                .filter(|sb| {
+                    // The record alone: a Codex sandbox sbxw did not create
+                    // has no token and no program to start.
+                    let follows = self.store.get(sb).agent.reports_by_program();
+                    seen.insert(sb.clone(), follows);
+                    follows
+                })
+                .collect()
+        };
+        for sb in due {
+            self.follow_start(&sb).await;
+        }
+    }
+
+    /// After the tooling batch of a bring-up wrote the program into a
+    /// running sandbox: start it now, whatever an earlier pass found (the
+    /// file may not have been there yet).
+    pub(crate) async fn follow_after_tooling(&self, sandbox: &SandboxRef) {
+        self.follow.lock().unwrap().insert(sandbox.clone(), true);
+        self.follow_start(sandbox).await;
+    }
+
+    /// One `sbx exec` of the launcher ([`sbxw_core::tooling::codex_follow_launcher`]):
+    /// it starts the program detached unless it runs already or is not
+    /// installed. A failure is logged and not retried: the next run of the
+    /// sandbox, or its next bring-up, asks again.
+    async fn follow_start(&self, sandbox: &SandboxRef) {
+        let launcher = sbxw_core::tooling::codex_follow_launcher();
+        let out = match self.sbx_for(sandbox).await {
+            Ok(sbx) => sbx.exec(&sandbox.name, &["sh", "-c", &launcher], None).await,
+            Err(e) => Err(e),
+        };
+        match out {
+            Ok(out) if out.success() => tracing::info!("'{sandbox}': the program that reports its sessions is {}", out.stdout_str().trim()),
+            Ok(out) => tracing::warn!("'{sandbox}': could not start the program that reports its sessions: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) => tracing::warn!("'{sandbox}': could not start the program that reports its sessions: {e:#}"),
+        }
+    }
+
     /// The model a session's status line reports. Broadcast only when it
     /// changes (the person switched with `/model`, or the first report).
     pub fn report_session_model(&self, sandbox: &SandboxRef, session_id: &str, model: ModelReport) {
@@ -241,6 +336,10 @@ impl App {
     /// [`ANSWER_TAKEN_WITHIN`], or [`AnswerError::NotTaken`]: a caller never
     /// reports success for keys Claude Code did not take.
     pub async fn answer(self: &Arc<Self>, sandbox: &SandboxRef, kind: SessionKind, answers: Vec<Vec<u32>>) -> Result<(), AnswerError> {
+        // An agent sbxw types nothing into has no question to answer.
+        if let Some(why) = self.session_input_refusal(sandbox) {
+            return Err(AnswerError::Ambiguous(why));
+        }
         let Some(session) = self.sessions.live(&SessionKey::new(sandbox.clone(), kind)) else {
             return Err(AnswerError::NoSession);
         };

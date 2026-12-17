@@ -1051,7 +1051,12 @@ impl App {
 
     /// Why the phone can only read `sb`, if it can: the existing rules,
     /// looked at ahead (`can_type_into`, a live terminal of sbxw's).
-    pub(super) fn remote_read_only(&self, sb: &SandboxRef) -> Option<&'static str> {
+    pub(crate) fn remote_read_only(&self, sb: &SandboxRef) -> Option<&'static str> {
+        // An agent sbxw types nothing into (Codex): the word of the feature
+        // it lacks, whatever its sessions and terminal.
+        if self.session_input_refusal(sb).is_some() {
+            return Some(sbxw_core::agent_kind::Feature::SessionInput.as_str());
+        }
         if self.agents.lock().unwrap().can_type_into(&sb.to_string()).is_err() {
             return Some("several_sessions");
         }
@@ -1265,6 +1270,13 @@ impl App {
             M::Command => Reason::Command,
             M::Control => Reason::Control,
         };
+        // Nothing is typed into an agent that takes no typing from sbxw
+        // (Codex): refused with the feature's sentence, before a file is
+        // copied or a word is masked.
+        if let Some(why) = self.session_input_refusal(sb) {
+            self.remote_record(d, Kind::Refused);
+            return Err(Refusal::Conflict(why));
+        }
         let files = !attachments.is_empty();
         let words = !text.trim().is_empty();
         // A message of files alone has no text of the person's to check;

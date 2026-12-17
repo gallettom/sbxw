@@ -387,6 +387,11 @@ impl App {
                 Some(s) if now.saturating_sub(s.event_ms) < SETTLE_MS => continue,
                 _ => {}
             }
+            // The fixed line is typed: never into an agent that takes no
+            // typing from sbxw (Codex).
+            if self.session_input_refusal(&sandbox).is_some() {
+                continue;
+            }
             let session = match self.inbox_idle_session(&sandbox, &to) {
                 Ok(s) => s,
                 Err(why) => {

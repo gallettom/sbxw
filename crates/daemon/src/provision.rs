@@ -906,6 +906,7 @@ impl App {
         // no threads).
         let jarvis = crate::svc::jarvis_sandbox::is_jarvis_name(name);
         let claude_tooling = has(Feature::ClaudeTooling);
+        let follows = agent.is_some_and(AgentKind::reports_by_program);
         let batch = match claude_tooling {
             true => {
                 let batch = Tooling::new()
@@ -928,7 +929,10 @@ impl App {
             // Another agent: the token only. Everything else of the batch is
             // written into Claude Code's own files (its settings, its hooks,
             // its status line, its trust entry, its commands), and sbxw
-            // writes nothing into another agent's.
+            // writes nothing into another agent's. One whose sessions a
+            // program of sbxw's reports (Codex) gets that program too: a
+            // file of sbxw's own, beside the token.
+            false if follows => Tooling::new().agent_token(&token).codex_follow(&agent_port),
             false => Tooling::new().agent_token(&token),
         };
         if up {
@@ -953,6 +957,11 @@ impl App {
                 Ok(outcome) => {
                     for (piece, e) in &outcome.failed {
                         run.warn(format!("{}: {e}", tooling::consequence(piece)));
+                    }
+                    // The program that reports a Codex sandbox's sessions,
+                    // just written: started unless it runs already.
+                    if follows && outcome.error(tooling::piece::CODEX_FOLLOW).is_none() {
+                        self.follow_after_tooling(name).await;
                     }
                 }
                 Err(e) if kits::node_missing(&format!("{e:#}")) => run.warn(format!(
@@ -3345,12 +3354,20 @@ mod tests {
         let rec = app.store.get(sb("cx"));
         assert_eq!((rec.agent, rec.chrome, rec.remote_control), (AgentKind::Codex, false, false));
         assert_eq!(rec.config_snapshot.as_deref().map(|c| c.agent), Some(AgentKind::Codex), "later attaches run with Codex's environment");
-        // The tooling: the token only. Nothing of Claude Code's settings,
-        // hooks, status line, trust entry or commands, and nothing of Codex's.
+        // The tooling: the token and the program that reports its sessions
+        // (the Codex plan, S3), two files of sbxw's own. No piece of Claude
+        // Code's settings, hooks, status line, trust entry or commands, and
+        // none that writes a file of Codex's.
         let token = rec.token.clone().unwrap();
+        let port = app.agent_port_for(&sb("cx")).await.unwrap();
+        let codex_batch = Tooling::new().agent_token(&token).codex_follow(&port);
+        assert_eq!(codex_batch.names(), [tooling::piece::TOKEN, tooling::piece::CODEX_FOLLOW]);
         let scripts: Vec<String> = fake.stdins.lock().unwrap().iter().map(|s| String::from_utf8_lossy(s).into_owned()).collect();
-        assert_eq!(scripts, [Tooling::new().agent_token(&token).script()], "the token and nothing else");
-        assert!(scripts.iter().all(|s| !s.contains(".claude") && !s.contains(".codex") && !s.contains("statusLine") && !s.contains("hooks")), "{scripts:?}");
+        assert_eq!(scripts, [codex_batch.script()], "the token, the program and nothing else");
+        // Then the program is started: one launcher call, after the batch.
+        let launches = |log: &[String], name: &str| log.iter().filter(|c| c.starts_with(&format!("exec {name} -- sh -c ")) && c.contains(tooling::CODEX_FOLLOW_COMMAND)).count();
+        let at = |w: &str| log.iter().position(|c| c.starts_with(w)).unwrap_or_else(|| panic!("{w}: {log:?}"));
+        assert!(launches(&log, "cx") == 1 && at("exec -i cx -- node -") < at("exec cx -- sh -c "), "{log:?}");
 
         // The same command as a Claude Code sandbox of the same request,
         // but for the agent's word and Claude Code's model variable.
@@ -3416,9 +3433,32 @@ mod tests {
         assert!(fake.log().iter().all(|c| !c.starts_with("rm")), "{:?}", fake.log());
         assert_eq!((app.store.get(sb("cx")).agent, app.store.get(sb("cl")).agent), (AgentKind::Codex, AgentKind::Claude));
         assert_eq!(app.store.get(sb("cl")).config_snapshot.as_deref().map(|c| c.agent), Some(AgentKind::Claude), "its attaches stay Claude Code's");
-        // Each reuse of the Codex sandbox wrote the token again and no more.
+        // Each reuse of the Codex sandbox wrote the token and the program
+        // again and no more, and asked for its start once more (the
+        // launcher starts nothing twice). The Claude Code sandbox: never.
         let last = String::from_utf8_lossy(fake.stdins.lock().unwrap().last().unwrap()).into_owned();
-        assert_eq!(last, Tooling::new().agent_token(&token).script());
+        assert_eq!(last, codex_batch.script());
+        assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (3, 0), "{:?}", fake.log());
+        let claude_scripts = fake.stdins.lock().unwrap().iter().filter(|s| String::from_utf8_lossy(s).contains("codex-follow")).count();
+        assert_eq!(claude_scripts, 3, "the program is in the Codex batches only");
+        // The pass over running sandboxes (every 15 s): a running Codex
+        // sandbox is asked once per run, a Claude Code one never, and one
+        // that is not listed running never (`sbx exec` would start it).
+        let running = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        app.follow_tick(&running(&["cx", "cl"])).await;
+        assert_eq!(launches(&fake.log(), "cx"), 3, "its bring-up asked already");
+        app.follow.lock().unwrap().clear(); // a daemon restart
+        for _ in 0..3 {
+            app.follow_tick(&running(&["cx", "cl"])).await;
+        }
+        assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (4, 0), "once, however many passes");
+        app.follow_tick(&[]).await; // a failed `sbx ls`: nothing forgotten
+        app.follow_tick(&running(&["cx", "cl"])).await;
+        assert_eq!(launches(&fake.log(), "cx"), 4);
+        app.follow_tick(&running(&["cl"])).await; // it stopped
+        assert_eq!(launches(&fake.log(), "cx"), 4, "never a sandbox that is not running");
+        app.follow_tick(&running(&["cx", "cl"])).await; // and runs again
+        assert_eq!((launches(&fake.log(), "cx"), launches(&fake.log(), "cl")), (5, 0), "asked again at its next run");
         // A Claude-only thing asked of the existing Codex sandbox is refused
         // the same, though the request did not name Codex.
         let e = app.provision(BringUp { chrome: true, ..agent_request(&ws, "cx", cfg(), None) }, None).await.unwrap_err();
