@@ -809,5 +809,38 @@ mod tests {
         r.rt.key(KeyEvent { key: Key::Down, mods: rune::Mods::default() });
         r.rt.frame(0.016);
         r.rt.update(|_, tx| assert_eq!(tx.focused(), Some("rail-network")));
+
+        // Templates and disk: the Templates dialog's own entry, after Kits in
+        // the configure zone; the zone's other entries keep their order.
+        let mut r = Rig::new(&["a"], 1284.0, 816.0);
+        r.rt.state.rects.rail = Some([0.0, 0.0, W, 2000.0]);
+        let (_, bottom) = r.rt.state.rail_layout_keys();
+        let bottom: Vec<&str> = bottom.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(bottom, ["rail-mcp", "rail-skills", "rail-kits", "rail-templates", "rail-setup", "jarvis-toggle"]);
+        let t = r.rt.state.rail_entries().1.into_iter().find(|e| e.key == "rail-templates").unwrap();
+        assert_eq!((t.help.as_str(), t.icon.as_str(), t.zone, t.order), ("Templates and disk\nTemplates, disk usage and volumes", "copy", Some(Zone::Configure), 40));
+        // The palette finds it by each of its words, and runs the same intent with no sandbox.
+        for q in ["templates", "disk", "volumes"] {
+            r.rt.state.palette_open();
+            r.rt.state.palette.as_mut().unwrap().edit = rune::TextEdit::new(q);
+            let hit = r.rt.state.palette_shown().into_iter().find(|c| c.id == "rail-templates").unwrap_or_else(|| panic!("the palette does not find it by {q}"));
+            assert!(matches!(&hit.run, palette::Run::Intents(v) if v.len() == 1 && v[0].0 == "templates_show" && v[0].1 == serde_json::json!({})), "{q}");
+        }
+        r.rt.state.palette = None;
+        // Pressed: the dialog opens with no sandbox preselected and its data
+        // read; pressed again, it closes.
+        r.settle();
+        super::super::tests::tap(&mut r.rt, "rail-templates");
+        for _ in 0..10 {
+            r.rt.frame(0.016);
+        }
+        let s = &r.rt.state;
+        assert_eq!(s.feats.modal.as_ref().map(|m| (m.0.as_str(), m.1.clone())), Some(("templates", J::Null)), "no sandbox preselected");
+        for k in ["templates", "disk_usage", "volumes"] {
+            assert!(s.feats.data.get(k).is_some_and(|v| !v.is_null()), "{k} read");
+        }
+        assert!(s.rail_entries().1.iter().any(|e| e.key == "rail-templates" && e.on), "lit while it shows");
+        super::super::tests::tap(&mut r.rt, "rail-templates");
+        assert!(r.rt.state.feats.modal.is_none(), "a second press closes it");
     }
 }
