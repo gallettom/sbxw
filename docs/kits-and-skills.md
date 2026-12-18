@@ -442,8 +442,32 @@ this is for what lives outside it.
 
 Since sbx 0.56 this storage belongs to the sandbox name and survives `sbx rm`
 (so `sbxw rm` too). List it with `sbx volume ls` and remove it with
-`sbx volume rm`: sbxw removes no volume itself, and says both commands when it
-creates a sandbox with `volumes`.
+`sbx volume rm`; sbxw says both commands when it creates a sandbox with
+`volumes`. sbxw removes no volume on its own: not at `sbxw rm`, not at a
+recreation.
+
+The daemon lists and removes them when a person asks (`GET /api/volumes`,
+`POST /api/volumes/rm`, this machine only, sbx 0.56 or newer). The list asks
+`sbx volume ls -q --sandbox <name>` for every name sbxw wrote a volumes kit
+for, a removed sandbox's included, and for every existing sandbox whose
+configuration asks for volumes. A removal runs `sbx volume rm -f` and is
+refused while the sandbox exists (sbx removes a volume only once its sandbox is
+gone) and for a name sbx does not list for that sandbox. The data cannot be
+recovered. Once no volume is left for a name, sbxw deletes its
+`<name>-volumes` kit folder.
+
+## Kits that wait for a recreation
+
+sbx 0.56 deprecates `sbx kit add`, and some kits were never added to an
+existing sandbox (they declare what only a creation applies). A sandbox's row
+in `GET /api/sandboxes` lists them as `kits_pending`: the kits the
+configuration of its last bring-up names that sbxw's record does not hold as
+applied. No sbx call is made for it, so a kit applied outside sbxw counts as
+pending until the next bring-up sees it, and a kit added to `sbxw.toml` since
+the last bring-up shows only after the next one. Recreating the sandbox
+(`POST /api/sandboxes/:name/recreate`) applies them; with `{"snapshot": "<tag>"}`
+a template of the sandbox is saved first, and nothing is removed when that save
+fails. sbxw never starts a recreation itself.
 
 ## Kit folders (host mounts)
 
