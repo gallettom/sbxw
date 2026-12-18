@@ -112,6 +112,19 @@ pub fn unusable_refusal(name: &str) -> String {
     format!("sbx lists '{name}' as unusable: sbxw does not start it, type into it or bring it up. Save a template of it first if you need what it holds, then remove it.")
 }
 
+/// The refusal of a template save of a sandbox sbx lists as unusable, asked
+/// on its own or before a recreation. sbxw takes a sandbox's secrets out of
+/// a template by running commands in it, which needs it started; an
+/// unusable one is never started. The person decided (2026-12-18) that
+/// sbxw then saves nothing: the command is theirs to run.
+pub fn unusable_save_refusal(name: &str, tag: &str) -> String {
+    format!(
+        "sbxw does not save a template of '{name}': sbx lists it as unusable, and sbxw cannot start it to take its secrets out first. \
+         To keep what it holds, run `sbx template save {name} {tag}` yourself, then remove it. \
+         That template holds the sandbox's sbxw token and its agent's sign-in: keep it to yourself."
+    )
+}
+
 /// `sbx volume ls -q --sandbox NAME` (0.56): the names of the local volumes
 /// that belong to a sandbox name, one per line. The only form read: the
 /// table and the JSON were never seen.

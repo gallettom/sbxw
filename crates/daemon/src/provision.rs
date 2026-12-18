@@ -516,6 +516,11 @@ impl App {
             })
             .await;
         let existed = initial.is_some();
+        // A sandbox sbx lists as unusable (0.57) is never brought up: nothing
+        // is recorded, applied or started for it.
+        if initial.as_ref().is_some_and(|i| i.is_unusable()) {
+            bail!("{}", sbxw_sbx::unusable_refusal(&req.name.to_string()));
+        }
         // An existing sandbox keeps its creation workspace: sbx cannot move its
         // mount. Recording another directory would point the Project panel, env
         // and config at the wrong project, so refuse it before anything changes.
@@ -2746,6 +2751,9 @@ mod tests {
         assert!(w.iter().any(|w| w.contains("cannot apply kit")), "{w:?}");
         assert_eq!(adds(), 1);
         assert!(details().iter().any(|d| d.starts_with("applying kit")) && !details().contains(&KIT_ADD_RETIRING.to_string()), "{:?}", details());
+        // The row names the kit as pending, from the record this bring-up left.
+        let pending = |items: Vec<crate::svc::sandboxes::SandboxItem>| items.into_iter().find(|i| i.name == "myapp").unwrap().kits_pending;
+        assert_eq!(pending(app.sandboxes().await), [kit.to_string_lossy().into_owned()]);
         let w = app.provision(req(), None).await.unwrap();
         assert!(w.iter().any(|w| w.contains("still waits for 'myapp' to be recreated")), "still said: {w:?}");
         assert_eq!(adds(), 1, "sbx is not asked the same question again");
@@ -3631,7 +3639,7 @@ mod tests {
         // Recreate and Duplicate use the recorded kind, not a file read
         // again: the record's config names no agent here.
         app.store.update(sb("cx"), |r| r.config_snapshot = Some(Box::new(cfg()))).unwrap();
-        app.recreate(&sb("cx")).await.unwrap();
+        app.recreate(&sb("cx"), None).await.unwrap();
         assert!(fake.log().iter().any(|c| c.starts_with("rm") && c.ends_with(" cx")), "{:?}", fake.log());
         let again = creates("cx");
         assert!(again.len() == 2 && again[1].starts_with("create codex "), "{again:?}");

@@ -177,12 +177,28 @@ impl App {
         // The two kinds that start a stopped sandbox: `sbx run` and `sbx exec`
         // (threads release ports in `ensure_running_for_thread`).
         let late = matches!(key.kind, SessionKind::Agent).then(|| self.timing_begin(&sandbox, timings::step::ATTACH_LS)).flatten();
+        // One `sbx ls` for the kinds that start the sandbox themselves; a
+        // thread's goes through `ensure_running_for_thread`, which asks too.
+        let asked = match &key.kind {
+            SessionKind::Agent | SessionKind::Bash | SessionKind::KitAdd => true,
+            SessionKind::ThreadBash(thread) => self.is_same_worktree(&sandbox, thread),
+            _ => false,
+        };
+        let row = match asked {
+            true => sbx.lookup(&sandbox.name).await,
+            false => None,
+        };
         let running = match key.kind {
-            SessionKind::Agent | SessionKind::Bash => Some(sbx.is_running(&sandbox.name).await),
+            SessionKind::Agent | SessionKind::Bash => Some(row.as_ref().is_some_and(|i| i.is_running())),
             _ => None,
         };
         if let Some(late) = late {
             self.timing_end(late, None);
+        }
+        // No session opens in a sandbox sbx lists as unusable (0.57): the
+        // open would start it, and typing into it goes through here.
+        if row.as_ref().is_some_and(|i| i.is_unusable()) {
+            bail!("{}", sbxw_sbx::unusable_refusal(&sandbox.to_string()));
         }
         if running == Some(false) {
             self.release_busy_ports(&sandbox, &cfg).await;
@@ -372,8 +388,13 @@ impl App {
     /// a failure is an error, not a pane that dies.
     pub async fn ensure_running_for_thread(self: &Arc<Self>, sandbox: &SandboxRef) -> Result<()> {
         let sbx = self.sbx_for(sandbox).await?;
-        if sbx.is_running(&sandbox.name).await {
+        let row = sbx.lookup(&sandbox.name).await;
+        if row.as_ref().is_some_and(|i| i.is_running()) {
             return Ok(());
+        }
+        // Never started: sbx lists it as unusable (0.57).
+        if row.as_ref().is_some_and(|i| i.is_unusable()) {
+            bail!("{}", sbxw_sbx::unusable_refusal(&sandbox.to_string()));
         }
         tracing::info!("'{sandbox}' is stopped — starting it for a thread");
         self.release_busy_ports(sandbox, &self.config_for(sandbox).await).await;

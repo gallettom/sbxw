@@ -63,6 +63,20 @@ pub struct SandboxItem {
     /// Made by an sbx older than 0.51: it keeps running, but takes no kit
     /// until it is recreated (`sbx inspect` records no creator version).
     pub old_sbx: bool,
+    /// The kits its configuration names that sbxw's record does not hold as
+    /// applied, as the configuration names them ([`App::kits_pending`]): a
+    /// recreation applies them. From the record alone, no sbx call. Absent
+    /// when there is none, and for a sandbox on a remote host.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kits_pending: Vec<String>,
+    /// sbx lists it as unusable (0.57): its status text holds that word,
+    /// and nothing else is read as such. sbxw never starts it, opens a
+    /// session in it or brings it up; it can be removed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unusable: bool,
+    /// The advice that goes with `unusable`, one sentence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unusable_why: Option<&'static str>,
     /// On a remote host that cannot be reached since then (unix seconds):
     /// `status` is the last one seen, and actions are refused.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -219,6 +233,17 @@ impl App {
         }
     }
 
+    /// The kits `rec`'s configuration names that the record does not hold
+    /// as applied: the configuration is the one of the last bring-up (the
+    /// file is not read again), and the record is what sbxw applied at
+    /// creation or by `kit add`. Asks sbx nothing, so a kit applied outside
+    /// sbxw counts as pending until a bring-up sees it in `sbx inspect`.
+    /// Empty for a record without a configuration.
+    pub fn kits_pending(&self, rec: &crate::store::SandboxRecord) -> Vec<String> {
+        let Some(cfg) = &rec.config_snapshot else { return Vec::new() };
+        sbxw_core::kits::pending_kits(&cfg.kits, &crate::bundled::references(&self.store.paths, &cfg.kits), &rec.kits)
+    }
+
     pub async fn sandboxes(&self) -> Vec<SandboxItem> {
         let items = self.list_sandboxes().await;
         self.note_agents(&items);
@@ -265,7 +290,11 @@ impl App {
             })
             .map(|(s, rec, chat)| {
                 let (agent_label, unsupported) = agent_row(&rec, &s.agent);
+                let unusable = s.is_unusable();
                 SandboxItem {
+                    kits_pending: self.kits_pending(&rec),
+                    unusable,
+                    unusable_why: unusable.then_some(sbxw_sbx::UNUSABLE_WHY),
                     approvals: pending_for(&s.name),
                     kits_waiting: waiting_for(&s.name),
                     chat,
@@ -329,7 +358,11 @@ impl App {
                             let _ = self.store.update(&sb, |r| r.last_status = Some(st));
                         }
                         let (agent_label, unsupported) = agent_row(&rec, &s.agent);
+                        let unusable = s.is_unusable();
                         out.push(SandboxItem {
+                            kits_pending: vec![],
+                            unusable,
+                            unusable_why: unusable.then_some(sbxw_sbx::UNUSABLE_WHY),
                             name: sb.to_string(),
                             agent: s.agent,
                             agent_label,
@@ -359,6 +392,9 @@ impl App {
                         // Not asked: what sbxw recorded it was created with.
                         let (agent_label, unsupported) = agent_row(&rec, rec.agent.sbx_agent());
                         out.push(SandboxItem {
+                            kits_pending: vec![],
+                            unusable: false,
+                            unusable_why: None,
                             name: sb.to_string(),
                             agent: rec.agent.sbx_agent().into(),
                             agent_label,
@@ -571,13 +607,18 @@ impl App {
         let Some(row) = sbx.lookup(&name.name).await else {
             bail!("no sandbox named '{name}'");
         };
+        // The one place that decides a save of an unusable sandbox: it would
+        // have to be started to take its secrets out, and it never is.
+        if row.is_unusable() {
+            bail!("{}", sbxw_sbx::unusable_save_refusal(name.name.as_str(), tag));
+        }
         // Only from Claude Code: a template must never carry a sign-in, and
         // where another agent keeps its one is not verified.
         if let Some(why) = crate::provision::template_refusal(crate::provision::existing_kind(&self.store.get(name), &row.agent), &row.agent) {
             bail!("{why}");
         }
         let mut warnings = Vec::new();
-        if !sbx.is_running(&name.name).await {
+        if !row.is_running() {
             sbx.run_detached(&name.name).await.context("starting the sandbox to take its secrets out")?;
             if !sbx.wait_until_running(&name.name, std::time::Duration::from_secs(60)).await {
                 bail!("'{name}' did not come up — nothing was saved");
@@ -692,11 +733,18 @@ impl App {
     }
 
     /// Remove a sandbox and create it again from what sbxw recorded: workspace,
-    /// config, mounts and Remote Control choice. For one an older sbx made,
-    /// which takes no kit until then. Anything outside the workspace mount is
-    /// lost; the caller asked the person first. A chat is refused: its
-    /// workspace goes with it.
-    pub async fn recreate(self: &Arc<Self>, name: &SandboxRef) -> Result<Vec<String>> {
+    /// config and kits, mounts, agent, Remote Control and Chrome choices. For
+    /// one an older sbx made, which takes no kit until then, and for kits sbx
+    /// no longer adds to an existing sandbox. Anything outside the workspace
+    /// mount is lost; the caller asked the person first, and sbxw never
+    /// starts one on its own. A chat is refused: its workspace goes with it.
+    ///
+    /// With `snapshot`, a template of that tag is saved first
+    /// ([`Self::save_template`]), after every refusal of the recreation and
+    /// before anything is removed; a save that fails ends it there. The
+    /// template is kept for the person: nothing is restored from it. Volumes
+    /// stay with the name (`svc::volumes`).
+    pub async fn recreate(self: &Arc<Self>, name: &SandboxRef, snapshot: Option<&str>) -> Result<Vec<String>> {
         let rec = self.store.get(name);
         if rec.chat {
             bail!("'{name}' is a chat: removing it deletes its workspace — start a new chat instead");
@@ -709,6 +757,10 @@ impl App {
         };
         self.sbx_for(name).await?.check_agent(kind).await?;
         let cfg = self.config_for(name).await;
+        let mut saved = Vec::new();
+        if let Some(tag) = snapshot {
+            saved = self.save_template(name, tag).await.map_err(|e| anyhow!("Nothing was removed: the snapshot '{}' could not be saved: {e:#}", tag.trim()))?;
+        }
         tracing::info!("recreating '{name}' on {} (agent {kind})", ws.display());
         self.remove(std::slice::from_ref(name)).await?;
         let mut req = self.bring_up_request(name.clone(), ws, cfg, vec![], false, Consent::Checked(vec![]));
@@ -723,9 +775,9 @@ impl App {
         req.remote_control = rec.remote_control;
         req.chrome = rec.chrome;
         req.carve = rec.carve.map(|c| c.extra).unwrap_or_default();
-        let mut warnings = self.provision(req, None).await?;
-        warnings.extend(self.add_folders_again(name, &added).await);
-        Ok(warnings)
+        saved.extend(self.provision(req, None).await?);
+        saved.extend(self.add_folders_again(name, &added).await);
+        Ok(saved)
     }
 
     /// The island's composer and the chat dock: type into a chat agent,
@@ -1541,7 +1593,9 @@ mod tests {
             Some("ls") => Output::ok(
                 r#"[{"name":"old","agent":"claude","status":"running"},
                     {"name":"new","agent":"claude","status":"running","effective_working_dir":"/w/packages/api\u0007"},
-                    {"name":"theirs","agent":"claude","status":"running"}]"#,
+                    {"name":"theirs","agent":"claude","status":"running"},
+                    {"name":"broken","agent":"claude","status":"Unusable (network missing)"},
+                    {"name":"odd","agent":"claude","status":"error"}]"#,
             ),
             Some("inspect") if a[1] == "new" => Output::ok(r#"{"name":"new","kits":[],"created_version":"v0.51.0"}"#),
             Some("inspect") => Output::ok(r#"{"name":"old","kits":["/k/codemap"]}"#),
@@ -1559,8 +1613,119 @@ mod tests {
         let row = |n: &str| serde_json::to_value(first.iter().find(|i| i.name == n).unwrap()).unwrap();
         assert_eq!(row("new")["working_dir"], "/w/packages/api");
         assert!(row("old").get("working_dir").is_none() && row("theirs").get("working_dir").is_none());
-        app.sandboxes().await;
-        assert_eq!(fake.log().iter().filter(|c| c.starts_with("inspect")).count(), 2, "once each: {:?}", fake.log());
+        // Unusable (sbx 0.57) is sbx's own word in the status and nothing
+        // else: a status sbxw does not know is not one.
+        assert_eq!(row("broken")["unusable"], true);
+        assert_eq!(row("broken")["unusable_why"], sbxw_sbx::UNUSABLE_WHY);
+        assert_eq!(row("broken")["status"], "Unusable (network missing)", "sbx's text is kept");
+        for n in ["old", "new", "theirs", "odd"] {
+            assert!(row(n).get("unusable").is_none() && row(n).get("unusable_why").is_none(), "{n}");
+        }
+        // The kits a recorded configuration names and the record does not
+        // hold as applied; no key when there is none, no record, or no
+        // recorded configuration.
+        assert!(["old", "new", "theirs", "broken"].iter().all(|n| row(n).get("kits_pending").is_none()));
+        let codemap = app.store.paths.kits().join("codemap").to_string_lossy().into_owned();
+        app.store
+            .update(SandboxRef::parse("new").unwrap(), |r| {
+                r.config_snapshot = Some(Box::new(sbxw_core::config::Config { kits: vec!["sbxw:codemap".into(), "sbxw:rust".into(), "/k/mine".into()], ..Default::default() }));
+                r.kits = vec![codemap];
+            })
+            .unwrap();
+        app.store.update(SandboxRef::parse("old").unwrap(), |r| r.kits = vec!["/k/gone".into()]).unwrap();
+        let second = app.sandboxes().await;
+        let row = |n: &str| serde_json::to_value(second.iter().find(|i| i.name == n).unwrap()).unwrap();
+        assert_eq!(row("new")["kits_pending"], serde_json::json!(["sbxw:rust", "/k/mine"]));
+        assert!(row("old").get("kits_pending").is_none());
+        assert_eq!(fake.log().iter().filter(|c| c.starts_with("inspect")).count(), 2, "once each, and none for the pending kits: {:?}", fake.log());
+        assert!(fake.log().iter().all(|c| c.starts_with("ls ") || c.starts_with("inspect ") || c.starts_with("policy approval ls")), "{:?}", fake.log());
+    }
+
+    /// Rule (sbx 0.57): a sandbox sbx lists as unusable is never started,
+    /// opened, typed into or brought up by sbxw, and sbxw saves no template
+    /// of it (it could not take its secrets out). It can be removed.
+    #[tokio::test]
+    async fn a_sandbox_sbx_lists_as_unusable_is_never_started_opened_brought_up_or_saved() {
+        use sbxw_core::session::{SessionKey, SessionKind};
+        let (d, app, fake) = app_with(|a: &[String]| match a.first().map(String::as_str) {
+            Some("ls") => crate::testing::ls(&[("broken", "unusable"), ("fine", "stopped")]),
+            _ => sbx_answer(a),
+        });
+        let sb = SandboxRef::parse("broken").unwrap();
+        let ws = d.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        app.store.update(&sb, |r| r.workspace = Some(ws.clone())).unwrap();
+        let before = app.store.get(&sb);
+        let refusal = sbxw_sbx::unusable_refusal("broken");
+        assert_eq!(refusal, "sbx lists 'broken' as unusable: sbxw does not start it, type into it or bring it up. Save a template of it first if you need what it holds, then remove it.");
+        let said = |e: anyhow::Error| format!("{e:#}");
+
+        // A bring-up: nothing recorded, applied or started.
+        let req = app.bring_up_request(sb.clone(), ws.clone(), sbxw_core::config::Config::default(), vec![], false, crate::provision::Consent::Checked(vec![]));
+        assert_eq!(said(app.provision(req, None).await.unwrap_err()), refusal);
+        assert_eq!(app.store.get(&sb), before, "nothing recorded");
+        // An open of each kind that would start it, which is also how a line is typed into it.
+        let thread = sbxw_core::ThreadName::parse("api").unwrap();
+        for kind in [SessionKind::Agent, SessionKind::Bash, SessionKind::KitAdd, SessionKind::Thread(thread.clone()), SessionKind::ThreadBash(thread.clone())] {
+            let err = app.open_session(&SessionKey::new(sb.clone(), kind.clone())).await.err().map(said);
+            assert_eq!(err.as_deref(), Some(refusal.as_str()), "{kind:?}");
+        }
+        assert_eq!(app.push_as_person(&sb, SessionKind::Agent, "hello").await, Err(refusal.clone()));
+        // A start for a thread or a plan's CI.
+        assert_eq!(said(app.ensure_running_for_thread(&sb).await.unwrap_err()), refusal);
+        // A template: refused with the command to run by hand, alone or before a recreation.
+        let by_hand = "sbxw does not save a template of 'broken': sbx lists it as unusable, and sbxw cannot start it to take its secrets out first. \
+                       To keep what it holds, run `sbx template save broken rescue:1` yourself, then remove it. \
+                       That template holds the sandbox's sbxw token and its agent's sign-in: keep it to yourself.";
+        assert_eq!(said(app.save_template(&sb, "rescue:1").await.unwrap_err()), by_hand);
+        assert_eq!(said(app.recreate(&sb, Some("rescue:1")).await.unwrap_err()), format!("Nothing was removed: the snapshot 'rescue:1' could not be saved: {by_hand}"));
+        let log = fake.log();
+        assert!(log.iter().all(|c| c.starts_with("ls ") || c.starts_with("--version")), "sbx was only asked what exists: {log:?}");
+
+        // The same doors stay open for a stopped sandbox, and an unusable one can be removed.
+        app.ensure_running_for_thread(&SandboxRef::parse("fine").unwrap()).await.unwrap();
+        app.remove(std::slice::from_ref(&sb)).await.unwrap();
+        assert!(fake.log().iter().any(|c| c.starts_with("rm --force") && c.ends_with(" broken")), "{:?}", fake.log());
+    }
+
+    #[tokio::test]
+    async fn a_recreation_saves_its_snapshot_first_and_stops_when_the_save_fails() {
+        let existing = crate::testing::agent_sbx(Some("0.51.0"), &[("myapp", "claude")]);
+        let (d, app, fake) = app_with(move |a: &[String]| match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["template", "save", _, "bad:1"] => Output::fail(1, "ERROR: the image the sandbox was created from is not in the local store"),
+            _ => existing(a),
+        });
+        let sb = SandboxRef::parse("myapp").unwrap();
+        let ws = d.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        app.store.update(&sb, |r| r.workspace = Some(ws.clone())).unwrap();
+        let at = |log: &[String], what: &str| log.iter().position(|c| c.contains(what)).unwrap_or_else(|| panic!("no `{what}` in {log:?}"));
+
+        // A tag that is not one: refused, and sbx is asked nothing about a template or a removal.
+        for bad in ["", " ", "-f", "a b"] {
+            let e = format!("{:#}", app.recreate(&sb, Some(bad)).await.unwrap_err());
+            assert!(e.starts_with("Nothing was removed: the snapshot") && e.contains("is not a template tag"), "{bad:?}: {e}");
+        }
+        // A save that fails: the sandbox stays.
+        let e = format!("{:#}", app.recreate(&sb, Some("bad:1")).await.unwrap_err());
+        assert!(e.starts_with("Nothing was removed: the snapshot 'bad:1' could not be saved: ") && e.contains("not in the local store"), "{e}");
+        let log = fake.log();
+        assert!(log.iter().any(|c| c.starts_with("template save myapp bad:1")), "{log:?}");
+        assert!(!log.iter().any(|c| c.starts_with("rm ") || c.starts_with("create ")), "nothing removed or created: {log:?}");
+        assert!(app.store.exists(&sb));
+
+        // A save that works: secrets out, template, then the removal and the creation.
+        app.recreate(&sb, Some(" good:1 ")).await.unwrap();
+        let log = fake.log();
+        let save = at(&log, "template save myapp good:1");
+        assert!(log[..save].iter().any(|c| c.starts_with("exec myapp") && c.contains("rm -f /home/agent/.sbxw/token")), "its secrets are taken out first: {log:?}");
+        assert!(save < at(&log, "rm --force") && at(&log, "rm --force") < at(&log, "create claude"), "{log:?}");
+        assert_eq!(log.iter().filter(|c| c.starts_with("template save")).count(), 2, "one save per asked snapshot, none restored: {log:?}");
+        assert!(!log.iter().any(|c| c.starts_with("volume ")), "a recreation touches no volume: {log:?}");
+
+        // Without a snapshot: as before, no template.
+        app.recreate(&sb, None).await.unwrap();
+        assert_eq!(fake.log().iter().filter(|c| c.starts_with("template")).count(), 2);
     }
 
     /// Rule (the Codex plan, S1): which agent a sandbox runs is what sbxw
@@ -1782,7 +1947,7 @@ mod tests {
             r.workspace = Some("/w/chat-1".into());
         })
         .unwrap();
-        let e = app.recreate(&n).await.unwrap_err();
+        let e = app.recreate(&n, None).await.unwrap_err();
         assert!(format!("{e:#}").contains("chat"), "{e:#}");
         assert!(fake.log().iter().all(|c| !c.starts_with("rm")), "nothing removed");
     }

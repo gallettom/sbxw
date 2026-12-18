@@ -839,8 +839,48 @@ async fn duplicate(State(app): S, Path(name): Path<String>, Json(b): Json<Duplic
     Ok(warnings(app.duplicate(&src, new).await?))
 }
 
-async fn recreate(State(app): S, Path(name): Path<String>) -> ApiResult {
-    Ok(warnings(app.recreate(&sandbox(&name)?).await?))
+#[derive(Deserialize, Default)]
+struct RecreateBody {
+    /// A template tag: saved from the sandbox before it is removed.
+    #[serde(default)]
+    snapshot: Option<String>,
+}
+
+/// Remove a sandbox and create it again from sbxw's record. The body is
+/// optional: with `snapshot`, a template of that tag is saved first, and
+/// nothing is removed when the save fails. The answer names the tag saved.
+async fn recreate(State(app): S, Path(name): Path<String>, body: axum::body::Bytes) -> ApiResult {
+    let name = sandbox(&name)?;
+    let snapshot = recreate_snapshot(&body)?;
+    let w = app.recreate(&name, snapshot.as_deref()).await?;
+    let mut fields = json!({});
+    if !w.is_empty() {
+        fields["warnings"] = json!(w);
+    }
+    if let Some(tag) = snapshot {
+        fields["snapshot"] = json!(tag);
+    }
+    Ok(ok_with(fields))
+}
+
+/// The tag a recreation's body asks a snapshot under, checked as the
+/// template save route checks one. An empty body, as every caller sent
+/// before the field existed, asks for none.
+fn recreate_snapshot(body: &[u8]) -> Result<Option<String>, ApiError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let b: RecreateBody = serde_json::from_slice(body).map_err(|e| ApiError::bad(format!("the body is not what a recreation takes: {e}")))?;
+    match b.snapshot {
+        None => Ok(None),
+        Some(tag) => {
+            let tag = policy::clean_arg(&tag, "snapshot")?;
+            if tag.contains(char::is_whitespace) {
+                return Err(ApiError::bad(format!("'{tag}' is not a template tag")));
+            }
+            Ok(Some(tag))
+        }
+    }
 }
 
 async fn stop(State(app): S, Path(name): Path<String>) -> ApiResult {
@@ -2649,6 +2689,21 @@ mod tests {
         let body: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(body, json!({ "ok": true, "name": "chat-1" }));
         assert!(bring_up_answer(Err(anyhow::anyhow!("sbx failed")), json!({})).is_err());
+    }
+
+    #[test]
+    fn a_recreation_body_is_optional_and_its_snapshot_is_a_tag() {
+        let tag = |body: &str| recreate_snapshot(body.as_bytes()).map_err(|e| e.message);
+        // What every caller sent before the field existed.
+        for none in ["", " \n", "{}", r#"{"snapshot":null}"#, r#"{"other":1}"#] {
+            assert_eq!(tag(none), Ok(None), "{none:?}");
+        }
+        assert_eq!(tag(r#"{"snapshot":" myapp-before:1 "}"#), Ok(Some("myapp-before:1".into())));
+        assert_eq!(tag(r#"{"snapshot":""}"#), Err("snapshot is required".into()));
+        assert_eq!(tag(r#"{"snapshot":"--output"}"#), Err("snapshot must not start with '-' — sbx would read it as a flag".into()));
+        assert_eq!(tag(r#"{"snapshot":"a b"}"#), Err("'a b' is not a template tag".into()));
+        assert!(tag("snapshot=x").unwrap_err().starts_with("the body is not what a recreation takes"));
+        assert!(tag(r#"{"snapshot":7}"#).is_err());
     }
 
     fn mcp_body(v: Value) -> Json<McpSaveBody> {
