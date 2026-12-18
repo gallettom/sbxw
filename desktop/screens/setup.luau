@@ -648,12 +648,11 @@ local function secrets_tab(state, d)
       placeholder = "api.example.com, *.example.io" }),
     field("Variable", input{ id = "secret-env", value = state.secret_env or "", on = "secret_env",
       placeholder = "EXAMPLE_API_KEY" }),
-    field("Headers", column{ w = "full", gap = 4,
-      input{ id = "secret-headers", value = state.secret_headers or "", on = "secret_headers", placeholder = "optional: X-Example-Token" },
-      text{ "Leave empty for sbx's default auth headers" .. (defaults ~= "" and (": " .. defaults) or "")
-        .. ". A secret sent in any other header must name it here, or sbx refuses the request.",
-        wrap = true, size = "sm", color = "text-muted", key = "secret-headers-help" },
-    }),
+    field("Headers", input{ id = "secret-headers", value = state.secret_headers or "", on = "secret_headers",
+      placeholder = "optional: X-Example-Token" }),
+    text{ "Leave empty for sbx's default auth headers" .. (defaults ~= "" and (": " .. defaults) or "")
+      .. ". A secret sent in any other header must name it here, or sbx refuses the request.",
+      wrap = true, size = "sm", color = "text-muted", key = "secret-headers-help" },
     row{ w = "full", gap = 8,
       note("The value is typed in the next dialog, drawn by sbxw."),
       spacer{},
