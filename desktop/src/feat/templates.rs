@@ -28,9 +28,29 @@ pub const FEATURE: Feature = Feature {
     intents: INTENTS,
     act,
     on_answer: Some(on_answer),
+    extras: Some(extras),
     standin: Some(standin),
     ..Feature::EMPTY
 };
+
+/// Its direct entry: the rail's configure zone, after Kits (the palette lists
+/// it from the same declaration). It opens the dialog with no sandbox
+/// preselected; the other ways in (a sandbox's menu, Manage, an unusable row)
+/// pass theirs. Volumes of a removed sandbox, disk usage and the saved
+/// templates belong to no sandbox, hence an entry of their own.
+fn extras(_: &Ctx) -> Vec<Extra> {
+    vec![Extra {
+        place: Place::Rail { zone: crate::feat::Zone::Configure, order: 40 },
+        id: "templates".into(),
+        label: "Templates and disk".into(),
+        icon: Some("copy".into()),
+        tone: "neutral".into(),
+        help: "Templates, disk usage and volumes".into(),
+        count: None,
+        // The rail marks it on while the modal shows, and a second press closes it.
+        intent: Some(("templates_show".into(), json!({}))),
+    }]
+}
 
 const INTENTS: &[Spec] = &[
     Spec { name: "templates_show", risk: Risk::Direct, args: &[("sandbox", Arg::Str, false)], doc: "Opens the Templates dialog (saved templates, disk usage, save a sandbox as one); `sandbox`: the one preselected." },

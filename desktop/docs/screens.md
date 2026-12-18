@@ -1925,7 +1925,7 @@ A feature puts an entry in the left rail with `Place::Rail { zone, order }`.
 `zone` is a `feat::Zone`: `Activity` (what happens now: Requests 10,
 Network 20, Team leads 30), `Browse` (views to read: Commits 10,
 Worktrees 20, Files 30) or `Configure` (what is set up: MCP 10, Skills 20,
-Kits 30; Settings is always its last). `order` sorts within the zone, lower
+Kits 30, Templates and disk 40; Settings is always its last). `order` sorts within the zone, lower
 first. The rail draws the activity and browse zones at its top, the
 configure zone at its bottom, Jarvis apart under it, and a hairline between
 two zones (`rail-zone-<zone>`). It is a column on the window's own ground,
@@ -1951,8 +1951,10 @@ extra, `Place::RailStatus("<the entry's id>")`, whose `tone` is the dot
 drawn at the icon's lower right with a dark ring, key `rail-<id>-dot`. Say
 the state in the entry's `help` too: colour is never the only signal.
 
-An entry whose intent is `open_panel {screen}` or `open_modal {screen}` is
-marked on while that screen shows (a tile of its tint and a 2 pt bar of its
+An entry whose intent is `open_panel {screen}` or `open_modal {screen}`, or
+a feature's own opening intent whose screen is named as the entry's `id`
+(Templates and disk: `templates_show`, screen `templates`), is marked on
+while that screen shows (a tile of its tint and a 2 pt bar of its
 colour on the rail's edge, `rail-<id>-on`), and a second press closes a
 panel or an overlay it opened. When the rail is too short for every entry (it holds 18
 at a 720 pt window), the configure zone's entries fold first into one
@@ -2202,9 +2204,22 @@ ready, the core selects the sandbox and opens its agent in a spare pane.
 
 ### templates and a sandbox's lifecycle
 
-Two features without a rail entry: `templates` (`src/feat/templates.rs`, the
-Templates dialog) and `shell` (`src/feat/shell_extras.rs`: the Manage dialog
+Two features: `templates` (`src/feat/templates.rs`, the Templates dialog)
+and `shell` (`src/feat/shell_extras.rs`: the Manage dialog
 `sandbox-actions`, the Recreate with kits dialog `recreate-kits`).
+
+**Its direct entry**: **Templates and disk** (`rail-templates`, icon `copy`,
+help "Templates, disk usage and volumes"), in the rail's configure zone
+after Kits (order 40), declared by the feature's `extras`. It raises
+`templates_show` with no argument: no sandbox preselected (the save form's
+select starts on its usual default), and the templates, disk usage and
+volumes are read as by any other way in. The dialog's content (the volumes
+of a removed sandbox, disk usage, the saved templates) belongs to no
+sandbox, so it is not reached only through one. The palette finds it by its
+label and help (templates, disk, volumes). The other ways in stay: a
+sandbox's menu "Save as template…", Manage's "Save as a template…" and an
+unusable row, each passing its sandbox. A modal: its backdrop covers the
+rail, so Escape or its Close button closes it.
 
 **Templates dialog** (`templates`, `data.templates`, `data.disk_usage`,
 `data.volumes`): the saved templates, saving a sandbox as one, `sbx df`, and
@@ -2220,7 +2235,7 @@ drawn.
 
 | Intent | Arguments | What the core does |
 |---|---|---|
-| `templates_show` | `sandbox` (the one preselected) | Opens the dialog and reads templates, disk usage and volumes again |
+| `templates_show` | `sandbox` (the one preselected; none from the rail's entry) | Opens the dialog and reads templates, disk usage and volumes again |
 | `template_save` | `sandbox`, `tag` (required) | Saves the sandbox as that template; can take minutes |
 | `template_rm` | `tag` (required) | **Risk: approval.** Removes a listed template, after the core's dialog |
 | `disk_usage` | `verbose` (bool) | Reads `sbx df` again |
