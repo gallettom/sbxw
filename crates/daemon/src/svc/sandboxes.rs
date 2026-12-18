@@ -47,6 +47,11 @@ pub struct SandboxItem {
     pub created_at: Option<String>,
     /// Held up with nobody attached (`keep_running`, `sbx run -d`).
     pub detached: bool,
+    /// Where new processes start in the sandbox, as `sbx ls` says it (sbx
+    /// 0.57, `effective_working_dir`): cleaned and bounded by
+    /// [`sbxw_sbx::parse_ls_json`]. Absent when sbx names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
     /// Created for Remote Control: its agent logs in to claude.ai itself.
     pub remote_control: bool,
     /// Requests sbx waits for a person to decide for this sandbox (`sbx policy
@@ -274,6 +279,7 @@ impl App {
                     status: s.status,
                     created_at: s.created_at,
                     detached: s.detached,
+                    working_dir: s.working_dir,
                     unreachable_since: None,
                     model: None,
                     model_name: None,
@@ -333,6 +339,7 @@ impl App {
                             chat: false,
                             created_at: s.created_at,
                             detached: s.detached,
+                            working_dir: s.working_dir,
                             remote_control: rec.remote_control,
                             old_sbx: rec.created_by_sbx.as_deref() == Some(""),
                             kits_waiting: self.kit_approvals.lock().unwrap().get(&sb).map(Vec::len).unwrap_or(0),
@@ -361,6 +368,7 @@ impl App {
                             chat: false,
                             created_at: None,
                             detached: false,
+                            working_dir: None,
                             remote_control: rec.remote_control,
                             old_sbx: rec.created_by_sbx.as_deref() == Some(""),
                             kits_waiting: 0,
@@ -1529,7 +1537,12 @@ mod tests {
     #[tokio::test]
     async fn which_sbx_made_a_sandbox_is_asked_once_and_an_old_one_is_marked() {
         let (_d, app, fake) = app_with(|a: &[String]| match a.first().map(String::as_str) {
-            Some("ls") => crate::testing::ls(&[("old", "running"), ("new", "running"), ("theirs", "running")]),
+            // "new" as sbx 0.57 lists it, with where new processes start.
+            Some("ls") => Output::ok(
+                r#"[{"name":"old","agent":"claude","status":"running"},
+                    {"name":"new","agent":"claude","status":"running","effective_working_dir":"/w/packages/api\u0007"},
+                    {"name":"theirs","agent":"claude","status":"running"}]"#,
+            ),
             Some("inspect") if a[1] == "new" => Output::ok(r#"{"name":"new","kits":[],"created_version":"v0.51.0"}"#),
             Some("inspect") => Output::ok(r#"{"name":"old","kits":["/k/codemap"]}"#),
             _ => sbx_answer(a),
@@ -1541,6 +1554,11 @@ mod tests {
         let old = |items: &[super::SandboxItem], n: &str| items.iter().find(|i| i.name == n).unwrap().old_sbx;
         assert!(old(&first, "old") && !old(&first, "new"));
         assert!(!old(&first, "theirs"), "a sandbox sbxw has no record of is not asked");
+        // The row serves the working directory when sbx gives one, cleaned,
+        // and has no such key otherwise.
+        let row = |n: &str| serde_json::to_value(first.iter().find(|i| i.name == n).unwrap()).unwrap();
+        assert_eq!(row("new")["working_dir"], "/w/packages/api");
+        assert!(row("old").get("working_dir").is_none() && row("theirs").get("working_dir").is_none());
         app.sandboxes().await;
         assert_eq!(fake.log().iter().filter(|c| c.starts_with("inspect")).count(), 2, "once each: {:?}", fake.log());
     }

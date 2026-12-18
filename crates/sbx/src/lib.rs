@@ -93,6 +93,14 @@ pub const MOUNT_SINCE: (u32, u32, u32) = (0, 54, 0);
 /// ([`agent_since`]).
 pub const CODEX_SINCE: (u32, u32, u32) = (0, 55, 0);
 
+/// The release that deprecates `sbx kit add`: "In the future, you will only
+/// be able to add kits when creating sandboxes" (its release notes). The
+/// command still works; sbxw keeps using it and says it is going away.
+pub const KIT_ADD_DEPRECATED_SINCE: (u32, u32, u32) = (0, 56, 0);
+
+/// Longest working directory kept from `sbx ls`, in characters.
+pub const WORKING_DIR_LIMIT: usize = 1024;
+
 /// `sbx exec`'s status when it could not run the command (no such sandbox).
 /// A stopped sandbox is not that: `exec` starts it first, so callers that must
 /// not wake one check `is_running` first.
@@ -368,6 +376,11 @@ pub struct SandboxInfo {
     pub created_at: Option<String>,
     /// Running with nobody attached (`sbx run -d`).
     pub detached: bool,
+    /// Where new processes start in the sandbox (`effective_working_dir`,
+    /// sbx 0.57, a local sandbox's JSON row when sbx knows it). Absent from
+    /// an older sbx. Cleaned as [`parse_ls_json`] says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
 }
 
 impl SandboxInfo {
@@ -391,7 +404,9 @@ impl SandboxInfo {
 }
 
 /// `sbx ls --format json`: a bare array of snake_case rows; `None` when
-/// `raw` is not that.
+/// `raw` is not that. `effective_working_dir` (0.57) is kept when the row has
+/// it as a string: without control or invisible characters, trimmed, cut at
+/// [`WORKING_DIR_LIMIT`] characters, and absent when nothing is left.
 pub fn parse_ls_json(raw: &str) -> Option<Vec<SandboxInfo>> {
     let rows: Vec<serde_json::Value> = serde_json::from_str(raw.trim()).ok()?;
     let text = |v: &serde_json::Value, keys: &[&str]| {
@@ -417,10 +432,18 @@ pub fn parse_ls_json(raw: &str) -> Option<Vec<SandboxInfo>> {
                     status: if status.is_empty() { "unknown".into() } else { status },
                     created_at: Some(text(v, &["created_at"])).filter(|c| !c.is_empty()),
                     detached: v.get("detached").and_then(|x| x.as_bool()).unwrap_or(false),
+                    working_dir: v.get("effective_working_dir").and_then(|x| x.as_str()).and_then(clean_working_dir),
                 })
             })
             .collect(),
     )
+}
+
+/// A working directory as sbx gave it, safe to show: see [`parse_ls_json`].
+fn clean_working_dir(raw: &str) -> Option<String> {
+    let kept: String = raw.chars().filter(|c| !c.is_control() && !sbxw_core::invisible::is_invisible(*c)).collect();
+    let cut: String = kept.trim().chars().take(WORKING_DIR_LIMIT).collect();
+    Some(cut).filter(|c| !c.is_empty())
 }
 
 /// One saved template, as `sbx template ls` lists it.
@@ -805,6 +828,42 @@ pub fn upgrade_notes(before: &str, now: &str) -> Vec<&'static str> {
             "sbx 0.55 refuses a workspace or mount that overlaps its own configuration, state, kits or credentials \
              (a home folder as workspace can), and a port mapping that overlaps another on the same host port \
              (0.0.0.0:7070 against 127.0.0.1:7070). sbxw shows sbx's message; ports sbxw writes are on 127.0.0.x.",
+        );
+    }
+    if before < (0, 56, 0) && now >= (0, 56, 0) {
+        notes.push(
+            "sbx 0.56 deprecates `sbx kit add`: a future sbx will take a kit only when a sandbox is created. Name \
+             your kits in `kits` of sbxw.toml before `sbxw up` creates the sandbox. sbxw still adds a kit to an \
+             existing sandbox while sbx allows it; after that, a kit added later will mean `sbxw rm <name>` then \
+             `sbxw up <name>`.",
+        );
+        notes.push(
+            "Since sbx 0.56 a kit's volumes (`volumes` in sbxw.toml) belong to the sandbox name and survive `sbx rm` \
+             (so `sbxw rm` too): list them with `sbx volume ls` and remove them with `sbx volume rm`. sbxw removes \
+             no volume itself.",
+        );
+        notes.push(
+            "sbx 0.56 refuses, with a 403 that names `sbx secret set-custom --header`, a request that carries a \
+             custom secret's placeholder only in headers the secret is not bound to. sbx also warns, when its daemon \
+             starts and in `sbx secret ls`, about custom secrets stored before 0.55 that name no header.",
+        );
+    }
+    if before < (0, 57, 0) && now >= (0, 57, 0) {
+        // First of its block: until it is done, sbx commands can fail.
+        notes.push(
+            "sbx 0.57 retires SBX_NO_TELEMETRY. If you relied on it to disable usage analytics, save the setting \
+             and restart sbx's daemon: `sbx settings set telemetry.disabled true`, then `sbx daemon restart` (only \
+             0.55.0 and 0.55.1 could remove sandboxes on a restart). Until the opt-out is saved, sbx commands can \
+             fail, and sbxw with them. sbxw never restarts the daemon.",
+        );
+        notes.push(
+            "sbx 0.57 rejects a new mount that overlaps its credentials bindings directory, read-only mounts and \
+             mounts of a parent directory included: mounting all of `~/.config` can overlap `~/.config/sbx`. sbxw \
+             shows sbx's message; mount the folders you need rather than their parent.",
+        );
+        notes.push(
+            "sbx 0.57 deprecates kit formats v1 and v2. sbxw's kits are v3 and sbxw already refuses a local v1 or v2 \
+             kit: write your own kits as v3.",
         );
     }
     notes
@@ -2294,6 +2353,27 @@ mod tests {
         assert!(upgrade_notes("", "0.50.0").is_empty(), "a first install has nothing to upgrade from");
         assert_eq!(upgrade_notes("0.54.0", "0.55.2").len(), 4, "daemon build, custom secrets, settings, mounts and ports");
         assert!(upgrade_notes("0.55.0", "0.55.2").is_empty());
+        // 0.56 and 0.57 (from Docker's release notes; sbx was not run).
+        let said = |notes: &[&str], words: &[&str]| words.iter().all(|w| notes.iter().any(|n| n.contains(w)));
+        let v56 = upgrade_notes("0.55.2", "0.56.0");
+        assert_eq!(v56.len(), 3, "kit add, volumes, custom secret headers");
+        assert!(v56[0].contains("deprecates `sbx kit add`") && v56[0].contains("sbxw.toml"), "{v56:?}");
+        assert!(said(&v56, &["`sbx volume ls`", "`sbx volume rm`", "survive `sbx rm`", "403", "`sbx secret set-custom --header`"]), "{v56:?}");
+        let v57 = upgrade_notes("0.56.0", "0.57.0");
+        assert_eq!(v57.len(), 3, "telemetry opt-out, credentials mounts, v1 and v2 kits");
+        assert!(v57[0].contains("`sbx settings set telemetry.disabled true`") && v57[0].contains("`sbx daemon restart`"), "the opt-out comes first: {v57:?}");
+        assert!(v57[0].contains("sbx commands can fail") && v57[0].contains("0.55.0 and 0.55.1"), "{v57:?}");
+        assert!(said(&v57, &["~/.config/sbx", "read-only", "v1 and v2"]), "{v57:?}");
+        assert_eq!(upgrade_notes("0.55.2", "0.57.0"), [v56.clone(), v57.clone()].concat(), "0.56 was skipped: both blocks, in order");
+        assert!(upgrade_notes("0.56.0", "0.56.3").is_empty() && upgrade_notes("0.57.0", "0.57.1").is_empty() && upgrade_notes("0.57.0", "0.56.0").is_empty());
+        // An old sbx gets every block, oldest first.
+        let all = upgrade_notes("0.50.1", "0.57.0");
+        let blocks = [("0.50.1", "0.51.0"), ("0.51.0", "0.53.0"), ("0.53.0", "0.54.0"), ("0.54.0", "0.55.2"), ("0.55.2", "0.56.0"), ("0.56.0", "0.57.0")];
+        assert_eq!(all, blocks.iter().flat_map(|(a, b)| upgrade_notes(a, b)).collect::<Vec<_>>());
+        assert_eq!(all.len(), 19);
+        for n in upgrade_notes("0.55.2", "0.57.0") {
+            assert!(!n.contains('\u{2014}') && !n.to_lowercase().contains("cloud"), "{n}");
+        }
     }
 
     /// 0.55.0 and 0.55.1 can remove sandboxes when their daemon restarts:
@@ -2351,6 +2431,28 @@ mod tests {
                 assert!(!l[1].is_running() && !l[2].is_running(), "a guest that stopped answering is not running");
                 assert!(l[3].is_stopped());
                 assert!(parse_ls_json("SANDBOX  AGENT  STATUS\n").is_none(), "a table is not JSON");
+                assert!(l.iter().all(|s| s.working_dir.is_none()), "an sbx older than 0.57 names no working directory");
+                // 0.57: `effective_working_dir`, when the row has it as a string.
+                let long = "/w/".to_string() + &"x".repeat(2 * WORKING_DIR_LIMIT);
+                let raw = serde_json::json!([
+                    {"name": "here", "agent": "claude", "status": "running", "effective_working_dir": "/Users/me/dev/app/packages/api"},
+                    {"name": "hostile", "agent": "claude", "status": "running", "effective_working_dir": " /w/\u{1b}[31mred\u{202e}txt\n\u{200b}/x\u{7}\t "},
+                    {"name": "long", "agent": "claude", "status": "running", "effective_working_dir": long},
+                    {"name": "blank", "agent": "claude", "status": "running", "effective_working_dir": "\n\u{200b} "},
+                    {"name": "number", "agent": "claude", "status": "running", "effective_working_dir": 7},
+                    {"name": "null", "agent": "claude", "status": "stopped", "effective_working_dir": null},
+                ])
+                .to_string();
+                let l = parse_ls_json(&raw).unwrap();
+                let dir = |n: &str| l.iter().find(|s| s.name == n).unwrap().working_dir.clone();
+                assert_eq!(dir("here").as_deref(), Some("/Users/me/dev/app/packages/api"));
+                assert_eq!(dir("hostile").as_deref(), Some("/w/[31mredtxt/x"), "no control or invisible character is kept");
+                assert_eq!(dir("long").map(|d| d.chars().count()), Some(WORKING_DIR_LIMIT));
+                assert_eq!([dir("blank"), dir("number"), dir("null")], [None, None, None], "nothing shown for what is not a path");
+                assert_eq!(l.len(), 6, "an odd working directory never costs the row");
+                let json = serde_json::to_value(&l).unwrap();
+                assert_eq!(json[0]["working_dir"], "/Users/me/dev/app/packages/api");
+                assert!(json[5].get("working_dir").is_none(), "absent, not null");
             }),
             ("template_ls_is_read_as_json_or_by_its_headers", &|| {
                 let json = r#"[{"tag":"me/base:1","size":"1.2GB","created_at":"2026-10-20T10:00:00Z"},{"repository":"sbxw-auto","tag":"abc-2.1.3-0.49.1"}]"#;
@@ -2588,6 +2690,15 @@ mod tests {
                 let list = parse_secret_ls(spilled);
                 assert!(list.rows.is_empty() && list.unreadable == 1, "{list:?}");
                 assert!(!format!("{:?}", parse_secret_ls(ls)).contains("**"), "the SECRET column is never read");
+                // sbx 0.56 warns in `secret ls` about custom secrets that name
+                // no header. Its words were never seen: a made-up line, before
+                // and after the rows of each table, is no row and is not
+                // counted, so the list reads as it did without it.
+                let warning = "Warning: 1 custom secret names no header; run `sbx secret set-custom --header` to bind it.";
+                let warned = format!("{warning}\n{}\n  {warning}\n", ls.replacen("\n\n", &format!("\n{warning}\n\n"), 1));
+                assert_eq!(parse_secret_ls(&warned).rows, parse_secret_ls(ls).rows);
+                assert_eq!(parse_secret_ls(&warned).unreadable, 1, "only the spilled line, as before");
+                assert!(parse_secret_ls(&warned).read);
                 // The same probe from `secret ls --format json`.
                 // The same from `secret ls --format json`, as the person's
                 // sbx 0.54 printed it (masked values in place of theirs), with

@@ -48,7 +48,7 @@ Read **at creation only**. Changing them doesn't affect existing sandboxes.
 |---|---|---|
 | `kits` | the four default kits | See [Kits](kits-and-skills.md) |
 | `kit_mounts` | `{}` | Sandbox path → host directory for kit-declared host mounts (`host-mount@1`, sbx 0.50+), passed as `--mount HOST:TARGET`. The target must be one a kit declares |
-| `volumes` | `[]` | Sandbox paths kept on persistent storage across `sbxw rm` / `sbxw up` of the same name. See [Persistent volumes](kits-and-skills.md#persistent-volumes) |
+| `volumes` | `[]` | Sandbox paths kept on persistent storage across `sbxw rm` / `sbxw up` of the same name. sbxw never removes that storage: since sbx 0.56, `sbx volume ls` lists it and `sbx volume rm` removes it. See [Persistent volumes](kits-and-skills.md#persistent-volumes) |
 | `workspaces` | `[]` | Other host folders mounted at creation, `PATH[:TARGET][:ro]` (sbx 0.51): `TARGET` an absolute path in the sandbox (else the host path), `:ro` read-only. `PATH` relative to this file, or `~/`. Exported as `additionalWorkspaces` |
 | `[[carve]]` | none | A folder inside the workspace (or a `workspaces` folder) the sandbox cannot read, or can only read. See [Carving a folder out](#carving-a-folder-out) |
 | `workdir` | `""` | Where the main agent starts, relative to the workspace or absolute (`sbx run --workdir`, 0.51) — a monorepo's package, say. Every attach, the existing sandbox's too |

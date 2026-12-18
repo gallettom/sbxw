@@ -33,7 +33,8 @@ A kit reference is one of:
 - a **directory containing `spec.yaml`** (not a single `.yaml` file);
 - a `.zip`, an OCI ref (`ghcr.io/org/kit:tag`), or a git URL.
 
-**Every kit must be kit spec v3** (`schemaVersion: "3"`). Since sbx 0.51,
+**Every kit must be kit spec v3** (`schemaVersion: "3"`). sbx 0.57 deprecates
+the v1 and v2 formats; sbxw's kits are v3, and so must yours be. Since sbx 0.51,
 `claude` is the published v3 workload `docker.io/sbx/claude:latest` (Docker
 Hardened Images, Debian 13), and a v1 or v2 kit cannot be combined with it.
 `sbxw up` refuses a local v1/v2 kit before anything is created, naming it; see
@@ -94,6 +95,13 @@ created by an sbx older than 0.51. Then sbxw tells you to recreate
 (`sbxw rm <name>`, then `sbxw up <name>`) and changes nothing — it never
 recreates on its own, since anything outside the workspace would be lost. To
 force a re-apply, run `sbx kit add <sandbox> <kit>` yourself.
+
+sbx 0.56 deprecates `sbx kit add`: its release notes say that in the future a
+kit can only be added when a sandbox is created. It still works, and sbxw
+still uses it for an existing sandbox; on sbx 0.56 or newer the bring-up says
+once that the command is going away. Name your kits in `kits` before `sbxw up`
+creates the sandbox: once sbx drops the command, a kit added later will mean
+`sbxw rm <name>`, then `sbxw up <name>`.
 
 A kit that adds network rules makes sbx ask you to approve them, and sbx has
 no flag for that answer. sbxw then keeps the kit waiting and puts a **✓** on
@@ -431,6 +439,11 @@ removed, because sbx reattaches the storage only to the same kit. They apply
 at creation: changing the list on an existing sandbox warns and changes
 nothing. Your workspace (and its `node_modules`) is your own folder already;
 this is for what lives outside it.
+
+Since sbx 0.56 this storage belongs to the sandbox name and survives `sbx rm`
+(so `sbxw rm` too). List it with `sbx volume ls` and remove it with
+`sbx volume rm`: sbxw removes no volume itself, and says both commands when it
+creates a sandbox with `volumes`.
 
 ## Kit folders (host mounts)
 

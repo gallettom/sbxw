@@ -274,7 +274,9 @@ too. See [Approving host access](configuration.md#approving-host-access).
 4. **Kits.** A new sandbox got them at `sbx create --kit`. For an existing one,
    every kit goes through `sbx kit add` (this recreates the container, state
    kept; kits sbxw already applied, or that `sbx inspect` lists, are skipped). A kit sbx refuses
-   to add needs a recreate, and sbxw says so. See
+   to add needs a recreate, and sbxw says so. sbx 0.56 deprecates `sbx kit add`:
+   on 0.56 or newer the bring-up says once that it is going away, and still
+   uses it. See
    [Kits](kits-and-skills.md).
 5. **Shared code.** The workspace is mounted read-write: the agent's edits
    appear on the host instantly, and yours in the sandbox. **Only that folder is
