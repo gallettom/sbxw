@@ -116,6 +116,13 @@ async fn a_sandbox_cannot_claim_another_identity_or_reach_human_decisions() {
         assert_eq!(call(agent_router(app.clone()), json_req(req, body)).await.0, StatusCode::NOT_FOUND, "{method} {path} on the agent port");
     }
     assert!(app.store.accounts().unwrap().is_empty());
+    // A custom secret's headers and sbx's plain-HTTP setting are the person's
+    // clicks too: no agent, relay or Jarvis call can reach either.
+    for (method, path) in [("POST", "/api/secrets/custom/headers"), ("GET", "/api/settings/plaintext-http"), ("POST", "/api/settings/plaintext-http")] {
+        let body = json!({ "placeholder": "sbx-cs-x", "headers": ["X-Key"], "value": "localhost" });
+        let req = Request::builder().method(method).uri(path).header("content-type", "application/json").header("authorization", format!("Bearer {alpha}"));
+        assert_eq!(call(agent_router(app.clone()), json_req(req, body)).await.0, StatusCode::NOT_FOUND, "{method} {path} on the agent port");
+    }
 }
 
 #[tokio::test]

@@ -86,6 +86,11 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/approvals/respond", post(approval_respond))
         .route("/api/secrets", get(secrets_list))
         .route("/api/secrets/custom", post(custom_secret_set))
+        // The person's own clicks in Setup, after a confirmation there: no
+        // agent, relay, Jarvis or phone route reaches either, and nothing in
+        // sbxw sets the plain-HTTP setting by itself.
+        .route("/api/secrets/custom/headers", post(custom_secret_headers))
+        .route("/api/settings/plaintext-http", get(plaintext_http).post(plaintext_http_set))
         .route("/api/secrets/rm", post(secret_rm))
         // Model accounts (T-37): the person's own clicks in Setup. No agent,
         // relay, Jarvis or phone route lists or changes an account.
@@ -1088,13 +1093,15 @@ async fn approval_respond(State(app): S, Json(b): Json<ApprovalBody>) -> ApiResu
 
 /// sbx's stored secrets, never a value: names and scopes, a custom one's
 /// hosts, variable and placeholder, and how many of sbx's entries could not
-/// be read (shown as a count, never as invented rows). `sign_ins`: for each
+/// be read (shown as a count, never as invented rows). `default_headers`: a
+/// constant, where sbx puts a custom secret that names no header; no stored
+/// secret's own headers are read. `sign_ins`: for each
 /// agent sbxw runs, whether that same list has an entry of its service for
 /// every sandbox, in the core's words. Always this machine's sbx.
 async fn secrets_list(State(app): S) -> ApiResult {
     let list = app.sbx.secrets().await?;
     let sign_ins = sign_ins(&list);
-    Ok(ok_with(json!({ "secrets": list.rows, "unreadable": list.unreadable, "sign_ins": sign_ins })))
+    Ok(ok_with(json!({ "secrets": list.rows, "unreadable": list.unreadable, "sign_ins": sign_ins, "default_headers": sbxw_sbx::CUSTOM_SECRET_DEFAULT_HEADERS })))
 }
 
 /// One row per agent, in the order of `AgentKind::ALL`: names sbx lists and
@@ -1126,6 +1133,26 @@ struct CustomSecretBody {
     hosts: Vec<String>,
     env: String,
     value: String,
+    /// The only headers sbx puts the value in (`--header`, sbx 0.55); empty
+    /// leaves sbx's defaults.
+    #[serde(default)]
+    headers: Vec<String>,
+}
+
+/// The header names of a custom secret as sbx will take them, or the
+/// sentence that refuses them; with any name, also that this sbx has
+/// `set-custom --header`. Nothing has run when this refuses.
+async fn checked_headers(app: &App, raw: &[String]) -> Result<Vec<String>, ApiError> {
+    let headers = sbxw_sbx::header_names(raw).map_err(ApiError::bad)?;
+    if headers.is_empty() {
+        return Ok(headers);
+    }
+    let (a, b, _) = sbxw_sbx::CUSTOM_SECRET_HEADER_SINCE;
+    match app.sbx.known_version().await {
+        Some(v) if v >= sbxw_sbx::CUSTOM_SECRET_HEADER_SINCE => Ok(headers),
+        Some((x, y, z)) => Err(ApiError::bad(format!("naming a custom secret's headers needs sbx {a}.{b} or newer: this one is {x}.{y}.{z}"))),
+        None => Err(ApiError::bad(format!("naming a custom secret's headers needs sbx {a}.{b} or newer: this sbx's version could not be read"))),
+    }
 }
 
 async fn custom_secret_set(State(app): S, Json(b): Json<CustomSecretBody>) -> ApiResult {
@@ -1144,10 +1171,14 @@ async fn custom_secret_set(State(app): S, Json(b): Json<CustomSecretBody>) -> Ap
     if b.value.is_empty() {
         return Err(ApiError::bad("paste the secret's value"));
     }
-    tracing::info!("web UI: storing a custom secret for {} as ${env}", hosts.join(", "));
+    let headers = checked_headers(&app, &b.headers).await?;
+    match headers.is_empty() {
+        true => tracing::info!("web UI: storing a custom secret for {} as ${env}", hosts.join(", ")),
+        false => tracing::info!("web UI: storing a custom secret for {} as ${env}, in the headers {}", hosts.join(", "), headers.join(", ")),
+    }
     // sbx 0.54 refuses a second secret for a variable (no update, no
     // duplicate): say what to do, with sbx's own words after it.
-    if let Err(e) = app.sbx.secret_set_custom(&hosts, env, &b.value).await {
+    if let Err(e) = app.sbx.secret_set_custom(&hosts, env, &b.value, &headers).await {
         let words = format!("{e:#}");
         if words.contains("already exists") {
             return Err(ApiError::bad(format!("${env} already exists: remove it first to change its value or hosts. sbx: {words}")));
@@ -1165,6 +1196,78 @@ async fn custom_secret_set(State(app): S, Json(b): Json<CustomSecretBody>) -> Ap
         ) })));
     }
     Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct CustomSecretHeadersBody {
+    placeholder: String,
+    #[serde(default)]
+    headers: Vec<String>,
+}
+
+/// Name the headers of a stored global custom secret, and nothing else of
+/// it. Like the removal, only one sbx lists right now with that placeholder.
+/// `note`: what sbx printed, when it printed anything (bounded, never from
+/// its table); whether the names replace the stored ones or are added is
+/// sbx's to say, and is not known here.
+async fn custom_secret_headers(State(app): S, Json(b): Json<CustomSecretHeadersBody>) -> ApiResult {
+    let headers = checked_headers(&app, &b.headers).await?;
+    if headers.is_empty() {
+        return Err(ApiError::bad("name at least one header"));
+    }
+    let placeholder = b.placeholder.trim();
+    let list = app.sbx.secrets().await?;
+    let row = list
+        .rows
+        .iter()
+        .find(|r| !placeholder.is_empty() && r.placeholder.as_deref() == Some(placeholder))
+        .ok_or_else(|| ApiError::bad("sbx no longer lists this secret: it was removed, or the list is out of date"))?;
+    if row.scope != "global" {
+        return Err(ApiError::bad(format!("this secret belongs to the sandbox {}; set its headers there with sbx", row.scope)));
+    }
+    tracing::info!("web UI: setting the headers of the custom secret ${} for {}: {}", row.env.as_deref().unwrap_or("?"), row.hosts.join(", "), headers.join(", "));
+    let said = app.sbx.secret_set_custom_headers(placeholder, &headers).await?;
+    Ok(match said.is_empty() {
+        true => ok(),
+        false => ok_with(json!({ "note": said })),
+    })
+}
+
+/// What `POST /api/settings/plaintext-http` always says beside its answer.
+const PLAINTEXT_HTTP_NOTE: &str = "sbx applies most settings within about five seconds; some need `sbx daemon restart`, which sbxw does not run.";
+
+/// Whether this machine's sbx puts credentials in plain-HTTP requests
+/// (`secret.allowPlaintextHTTP`): read only.
+async fn plaintext_http(State(app): S) -> ApiResult {
+    Ok(ok_with(serde_json::to_value(app.sbx.plaintext_http().await?).map_err(anyhow::Error::from)?))
+}
+
+#[derive(Deserialize)]
+struct PlaintextHttpBody {
+    #[serde(default)]
+    value: Value,
+}
+
+/// Set it to `none` or `localhost`, on this machine's sbx, then read it
+/// back. The one place sbxw sets it: a screen calls this after the person
+/// confirmed. `all` is never set from here.
+async fn plaintext_http_set(State(app): S, Json(b): Json<PlaintextHttpBody>) -> ApiResult {
+    let Some(value) = b.value.as_str().filter(|v| matches!(*v, "none" | "localhost")) else {
+        return Err(ApiError::bad("sbxw sets this to none or localhost only"));
+    };
+    let before = app.sbx.plaintext_http().await?;
+    if !before.supported {
+        return Err(ApiError::bad(before.why.unwrap_or_else(|| "this sbx does not have the setting".into())));
+    }
+    tracing::info!("web UI: setting sbx's secret.allowPlaintextHTTP to {value}");
+    app.sbx.plaintext_http_set(value).await?;
+    // The set is done: a read back that fails must not turn it into an error.
+    let after = app.sbx.plaintext_http().await.ok().filter(|p| p.supported);
+    Ok(ok_with(json!({
+        "value": after.as_ref().and_then(|p| p.value),
+        "raw": after.map(|p| p.raw).unwrap_or_default(),
+        "note": PLAINTEXT_HTTP_NOTE,
+    })))
 }
 
 // ── Model accounts (T-37) ────────────────────────────────────────────────
@@ -2797,7 +2900,10 @@ mod tests {
               "line": "Not signed in for every sandbox: run this command in a terminal on this Mac", "command": "sbx secret set openai --oauth" },
         ]);
         assert_eq!(list["sign_ins"], absent, "github alone is listed");
-        assert_eq!(list.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "secrets", "sign_ins", "unreadable"], "nothing else is added");
+        assert_eq!(list.as_object().unwrap().keys().collect::<Vec<_>>(), ["default_headers", "ok", "secrets", "sign_ins", "unreadable"], "nothing else is added");
+        // Where sbx puts a custom secret that names no header: a constant, and no header per secret.
+        assert_eq!(list["default_headers"], json!(["Authorization", "X-Api-Key", "Api-Key", "X-Auth-Token", "Private-Token", "X-Goog-Api-Key", "DD-API-KEY"]));
+        assert!(list["secrets"].as_array().unwrap().iter().all(|r| r.get("headers").is_none()), "{list}");
         // The list as sbx 0.55.0 printed it after the host sign-in, with
         // made-up masks, a placeholder and a field sbxw does not know.
         let signed = |rows: &'static str| {
@@ -2867,7 +2973,162 @@ mod tests {
         assert!(stored["warning"].as_str().is_some_and(|w| w.contains("shorter than 8") && !w.contains("dummy")), "{stored}");
         assert!(fake.called("secret set-custom"), "stored all the same: {:?}", fake.log());
         let long = Json(serde_json::from_value::<CustomSecretBody>(json!({ "hosts": ["api.example.com"], "env": "OTHER_KEY", "value": "dummy-long" })).unwrap());
-        assert_eq!(custom_secret_set(State(app), long).await.unwrap().0, json!({ "ok": true }));
+        assert_eq!(custom_secret_set(State(app.clone()), long).await.unwrap().0, json!({ "ok": true }));
+
+        // Headers (sbx 0.55): each name a `--header` word in the order given;
+        // none, as before. `VALUE` must be in no answer, error or argv.
+        const VALUE: &str = "dummy-value-0123";
+        let with = |headers: Value| Json(serde_json::from_value::<CustomSecretBody>(json!({ "hosts": ["api.example.com"], "env": "OTHER_KEY", "value": VALUE, "headers": headers })).unwrap());
+        let ran = fake.log().len();
+        assert_eq!(custom_secret_set(State(app.clone()), with(json!(["X-Probe-Key", " Private-Token "]))).await.unwrap().0, json!({ "ok": true }));
+        assert_eq!(fake.log().last().unwrap(), "secret set-custom --host api.example.com --env OTHER_KEY --header X-Probe-Key --header Private-Token --value-stdin");
+        assert_eq!(custom_secret_set(State(app.clone()), with(json!([]))).await.unwrap().0, json!({ "ok": true }));
+        assert_eq!(fake.log().last().unwrap(), "secret set-custom --host api.example.com --env OTHER_KEY --value-stdin");
+        // A bad name, too many, one twice: a sentence, and nothing runs, on either route.
+        let set_headers = |p: &str, headers: Value| Json(serde_json::from_value::<CustomSecretHeadersBody>(json!({ "placeholder": p, "headers": headers })).unwrap());
+        const LISTED: &str = "sbx-cs-Fx0Fx0Fx0Fx0Fx0F";
+        let ran = fake.log().len() - ran;
+        assert_eq!(ran, 2, "{:?}", fake.log());
+        let ran = fake.log().len();
+        for (bad, sentence) in [
+            (json!(["X Key"]), r#""X Key" is not a header name: letters, digits, - and _, starting with a letter"#),
+            (json!(["-X"]), r#""-X" is not a header name: letters, digits, - and _, starting with a letter"#),
+            (json!(["X-Key", ""]), r#""" is not a header name: letters, digits, - and _, starting with a letter"#),
+            (json!(["X-Key: v"]), r#""X-Key: v" is not a header name: letters, digits, - and _, starting with a letter"#),
+            (json!(["X".repeat(65)]), "a header name is 64 characters at most"),
+            (json!(["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"]), "name 8 headers at most"),
+            (json!(["X-Key", "x-KEY"]), "the header x-KEY is named twice"),
+        ] {
+            assert_eq!(custom_secret_set(State(app.clone()), with(bad.clone())).await.unwrap_err().message, sentence);
+            assert_eq!(custom_secret_headers(State(app.clone()), set_headers(LISTED, bad)).await.unwrap_err().message, sentence);
+        }
+        assert_eq!(custom_secret_headers(State(app.clone()), set_headers(LISTED, json!([]))).await.unwrap_err().message, "name at least one header");
+        let no_headers = Json(serde_json::from_value::<CustomSecretHeadersBody>(json!({ "placeholder": LISTED })).unwrap());
+        assert_eq!(custom_secret_headers(State(app.clone()), no_headers).await.unwrap_err().message, "name at least one header");
+        assert_eq!(fake.log().len(), ran, "a refused header runs nothing: {:?}", fake.log());
+
+        // The headers of a stored one: the list is read again, then exactly
+        // the placeholder and the names; only a global entry still listed.
+        let done = custom_secret_headers(State(app.clone()), set_headers(LISTED, json!(["X-Probe-Key", "Authorization"]))).await.unwrap().0;
+        assert_eq!(done, json!({ "ok": true }), "sbx printed nothing: no note");
+        assert_eq!(fake.log()[ran..], ["secret ls --format json", "secret set-custom --placeholder sbx-cs-Fx0Fx0Fx0Fx0Fx0F --header X-Probe-Key --header Authorization"]);
+        let e = custom_secret_headers(State(app.clone()), set_headers("sbx-cs-Gy1Gy1Gy1Gy1Gy1G", json!(["X-Key"]))).await.unwrap_err();
+        assert_eq!(e.message, "this secret belongs to the sandbox web-app; set its headers there with sbx");
+        for gone in ["sbx-cs-unknown", "", "  "] {
+            let e = custom_secret_headers(State(app.clone()), set_headers(gone, json!(["X-Key"]))).await.unwrap_err();
+            assert_eq!(e.message, "sbx no longer lists this secret: it was removed, or the list is out of date");
+        }
+        assert_eq!(fake.log().iter().filter(|l| l.contains("--placeholder")).count(), 1, "only the listed global one: {:?}", fake.log());
+        assert!(!fake.calls.lock().unwrap().iter().flatten().any(|a| a.contains(VALUE) || a.contains("dummy")), "a value is never an argument");
+
+        // An sbx older than 0.55 (the default fake is 0.51), or one whose
+        // version does not read: refused in a sentence, nothing stored.
+        for (version, sentence) in [
+            ("sbx version 0.54.3\n", "naming a custom secret's headers needs sbx 0.55 or newer: this one is 0.54.3"),
+            ("no version here\n", "naming a custom secret's headers needs sbx 0.55 or newer: this sbx's version could not be read"),
+        ] {
+            let (_d, old, fake) = crate::testing::app_with(move |a| match a.first().map(String::as_str) {
+                Some("--version") => sbxw_sbx::runner::Output::ok(version),
+                _ => secrets_fake(a),
+            });
+            assert_eq!(custom_secret_set(State(old.clone()), with(json!(["X-Key"]))).await.unwrap_err().message, sentence);
+            assert_eq!(custom_secret_headers(State(old.clone()), set_headers(LISTED, json!(["X-Key"]))).await.unwrap_err().message, sentence);
+            assert!(!fake.called("secret"), "{:?}", fake.log());
+            // Without a header the old sbx stores as it always did.
+            assert_eq!(custom_secret_set(State(old), with(json!([]))).await.unwrap().0, json!({ "ok": true }));
+        }
+
+        // What sbx printed comes back as `note`: bounded, and nothing from
+        // its table on (made-up words; the table is 0.54's, with a SECRET column).
+        let (_d, chatty, _f) = crate::testing::app_with(|a| match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["--version"] => sbxw_sbx::runner::Output::ok("sbx version 0.57.0\n"),
+            ["secret", "set-custom", "--placeholder", ..] => sbxw_sbx::runner::Output::ok(
+                "Headers updated: X-Probe-Key\n\n  SCOPE      TARGETS                 ENV          PLACEHOLDER               SECRET\n  (global)   probe.example.invalid   SBXW_PROBE   sbx-cs-Fx0Fx0Fx0Fx0Fx0F   dummy*****\n",
+            ),
+            _ => secrets_fake(a),
+        });
+        let done = custom_secret_headers(State(chatty), set_headers(LISTED, json!(["X-Probe-Key"]))).await.unwrap().0;
+        assert_eq!(done, json!({ "ok": true, "note": "Headers updated: X-Probe-Key" }));
+    }
+
+    /// Credentials over plain HTTP (`secret.allowPlaintextHTTP`): read as
+    /// sbx prints it, set to `none` or `localhost` only, by this route alone.
+    #[tokio::test]
+    async fn the_plain_http_setting_is_read_as_printed_and_set_to_none_or_localhost_only() {
+        use sbxw_sbx::runner::Output;
+        // An sbx that keeps the setting: `get` prints it, `set` changes it.
+        let keeps = |version: &'static str, start: &'static str| {
+            let now = std::sync::Mutex::new(start.to_string());
+            crate::testing::app_with(move |a: &[String]| match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                ["--version"] => Output::ok(version),
+                ["settings", "get", "secret.allowPlaintextHTTP"] => Output::ok(&format!("{}\n", now.lock().unwrap())),
+                ["settings", "set", "secret.allowPlaintextHTTP", v] => {
+                    *now.lock().unwrap() = v.to_string();
+                    Output::ok("")
+                }
+                ["settings", ..] => Output::fail(1, "unexpected settings call"),
+                _ => crate::testing::sbx_answer(a),
+            })
+        };
+        let set = |v: Value| Json(serde_json::from_value::<PlaintextHttpBody>(json!({ "value": v })).unwrap());
+        for word in ["none", "localhost", "all"] {
+            let (_d, app, fake) = keeps("sbx version 0.57.0\n", word);
+            let Json(read) = plaintext_http(State(app)).await.unwrap();
+            assert_eq!(read, json!({ "ok": true, "supported": true, "why": null, "value": word, "raw": word }));
+            assert_eq!(fake.log(), ["settings get secret.allowPlaintextHTTP"], "a read sets nothing");
+        }
+        // A word sbxw does not know stays text: bounded, no control character.
+        let (_d, app, _f) = keeps("sbx version 0.57.0\n", "loop\x1bback-only");
+        let Json(read) = plaintext_http(State(app)).await.unwrap();
+        assert_eq!(read, json!({ "ok": true, "supported": true, "why": null, "value": null, "raw": "loopback-only" }));
+
+        // `all`, garbage, a wrong type, no value: one sentence, and nothing runs.
+        let (_d, app, fake) = keeps("sbx version 0.57.0\n", "none");
+        for bad in [json!("all"), json!("ALL"), json!("Localhost"), json!(" none"), json!(""), json!("--help"), json!(true), json!(null), json!(["none"]), json!({ "v": "none" })] {
+            let e = plaintext_http_set(State(app.clone()), set(bad.clone())).await.unwrap_err();
+            assert_eq!((e.status, e.message.as_str()), (StatusCode::BAD_REQUEST, "sbxw sets this to none or localhost only"), "{bad}");
+        }
+        let empty = Json(serde_json::from_value::<PlaintextHttpBody>(json!({})).unwrap());
+        assert_eq!(plaintext_http_set(State(app.clone()), empty).await.unwrap_err().message, "sbxw sets this to none or localhost only");
+        assert!(fake.log().is_empty(), "a refused value runs nothing: {:?}", fake.log());
+        // The two values sbxw sets: read, set, read back, in these words.
+        const NOTE: &str = "sbx applies most settings within about five seconds; some need `sbx daemon restart`, which sbxw does not run.";
+        for word in ["localhost", "none"] {
+            let before = fake.log().len();
+            let Json(done) = plaintext_http_set(State(app.clone()), set(json!(word))).await.unwrap();
+            assert_eq!(done, json!({ "ok": true, "value": word, "raw": word, "note": NOTE }));
+            let get = "settings get secret.allowPlaintextHTTP".to_string();
+            assert_eq!(fake.log()[before..], [get.clone(), format!("settings set secret.allowPlaintextHTTP {word}"), get]);
+        }
+        // From `all` (set outside sbxw) back to none is allowed.
+        let (_d, app, fake) = keeps("sbx version 0.57.0\n", "all");
+        let Json(done) = plaintext_http_set(State(app), set(json!("none"))).await.unwrap();
+        assert_eq!((done["value"].as_str(), fake.called("settings set secret.allowPlaintextHTTP none")), (Some("none"), true));
+
+        // An older sbx, or one that refuses the key: not supported, in a
+        // sentence, and the set is refused with it before it runs.
+        let refuses = |version: &'static str, said: &'static str| {
+            crate::testing::app_with(move |a: &[String]| match a.first().map(String::as_str) {
+                Some("--version") => Output::ok(version),
+                Some("settings") => Output::fail(1, said),
+                _ => crate::testing::sbx_answer(a),
+            })
+        };
+        for (version, said, why) in [
+            ("sbx version 0.55.2\n", "Error: no", "sending credentials over plain HTTP is an sbx setting since 0.56: this one is 0.55.2"),
+            ("sbx version 0.57.0\n", "Error: unknown setting key", "this sbx does not know the setting secret.allowPlaintextHTTP. sbx: Error: unknown setting key"),
+        ] {
+            let (_d, app, fake) = refuses(version, said);
+            let Json(read) = plaintext_http(State(app.clone())).await.unwrap();
+            assert_eq!(read, json!({ "ok": true, "supported": false, "why": why, "value": null, "raw": "" }));
+            let e = plaintext_http_set(State(app), set(json!("localhost"))).await.unwrap_err();
+            assert_eq!((e.status, e.message.as_str()), (StatusCode::BAD_REQUEST, why));
+            assert!(!fake.called("settings set"), "{:?}", fake.log());
+        }
+        // Any other failure is the usual error, never "not supported".
+        let (_d, app, fake) = refuses("sbx version 0.57.0\n", "daemon not running");
+        assert_eq!(plaintext_http(State(app.clone())).await.unwrap_err().status, StatusCode::BAD_GATEWAY);
+        assert!(plaintext_http_set(State(app), set(json!("none"))).await.is_err() && !fake.called("settings set"));
     }
 
     /// Rule (the person's, T-37): an account's key is only ever in the

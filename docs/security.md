@@ -474,6 +474,20 @@ write; read it.
   removes one (`sbx secret rm --placeholder`). The output of that removal
   repeats sbx's table with its `SECRET` column, so sbxw never logs or shows it:
   only sbx's error, on a failure.
+- A custom secret can name the headers sbx puts it in (sbx 0.55,
+  `set-custom --header`): header names only, checked before sbx runs
+  (letters, digits, `-` and `_`, starting with a letter, so never a flag).
+  Setting the headers of a stored secret sends its placeholder and the names,
+  never a value, and only for a global secret sbx still lists. What sbx
+  prints for it is shown cut before any table, since a table has a `SECRET`
+  column.
+- Credentials over plain HTTP (`secret.allowPlaintextHTTP`, an sbx setting
+  for every sandbox): sbxw reads it, and sets it to `none` or `localhost`
+  only, from Setup, after the person confirmed there. With `localhost`,
+  anything listening on localhost in a sandbox's reach can receive a
+  credential. sbxw never sets `all`, never sets the key by itself (not at
+  start, at create or at bring-up), and the route is on the UI listener only:
+  not on the agent port (relay and Jarvis included), not on the phone's.
 - A model account (Setup, Accounts; T-37) is stored only: no sandbox uses one
   yet. Its secret (an Anthropic, OpenAI or Gemini API key, a Bedrock API key,
   a gateway's token) goes from the form to the daemon once and to the macOS

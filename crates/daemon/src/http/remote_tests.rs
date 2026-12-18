@@ -188,7 +188,8 @@ async fn every_ui_route_is_absent_from_the_remote_listener() {
     let ui = router_paths(&crate::http::ui_router(app.clone()));
     assert!(ui.len() > 150, "the walk must see the whole UI router, saw {}", ui.len());
     // Among them the model accounts (T-37): Setup's, never the phone's.
-    for p in ["/api/accounts", "/api/accounts/add", "/api/accounts/:id/edit", "/api/accounts/:id/rm"] {
+    // And a custom secret's headers and sbx's plain-HTTP setting.
+    for p in ["/api/accounts", "/api/accounts/add", "/api/accounts/:id/edit", "/api/accounts/:id/rm", "/api/secrets/custom/headers", "/api/settings/plaintext-http"] {
         assert!(ui.contains(p), "{p} is not on the UI router");
     }
     for (_, p) in super::remote_admin::ROUTES {
