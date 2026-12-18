@@ -97,6 +97,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/kit-mounts", get(kit_mounts))
         .route("/api/templates", get(templates_list))
         .route("/api/disk-usage", get(disk_usage))
+        .route("/api/volumes", get(volumes_list))
+        .route("/api/volumes/rm", post(volumes_rm))
         .route("/api/templates/save", post(template_save))
         .route("/api/templates/rm", post(template_rm))
         .route("/api/kits", get(kits_panel).post(kits_set))
@@ -539,6 +541,34 @@ struct DiskUsageQuery {
 /// managed volumes, and what is reclaimable.
 async fn disk_usage(State(app): S, Query(q): Query<DiskUsageQuery>) -> ApiResult {
     Ok(ok_with(json!({ "text": app.sbx.df(q.verbose).await? })))
+}
+
+impl From<crate::svc::volumes::VolumesError> for ApiError {
+    fn from(e: crate::svc::volumes::VolumesError) -> Self {
+        match e {
+            crate::svc::volumes::VolumesError::Refused(m) => ApiError::bad(m),
+            crate::svc::volumes::VolumesError::Sbx(e) => e.into(),
+        }
+    }
+}
+
+/// The volumes sbx keeps under each sandbox name on this machine (sbx 0.56),
+/// a removed sandbox's included: `supported`, `why` and `sandboxes`.
+async fn volumes_list(State(app): S) -> ApiResult {
+    Ok(ok_with(serde_json::to_value(app.volumes().await?).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct VolumesRmBody {
+    sandbox: String,
+    #[serde(default)]
+    names: Vec<String>,
+}
+
+/// Remove volumes of a removed sandbox, for good. The screen confirmed with
+/// the person before calling; refused while the sandbox exists.
+async fn volumes_rm(State(app): S, Json(b): Json<VolumesRmBody>) -> ApiResult {
+    Ok(ok_with(serde_json::to_value(app.remove_volumes(&b.sandbox, &b.names).await?).unwrap_or_default()))
 }
 
 #[derive(Deserialize)]

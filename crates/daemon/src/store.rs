@@ -755,6 +755,33 @@ impl Store {
         Ok(dir)
     }
 
+    /// The local sandbox names sbxw wrote a volumes kit for, sorted: the
+    /// folder outlives the sandbox, so a removed one is still named here.
+    pub fn volumes_kit_names(&self) -> Vec<SandboxName> {
+        let dir = self.paths.host_state(&HostName::local()).join("kits");
+        let mut out: Vec<SandboxName> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().join("spec.yaml").is_file())
+            .filter_map(|e| SandboxName::parse(e.file_name().to_str()?.strip_suffix("-volumes")?).ok())
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The paths sbxw's volumes kit for `sb` declares; empty when it wrote none.
+    pub fn volumes_kit_paths(&self, sb: impl Into<SandboxRef>) -> Vec<String> {
+        std::fs::read_to_string(self.paths.volumes_kit(sb).join("spec.yaml")).map(|s| sbxw_core::kits::volumes_kit_paths(&s)).unwrap_or_default()
+    }
+
+    /// Delete the volumes kit of `sb`: only once sbx lists no volume for the
+    /// name and no sandbox has it (`svc::volumes`). True when one was there.
+    pub fn remove_volumes_kit(&self, sb: impl Into<SandboxRef>) -> bool {
+        let dir = self.paths.volumes_kit(sb);
+        dir.is_dir() && std::fs::remove_dir_all(dir).is_ok()
+    }
+
     /// Every config file's approved grant lines.
     pub fn all_approved_grants(&self) -> BTreeMap<String, Vec<String>> {
         read_json(&self.paths.approved_grants())
@@ -997,6 +1024,15 @@ mod tests {
         assert!(!s.paths.env_dir(r("myapp")).exists());
         assert!(s.sandbox_for_token(&t).is_none());
         assert!(s.paths.volumes_kit(r("myapp")).join("spec.yaml").exists(), "sbx reattaches the volumes to the same kit");
+        // The kits sbxw wrote are listed by name, the removed sandbox's included, a remote host's never.
+        s.write_volumes_kit(r("api"), &["/data".into(), "/home/agent/.npm".into()]).unwrap();
+        s.write_volumes_kit(r("box~far"), &["/data".into()]).unwrap();
+        let names: Vec<String> = s.volumes_kit_names().iter().map(|n| n.to_string()).collect();
+        assert_eq!(names, ["api", "myapp"]);
+        assert_eq!(s.volumes_kit_paths(r("api")), ["/data", "/home/agent/.npm"]);
+        assert!(s.volumes_kit_paths(r("none")).is_empty());
+        assert!(s.remove_volumes_kit(r("api")) && !s.remove_volumes_kit(r("api")));
+        assert_eq!(s.volumes_kit_names().len(), 1);
     }
 
     #[test]
