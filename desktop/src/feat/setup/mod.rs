@@ -255,7 +255,7 @@ pub fn split_headers(raw: &str) -> Result<Vec<String>, String> {
             return Err("a header name is 64 characters at most".into());
         }
         if !header_ok(h) {
-            return Err(format!("{} is not a header name: letters, digits, - and _, starting with a letter", h.escape_debug()));
+            return Err(format!("{h:?} is not a header name: letters, digits, - and _, starting with a letter"));
         }
         if out.iter().any(|x| x.eq_ignore_ascii_case(h)) {
             return Err(format!("the header {h} is named twice"));

@@ -234,11 +234,9 @@ fn credential_rules(data: &J) {
     for (headers, said) in [
         ("A B C D E F G H I", "name 8 headers at most"),
         (long.as_str(), "a header name is 64 characters at most"),
-        ("X-Ok, 1Bad", "1Bad is not a header name: letters, digits, - and _, starting with a letter"),
-        ("-Lead", "-Lead is not a header name"),
-        ("X:Colon", "X:Colon is not a header name"),
-        ("X-Tok\u{7}en", "is not a header name"),
-        ("Bad\u{0}", "is not a header name"),
+        ("X-Ok, 1Bad", "\"1Bad\" is not a header name: letters, digits, - and _, starting with a letter"),
+        ("-Lead", "\"-Lead\" is not a header name"),
+        ("X:Colon", "\"X:Colon\" is not a header name"),
         ("Caf\u{e9}", "is not a header name"),
         ("$(id)", "is not a header name"),
         ("X-Token x-token", "the header x-token is named twice"),
@@ -247,6 +245,15 @@ fn credential_rules(data: &J) {
             let e = run(data, name, args).unwrap_err();
             assert!(e.contains(said), "{name}: {headers:?}: {e}");
             assert!(!e.chars().any(char::is_control), "{name}: {e:?}");
+        }
+    }
+    // A control character: the core's parser refuses it in the add form's
+    // `headers`; in Set headers the handler does, and its sentence holds none.
+    for ctl in ["X-Tok\u{7}en", "Bad\u{0}", "X-A\u{1b}[31m"] {
+        let e = crate::intent::parse(&json!({ "kind": "intent", "name": "secret_custom_set", "args": { "hosts": "a.b", "env": "K", "headers": ctl } })).unwrap_err();
+        assert!(e.contains("control characters"), "{e}");
+        for e in [run(data, "secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": ctl })).unwrap_err(), split_headers(ctl).unwrap_err()] {
+            assert!(e.contains("is not a header name") && !e.chars().any(char::is_control), "{e:?}");
         }
     }
     assert_eq!(split_headers(&"H".repeat(64)).unwrap().len(), 1);
@@ -813,7 +820,7 @@ fn credential_cases() {
     assert_eq!(text(&tree, "secret-headers-help"), Some(format!("Leave empty for sbx's default auth headers: {evil}, Authorization. A secret sent in any other header must name it here, or sbx refuses the request.")));
     assert_eq!(text(&tree, "secret-headers-note").as_deref(), Some(evil));
     assert!(t.iter().any(|x| x == &format!("${evil}")), "the variable, as text");
-    assert_eq!(press("setup", src, "full", extra, &format!("secret-headers-open-{evil}")), Vec::<J>::new(), "opening asks nothing");
+    assert_eq!(press("setup", src, "full", extra, &format!("secret-headers-open-{evil}")), [json!({ "name": null, "args": {} })], "opening asks nothing");
     // Only the two actions of this part raise the new intents, each with fixed argument names.
     assert_eq!(src.matches("intent(\"secret_headers_set\"").count(), 1);
     assert_eq!(src.matches("intent(\"plaintext_http_set\"").count(), 1);

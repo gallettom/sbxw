@@ -451,6 +451,46 @@ local function ssh_card(s, run)
   return card(kids)
 end
 
+-- Credentials over plain HTTP: sbx's `secret.allowPlaintextHTTP`, for every
+-- sandbox. The value in words; the switch asks the core (its dialog), toward
+-- localhost from "none" only. Every word of the daemon's is drawn as text.
+local function plain_http_card(ph, err, said)
+  local kids = { key = "plain-http" }
+  if not ph then
+    kids[#kids + 1] = title("Credentials over plain HTTP", badge{ "unknown", tone = "amber" })
+    kids[#kids + 1] = text{ "sbxw could not read this sbx setting." .. ((type(err) == "string" and err ~= "") and (" " .. err) or ""),
+      wrap = true, size = "sm", color = "text-muted", key = "plain-http-unread" }
+    return card(kids)
+  end
+  local why = type(ph.why) == "string" and ph.why or ""
+  if ph.supported ~= true then
+    kids[#kids + 1] = title("Credentials over plain HTTP", badge{ "not available", tone = "neutral" })
+    kids[#kids + 1] = text{ why ~= "" and why or "This sbx has no such setting.", wrap = true, size = "sm", color = "text-muted", key = "plain-http-why" }
+    return card(kids)
+  end
+  local v = ph.value
+  local words, tone
+  if v == "none" then words, tone = "HTTPS only", "green"
+  elseif v == "localhost" then words, tone = "also http://localhost", "amber"
+  elseif v == "all" then words, tone = "every plain-HTTP host, set outside sbxw", "red"
+  else words, tone = (type(ph.raw) == "string" and ph.raw ~= "") and ph.raw or "not known", "amber" end
+  kids[#kids + 1] = title("Credentials over plain HTTP")
+  kids[#kids + 1] = note("Where sbx's proxy may put credentials in requests that are not HTTPS. An sbx setting, for every sandbox.")
+  kids[#kids + 1] = row{ w = "full", gap = 8,
+    text{ "Now", color = "text-muted" },
+    badge{ words, tone = tone, key = "plain-http-value" },
+    spacer{},
+    v == "none" and button{ "Allow localhost…", key = "plain-http-localhost", on = "plain_http", arg = "localhost",
+      help = "The core asks first, in its own dialog" }
+      or button{ "Set to none…", key = "plain-http-none", on = "plain_http", arg = "none",
+        help = "Back to HTTPS only; the core asks first" },
+  }
+  if said then
+    kids[#kids + 1] = text{ said, wrap = true, size = "sm", color = "text-muted", key = "plain-http-note" }
+  end
+  return card(kids)
+end
+
 -- ── The agents' sign-ins (GET /api/secrets, `sign_ins`) ────────────────
 -- One row per agent sbxw runs: whether sbx holds its provider's sign-in for
 -- every sandbox. Read only: nothing here starts or runs anything. A command
@@ -507,46 +547,6 @@ local function sign_in_rows(list_in)
     rows[#rows + 1] = column(kids)
   end
   return rows, said
-end
-
--- Credentials over plain HTTP: sbx's `secret.allowPlaintextHTTP`, for every
--- sandbox. The value in words; the switch asks the core (its dialog), toward
--- localhost from "none" only. Every word of the daemon's is drawn as text.
-local function plain_http_card(ph, err, said)
-  local kids = { key = "plain-http" }
-  if not ph then
-    kids[#kids + 1] = title("Credentials over plain HTTP", badge{ "unknown", tone = "amber" })
-    kids[#kids + 1] = text{ "sbxw could not read this sbx setting." .. ((type(err) == "string" and err ~= "") and (" " .. err) or ""),
-      wrap = true, size = "sm", color = "text-muted", key = "plain-http-unread" }
-    return card(kids)
-  end
-  local why = type(ph.why) == "string" and ph.why or ""
-  if ph.supported ~= true then
-    kids[#kids + 1] = title("Credentials over plain HTTP", badge{ "not available", tone = "neutral" })
-    kids[#kids + 1] = text{ why ~= "" and why or "This sbx has no such setting.", wrap = true, size = "sm", color = "text-muted", key = "plain-http-why" }
-    return card(kids)
-  end
-  local v = ph.value
-  local words, tone
-  if v == "none" then words, tone = "HTTPS only", "green"
-  elseif v == "localhost" then words, tone = "also http://localhost", "amber"
-  elseif v == "all" then words, tone = "every plain-HTTP host, set outside sbxw", "red"
-  else words, tone = (type(ph.raw) == "string" and ph.raw ~= "") and ph.raw or "not known", "amber" end
-  kids[#kids + 1] = title("Credentials over plain HTTP")
-  kids[#kids + 1] = note("Where sbx's proxy may put credentials in requests that are not HTTPS. An sbx setting, for every sandbox.")
-  kids[#kids + 1] = row{ w = "full", gap = 8,
-    text{ "Now", color = "text-muted" },
-    badge{ words, tone = tone, key = "plain-http-value" },
-    spacer{},
-    v == "none" and button{ "Allow localhost…", key = "plain-http-localhost", on = "plain_http", arg = "localhost",
-      help = "The core asks first, in its own dialog" }
-      or button{ "Set to none…", key = "plain-http-none", on = "plain_http", arg = "none",
-        help = "Back to HTTPS only; the core asks first" },
-  }
-  if said then
-    kids[#kids + 1] = text{ said, wrap = true, size = "sm", color = "text-muted", key = "plain-http-note" }
-  end
-  return card(kids)
 end
 
 local function secrets_tab(state, d)
