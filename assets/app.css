@@ -1609,6 +1609,19 @@
   .sbx-unreachable-note { color: var(--c-amber); font-size: var(--fs-xs); letter-spacing: -.02em; }
   .sbx-stop-note { color: var(--c-red); font-size: var(--fs-xs); font-weight: 600; }
   .sbx-item.unreachable .sbx-agent, .sbx-item.unreachable .sbx-age { display: none; }
+  /* A sandbox sbx lists as unusable: the daemon's sentence and its two
+     buttons, always shown; the row itself opens nothing. */
+  .sbx-item.sbx-unusable { cursor: default; }
+  .sbx-item.sbx-unusable .sbx-name-text { color: var(--c-text-muted); }
+  .sbx-unusable-why { margin: var(--sp-half) 0 var(--sp-1); color: var(--c-amber); font-size: var(--fs-xs); line-height: 1.4; overflow-wrap: anywhere; user-select: text; }
+  .sbx-unusable-actions { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+  .sbx-unusable-btn {
+    background: var(--c-elevated); color: var(--c-text); border: 1px solid var(--c-border); border-radius: var(--r-xs);
+    padding: var(--sp-half) var(--sp-2); font: inherit; font-size: var(--fs-sm); cursor: pointer; white-space: nowrap;
+  }
+  .sbx-unusable-btn:hover { background: var(--c-border); }
+  .sbx-unusable-rm { color: var(--c-red); }
+  .sbx-unusable-rm:hover { background: var(--c-red-tint); border-color: var(--c-red); }
 
   /* Setup → Hosts: the form is label/field pairs, two columns. */
   .hosts-form { display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -1668,6 +1681,8 @@
   .sbx-actions button.ports-btn { color: var(--c-blue); }
   .sbx-actions button.ports-btn:hover   { color: var(--c-blue); border-color: var(--c-blue); background: var(--c-blue-tint); }
   .sbx-actions button.dup-btn { color: var(--c-purple); }
+  .sbx-actions button.icon-btn.recreate-kits-btn { color: var(--c-amber); letter-spacing: -.08em; }
+  .sbx-actions button.recreate-kits-btn:hover { background: var(--c-amber-tint); border-color: var(--c-amber); }
   .sbx-actions button.dup-btn:hover     { color: var(--c-purple); border-color: var(--c-purple); background: var(--c-purple-tint); }
   /* Last in the row, so the delete target sits at the right edge on every row. */
   .sbx-actions button.rm-btn    { color: var(--c-red); }
@@ -5078,6 +5093,12 @@ dialog.kb-form .modal-foot button { white-space: nowrap; flex-shrink: 0; }
 .modal-text-lead { margin-bottom: var(--sp-half); }
 .modal-name { color: var(--c-text-bright); }
 .modal-warn { color: var(--c-red); font-size: var(--fs-sm); }
+/* "Recreate with kits": the kits that wait, then the optional template. */
+.recreate-kits-list { margin: var(--sp-2) 0; padding-left: var(--sp-4); color: var(--c-text-bright); font-family: var(--font-mono); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.recreate-kits-loss { margin: 0 0 var(--sp-3); color: var(--c-text); font-size: var(--fs-sm); line-height: 1.5; }
+.script-dialog-error { margin: var(--sp-2) 0 0; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
+.script-dialog-error:empty { display: none; }
+.recreate-kits-save { display: flex; align-items: center; gap: var(--sp-1); margin-bottom: var(--sp-1); color: var(--c-text); font-size: var(--fs-base); cursor: pointer; }
 .pop-note { margin: 0; color: var(--c-text-muted); font-size: var(--fs-sm); line-height: 1.5; }
 .pop-note-dim { color: var(--c-text-dim); font-size: var(--fs-xs); }
 .label-aside { font-weight: 400; }

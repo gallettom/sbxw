@@ -59,12 +59,14 @@ function volumesView(r) {
       gone: v.exists === false,
       declared: volumesStrings(v.declared),
       volumes: volumesStrings(v.volumes),
+      // sbx's words when the listing of this one name failed.
+      error: typeof v.error === 'string' && v.error.trim() ? v.error.trim() : '',
     }))
-    .filter(v => v.declared.length || v.volumes.length);
+    .filter(v => v.declared.length || v.volumes.length || v.error);
   return rows.length ? { kind: 'list', rows } : { kind: 'hidden' };
 }
 
-function volumesRemovable(row) { return !!row && row.gone === true && row.volumes.length > 0; }
+function volumesRemovable(row) { return !!row && row.gone === true && !row.error && row.volumes.length > 0; }
 
 function volumesRowHtml(row) {
   const line = (label, items, none) => `<div class="vol-line"><span class="vol-label">${label}</span>`
@@ -78,6 +80,7 @@ function volumesRowHtml(row) {
       </div>
       ${line('Declared', row.declared, 'no path declared')}
       ${line('Volumes', row.volumes, 'none yet')}
+      ${row.error ? `<p class="vol-kept">Could not list its volumes: ${escHtml(row.error)}</p>` : ''}
       ${row.gone ? '' : '<p class="vol-kept">Its volumes are kept if this sandbox is removed.</p>'}
     </div>`;
 }
@@ -89,7 +92,24 @@ function volumesRmConfirm(row) {
     + '\n\nThe data is deleted and cannot be recovered.';
 }
 
-function volumesRmBody(row) { return { sandbox: row.sandbox, names: row.volumes.slice() }; }
+// The route takes 50 names at most: one body per 50.
+const VOLUMES_RM_MAX = 50;
+function volumesRmBodies(row) {
+  const bodies = [];
+  for (let i = 0; i < row.volumes.length; i += VOLUMES_RM_MAX) {
+    bodies.push({ sandbox: row.sandbox, names: row.volumes.slice(i, i + VOLUMES_RM_MAX) });
+  }
+  return bodies;
+}
+
+// What to say once the route answered: the asked names it did not remove.
+function volumesRmResult(row, removed) {
+  const done = new Set(volumesStrings(removed));
+  const left = row.volumes.filter(v => !done.has(v));
+  return left.length
+    ? { ok: false, text: `Still there for ${row.sandbox}: ${left.join(', ')}` }
+    : { ok: true, text: `Removed the volumes of ${row.sandbox}` };
+}
 // END sbx-057 volumes rules
 
 let volumesRows = [];
@@ -117,9 +137,17 @@ volumesList.addEventListener('click', async e => {
   if (!confirm(volumesRmConfirm(row))) return;
   btn.disabled = true;
   showNote(templatesError, '');
-  const r = await postJsonOrError('/api/volumes/rm', volumesRmBody(row));
-  if (!r.ok) showNote(templatesError, r.error || 'Could not remove the volumes');
-  else showToast(`Removed the volumes of ${row.sandbox}`);
+  const removed = [];
+  let error = '';
+  for (const body of volumesRmBodies(row)) {
+    const r = await postJsonOrError('/api/volumes/rm', body);
+    if (!r.ok) { error = r.error || 'Could not remove the volumes'; break; }
+    removed.push(...volumesStrings(r.removed));
+  }
+  const result = volumesRmResult(row, removed);
+  if (error) showNote(templatesError, result.ok || !removed.length ? error : `${error} ${result.text}`);
+  else if (!result.ok) showNote(templatesError, result.text);
+  else showToast(result.text);
   loadVolumes();
   loadDiskUsage();
 });
