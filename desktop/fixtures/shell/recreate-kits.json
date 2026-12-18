@@ -1,0 +1,120 @@
+{
+ "about": "The Recreate with kits dialog open on tidepool (shell/sbx-057.json's rows): recreate_kits is what sandbox_recreate_kits_show sets.",
+ "daemon": {
+  "sandboxes": [
+   {
+    "name": "tidepool",
+    "agent": "claude",
+    "status": "running",
+    "workspace": "/Users/me/tidepool",
+    "kits_pending": [
+     "sbxw:codemap",
+     "acme/postgres"
+    ]
+   },
+   {
+    "name": "lantern",
+    "agent": "codex",
+    "status": "stopped",
+    "workspace": "/Users/me/lantern",
+    "kits_pending": [
+     "acme/redis"
+    ]
+   },
+   {
+    "name": "moss",
+    "agent": "claude",
+    "status": "stopped",
+    "workspace": "/Users/me/moss",
+    "unusable": true,
+    "unusable_why": "sbx lists 'moss' as unusable: its image is no longer in the local store"
+   },
+   {
+    "name": "pebble",
+    "agent": "claude",
+    "status": "running",
+    "workspace": "/Users/me/pebble"
+   },
+   {
+    "name": "chat-quill",
+    "agent": "claude",
+    "status": "stopped",
+    "chat": true,
+    "kits_pending": [
+     "acme/redis"
+    ]
+   }
+  ],
+  "templates": {
+   "ok": true,
+   "configured": null,
+   "templates": [
+    {
+     "tag": "pebble-base",
+     "size": "1.8GB",
+     "created": "5 days ago",
+     "configured": false,
+     "auto": null
+    }
+   ]
+  },
+  "disk_usage": {
+   "ok": true,
+   "text": "TYPE        TOTAL   ACTIVE   SIZE     RECLAIMABLE\nImages      3       2        4.1GB    1.2GB (29%)\nContainers  5       2        310MB    120MB (38%)\nVolumes     4       1        2.2GB    1.6GB (72%)"
+  },
+  "volumes": {
+   "ok": true,
+   "supported": true,
+   "why": null,
+   "sandboxes": [
+    {
+     "sandbox": "driftwood",
+     "exists": false,
+     "declared": [
+      "/var/lib/postgres",
+      "/home/agent/.cache"
+     ],
+     "volumes": [
+      "driftwood-volume-0123abcd",
+      "driftwood-volume-4567cdef"
+     ]
+    },
+    {
+     "sandbox": "kelp",
+     "exists": false,
+     "declared": [],
+     "volumes": [],
+     "error": "volume ls: the store is locked by another sbx"
+    },
+    {
+     "sandbox": "tidepool",
+     "exists": true,
+     "declared": [
+      "/var/lib/postgres"
+     ],
+     "volumes": [
+      "tidepool-volume-89ab0123"
+     ]
+    }
+   ]
+  },
+  "recreate_kits": {
+   "sandbox": "tidepool",
+   "kits": [
+    "sbxw:codemap",
+    "acme/postgres"
+   ],
+   "about": "Kits your configuration names that are not in this sandbox, as of its last bring-up.",
+   "lost": "Recreating removes the sandbox and creates it again under the same name from what sbxw recorded: its workspace, its configuration and kits, the folders mounted beside the workspace, its agent, and the Remote Control and Chrome choices. The workspace folder is on your machine and is not touched. Everything else inside the sandbox is lost: installed packages, files outside the workspace and the mounted folders, the agent's conversations and its sign-in, running processes. Volumes stay with the name and are attached again. A snapshot, if you ask for one, is a template kept for you: nothing is restored from it.",
+   "can_save": true
+  }
+ },
+ "app": {
+  "panes": 1,
+  "open": [],
+  "modal": [
+   "recreate-kits",
+   "tidepool"
+  ]
+ }
+}
