@@ -56,7 +56,7 @@ function rpc(home, thread, name, args) {
     const want = name ? '"id":2' : '"id":1';
     p.stdout.on('data', (c) => {
       out += c;
-      const line = out.split('\n').find((l) => l.includes(want));
+      const line = out.split('\n').slice(0, -1).find((l) => l.includes(want));
       if (line) {
         p.stdin.end();
         const r = JSON.parse(line).result;

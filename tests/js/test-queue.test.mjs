@@ -53,7 +53,7 @@ function session(home, thread, requests) {
     const last = requests.length;
     p.stdout.on('data', (c) => {
       out += c;
-      const line = out.split('\n').find((l) => l.includes(`"id":${last}`));
+      const line = out.split('\n').slice(0, -1).find((l) => l.includes(`"id":${last}`));
       if (line) {
         p.stdin.end();
         resolve(out.split('\n').filter(Boolean).map((l) => JSON.parse(l)));

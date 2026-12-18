@@ -59,7 +59,7 @@ function call(home, name, args) {
     let out = '';
     p.stdout.on('data', (c) => {
       out += c;
-      const line = out.split('\n').find((l) => l.includes('"id":2'));
+      const line = out.split('\n').slice(0, -1).find((l) => l.includes('"id":2'));
       if (line) {
         p.stdin.end();
         resolve(JSON.parse(line).result);
@@ -79,7 +79,7 @@ function tools(home) {
     let out = '';
     p.stdout.on('data', (c) => {
       out += c;
-      const line = out.split('\n').find((l) => l.includes('"id":1'));
+      const line = out.split('\n').slice(0, -1).find((l) => l.includes('"id":1'));
       if (line) {
         p.stdin.end();
         resolve(JSON.parse(line).result.tools);
