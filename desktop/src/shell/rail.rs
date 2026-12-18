@@ -827,20 +827,34 @@ mod tests {
             assert!(matches!(&hit.run, palette::Run::Intents(v) if v.len() == 1 && v[0].0 == "templates_show" && v[0].1 == serde_json::json!({})), "{q}");
         }
         r.rt.state.palette = None;
-        // Pressed: the dialog opens with no sandbox preselected and its data
-        // read; pressed again, it closes.
+        // Pressed: the dialog opens with no sandbox preselected. Its entry is
+        // lit, and runs closing while it shows (the modal's scrim covers the
+        // rail, so that is the More menu's or the keyboard's way).
         r.settle();
         super::super::tests::tap(&mut r.rt, "rail-templates");
-        for _ in 0..10 {
-            r.rt.frame(0.016);
-        }
-        let s = &r.rt.state;
+        let s = &mut r.rt.state;
         assert_eq!(s.feats.modal.as_ref().map(|m| (m.0.as_str(), m.1.clone())), Some(("templates", J::Null)), "no sandbox preselected");
+        let t = s.rail_entries().1.into_iter().find(|e| e.key == "rail-templates").unwrap();
+        assert!(t.on, "lit while it shows");
+        s.rail_run(t.run);
+        assert!(s.feats.modal.is_none(), "run again, it closes");
+        // Against the stand-in daemon (fixtures/shell/sbx-057.json): the
+        // press reads the dialog's lazy data, the volumes of a removed sandbox
+        // among it, as the other ways in do.
+        let mut a = App::new(Args { fixture: Some(format!("{}/fixtures/shell/sbx-057.json", env!("CARGO_MANIFEST_DIR"))), ..Args::default() });
+        a.drain(Some(std::time::Duration::from_secs(3)), true);
+        a.feats.modal = None;
         for k in ["templates", "disk_usage", "volumes"] {
-            assert!(s.feats.data.get(k).is_some_and(|v| !v.is_null()), "{k} read");
+            a.feats.data.remove(k);
         }
-        assert!(s.rail_entries().1.iter().any(|e| e.key == "rail-templates" && e.on), "lit while it shows");
-        super::super::tests::tap(&mut r.rt, "rail-templates");
-        assert!(r.rt.state.feats.modal.is_none(), "a second press closes it");
+        a.push_data();
+        let t = a.rail_entries().1.into_iter().find(|e| e.key == "rail-templates").unwrap();
+        a.rail_run(t.run);
+        a.drain(Some(std::time::Duration::from_secs(3)), true);
+        assert_eq!(a.feats.modal.as_ref().map(|m| (m.0.as_str(), m.1.clone())), Some(("templates", J::Null)));
+        for k in ["templates", "disk_usage", "volumes"] {
+            assert!(a.feats.data.get(k).is_some_and(|v| v.is_object()), "{k} read");
+        }
+        assert!(a.feats.data["volumes"]["sandboxes"].as_array().unwrap().iter().any(|e| e["sandbox"] == "driftwood" && e["exists"] == false));
     }
 }
