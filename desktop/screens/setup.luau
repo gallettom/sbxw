@@ -617,7 +617,7 @@ local function secrets_tab(state, d)
         help = "The placeholder: what the variable holds inside a sandbox" } or false,
       text{ x.scope == "global" and "every sandbox" or ("only " .. x.scope), size = "sm", color = "text-muted" },
       (can_set and not editing) and button{ "Set headers…", key = "secret-headers-open-" .. var, on = "hdr_open", arg = var,
-        help = "Name the request headers sbx puts this secret in" } or false,
+        help = "Name request headers for sbx to send this secret in" } or false,
       (x.scope == "global" and x.placeholder) and button{ "Remove", variant = "danger", on = "secret_rm", arg = { placeholder = x.placeholder } } or false,
     }
     if editing then
@@ -630,7 +630,7 @@ local function secrets_tab(state, d)
           button{ "Set headers…", key = "secret-headers-set", variant = "primary", on = "hdr_set", disabled = trim(hdr.value) == "",
             help = "The core asks first, in its own dialog" },
         },
-        text{ "sbx then puts this secret in these headers only. sbx does not say which headers a stored secret has now.", wrap = true, size = "sm", color = "text-muted" },
+        text{ "sbx is asked to send this secret in these headers. Whether they replace or add to its current ones is not known: sbx does not list them.", wrap = true, size = "sm", color = "text-muted" },
       }
     end
   end

@@ -2300,7 +2300,10 @@ headers…" (`secret-headers-open-<variable>`): it opens a field under the
 row (`secret-headers-edit`: the names, Cancel, and "Set headers…",
 `secret-headers-set`, which raises `secret_headers_set` with the variable
 and the names). sbx does not say which headers a stored secret has, so
-none is shown per secret. After a change, sbx's words when the daemon
+none is shown per secret, and nothing here says the names replace the
+current ones: the line under the field and the dialog say sbx "is asked to
+send this secret in these headers", and that whether they replace or add
+is not known. After a change, sbx's words when the daemon
 gives any (`secret-headers-note`). Header names are checked in the handler
 by the daemon's rules, in its order and words: 8 at most, 64 characters at
 most, letters, digits, `-` and `_` starting with a letter, none twice
@@ -2392,7 +2395,7 @@ when there is none.
 | `github_token_gh` | none | approval | Makes sbx use this machine's `gh auth token` |
 | `github_token_rm` | none | approval | Removes the `github` secret |
 | `secret_custom_set` | `hosts` (comma or space separated), `env`, `headers` (optional, comma or space separated) | approval | Asks for the value in its dialog; the proxy puts it in requests to those hosts, in the named request headers (none named: sbx's default auth headers, listed in the dialog) |
-| `secret_headers_set` | `env` (the secret's variable, as sbx lists it), `headers` (comma or space separated) | approval | Sets the request headers a stored global custom secret is sent in. The placeholder is read from the daemon's list by the handler, never taken from the screen; the dialog names the variable, its hosts and the headers. Never a value |
+| `secret_headers_set` | `env` (the secret's variable, as sbx lists it), `headers` (comma or space separated) | approval | Asks sbx to send a stored global custom secret in the named request headers (whether they replace or add to its current ones is not known). The placeholder is read from the daemon's list by the handler, never taken from the screen; the dialog names the variable, its hosts and the headers. Never a value |
 | `plaintext_http_set` | `value` (`none` or `localhost`; anything else is refused in the handler) | approval | Sets sbx's `secret.allowPlaintextHTTP` for every sandbox, then reads it again. `localhost` from `none` only |
 | `secret_rm` | `name` | approval | Removes a global secret |
 | `account_add` | `label`, `kind` (`api_key`, `bedrock`, `vertex`, `gateway`, `openai_api_key`, `gemini_api_key`; `second_claude_ai` is refused with its reason), `at` (`keychain`, `reference`; `gcloud` for Vertex), `reference`, `may_propose`, `base_url`, `region`, `project` (the kind's own, checked against its shape; another kind's is refused) | approval | Kept in the Keychain: asks for the secret in its dialog (labelled as the kind's), which the daemon hands to the Keychain on stdin. A reference: checked against the closed shapes (`op://`, an AWS Secrets Manager ARN) and stored as text. Vertex: asks for nothing |

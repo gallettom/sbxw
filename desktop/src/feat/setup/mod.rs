@@ -96,7 +96,7 @@ pub const INTENTS: &[Spec] = &[
         "secret_headers_set",
         "Set the headers a secret is sent in",
         &[("env", Arg::Str, true), ("headers", Arg::Str, true)],
-        "Sets the request headers sbx's proxy puts a stored global custom secret in: the secret by its variable `env` as sbx lists it (its placeholder is read from the daemon's list, never taken from a screen), `headers` comma or space separated, 8 at most. Hosts and value stay. Never a value.",
+        "Asks sbx to send a stored global custom secret in the request headers named: the secret by its variable `env` as sbx lists it (its placeholder is read from the daemon's list, never taken from a screen), `headers` comma or space separated, 8 at most. Whether they replace or add to its current headers is not known. Hosts and value stay. Never a value.",
     ),
     a(
         "plaintext_http_set",
@@ -376,8 +376,8 @@ pub fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
                     format!("Set the headers of {label}"),
                     Call::post("/api/secrets/custom/headers", json!({ "placeholder": placeholder, "headers": headers }), format!("set the headers of {label}")).store("secret_headers_run").then(&["secrets"]),
                 )
-                .line(format!("sbx's proxy then puts this secret only in these request headers: {}.", headers.join(", ")))
-                .line("A request that carries it in any other header is refused by sbx.")
+                .line(format!("sbx is asked to send this secret in these request headers: {}.", headers.join(", ")))
+                .line("A request that carries it in a header sbx does not have for it is refused by sbx.")
                 .line("Its hosts and its value stay as they are.")
                 .labels("Set headers", "Cancel"),
             )

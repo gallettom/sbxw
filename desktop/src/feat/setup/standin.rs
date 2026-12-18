@@ -206,7 +206,7 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
                 return bad("sbx lists no such custom secret for every sandbox");
             }
             eprintln!("standin: headers of a custom secret set ({} named)", headers.len());
-            Some((200, json!({ "ok": true, "note": format!("Sent in {} only from now on.", headers.join(", ")) })))
+            Some((200, json!({ "ok": true, "note": format!("Headers named: {}.", headers.join(", ")) })))
         }
         (false, ["api", "settings", "plaintext-http"]) => {
             let value = body["value"].as_str().unwrap_or("");

@@ -264,7 +264,10 @@ fn credential_rules(data: &J) {
     // the headers; the placeholder is the list's, the screen names none.
     let c = one_confirm(run(data, "secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": "X-Example-Token, Authorization" })));
     assert_eq!(c.title, "Set the headers of $OPENAI_KEY (api.openai.com)");
-    assert!(c.lines.iter().any(|l| l == "sbx's proxy then puts this secret only in these request headers: X-Example-Token, Authorization."), "{:?}", c.lines);
+    assert!(c.lines.iter().any(|l| l == "sbx is asked to send this secret in these request headers: X-Example-Token, Authorization."), "{:?}", c.lines);
+    assert!(c.lines.iter().any(|l| l == "A request that carries it in a header sbx does not have for it is refused by sbx."), "{:?}", c.lines);
+    // Whether sbx replaces or adds is not known: nothing says "only" or "replace".
+    assert!(!c.lines.iter().any(|l| l.contains("only") || l.contains("replace")) && !c.title.contains("only"), "{:?}", c.lines);
     assert_eq!(c.call.path, "/api/secrets/custom/headers");
     assert_eq!(c.call.body, json!({ "placeholder": "sbx-cs-Op3nOp3nOp3nOp3n", "headers": ["X-Example-Token", "Authorization"] }));
     assert_eq!((c.call.store.as_deref(), c.call.then.clone()), (Some("secret_headers_run"), vec!["secrets".to_string()]));
@@ -744,6 +747,9 @@ fn credential_cases() {
     let tree = h.render(&data).unwrap();
     assert!(find(&tree, "secret-headers-open-OPENAI_KEY").is_none() && find(&tree, "secret-headers-edit").is_some());
     assert!(find(&tree, "secret-headers-set").unwrap().disabled, "nothing typed yet");
+    let mut said = Vec::new();
+    texts(find(&tree, "secret-headers-edit").unwrap(), &mut said);
+    assert!(said.iter().any(|x| x == "sbx is asked to send this secret in these headers. Whether they replace or add to its current ones is not known: sbx does not list them."), "{said:?}");
     assert!(h.act("hdr_set", &J::Null, &J::Null).unwrap().is_null(), "and nothing asked");
     h.act("hdr_value", &J::Null, &json!(" X-Example-Token Authorization ")).unwrap();
     let tree = h.render(&data).unwrap();
