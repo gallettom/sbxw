@@ -13,6 +13,8 @@ const templatesSave    = document.getElementById('templates-save');
 const templatesError   = document.getElementById('templates-error');
 const dfOut            = document.getElementById('df-out');
 const dfVerbose        = document.getElementById('df-verbose');
+const volumesBlock     = document.getElementById('volumes-block');
+const volumesList      = document.getElementById('volumes-list');
 
 // `sbx df` (0.53) as sbx prints it. An older sbx has no such command: said
 // in one line, not as an error.
@@ -27,6 +29,101 @@ async function loadDiskUsage() {
 }
 dfVerbose.addEventListener('change', loadDiskUsage);
 
+// ── Volumes (sbx 0.56) ────────────────────────────────────────────────────
+// A kit's `volume@1` volumes belong to a sandbox NAME and outlive the
+// sandbox: sbx never removes them itself. `/api/volumes` lists them per
+// name, with whether a sandbox of that name still exists. sbx refuses to
+// remove a volume while it does, so Remove is drawn only for a name whose
+// sandbox is gone. Every name, path and sentence here is the daemon's data,
+// drawn as text.
+// BEGIN sbx-057 volumes rules
+function volumesStrings(v) {
+  return Array.isArray(v) ? v.filter(x => typeof x === 'string' && x) : [];
+}
+
+// What the block shows: nothing at all, one sentence, or the list.
+function volumesView(r) {
+  if (!r || typeof r !== 'object') return { kind: 'note', text: 'Could not list volumes: no answer' };
+  if (r.ok === false || (r.error && r.supported === undefined)) {
+    return { kind: 'note', text: `Could not list volumes: ${r.error || 'unknown error'}` };
+  }
+  if (r.supported === false) {
+    return { kind: 'note', text: typeof r.why === 'string' && r.why.trim() ? r.why.trim() : 'This sbx cannot list volumes.' };
+  }
+  const rows = (Array.isArray(r.sandboxes) ? r.sandboxes : [])
+    .filter(v => v && typeof v.sandbox === 'string' && v.sandbox)
+    .map(v => ({
+      sandbox: v.sandbox,
+      // Only a plain `false` says the sandbox is gone: anything else, and
+      // no Remove is offered.
+      gone: v.exists === false,
+      declared: volumesStrings(v.declared),
+      volumes: volumesStrings(v.volumes),
+    }))
+    .filter(v => v.declared.length || v.volumes.length);
+  return rows.length ? { kind: 'list', rows } : { kind: 'hidden' };
+}
+
+function volumesRemovable(row) { return !!row && row.gone === true && row.volumes.length > 0; }
+
+function volumesRowHtml(row) {
+  const line = (label, items, none) => `<div class="vol-line"><span class="vol-label">${label}</span>`
+    + (items.length ? items.map(x => `<bdi class="vol-item">${escHtml(x)}</bdi>`).join('') : `<span class="vol-none">${none}</span>`)
+    + '</div>';
+  return `<div class="vol-row">
+      <div class="vol-head">
+        <bdi class="tpl-tag" title="${escHtml(row.sandbox)}">${escHtml(row.sandbox)}</bdi>
+        <span class="vol-state${row.gone ? ' vol-state-gone' : ''}">${row.gone ? 'sandbox removed' : 'sandbox exists'}</span>
+        ${volumesRemovable(row) ? `<button class="tpl-rm vol-rm" data-sandbox="${escHtml(row.sandbox)}" title="Remove the volumes kept under this name">Remove</button>` : ''}
+      </div>
+      ${line('Declared', row.declared, 'no path declared')}
+      ${line('Volumes', row.volumes, 'none yet')}
+      ${row.gone ? '' : '<p class="vol-kept">Its volumes are kept if this sandbox is removed.</p>'}
+    </div>`;
+}
+
+function volumesRmConfirm(row) {
+  const n = row.volumes.length;
+  return `Remove the ${n === 1 ? 'volume' : `${n} volumes`} kept for the removed sandbox “${row.sandbox}”?\n\n`
+    + row.volumes.map(v => `  ${v}`).join('\n')
+    + '\n\nThe data is deleted and cannot be recovered.';
+}
+
+function volumesRmBody(row) { return { sandbox: row.sandbox, names: row.volumes.slice() }; }
+// END sbx-057 volumes rules
+
+let volumesRows = [];
+async function loadVolumes() {
+  let r;
+  try { r = await (await fetch('/api/volumes')).json(); }
+  catch (e) { r = { ok: false, error: e.message }; }
+  const view = volumesView(r);
+  volumesRows = view.kind === 'list' ? view.rows : [];
+  volumesBlock.hidden = view.kind === 'hidden';
+  if (view.kind === 'note') {
+    volumesList.innerHTML = '<p class="repo-note"></p>';
+    volumesList.firstChild.textContent = view.text;
+  } else {
+    volumesList.innerHTML = volumesRows.map(volumesRowHtml).join('');
+  }
+}
+
+volumesList.addEventListener('click', async e => {
+  const btn = e.target.closest('.vol-rm');
+  if (!btn) return;
+  // The names sent are the ones read from the daemon, not the ones drawn.
+  const row = volumesRows.find(v => v.sandbox === btn.dataset.sandbox);
+  if (!volumesRemovable(row)) return;
+  if (!confirm(volumesRmConfirm(row))) return;
+  btn.disabled = true;
+  showNote(templatesError, '');
+  const r = await postJsonOrError('/api/volumes/rm', volumesRmBody(row));
+  if (!r.ok) showNote(templatesError, r.error || 'Could not remove the volumes');
+  else showToast(`Removed the volumes of ${row.sandbox}`);
+  loadVolumes();
+  loadDiskUsage();
+});
+
 function openTemplatesModal() {
   showNote(templatesError, '');
   templatesSandbox.innerHTML = sandboxes.length
@@ -37,6 +134,7 @@ function openTemplatesModal() {
   modalOpen(templatesOverlay);
   loadTemplates();
   loadDiskUsage();
+  loadVolumes();
 }
 function closeTemplatesModal() { templatesOverlay.close(); }
 

@@ -1491,6 +1491,14 @@
           <p class="repo-note">From <code>sbx df</code>. Reclaimable is an estimate for unused images, containers and
             volumes, not what removing templates or <code>sbxw prune</code> alone frees.</p>
         </div>
+        <!-- Volumes kits declare (sbx 0.56): kept per sandbox name, never removed
+             by sbx itself. Hidden while there is none (/js/templates.js). -->
+        <div id="volumes-block" hidden>
+          <span class="field-label">Volumes</span>
+          <div class="tpl-list" id="volumes-list"></div>
+          <p class="repo-note">Volumes a kit declares belong to a sandbox name and outlive the sandbox: a new sandbox
+            of the same name gets them back. They can be removed here once the sandbox is gone.</p>
+        </div>
         <div>
           <span class="field-label">New template from a sandbox</span>
           <div class="tpl-form">
