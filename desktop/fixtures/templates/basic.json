@@ -51,6 +51,35 @@
   "disk_usage": {
    "ok": true,
    "text": "TYPE        TOTAL   ACTIVE   SIZE     RECLAIMABLE\nImages      3       2        4.1GB    1.2GB (29%)\nContainers  4       2        310MB    120MB (38%)\nVolumes     5       3        2.2GB    800MB (36%)"
+  },
+  "volumes": {
+   "supported": true,
+   "why": null,
+   "sandboxes": [
+    {
+     "sandbox": "old-scraper",
+     "exists": false,
+     "declared": [
+      "/var/lib/cache",
+      "/home/agent/.models"
+     ],
+     "volumes": [
+      "old-scraper-volume-0123abcd",
+      "old-scraper-volume-4567cdef"
+     ]
+    },
+    {
+     "sandbox": "web-app",
+     "exists": true,
+     "declared": [
+      "/var/lib/postgres"
+     ],
+     "volumes": [
+      "web-app-volume-89ab0123"
+     ]
+    }
+   ],
+   "ok": true
   }
  },
  "app": {

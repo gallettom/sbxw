@@ -1933,6 +1933,13 @@ impl App {
         if i >= self.panes.len() {
             return;
         }
+        // A sandbox sbx lists as unusable is never opened or started, whoever
+        // asks (a row, a session line, a feature): the daemon's sentence says why.
+        if let Some(sb) = self.sandboxes.iter().find(|s| s.name == sandbox && s.extra.get("unusable") == Some(&J::Bool(true))) {
+            let why = sb.extra.get("unusable_why").and_then(J::as_str).unwrap_or("sbx lists it as unusable");
+            self.notify(format!("{sandbox} is unusable: {why}. Save it as a template or remove it."), true);
+            return;
+        }
         // Its page shows.
         if let Some(k) = self.pages.page_of(self.panes[i].uid) {
             self.pages.current = k;

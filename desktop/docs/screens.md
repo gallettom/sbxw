@@ -73,7 +73,10 @@ have, empty for Claude Code; a screen leaves their controls out), `status`
 (`running`, `stopped`, `stopping…`, or another word sbx uses), `workspace`
 (string or nil), `chat` (bool), `created_at` (ISO time or nil), `detached`,
 `remote_control`, `old_sbx` (bools), `approvals`, `kits_waiting` (numbers),
-`unreachable_since` (unix seconds or nil). Fields the daemon adds later appear
+`unreachable_since` (unix seconds or nil), `kits_pending` (a list of kit
+names its configuration names that are not in it, as of its last bring-up;
+absent when empty), `unusable` (true when sbx lists it as unusable) with
+`unusable_why` (the daemon's sentence). Fields the daemon adds later appear
 unchanged.
 
 `data.app`:
@@ -2196,6 +2199,59 @@ When the daemon refuses a bring-up for want of host access its `sbxw.toml`
 asks for (409 with `consent`), the core shows the daemon's lines in its own
 dialog and sends them back as `approved` only on Allow (`core_only`). Once
 ready, the core selects the sandbox and opens its agent in a spare pane.
+
+### templates and a sandbox's lifecycle
+
+Two features without a rail entry: `templates` (`src/feat/templates.rs`, the
+Templates dialog) and `shell` (`src/feat/shell_extras.rs`: the Manage dialog
+`sandbox-actions`, the Recreate with kits dialog `recreate-kits`).
+
+**Templates dialog** (`templates`, `data.templates`, `data.disk_usage`,
+`data.volumes`): the saved templates, saving a sandbox as one, `sbx df`, and
+the **Volumes** section under Disk usage (sbx 0.56). `data.volumes` is `GET
+/api/volumes`: `ok`, `supported`, `why`, `sandboxes` (each `sandbox`,
+`exists`, `declared` paths, `volumes` names, `error` when listing that name
+failed). One card per name (`vol-<sandbox>`). A name whose sandbox is gone
+and that has volumes gets Remove (`vol-rm-<sandbox>`); an existing one gets
+one quiet line (`vol-keep-<sandbox>`) and no Remove; a failed listing says
+sbx's words (`vol-error-<sandbox>`). `supported` false: the daemon's sentence
+(`vol-unsupported`). Nothing to list, or no answer yet: the section is not
+drawn.
+
+| Intent | Arguments | What the core does |
+|---|---|---|
+| `templates_show` | `sandbox` (the one preselected) | Opens the dialog and reads templates, disk usage and volumes again |
+| `template_save` | `sandbox`, `tag` (required) | Saves the sandbox as that template; can take minutes |
+| `template_rm` | `tag` (required) | **Risk: approval.** Removes a listed template, after the core's dialog |
+| `disk_usage` | `verbose` (bool) | Reads `sbx df` again |
+| `volume_rm` | `sandbox` (required) | **Risk: approval.** Removes the volumes of a listed name whose sandbox is gone (`POST /api/volumes/rm`, 50 names a request). The core's dialog names the sandbox and every volume **as the daemon listed them**: the screen sends the name only. Refused while the sandbox exists, when sbx has no volumes, and for a name holding a control character. A removal that left a volume says which |
+
+**The row's lifecycle** (`shell`):
+
+| Intent | Arguments | What the core does |
+|---|---|---|
+| `sandbox_remove` | `sandbox` (required) | **Risk: approval.** Removes it for good, after the core's dialog |
+| `sandbox_recreate` | `sandbox` (required) | **Risk: approval.** Recreates a sandbox an older sbx made |
+| `sandbox_recreate_kits_show` | `sandbox` (required) | Opens the Recreate with kits dialog and sets `data.recreate_kits` (`sandbox`, `kits`, `about`, `lost`: the core's sentences; `can_save`: false for a Codex sandbox, which sbx cannot save as a template). Refused for a chat, a row without `kits_pending`, an unusable row |
+| `sandbox_recreate_kits` | `sandbox` (required), `snapshot` (a template tag to save first) | **Risk: approval.** The core's dialog names the sandbox, the kits, the tag and what is lost; then `POST /api/sandboxes/:name/recreate` with `{snapshot}` or `{}`. Same refusals; a Codex sandbox's `snapshot` is dropped. The answer's `warnings` are all shown |
+| `sandbox_duplicate`, `sandbox_detach` | `sandbox`, `new_name` | A new sandbox on the same workspace; close its terminals |
+
+**Recreate with kits.** sbx 0.57 no longer adds a kit to a sandbox that
+exists. A row with `kits_pending` (never a chat) has "Recreate with kits…" in
+its ⋯ menu (the extra `recreate-kits`) and in its Manage dialog
+(`sa-recreate-kits`). The dialog (`recreate-kits`) shows the kits, what is
+lost, "Save a template first" (`rk-save-box`, ticked) with its tag (`rk-tag`,
+`<name>-before-kits`), and "Recreate…" (`rk-confirm`), which only raises the
+intent: the core's dialog asks before anything runs.
+
+**An unusable row** (`unusable`): its state word is "unusable", red, with the
+daemon's sentence as its tooltip (`unusable-<name>`; the row's help says it
+too). Its ⋯ menu holds only "Save as template…" (`save-template`:
+`templates_show`) and "Remove…" (`remove`: `sandbox_remove`); its one button
+is Remove; a press selects it and opens nothing. The core refuses to open or
+start it whoever asks (`App::open_with`), with a notice carrying the
+sentence. The daemon refuses the rest (typing, bring-up, and for now saving
+it as a template, with the command to run by hand): its sentence is shown.
 
 ### setup
 

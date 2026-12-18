@@ -62,6 +62,8 @@ return {
       },
       row{ gap = 8, w = "full",
         sb.old_sbx and button{ "Recreate…", icon = "reload", on = "recreate", key = "sa-recreate", large = true } or false,
+        (type(sb.kits_pending) == "table" and #sb.kits_pending > 0 and not sb.chat and not sb.unusable) and button{ "Recreate with kits…", icon = "reload", on = "recreate_kits", key = "sa-recreate-kits", large = true,
+          help = "Kits its configuration names that are not in it yet: recreating it adds them" } or false,
         spacer{},
         button{ "Remove…", icon = "trash", variant = "danger", on = "remove", key = "sa-remove", large = true },
       },
@@ -83,6 +85,7 @@ return {
     envfile = function() return intent("envfile_show", { sandbox = current }) end,
     folders = function() return intent("folders_show", { sandbox = current }) end,
     recreate = function() return intent("sandbox_recreate", { sandbox = current }) end,
+    recreate_kits = function() return intent("sandbox_recreate_kits_show", { sandbox = current }) end,
     remove = function() return intent("sandbox_remove", { sandbox = current }) end,
   },
 }

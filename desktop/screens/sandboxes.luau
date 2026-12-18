@@ -191,6 +191,9 @@ local closable = {}
 -- Each row's status (for Space, which starts or stops it) and the create
 -- feature's "New" intent (the empty list's action), filled by render.
 local statuses = {}
+-- The rows sbx lists as unusable (filled by render): Space and the menu's
+-- other entries do nothing on them.
+local unusable_rows = {}
 local new_intent = nil
 
 local function extras(sb, app)
@@ -211,6 +214,8 @@ end
 
 -- The row's state: its word, the rail's tone and shape.
 local function state_of(sb, data)
+  -- sbx lists it as unusable: the daemon's sentence is the word's tooltip.
+  if sb.unusable then return { word = "unusable", tone = "red", shape = "broken", why = type(sb.unusable_why) == "string" and sb.unusable_why or "sbx lists it as unusable" } end
   if sb.unreachable_since then return { word = "unreachable", tone = "red", shape = "broken" } end
   local st = sb.status
   if st == "stopped" then return { word = "stopped", tone = "muted", shape = "hollow" } end
@@ -523,6 +528,7 @@ local function item(sb, app, data, ncolor)
   local busy = sb.status ~= "running" and sb.status ~= "stopped"
   local st = state_of(sb, data)
   statuses[name] = sb.status
+  unusable_rows[name] = sb.unusable == true or nil
   local model, model_help, model_vendor = model_of(sb, data)
   -- The agent's mark, at rest in the room the row's buttons keep.
   local mark, mark_help = agent_mark(sb, model_vendor)
@@ -533,16 +539,22 @@ local function item(sb, app, data, ncolor)
     solo, solo_typed = title_of(session_of(data, name, "main"))
   end
 
+  -- Unusable (sbx 0.57 lists it so): nothing opens or starts it. Its row
+  -- offers a rescue (save it as a template) and Remove, nothing else; the
+  -- core refuses to open or start it whatever a screen asks.
+  local unusable = sb.unusable == true
   local menu_items = {}
-  if running then
+  if running and not unusable then
     table.insert(menu_items, { id = "bash", label = "Open shell", icon = "terminal", tone = "green", help = "A bash shell in " .. name .. ", in a new pane" })
   end
-  table.insert(menu_items, { id = "spare", label = "Open in new pane", icon = "plus", tone = "green", help = "The agent's terminal in a new pane" .. (running and "" or " (starts " .. name .. ")") })
+  if not unusable then
+    table.insert(menu_items, { id = "spare", label = "Open in new pane", icon = "plus", tone = "green", help = "The agent's terminal in a new pane" .. (running and "" or " (starts " .. name .. ")") })
+  end
   -- Line 2's text badges: what needs reading (amber first, then counts).
   -- The network count is the name line's bubble instead.
   local wants, counts, approvals = {}, {}, nil
   local go, manage = {}, {}
-  for _, e in ipairs(extras(sb, app)) do
+  for _, e in ipairs(unusable and {} or extras(sb, app)) do
     if e.intent then extra_intents[name .. "\n" .. e.id] = e.intent end
     if e.id == "approvals" then approvals = e
     elseif e.tone == "amber" then table.insert(wants, e) elseif e.count then table.insert(counts, e) end
@@ -561,7 +573,10 @@ local function item(sb, app, data, ncolor)
       for _, it in ipairs(group) do table.insert(menu_items, it) end
     end
   end
-  if running then
+  if unusable then
+    table.insert(menu_items, { id = "save-template", label = "Save as template…", icon = "copy", help = "Keep what is in " .. name .. " as a template, before removing it" })
+    table.insert(menu_items, { id = "remove", label = "Remove…", icon = "trash", tone = "red", help = "Remove " .. name .. " (asks first)" })
+  elseif running then
     table.insert(menu_items, { divider = true })
     table.insert(menu_items, { id = "stop", label = "Stop", icon = "stop", tone = "red", help = "Stop " .. name .. " (its sessions end)", keys = { "Space" } })
   elseif not busy then
@@ -583,6 +598,7 @@ local function item(sb, app, data, ncolor)
   local stopped = sb.status == "stopped"
   -- Start or stop, "+", and on a stopped sandbox a Remove (last).
   local buttons_w = (busy and 0 or 28) + (with_add and not busy and 28 or 0) + (stopped and 28 or 0)
+  if unusable then buttons_w = 28 end
   -- Starting or stopping, with no button: the mark keeps a button's room.
   if busy and mark then buttons_w = 28 end
   -- When what wants you is a request with words of its own ("asks you 1",
@@ -596,6 +612,8 @@ local function item(sb, app, data, ncolor)
     st.word = label
     first = row{ key = "extra-sandbox-" .. name .. "-" .. lead.id, on = lead.intent and "extra" or nil, arg = name .. "\n" .. lead.id,
       help = lead.help, hover = "active-bg", radius = "xs", h = 24, badge{ label, tone = "amber" } }
+  elseif unusable then
+    first = text{ st.word, size = "caption", weight = "semibold", color = word_color[st.tone], help = st.why, key = "unusable-" .. name }
   else
     first = text{ st.word, size = "caption", weight = (st.tone == "amber" or st.help) and "semibold" or "normal", color = word_color[st.tone], help = st.help, key = st.help and ("stop-" .. name) or nil }
   end
@@ -686,18 +704,22 @@ local function item(sb, app, data, ncolor)
   end
   -- The row's two buttons, one text line tall: start or stop, and "+" (the
   -- agent's terminal in a new pane; a stopped sandbox starts first).
-  if with_add and not busy and sb.unreachable_since == nil then
+  if unusable then
+    table.insert(line2, button{ icon = "trash", compact = true, tone = "red", on = "remove", arg = name, help = "Remove this sandbox", key = "remove-" .. name, tab_stop = false, reveal = not selected })
+  elseif with_add and not busy and sb.unreachable_since == nil then
     table.insert(line2, button{ icon = "plus", compact = true, tone = "green", on = "spare", arg = name, key = "add-" .. name, tab_stop = false, reveal = not selected,
       help = running and ("Open " .. name .. " in a new pane") or ("Start " .. name .. " and open it in a new pane") })
   end
-  if running then
+  if unusable then
+    -- Its one button is above.
+  elseif running then
     table.insert(line2, button{ icon = "stop", compact = true, tone = "red", on = "stop", arg = name, help = "Stop " .. name, keys = { "Space" }, key = "stop-" .. name, tab_stop = false, reveal = not selected })
   elseif not busy then
     table.insert(line2, button{ icon = "play", compact = true, tone = "green", on = "start", arg = name, help = "Start " .. name, keys = { "Space" }, key = "start-" .. name, tab_stop = false, reveal = not selected })
   end
   -- Remove: only on a stopped sandbox, after start. It raises the same
   -- intent as the actions dialog; the core draws the Confirm.
-  if stopped then
+  if stopped and not unusable then
     table.insert(line2, button{ icon = "trash", compact = true, tone = "red", on = "remove", arg = name, help = "Remove this sandbox", key = "remove-" .. name, tab_stop = false, reveal = not selected })
   end
 
@@ -736,13 +758,14 @@ local function item(sb, app, data, ncolor)
   })
 
   return row{
-    key = "row-" .. name, on = "open", arg = name, on_space = "toggle", selected = selected, hover_group = true,
+    key = "row-" .. name, on = unusable and "pick" or "open", arg = name, on_space = (not unusable) and "toggle" or nil, selected = selected, hover_group = true,
     -- The row, its sessions line and block are one hover zone (sessions_block).
     hover_zone = "sb:" .. name,
-    help = (gui and "Show its conversation. " or "") .. name .. ": " .. st.word .. ", " .. model
+    help = unusable and (name .. ": unusable. " .. st.why .. "\nSave it as a template or remove it (the ⋯ menu).")
+      or ((gui and "Show its conversation. " or "") .. name .. ": " .. st.word .. ", " .. model
       .. (mark_help and (". " .. mark_help) or "")
-      .. (solo and ("\n" .. (solo_typed and "Last typed: " or "") .. solo) or ""),
-    shortcuts = { { gui and "Show its conversation" or "Open its terminal", "Enter" }, { "Start or stop", "Space" } },
+      .. (solo and ("\n" .. (solo_typed and "Last typed: " or "") .. solo) or "")),
+    shortcuts = (not unusable) and { { gui and "Show its conversation" or "Open its terminal", "Enter" }, { "Start or stop", "Space" } } or nil,
     h = solo and 70 or 52, w = "full", gap = 8, align = "stretch", radius = "sm",
     -- The focused pane's sandbox rests on the hover ground (stronger under
     -- the pointer): its mark, nothing else's at rest.
@@ -1507,6 +1530,8 @@ return {
       state.ended[a.name] = not a.open
     end,
     next = function() return intent("monitor_next", {}) end,
+    -- An unusable row: selected, nothing opened.
+    pick = function(_, name) return intent("select", { sandbox = name }) end,
     spare = function(_, name)
       return { intent("select", { sandbox = name }), intent("open_terminal", { sandbox = name, pane = "spare" }) }
     end,
@@ -1519,6 +1544,7 @@ return {
     remove = function(_, name) return intent("sandbox_remove", { sandbox = name }) end,
     -- Space on a row: stop a running sandbox, start a stopped one.
     toggle = function(_, name)
+      if unusable_rows[name] then return nil end
       if statuses[name] == "running" then return intent("stop_sandbox", { sandbox = name }) end
       if statuses[name] == "stopped" then return intent("start_sandbox", { sandbox = name }) end
     end,
@@ -1542,6 +1568,9 @@ return {
       return intent(i.name, args)
     end,
     row_menu = function(_, name, id)
+      if id == "save-template" then return intent("templates_show", { sandbox = name }) end
+      if id == "remove" then return intent("sandbox_remove", { sandbox = name }) end
+      if unusable_rows[name] then return nil end
       if id == "bash" then return intent("open_terminal", { sandbox = name, mode = "bash", pane = "spare" }) end
       if id == "spare" then return { intent("select", { sandbox = name }), intent("open_terminal", { sandbox = name, pane = "spare" }) } end
       if id == "start" then return intent("start_sandbox", { sandbox = name }) end
