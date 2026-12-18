@@ -45,7 +45,29 @@ local function view(data)
       if type(x) == "table" and type(x.label) == "string" and x.label ~= "" then sign_ins[#sign_ins + 1] = x end
     end
   end
-  d.secrets = { github = (type(gh) == "table" and gh.ok ~= false) and gh or nil, services = services, custom = custom, unreadable = unreadable, sign_ins = sign_ins }
+  -- sbx's default auth headers for a custom secret (`default_headers`):
+  -- names as text; none from an older daemon.
+  local default_headers = {}
+  if type(sec) == "table" and type(sec.default_headers) == "table" then
+    for _, h in ipairs(sec.default_headers) do
+      if type(h) == "string" and h ~= "" then default_headers[#default_headers + 1] = h end
+    end
+  end
+  d.secrets = { github = (type(gh) == "table" and gh.ok ~= false) and gh or nil, services = services, custom = custom, unreadable = unreadable, sign_ins = sign_ins, default_headers = default_headers }
+  -- What the headers route answered last (`note`: sbx's words, when any).
+  local hr = data.secret_headers_run
+  d.secrets.headers_note = (type(hr) == "table" and type(hr.note) == "string" and hr.note ~= "") and hr.note or nil
+
+  -- Credentials over plain HTTP (GET /api/settings/plaintext-http): only an
+  -- answer that says `supported` is read; anything else is "could not read".
+  local ph = data.plaintext_http
+  if type(ph) == "table" and ph.ok ~= false and not app_errors.plaintext_http and type(ph.supported) == "boolean" then
+    d.plain_http = ph
+  else
+    d.plain_http_error = app_errors.plaintext_http or failed(ph) or ""
+  end
+  local pr = data.plaintext_http_run
+  d.plain_http_note = (type(pr) == "table" and type(pr.note) == "string" and pr.note ~= "") and pr.note or nil
   d.errors.secrets = err("secrets") or err("github_token") or err("accounts")
   local acc = data.accounts
   d.accounts = (type(acc) == "table" and acc.ok ~= false) and acc or nil
@@ -429,6 +451,46 @@ local function ssh_card(s, run)
   return card(kids)
 end
 
+-- Credentials over plain HTTP: sbx's `secret.allowPlaintextHTTP`, for every
+-- sandbox. The value in words; the switch asks the core (its dialog), toward
+-- localhost from "none" only. Every word of the daemon's is drawn as text.
+local function plain_http_card(ph, err, said)
+  local kids = { key = "plain-http" }
+  if not ph then
+    kids[#kids + 1] = title("Credentials over plain HTTP", badge{ "unknown", tone = "amber" })
+    kids[#kids + 1] = text{ "sbxw could not read this sbx setting." .. ((type(err) == "string" and err ~= "") and (" " .. err) or ""),
+      wrap = true, size = "sm", color = "text-muted", key = "plain-http-unread" }
+    return card(kids)
+  end
+  local why = type(ph.why) == "string" and ph.why or ""
+  if ph.supported ~= true then
+    kids[#kids + 1] = title("Credentials over plain HTTP", badge{ "not available", tone = "neutral" })
+    kids[#kids + 1] = text{ why ~= "" and why or "This sbx has no such setting.", wrap = true, size = "sm", color = "text-muted", key = "plain-http-why" }
+    return card(kids)
+  end
+  local v = ph.value
+  local words, tone
+  if v == "none" then words, tone = "HTTPS only", "green"
+  elseif v == "localhost" then words, tone = "also http://localhost", "amber"
+  elseif v == "all" then words, tone = "every plain-HTTP host, set outside sbxw", "red"
+  else words, tone = (type(ph.raw) == "string" and ph.raw ~= "") and ph.raw or "not known", "amber" end
+  kids[#kids + 1] = title("Credentials over plain HTTP")
+  kids[#kids + 1] = note("Where sbx's proxy may put credentials in requests that are not HTTPS. An sbx setting, for every sandbox.")
+  kids[#kids + 1] = row{ w = "full", gap = 8,
+    text{ "Now", color = "text-muted" },
+    badge{ words, tone = tone, key = "plain-http-value" },
+    spacer{},
+    v == "none" and button{ "Allow localhost…", key = "plain-http-localhost", on = "plain_http", arg = "localhost",
+      help = "The core asks first, in its own dialog" }
+      or button{ "Set to none…", key = "plain-http-none", on = "plain_http", arg = "none",
+        help = "Back to HTTPS only; the core asks first" },
+  }
+  if said then
+    kids[#kids + 1] = text{ said, wrap = true, size = "sm", color = "text-muted", key = "plain-http-note" }
+  end
+  return card(kids)
+end
+
 -- ── The agents' sign-ins (GET /api/secrets, `sign_ins`) ────────────────
 -- One row per agent sbxw runs: whether sbx holds its provider's sign-in for
 -- every sandbox. Read only: nothing here starts or runs anything. A command
@@ -539,22 +601,46 @@ local function secrets_tab(state, d)
   out[#out + 1] = card(gh_children)
 
   local custom = {}
+  local hdr = state.hdr
+  local hdr_shown = false
   for _, x in ipairs(sec.custom or {}) do
     local hosts = table.concat(x.hosts or {}, ", ")
+    -- Its headers can be set when the list gives it as global, with a
+    -- placeholder (the core reads it from the list) and a variable to name it by.
+    local var = x.env or x.name
+    local can_set = x.scope == "global" and x.placeholder and type(var) == "string" and var ~= ""
+    local editing = can_set and hdr ~= nil and hdr.env == var and not hdr_shown
     custom[#custom + 1] = row{ w = "full", gap = 8, key = "secret-" .. (x.placeholder or x.name or ""),
       text{ x.env and ("$" .. x.env) or x.name or "", mono = true },
       text{ hosts, size = "sm", truncate = true, grow = 1 },
       x.placeholder and text{ x.placeholder, mono = true, size = "sm", color = "text-muted",
         help = "The placeholder: what the variable holds inside a sandbox" } or false,
       text{ x.scope == "global" and "every sandbox" or ("only " .. x.scope), size = "sm", color = "text-muted" },
+      (can_set and not editing) and button{ "Set headers…", key = "secret-headers-open-" .. var, on = "hdr_open", arg = var,
+        help = "Name request headers for sbx to send this secret in" } or false,
       (x.scope == "global" and x.placeholder) and button{ "Remove", variant = "danger", on = "secret_rm", arg = { placeholder = x.placeholder } } or false,
     }
+    if editing then
+      hdr_shown = true
+      custom[#custom + 1] = column{ w = "full", gap = 8, key = "secret-headers-edit",
+        row{ w = "full", gap = 8,
+          text{ "Headers", color = "text-muted" },
+          column{ grow = 1, input{ id = "secret-headers-new", value = hdr.value or "", on = "hdr_value", placeholder = "X-Example-Token, Authorization" } },
+          button{ "Cancel", key = "secret-headers-cancel", variant = "ghost", on = "hdr_cancel" },
+          button{ "Set headers…", key = "secret-headers-set", variant = "primary", on = "hdr_set", disabled = trim(hdr.value) == "",
+            help = "The core asks first, in its own dialog" },
+        },
+        text{ "sbx is asked to send this secret in these headers. Whether they replace or add to its current ones is not known: sbx does not list them.", wrap = true, size = "sm", color = "text-muted" },
+      }
+    end
   end
+  local defaults = table.concat(sec.default_headers or {}, ", ")
   local unread = sec.unreadable or 0
   out[#out + 1] = card{
     title("Other services", pill(#custom > 0, #custom .. " stored", "none")),
     note("A key for a service sbx does not know: the sandbox sees a placeholder in the variable, the proxy swaps in the value on requests to these hosts only."),
     #custom > 0 and list(custom) or false,
+    sec.headers_note and text{ sec.headers_note, wrap = true, size = "sm", color = "text-muted", key = "secret-headers-note" } or false,
     note("sbx applies it to running sandboxes at once; inside a sandbox that already exists, you may need to set the variable to its placeholder yourself."),
     note("One entry per variable: to change its value or hosts, remove it and add it again."),
     unread > 0 and note(unread .. (unread == 1 and " entry" or " entries") .. " of sbx's list could not be read; run sbx secret ls to see them.") or false,
@@ -562,12 +648,18 @@ local function secrets_tab(state, d)
       placeholder = "api.example.com, *.example.io" }),
     field("Variable", input{ id = "secret-env", value = state.secret_env or "", on = "secret_env",
       placeholder = "EXAMPLE_API_KEY" }),
+    field("Headers", input{ id = "secret-headers", value = state.secret_headers or "", on = "secret_headers",
+      placeholder = "optional: X-Example-Token" }),
+    text{ "Leave empty for sbx's default auth headers" .. (defaults ~= "" and (": " .. defaults) or "")
+      .. ". A secret sent in any other header must name it here, or sbx refuses the request.",
+      wrap = true, size = "sm", color = "text-muted", key = "secret-headers-help" },
     row{ w = "full", gap = 8,
       note("The value is typed in the next dialog, drawn by sbxw."),
       spacer{},
       button{ "Add…", key = "secret-add", icon = "plus", on = "secret_add" },
     },
   }
+  out[#out + 1] = plain_http_card(d.plain_http, d.plain_http_error, d.plain_http_note)
   -- Files dropped on a terminal: only the upload dialog's own box stops it
   -- asking; this screen can only turn the asking back on.
   local ask = not (data_app and data_app.ask_dropped_uploads == false)
@@ -797,9 +889,22 @@ return {
     sign_in_copy = function(_, cmd) return intent("copy_text", { text = cmd }) end,
     secret_hosts = function(state, _, v) state.secret_hosts = v end,
     secret_env = function(state, _, v) state.secret_env = v end,
+    secret_headers = function(state, _, v) state.secret_headers = v end,
     secret_add = function(state)
-      return intent("secret_custom_set", { hosts = trim(state.secret_hosts), env = trim(state.secret_env) })
+      local headers = trim(state.secret_headers)
+      return intent("secret_custom_set", { hosts = trim(state.secret_hosts), env = trim(state.secret_env), headers = headers ~= "" and headers or nil })
     end,
+    -- A stored secret's headers: typed here, asked by the core. The secret
+    -- is named by its variable; its placeholder never leaves the core.
+    hdr_open = function(state, var) state.hdr = { env = var, value = "" } end,
+    hdr_cancel = function(state) state.hdr = nil end,
+    hdr_value = function(state, _, v) if state.hdr then state.hdr.value = v end end,
+    hdr_set = function(state)
+      if not state.hdr or trim(state.hdr.value) == "" then return end
+      return intent("secret_headers_set", { env = state.hdr.env, headers = trim(state.hdr.value) })
+    end,
+    -- Credentials over plain HTTP: "none" or "localhost"; the core checks and asks.
+    plain_http = function(_, v) return intent("plaintext_http_set", { value = v }) end,
     secret_rm = function(_, a)
       if type(a) == "table" then return intent("secret_rm", { placeholder = a.placeholder }) end
       return intent("secret_rm", { name = a })

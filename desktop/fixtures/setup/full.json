@@ -391,8 +391,10 @@
           "placeholder": "sbx-cs-Sc0pSc0pSc0pSc0p"
         }
       ],
-      "unreadable": 1
+      "unreadable": 1,
+      "default_headers": ["Authorization", "X-Api-Key", "Api-Key", "X-Auth-Token", "Private-Token", "X-Goog-Api-Key", "DD-API-KEY"]
     },
+    "plaintext_http": { "ok": true, "supported": true, "why": null, "value": "none", "raw": "none" },
     "github_token": {
       "ok": true,
       "set": true,

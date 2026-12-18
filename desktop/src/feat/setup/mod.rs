@@ -50,6 +50,8 @@ pub const FEATURE: Feature = Feature {
 const DATA: &[Data] = &[
     Data::new("accounts", "/api/accounts"),
     Data::new("secrets", "/api/secrets"),
+    // sbx's `secret.allowPlaintextHTTP` (sbx 0.57), read and switched by the person only.
+    Data::new("plaintext_http", "/api/settings/plaintext-http"),
     Data::new("github_token", "/api/github-token"),
     Data::new("remote_hosts", "/api/remote-hosts"),
     Data::new("voice", "/api/voice"),
@@ -58,7 +60,7 @@ const DATA: &[Data] = &[
 /// The keys a tab reads, for `setup_load`.
 fn section_keys(section: &str) -> &'static [&'static str] {
     match section {
-        "secrets" => &["accounts", "secrets", "github_token"],
+        "secrets" => &["accounts", "secrets", "github_token", "plaintext_http"],
         "hosts" => &["remote_hosts"],
         "voice" => &["voice"],
         _ => &[],
@@ -74,6 +76,11 @@ const fn a(name: &'static str, asks: &'static str, args: &'static [(&'static str
     Spec { name, risk: Risk::Approval(asks), args, doc }
 }
 
+/// The question asked before sbx may send credentials to plain-HTTP localhost.
+pub const PLAINTEXT_ASK: &str = "Let sbx put credentials in plain-HTTP requests to localhost?";
+pub const PLAINTEXT_RISK: &str = "Anything listening on localhost in a sandbox's reach can then receive them.";
+pub const PLAINTEXT_SCOPE: &str = "This is an sbx setting for every sandbox.";
+
 pub const INTENTS: &[Spec] = &[
     d("setup_load", &[("section", Arg::OneOf(SECTIONS), true)], "Reads a Setup tab's data from the daemon again (`secrets`, `hosts`, `voice`)."),
     a("github_token_set", "Store the GitHub token", &[], "Asks for the GitHub token in the core's dialog (with a secret field) and stores it as sbx's global `github` secret."),
@@ -82,8 +89,20 @@ pub const INTENTS: &[Spec] = &[
     a(
         "secret_custom_set",
         "Store a secret for other services",
-        &[("hosts", Arg::Str, true), ("env", Arg::Str, true)],
-        "Asks for a custom secret's value in the core's dialog: the sandbox sees a placeholder in `env`, the proxy puts the value in requests to `hosts` (comma or space separated).",
+        &[("hosts", Arg::Str, true), ("env", Arg::Str, true), ("headers", Arg::Text, false)],
+        "Asks for a custom secret's value in the core's dialog: the sandbox sees a placeholder in `env`, the proxy puts the value in requests to `hosts` (comma or space separated), in the request headers named by `headers` (comma or space separated, 8 at most; empty: sbx's default auth headers).",
+    ),
+    a(
+        "secret_headers_set",
+        "Set the headers a secret is sent in",
+        &[("env", Arg::Str, true), ("headers", Arg::Str, true)],
+        "Asks sbx to send a stored global custom secret in the request headers named: the secret by its variable `env` as sbx lists it (its placeholder is read from the daemon's list, never taken from a screen), `headers` comma or space separated, 8 at most. Whether they replace or add to its current headers is not known. Hosts and value stay. Never a value.",
+    ),
+    a(
+        "plaintext_http_set",
+        "Change where sbx sends credentials over plain HTTP",
+        &[("value", Arg::Str, true)],
+        "Sets sbx's `secret.allowPlaintextHTTP` for every sandbox: `none` (HTTPS only) or `localhost` (also http://localhost, from `none` only). Anything else is refused: sbxw never sets `all`.",
     ),
     a(
         "secret_rm",
@@ -213,6 +232,49 @@ pub fn split_hosts(raw: &str) -> Result<Vec<String>, String> {
     Ok(hosts)
 }
 
+/// The most header names one custom secret takes here.
+pub const MAX_HEADERS: usize = 8;
+
+/// A request header's name as the daemon takes it: letters, digits, `-`
+/// and `_`, starting with a letter (so no space, no control character).
+pub fn header_ok(name: &str) -> bool {
+    name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Header names as typed: split on commas and spaces, then the daemon's
+/// rules in the daemon's order and words (8 at most, 64 characters at
+/// most, a token, none twice whatever its case). Empty: none named.
+pub fn split_headers(raw: &str) -> Result<Vec<String>, String> {
+    let names: Vec<&str> = raw.split(|c: char| c == ',' || c.is_whitespace()).filter(|h| !h.is_empty()).collect();
+    if names.len() > MAX_HEADERS {
+        return Err(format!("name {MAX_HEADERS} headers at most"));
+    }
+    let mut out: Vec<String> = Vec::new();
+    for h in names {
+        if h.chars().count() > 64 {
+            return Err("a header name is 64 characters at most".into());
+        }
+        if !header_ok(h) {
+            return Err(format!("{h:?} is not a header name: letters, digits, - and _, starting with a letter"));
+        }
+        if out.iter().any(|x| x.eq_ignore_ascii_case(h)) {
+            return Err(format!("the header {h} is named twice"));
+        }
+        out.push(h.to_string());
+    }
+    Ok(out)
+}
+
+/// The plain-HTTP setting's value in words (the screen says the same).
+pub fn plaintext_words(v: &J) -> String {
+    match v["value"].as_str() {
+        Some("none") => "HTTPS only".into(),
+        Some("localhost") => "also http://localhost".into(),
+        Some("all") => "every plain-HTTP host, set outside sbxw".into(),
+        _ => v["raw"].as_str().filter(|r| !r.is_empty()).unwrap_or("not known").to_string(),
+    }
+}
+
 pub(crate) fn strings(v: &J) -> Option<Vec<String>> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
 }
@@ -270,12 +332,85 @@ pub fn act(ctx: &Ctx, q: &Asked) -> Result<Vec<Action>, String> {
             if !env_ok(&env) {
                 return Err("the variable name is letters, digits and _, not starting with a digit".into());
             }
+            let headers = split_headers(q.s("headers").unwrap_or(""))?;
+            let mut body = json!({ "hosts": hosts, "env": env });
+            let defaults = strings(&ctx.get("secrets")["default_headers"]).unwrap_or_default();
+            let sent_in = if !headers.is_empty() {
+                body["headers"] = json!(headers);
+                format!("It puts the value only in these request headers: {}.", headers.join(", "))
+            } else if defaults.is_empty() {
+                "It puts the value in sbx's default auth headers.".to_string()
+            } else {
+                format!("It puts the value in sbx's default auth headers: {}.", defaults.join(", "))
+            };
             confirm(
-                Confirm::new(format!("Store a secret as ${env}"), Call::post("/api/secrets/custom", json!({ "hosts": hosts, "env": env }), format!("store the secret ${env}")).then(&["secrets"]))
+                Confirm::new(format!("Store a secret as ${env}"), Call::post("/api/secrets/custom", body, format!("store the secret ${env}")).then(&["secrets"]))
                     .line(format!("Every sandbox sees a placeholder in ${env}."))
                     .line(format!("sbx's proxy swaps in the value on requests to {} only.", hosts.join(", ")))
+                    .line(sent_in)
                     .secret("Value", "value")
                     .labels("Save", "Cancel"),
+            )
+        }
+        "secret_headers_set" => {
+            let env = q.req("env");
+            let headers = split_headers(q.req("headers"))?;
+            if headers.is_empty() {
+                return Err("name at least one header".into());
+            }
+            // The secret as the daemon lists it: the screen names its
+            // variable, the placeholder comes from the list.
+            let rows: Vec<&J> = list(ctx.get("secrets"), "secrets")
+                .iter()
+                .filter(|x| x["kind"] != "service" && x["scope"] == "global" && (x["env"] == env || (x["env"].is_null() && x["name"] == env)))
+                .collect();
+            let row = match rows.as_slice() {
+                [row] => *row,
+                [] => return Err("sbx lists no such secret for every sandbox: it was removed, belongs to one sandbox, or the list is out of date".into()),
+                _ => return Err("sbx lists more than one secret under this variable: set its headers with sbx".into()),
+            };
+            let placeholder = str_of(row, "placeholder").ok_or("sbx gives no placeholder for this secret: set its headers with sbx")?;
+            let label = custom_label(row);
+            confirm(
+                Confirm::new(
+                    format!("Set the headers of {label}"),
+                    Call::post("/api/secrets/custom/headers", json!({ "placeholder": placeholder, "headers": headers }), format!("set the headers of {label}")).store("secret_headers_run").then(&["secrets"]),
+                )
+                .line(format!("sbx is asked to send this secret in these request headers: {}.", headers.join(", ")))
+                .line("A request that carries it in a header sbx does not have for it is refused by sbx.")
+                .line("Its hosts and its value stay as they are.")
+                .labels("Set headers", "Cancel"),
+            )
+        }
+        "plaintext_http_set" => {
+            let now = ctx.get("plaintext_http");
+            let value = q.req("value");
+            if value != "none" && value != "localhost" {
+                return Err("sbxw sets this to none or localhost only".into());
+            }
+            if now["supported"] != true || now["ok"] == false {
+                return Err(str_of(now, "why").unwrap_or("sbxw could not read this sbx setting, so it does not change it").to_string());
+            }
+            let current = now["value"].as_str();
+            if current == Some(value) {
+                return Err(format!("it is already set to {value}"));
+            }
+            let call = Call::post("/api/settings/plaintext-http", json!({ "value": value }), format!("set credentials over plain HTTP to {value}")).store("plaintext_http_run").then(&["plaintext_http"]);
+            if value == "localhost" {
+                // Widening is offered from `none` only: from `all`, or a
+                // value sbxw does not know, only "none" is.
+                if current != Some("none") {
+                    return Err("sbxw sets this to localhost from none only: set it to none first".into());
+                }
+                return confirm(
+                    Confirm::new(PLAINTEXT_ASK, call).line(PLAINTEXT_RISK).line(PLAINTEXT_SCOPE).labels("Allow localhost", "Cancel").danger(),
+                );
+            }
+            confirm(
+                Confirm::new("Send credentials over HTTPS only?", call)
+                    .line(format!("sbx stops putting credentials in plain-HTTP requests (now: {}).", plaintext_words(now)))
+                    .line(PLAINTEXT_SCOPE)
+                    .labels("Set to none", "Cancel"),
             )
         }
         "secret_rm" => {

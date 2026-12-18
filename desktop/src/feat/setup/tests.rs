@@ -40,6 +40,8 @@ fn every_approval_intent_answers_one_confirm_or_prepare() {
         ("github_token_rm", json!({})),
         ("secret_custom_set", json!({ "hosts": "api.example.com, *.example.io", "env": "EXAMPLE_KEY" })),
         ("secret_rm", json!({ "placeholder": "sbx-cs-Op3nOp3nOp3nOp3n" })),
+        ("secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": "X-Example-Token" })),
+        ("plaintext_http_set", json!({ "value": "localhost" })),
         ("host_rm", json!({ "name": "build-box" })),
         ("host_save", json!({ "name": "gpu", "host": "10.0.0.9" })),
         ("voice_install", json!({})),
@@ -94,7 +96,25 @@ fn a_secret_is_asked_by_the_core_and_never_in_the_request_built_from_the_screen(
 
     let c = one_confirm(run(&data, "secret_custom_set", json!({ "hosts": "api.example.com *.example.io", "env": "EXAMPLE_KEY" })));
     assert_eq!(c.secrets[0].field, "value");
-    assert_eq!(c.call.body, json!({ "hosts": ["api.example.com", "*.example.io"], "env": "EXAMPLE_KEY" }));
+    assert_eq!(c.call.body, json!({ "hosts": ["api.example.com", "*.example.io"], "env": "EXAMPLE_KEY" }), "no headers named: none sent");
+    assert!(c.lines.iter().any(|l| l == "It puts the value in sbx's default auth headers: Authorization, X-Api-Key, Api-Key, X-Auth-Token, Private-Token, X-Goog-Api-Key, DD-API-KEY."), "{:?}", c.lines);
+    // With headers: checked, sent as a list, named in the same dialog.
+    for empty in ["", "  ", " , "] {
+        let c = one_confirm(run(&data, "secret_custom_set", json!({ "hosts": "api.example.com", "env": "EXAMPLE_KEY", "headers": empty })));
+        assert_eq!(c.call.body, json!({ "hosts": ["api.example.com"], "env": "EXAMPLE_KEY" }), "{empty:?}");
+    }
+    let c = one_confirm(run(&data, "secret_custom_set", json!({ "hosts": "api.example.com", "env": "EXAMPLE_KEY", "headers": "X-Example-Token, x_other  Authorization" })));
+    assert_eq!(c.call.path, "/api/secrets/custom");
+    assert_eq!(c.call.body, json!({ "hosts": ["api.example.com"], "env": "EXAMPLE_KEY", "headers": ["X-Example-Token", "x_other", "Authorization"] }));
+    assert!(c.lines.iter().any(|l| l == "It puts the value only in these request headers: X-Example-Token, x_other, Authorization."), "{:?}", c.lines);
+    assert_eq!((c.secrets.len(), c.secrets[0].field.as_str()), (1, "value"));
+    // The two new intents hold no value and take none.
+    for (name, args) in [("secret_headers_set", json!({ "env": "X", "headers": "A", "value": "v" })), ("secret_headers_set", json!({ "env": "X", "headers": "A", "placeholder": "sbx-cs-made-up" })), ("plaintext_http_set", json!({ "value": "none", "token": "t" }))] {
+        let e = crate::intent::parse(&json!({ "kind": "intent", "name": name, "args": args })).unwrap_err();
+        assert!(e.contains("unknown argument"), "{name}: {e}");
+    }
+    assert!(one_confirm(run(&data, "secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": "X-Example-Token" }))).secrets.is_empty());
+    assert!(one_confirm(run(&data, "plaintext_http_set", json!({ "value": "localhost" }))).secrets.is_empty());
 
     // A screen cannot slip a value in: the rows have no argument for one.
     let e = crate::intent::parse(&json!({ "kind": "intent", "name": "github_token_set", "args": { "token": "ghp_x" } })).unwrap_err();
@@ -154,6 +174,8 @@ fn custom_secret_rules_are_the_daemons() {
     assert!(run(&data, "secret_rm", json!({ "placeholder": "sbx-cs-gone" })).unwrap_err().contains("no longer lists"));
     assert_eq!(one_confirm(run(&data, "secret_rm", json!({ "name": "github" }))).call.body, json!({ "name": "github" }));
 
+    credential_rules(&data);
+
     // Accounts (T-37): the daemon's shapes, on the table it is tested on too.
     let cases: J = serde_json::from_str(include_str!("../../../../tests/js/account-cases.json")).unwrap();
     let strs = |g: &str, w: &str| cases[g][w].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>();
@@ -202,6 +224,104 @@ fn custom_secret_rules_are_the_daemons() {
     let c = one_confirm(run(&data, "account_rm", json!({ "id": "a-00000000c0de" })));
     assert!(c.danger && c.lines.iter().any(|l| l.contains("deleted from the macOS Keychain")), "{:?}", c.lines);
     assert_eq!(c.call.path, "/api/accounts/a-00000000c0de/rm");
+}
+
+/// Header names, a stored secret's headers and the plain-HTTP setting (sbx
+/// 0.55 to 0.57), part of `custom_secret_rules_are_the_daemons`.
+fn credential_rules(data: &J) {
+    // Header names: the daemon's rules, in its order and words.
+    let long = "H".repeat(65);
+    for (headers, said) in [
+        ("A B C D E F G H I", "name 8 headers at most"),
+        (long.as_str(), "a header name is 64 characters at most"),
+        ("X-Ok, 1Bad", "\"1Bad\" is not a header name: letters, digits, - and _, starting with a letter"),
+        ("-Lead", "\"-Lead\" is not a header name"),
+        ("X:Colon", "\"X:Colon\" is not a header name"),
+        ("Caf\u{e9}", "is not a header name"),
+        ("$(id)", "is not a header name"),
+        ("X-Token x-token", "the header x-token is named twice"),
+    ] {
+        for (name, args) in [("secret_custom_set", json!({ "hosts": "api.example.com", "env": "K", "headers": headers })), ("secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": headers }))] {
+            let e = run(data, name, args).unwrap_err();
+            assert!(e.contains(said), "{name}: {headers:?}: {e}");
+            assert!(!e.chars().any(char::is_control), "{name}: {e:?}");
+        }
+    }
+    // A control character: the core's parser refuses it in the add form's
+    // `headers`; in Set headers the handler does, and its sentence holds none.
+    for ctl in ["X-Tok\u{7}en", "Bad\u{0}", "X-A\u{1b}[31m"] {
+        let e = crate::intent::parse(&json!({ "kind": "intent", "name": "secret_custom_set", "args": { "hosts": "a.b", "env": "K", "headers": ctl } })).unwrap_err();
+        assert!(e.contains("control characters"), "{e}");
+        for e in [run(data, "secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": ctl })).unwrap_err(), split_headers(ctl).unwrap_err()] {
+            assert!(e.contains("is not a header name") && !e.chars().any(char::is_control), "{e:?}");
+        }
+    }
+    assert_eq!(split_headers(&"H".repeat(64)).unwrap().len(), 1);
+    assert_eq!(split_headers("A B C D E F G H").unwrap().len(), 8);
+    assert!(run(data, "secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": " , " })).unwrap_err().contains("name at least one header"));
+
+    // Set headers: the dialog names the variable and hosts as listed and
+    // the headers; the placeholder is the list's, the screen names none.
+    let c = one_confirm(run(data, "secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": "X-Example-Token, Authorization" })));
+    assert_eq!(c.title, "Set the headers of $OPENAI_KEY (api.openai.com)");
+    assert!(c.lines.iter().any(|l| l == "sbx is asked to send this secret in these request headers: X-Example-Token, Authorization."), "{:?}", c.lines);
+    assert!(c.lines.iter().any(|l| l == "A request that carries it in a header sbx does not have for it is refused by sbx."), "{:?}", c.lines);
+    // Whether sbx replaces or adds is not known: nothing says "only" or "replace".
+    assert!(!c.lines.iter().any(|l| l.contains("only") || l.contains("replace")) && !c.title.contains("only"), "{:?}", c.lines);
+    assert_eq!(c.call.path, "/api/secrets/custom/headers");
+    assert_eq!(c.call.body, json!({ "placeholder": "sbx-cs-Op3nOp3nOp3nOp3n", "headers": ["X-Example-Token", "Authorization"] }));
+    assert_eq!((c.call.store.as_deref(), c.call.then.clone()), (Some("secret_headers_run"), vec!["secrets".to_string()]));
+    assert!(!c.title.contains("sbx-cs-") && !c.lines.iter().any(|l| l.contains("sbx-cs-")), "the placeholder is not shown in the dialog");
+    // One sandbox's secret, a service, a variable sbx does not list, a
+    // secret with no placeholder, two under one variable: refused.
+    assert!(run(data, "secret_headers_set", json!({ "env": "SCOPED_KEY", "headers": "A" })).unwrap_err().contains("sbx lists no such secret for every sandbox"));
+    assert!(run(data, "secret_headers_set", json!({ "env": "github", "headers": "A" })).unwrap_err().contains("no such secret"));
+    assert!(run(data, "secret_headers_set", json!({ "env": "sbx-cs-Op3nOp3nOp3nOp3n", "headers": "A" })).unwrap_err().contains("no such secret"));
+    let mut d = data.clone();
+    d["secrets"]["secrets"].as_array_mut().unwrap().push(json!({ "scope": "global", "kind": "custom", "name": "BARE_KEY", "env": "BARE_KEY", "hosts": ["api.example.com"] }));
+    assert!(run(&d, "secret_headers_set", json!({ "env": "BARE_KEY", "headers": "A" })).unwrap_err().contains("no placeholder"));
+    d["secrets"]["secrets"].as_array_mut().unwrap().push(json!({ "scope": "global", "kind": "custom", "name": "OPENAI_KEY", "env": "OPENAI_KEY", "hosts": ["api.example.org"], "placeholder": "sbx-cs-made-up-second" }));
+    assert!(run(&d, "secret_headers_set", json!({ "env": "OPENAI_KEY", "headers": "A" })).unwrap_err().contains("more than one"));
+
+    // Plain HTTP: `none` and `localhost` only, whatever the screen sends.
+    for bad in ["all", "ALL", "None", " localhost", "localhost ", "true", "*", "none,all", "http://localhost"] {
+        let e = run(data, "plaintext_http_set", json!({ "value": bad })).unwrap_err();
+        assert_eq!(e, "sbxw sets this to none or localhost only", "{bad:?}");
+    }
+    let with = |v: J| {
+        let mut d = data.clone();
+        d["plaintext_http"] = v;
+        d
+    };
+    let set = |value: &str, raw: &str| with(json!({ "ok": true, "supported": true, "why": null, "value": if value.is_empty() { J::Null } else { json!(value) }, "raw": raw }));
+    // Toward localhost, from none: the question, in red, word for word.
+    let c = one_confirm(run(&set("none", "none"), "plaintext_http_set", json!({ "value": "localhost" })));
+    let said = std::iter::once(c.title.clone()).chain(c.lines.clone()).collect::<Vec<_>>().join(" ");
+    assert_eq!(said, "Let sbx put credentials in plain-HTTP requests to localhost? Anything listening on localhost in a sandbox's reach can then receive them. This is an sbx setting for every sandbox.");
+    assert!(c.danger && c.secrets.is_empty());
+    assert_eq!((c.call.path.as_str(), c.call.body.clone()), ("/api/settings/plaintext-http", json!({ "value": "localhost" })));
+    assert_eq!((c.call.store.as_deref(), c.call.then.clone()), (Some("plaintext_http_run"), vec!["plaintext_http".to_string()]), "the note is kept, the setting read again");
+    // Back to none, from localhost, all, or a word sbxw does not know.
+    for (now, raw, words) in [("localhost", "localhost", "also http://localhost"), ("all", "all", "every plain-HTTP host, set outside sbxw"), ("", "loopback-only", "loopback-only")] {
+        let d = set(now, raw);
+        let c = one_confirm(run(&d, "plaintext_http_set", json!({ "value": "none" })));
+        assert_eq!(c.call.body, json!({ "value": "none" }));
+        assert!(!c.danger && c.lines[0].contains(&format!("(now: {words})")) && c.lines.iter().any(|l| l == PLAINTEXT_SCOPE), "{now}: {:?}", c.lines);
+        // Localhost is offered from none only.
+        if now != "localhost" {
+            assert!(run(&d, "plaintext_http_set", json!({ "value": "localhost" })).unwrap_err().contains("from none only"), "{now}");
+        }
+    }
+    assert!(run(&set("none", "none"), "plaintext_http_set", json!({ "value": "none" })).unwrap_err().contains("already set to none"));
+    assert!(run(&set("localhost", "localhost"), "plaintext_http_set", json!({ "value": "localhost" })).unwrap_err().contains("already set to localhost"));
+    // Not supported, unreadable, never read: no dialog; the daemon's sentence when it gave one.
+    let why = "Needs sbx 0.57 or newer: this one is 0.54.0.";
+    for value in ["none", "localhost"] {
+        assert_eq!(run(&with(json!({ "ok": true, "supported": false, "why": why, "value": null, "raw": "" })), "plaintext_http_set", json!({ "value": value })).unwrap_err(), why);
+        for unread in [J::Null, json!({ "ok": false, "error": "sbx did not answer" }), json!({ "ok": false, "supported": true, "value": "none" }), json!("none")] {
+            assert!(run(&with(unread.clone()), "plaintext_http_set", json!({ "value": value })).unwrap_err().contains("could not read"), "{unread}");
+        }
+    }
 }
 
 #[test]
@@ -280,7 +400,7 @@ fn setup_no_longer_has_the_tabs_that_moved() {
 fn calls_go_where_the_web_ui_sends_them() {
     let data = fixture("full");
     let v = run(&data, "setup_load", json!({ "section": "secrets" })).unwrap();
-    assert_eq!(v, vec![Action::Refresh("accounts"), Action::Refresh("secrets"), Action::Refresh("github_token"), Action::Remember { key: "tab".into(), value: J::String("secrets".into()) }], "the tab is kept for next time");
+    assert_eq!(v, vec![Action::Refresh("accounts"), Action::Refresh("secrets"), Action::Refresh("github_token"), Action::Refresh("plaintext_http"), Action::Remember { key: "tab".into(), value: J::String("secrets".into()) }], "the tab is kept for next time");
     let v = run(&data, "host_provision", json!({ "name": "build-box" })).unwrap();
     assert!(matches!(&v[0], Action::Set { value, .. } if value["command"] == "/usr/local/bin/sbxw host provision build-box"));
 }
@@ -321,6 +441,39 @@ fn the_standin_never_keeps_a_secret_value() {
     assert_eq!(code, 400);
     assert!(body["error"].as_str().unwrap().contains("already exists: remove it first"), "{body}");
     assert!(!data.to_string().contains("sk-OTHERSECRET"));
+
+    // Headers: taken with a new secret and for a stored one, never listed
+    // per secret; the stand-in refuses what the daemon refuses.
+    let before = data["secrets"]["secrets"].as_array().unwrap().len();
+    let (code, _, _) = standin(&mut data, "POST", "/api/secrets/custom", json!({ "hosts": ["api.y.com"], "env": "Y_KEY", "value": "sk-SIXTHSECRET", "headers": ["X-Example-Token"] }));
+    assert_eq!(code, 200);
+    let (code, _, _) = standin(&mut data, "POST", "/api/secrets/custom", json!({ "hosts": ["api.z.com"], "env": "Z_KEY", "value": "sk-SIXTHSECRET", "headers": ["not a name"] }));
+    assert_eq!(code, 400);
+    assert_eq!(data["secrets"]["secrets"].as_array().unwrap().len(), before + 1);
+    let (code, body, _) = standin(&mut data, "POST", "/api/secrets/custom/headers", json!({ "placeholder": "sbx-cs-Op3nOp3nOp3nOp3n", "headers": ["X-Example-Token", "Authorization"] }));
+    assert_eq!((code, body["ok"].clone()), (200, json!(true)));
+    assert!(body["note"].is_string());
+    for (placeholder, headers) in [("sbx-cs-Sc0pSc0pSc0pSc0p", json!(["A"])), ("sbx-cs-gone", json!(["A"])), ("", json!(["A"])), ("sbx-cs-Op3nOp3nOp3nOp3n", json!([])), ("sbx-cs-Op3nOp3nOp3nOp3n", json!(["1bad"])), ("sbx-cs-Op3nOp3nOp3nOp3n", json!("A"))] {
+        let (code, body, _) = standin(&mut data, "POST", "/api/secrets/custom/headers", json!({ "placeholder": placeholder, "headers": headers }));
+        assert_eq!((code, body["ok"].clone()), (400, json!(false)), "{placeholder} {headers}");
+    }
+    let all = data.to_string();
+    assert!(!all.contains("SIXTHSECRET") && !all.contains("X-Example-Token"), "no value, and no header kept per secret");
+
+    // Plain HTTP: none and localhost only; a fixture without the key is `none`.
+    let mut bare = json!({});
+    let (_, v, _) = standin(&mut bare, "GET", "/api/settings/plaintext-http", J::Null);
+    assert_eq!((v["supported"].clone(), v["value"].clone()), (json!(true), json!("none")));
+    let (code, v, _) = standin(&mut data, "POST", "/api/settings/plaintext-http", json!({ "value": "localhost" }));
+    assert_eq!((code, v["value"].as_str(), v["note"].is_string()), (200, Some("localhost"), true));
+    assert_eq!(standin(&mut data, "GET", "/api/settings/plaintext-http", J::Null).1["value"], "localhost");
+    for bad in [json!("all"), json!(""), json!(true), J::Null] {
+        assert_eq!(standin(&mut data, "POST", "/api/settings/plaintext-http", json!({ "value": bad })).0, 400);
+    }
+    assert_eq!(data["plaintext_http"]["value"], "localhost", "a refusal changes nothing");
+    data["plaintext_http"] = json!({ "ok": true, "supported": false, "why": "Needs sbx 0.57 or newer.", "value": null, "raw": "" });
+    let (code, v, _) = standin(&mut data, "POST", "/api/settings/plaintext-http", json!({ "value": "none" }));
+    assert_eq!((code, v["error"].as_str()), (400, Some("Needs sbx 0.57 or newer.")));
 }
 
 #[test]
@@ -448,6 +601,7 @@ fn the_tabs_show_what_the_daemon_said() {
         }
     }
     sign_in_cases();
+    credential_cases();
     let h = render_tab("full", "hosts").join("\n");
     assert!(h.contains("build-box") && h.contains("trusted with secrets"), "{h}");
     let v = render_tab("voice-downloading", "voice").join("\n");
@@ -549,6 +703,133 @@ fn sign_in_cases() {
     assert_eq!((text(&tree, "sign-in-2-label").as_deref(), text(&tree, "sign-in-2-mark").as_deref(), text(&tree, "sign-in-2-state").as_deref()), (Some("Shouty"), Some("sparkle"), Some("No entry")), "\"Codex\" is not the pair's word");
     assert_eq!((text(&tree, "sign-in-3-label").as_deref(), text(&tree, "sign-in-3-state").as_deref()), (Some("Listy"), Some("Not known")));
     assert!(find(&tree, "sign-in-2-copy").is_none() && find(&tree, "sign-in-3-line").is_none() && find(&tree, "sign-in-4").is_none(), "{all}");
+}
+
+/// The custom secrets' headers and the "Credentials over plain HTTP" block
+/// (sbx 0.55 to 0.57), part of `the_tabs_show_what_the_daemon_said`.
+fn credential_cases() {
+    use crate::test_support::{find_by_key as find, find_by_key_of as find_of};
+    let src = include_str!("../../../screens/setup.luau");
+    let text = |tree: &crate::luau::Node, key: &str| find(tree, key).map(|n| n.text.clone());
+    let fx = crate::fixture::Fixture::load(&crate::fixture::dir().join("setup/full.json")).unwrap();
+    let data = fx.screen_data(&crate::fixture::AppView::default());
+    let asks_of = |asks: &J| -> Vec<J> { crate::intent::parse(asks).unwrap().iter().map(|_| ()).zip(if asks.is_array() { asks.as_array().cloned().unwrap() } else { vec![asks.clone()] }).map(|(_, a)| json!({ "name": a["name"], "args": a["args"] })).collect() };
+    const HELP: &str = "Leave empty for sbx's default auth headers: Authorization, X-Api-Key, Api-Key, X-Auth-Token, Private-Token, X-Goog-Api-Key, DD-API-KEY. A secret sent in any other header must name it here, or sbx refuses the request.";
+
+    // The add form: the Headers field and its one line, the daemon's list in it.
+    let (_, tree) = render_panel("setup", src, "full", json!({}));
+    assert!(find_of(&tree, "secret-headers").is_some(), "the Headers field");
+    assert_eq!(text(&tree, "secret-headers-help").as_deref(), Some(HELP));
+    // An older daemon lists none, or something that is no list of names.
+    for none in [J::Null, json!([]), json!("Authorization"), json!([7, { "x": 1 }, ""])] {
+        let mut sec = data["secrets"].clone();
+        sec["default_headers"] = none.clone();
+        let (_, tree) = render_panel("setup", src, "full", json!({ "secrets": sec }));
+        assert_eq!(text(&tree, "secret-headers-help").as_deref(), Some("Leave empty for sbx's default auth headers. A secret sent in any other header must name it here, or sbx refuses the request."), "{none}");
+    }
+    // Add… with and without headers typed.
+    let mut h = crate::luau::LuauHost::new(crate::luau::Limits::default()).unwrap();
+    h.load("setup", src).unwrap();
+    h.act("secret_hosts", &J::Null, &json!("api.example.com")).unwrap();
+    h.act("secret_env", &J::Null, &json!("EXAMPLE_KEY")).unwrap();
+    assert_eq!(asks_of(&h.act("secret_add", &J::Null, &J::Null).unwrap()), [json!({ "name": "secret_custom_set", "args": { "hosts": "api.example.com", "env": "EXAMPLE_KEY" } })]);
+    h.act("secret_headers", &J::Null, &json!("  X-Example-Token, Authorization ")).unwrap();
+    assert_eq!(asks_of(&h.act("secret_add", &J::Null, &J::Null).unwrap()), [json!({ "name": "secret_custom_set", "args": { "hosts": "api.example.com", "env": "EXAMPLE_KEY", "headers": "X-Example-Token, Authorization" } })]);
+
+    // A stored secret: "Set headers…" on the global one only; no header is
+    // shown per secret. It opens a field; the intent names the variable
+    // and the headers, never the placeholder.
+    let tree = h.render(&data).unwrap();
+    assert!(find(&tree, "secret-headers-open-OPENAI_KEY").is_some() && find(&tree, "secret-headers-open-SCOPED_KEY").is_none(), "only on a secret listed as global");
+    assert!(find(&tree, "secret-headers-edit").is_none() && find(&tree, "secret-headers-note").is_none());
+    let open = find(&tree, "secret-headers-open-OPENAI_KEY").unwrap();
+    assert!(h.act(open.on.as_deref().unwrap(), &open.arg, &open.value).unwrap().is_null(), "opening the field asks nothing");
+    let tree = h.render(&data).unwrap();
+    assert!(find(&tree, "secret-headers-open-OPENAI_KEY").is_none() && find(&tree, "secret-headers-edit").is_some());
+    assert!(find(&tree, "secret-headers-set").unwrap().disabled, "nothing typed yet");
+    let mut said = Vec::new();
+    texts(find(&tree, "secret-headers-edit").unwrap(), &mut said);
+    assert!(said.iter().any(|x| x == "sbx is asked to send this secret in these headers. Whether they replace or add to its current ones is not known: sbx does not list them."), "{said:?}");
+    assert!(h.act("hdr_set", &J::Null, &J::Null).unwrap().is_null(), "and nothing asked");
+    h.act("hdr_value", &J::Null, &json!(" X-Example-Token Authorization ")).unwrap();
+    let tree = h.render(&data).unwrap();
+    let set = find(&tree, "secret-headers-set").unwrap();
+    assert!(!set.disabled);
+    let asks = h.act(set.on.as_deref().unwrap(), &set.arg, &set.value).unwrap();
+    assert_eq!(asks_of(&asks), [json!({ "name": "secret_headers_set", "args": { "env": "OPENAI_KEY", "headers": "X-Example-Token Authorization" } })]);
+    assert!(!asks.to_string().contains("sbx-cs-"), "{asks}");
+    h.act("hdr_cancel", &J::Null, &J::Null).unwrap();
+    assert!(find(&h.render(&data).unwrap(), "secret-headers-edit").is_none());
+    // sbx's words after a change, as text; nothing when there are none.
+    let (_, tree) = render_panel("setup", src, "full", json!({ "secret_headers_run": { "ok": true, "note": "Updated headers for 1 secret" } }));
+    assert_eq!(text(&tree, "secret-headers-note").as_deref(), Some("Updated headers for 1 secret"));
+    for none in [json!({ "ok": true }), json!({ "ok": true, "note": 7 }), json!({ "ok": true, "note": "" }), json!("done")] {
+        assert!(find(&render_panel("setup", src, "full", json!({ "secret_headers_run": none })).1, "secret-headers-note").is_none());
+    }
+
+    // The setting's block: the value in words, and the one switch offered.
+    let setting = |value: J, raw: &str| json!({ "ok": true, "supported": true, "why": null, "value": value, "raw": raw });
+    for (value, raw, words, offered, asked) in [
+        (json!("none"), "none", "HTTPS only", "plain-http-localhost", "localhost"),
+        (json!("localhost"), "localhost", "also http://localhost", "plain-http-none", "none"),
+        (json!("all"), "all", "every plain-HTTP host, set outside sbxw", "plain-http-none", "none"),
+        (J::Null, "loopback-only", "loopback-only", "plain-http-none", "none"),
+        (json!("everything"), "", "not known", "plain-http-none", "none"),
+    ] {
+        let extra = json!({ "plaintext_http": setting(value.clone(), raw) });
+        let (t, tree) = render_panel("setup", src, "full", extra.clone());
+        assert!(t.iter().any(|x| x == "Credentials over plain HTTP"), "{value}");
+        assert_eq!(text(&tree, "plain-http-value").as_deref(), Some(words), "{value}");
+        let other = if offered == "plain-http-none" { "plain-http-localhost" } else { "plain-http-none" };
+        assert!(find(&tree, offered).is_some() && find(&tree, other).is_none(), "{value}: one switch, {offered}");
+        assert_eq!(press("setup", src, "full", extra, offered), [json!({ "name": "plaintext_http_set", "args": { "value": asked } })], "{value}");
+        assert!(find(&tree, "plain-http-note").is_none());
+    }
+    // The block's words are the handler's (`plaintext_words`).
+    for v in [setting(json!("none"), "none"), setting(json!("localhost"), "localhost"), setting(json!("all"), "all"), setting(J::Null, "loopback-only"), setting(J::Null, "")] {
+        assert_eq!(text(&render_panel("setup", src, "full", json!({ "plaintext_http": v.clone() })).1, "plain-http-value"), Some(plaintext_words(&v)), "{v}");
+    }
+    // After a change: the daemon's note, and what the setting says now
+    // (the answer's own `value` is not drawn: it may still be the old one).
+    let (_, tree) = render_panel("setup", src, "full", json!({ "plaintext_http": setting(json!("none"), "none"), "plaintext_http_run": { "ok": true, "value": "localhost", "raw": "localhost", "note": "sbx applies it within about five seconds." } }));
+    assert_eq!((text(&tree, "plain-http-note").as_deref(), text(&tree, "plain-http-value").as_deref()), (Some("sbx applies it within about five seconds."), Some("HTTPS only")));
+    // Not supported: the daemon's sentence, no control.
+    let (_, tree) = render_panel("setup", src, "full", json!({ "plaintext_http": { "ok": true, "supported": false, "why": "Needs sbx 0.57 or newer: this one is 0.54.0.", "value": null, "raw": "" } }));
+    assert_eq!(text(&tree, "plain-http-why").as_deref(), Some("Needs sbx 0.57 or newer: this one is 0.54.0."));
+    assert!(find(&tree, "plain-http-none").is_none() && find(&tree, "plain-http-localhost").is_none() && find(&tree, "plain-http-value").is_none());
+    // Could not be read (a failure, no `supported`, not an object, the
+    // route's error): said, no control, and no value drawn.
+    for unread in [json!({ "ok": false, "error": "sbx did not answer" }), json!({ "ok": true, "value": "none" }), json!({ "ok": true, "supported": "yes", "value": "none" }), json!("none"), json!([])] {
+        let (_, tree) = render_panel("setup", src, "full", json!({ "plaintext_http": unread.clone() }));
+        assert!(text(&tree, "plain-http-unread").is_some_and(|t| t.starts_with("sbxw could not read this sbx setting.")), "{unread}");
+        assert!(find(&tree, "plain-http-none").is_none() && find(&tree, "plain-http-localhost").is_none() && find(&tree, "plain-http-value").is_none(), "{unread}");
+    }
+    assert_eq!(text(&render_panel("setup", src, "full", json!({ "plaintext_http": { "ok": false, "error": "sbx did not answer" } })).1, "plain-http-unread").as_deref(), Some("sbxw could not read this sbx setting. sbx did not answer"));
+    let (_, tree) = render_panel("setup", src, "empty", json!({ "plaintext_http": J::Null }));
+    assert!(find(&tree, "plain-http-unread").is_some() && find(&tree, "plain-http-localhost").is_none(), "never read");
+
+    // Hostile text stays text: the daemon's sentences, the raw value, the
+    // note, a header name in the list, a secret's variable. Nothing of it
+    // becomes a control, a mark or an intent of its own.
+    let evil = "<b onclick=x>mark-openai</b> $(rm -rf ~); plaintext_http_set { value = \"all\" }";
+    let (_, tree) = render_panel("setup", src, "full", json!({ "plaintext_http": setting(J::Null, evil), "plaintext_http_run": { "ok": true, "note": evil } }));
+    assert_eq!((text(&tree, "plain-http-value").as_deref(), text(&tree, "plain-http-note").as_deref()), (Some(evil), Some(evil)));
+    assert_eq!(press("setup", src, "full", json!({ "plaintext_http": setting(J::Null, evil) }), "plain-http-none"), [json!({ "name": "plaintext_http_set", "args": { "value": "none" } })], "the switch sends the screen's word, not the daemon's");
+    let (_, tree) = render_panel("setup", src, "full", json!({ "plaintext_http": { "ok": true, "supported": false, "why": evil, "value": "none", "raw": "none" } }));
+    assert_eq!(text(&tree, "plain-http-why").as_deref(), Some(evil));
+    assert!(find(&tree, "plain-http-none").is_none() && find(&tree, "plain-http-localhost").is_none(), "unsupported offers nothing, whatever value rides along");
+    let mut sec = data["secrets"].clone();
+    sec["default_headers"] = json!([evil, "Authorization"]);
+    sec["secrets"] = json!([{ "scope": "global", "kind": "custom", "name": evil, "env": evil, "hosts": [evil], "placeholder": "sbx-cs-made-up-evil" }]);
+    let extra = json!({ "secrets": sec, "secret_headers_run": { "ok": true, "note": evil } });
+    let (t, tree) = render_panel("setup", src, "full", extra.clone());
+    assert_eq!(text(&tree, "secret-headers-help"), Some(format!("Leave empty for sbx's default auth headers: {evil}, Authorization. A secret sent in any other header must name it here, or sbx refuses the request.")));
+    assert_eq!(text(&tree, "secret-headers-note").as_deref(), Some(evil));
+    assert!(t.iter().any(|x| x == &format!("${evil}")), "the variable, as text");
+    assert_eq!(press("setup", src, "full", extra, &format!("secret-headers-open-{evil}")), [json!({ "name": null, "args": {} })], "opening asks nothing");
+    // Only the two actions of this part raise the new intents, each with fixed argument names.
+    assert_eq!(src.matches("intent(\"secret_headers_set\"").count(), 1);
+    assert_eq!(src.matches("intent(\"plaintext_http_set\"").count(), 1);
 }
 
 /// Labels are sentence case (docs/screens.md, "No capitals"): the voice

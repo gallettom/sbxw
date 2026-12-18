@@ -10,7 +10,9 @@
 //! (sandbox name → `GET /api/sandboxes/:name/skills`) and `mcp_inspect_of`
 //! (server → its inspect text), `mcp_mode_of` (sandbox →
 //! `GET /api/sandboxes/:name/mcp`, sbx 0.54), `standin_sbx_old` (true: answer as an sbx before 0.54), and `standin_voice_steps` (true: each
-//! `GET /api/voice` moves a running download a quarter on).
+//! `GET /api/voice` moves a running download a quarter on). `plaintext_http`
+//! (`GET /api/settings/plaintext-http`; none: supported, `none`), which a
+//! `POST` there changes; `secrets.default_headers` as the daemon lists them.
 
 use crate::feat::Standin;
 use serde_json::{json, Value as J};
@@ -38,6 +40,23 @@ fn arr<'a>(data: &'a mut J, key: &str, inner: &str) -> &'a mut Vec<J> {
         data[key][inner] = json!([]);
     }
     data[key][inner].as_array_mut().expect("array")
+}
+
+/// The header names of a body, by sbxw's rule (`split_headers`).
+fn headers_of(v: &J) -> Result<Vec<String>, String> {
+    let names = v.as_array().ok_or("headers is a list of names")?;
+    let mut out = Vec::new();
+    for n in names {
+        let n = n.as_str().unwrap_or("");
+        if n.len() > 64 || !super::header_ok(n) {
+            return Err("a header name is letters, digits, - and _, starting with a letter, 64 characters at most".into());
+        }
+        out.push(n.to_string());
+    }
+    if out.len() > super::MAX_HEADERS {
+        return Err(format!("a secret takes {} headers at most", super::MAX_HEADERS));
+    }
+    Ok(out)
 }
 
 fn decode(seg: &str) -> String {
@@ -84,7 +103,7 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
     let path = path.split('?').next().unwrap_or(path);
     let segs: Vec<String> = path.trim_start_matches('/').split('/').map(decode).collect();
     let s: Vec<&str> = segs.iter().map(String::as_str).collect();
-    let mine = matches!(s.as_slice(), ["api", "accounts", ..] | ["api", "secrets", ..] | ["api", "github-token", ..] | ["api", "kits"] | ["api", "my-skills", ..] | ["api", "mcp", ..] | ["api", "remote-hosts", ..] | ["api", "voice", ..])
+    let mine = matches!(s.as_slice(), ["api", "accounts", ..] | ["api", "secrets", ..] | ["api", "settings", "plaintext-http"] | ["api", "github-token", ..] | ["api", "kits"] | ["api", "my-skills", ..] | ["api", "mcp", ..] | ["api", "remote-hosts", ..] | ["api", "voice", ..])
         || matches!(s.as_slice(), ["api", "sandboxes", _, "skills", ..] | ["api", "sandboxes", _, "mcp", ..]);
     if !mine {
         return None;
@@ -95,6 +114,12 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
         (true, ["api", "accounts"]) => served(&d["accounts"]),
         (true, ["api", "secrets"]) => served(&d["secrets"]),
         (true, ["api", "github-token"]) => served(&d["github_token"]),
+        (true, ["api", "settings", "plaintext-http"]) => {
+            if d["plaintext_http"].is_null() {
+                return Some((200, json!({ "ok": true, "supported": true, "why": null, "value": "none", "raw": "none" })));
+            }
+            served(&d["plaintext_http"])
+        }
         (true, ["api", "kits"]) => served(&d["kits"]),
         (true, ["api", "my-skills"]) => served(&d["my_skills"]),
         (true, ["api", "mcp"]) => served(&d["mcp"]),
@@ -153,6 +178,12 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             if body["value"].as_str().unwrap_or("").is_empty() {
                 return bad("paste the secret's value");
             }
+            // Optional header names; none is kept (sbx lists none per secret).
+            if !body["headers"].is_null() {
+                if let Err(e) = headers_of(&body["headers"]) {
+                    return bad(e);
+                }
+            }
             // As sbx 0.54: a second secret for a variable is refused.
             let list = arr(d, "secrets", "secrets");
             if list.iter().any(|x| x["kind"] != "service" && x["env"] == env.as_str()) {
@@ -162,6 +193,35 @@ pub fn answer(st: &mut Standin, method: &str, path: &str, body: &J) -> Option<(u
             let placeholder = format!("sbx-cs-standin{:04}", list.len());
             list.push(json!({ "scope": "global", "kind": "custom", "name": env, "hosts": body["hosts"].clone(), "env": env, "placeholder": placeholder }));
             ok()
+        }
+        // The headers of a stored global custom secret, by its placeholder.
+        (false, ["api", "secrets", "custom", "headers"]) => {
+            let placeholder = body["placeholder"].as_str().unwrap_or("");
+            let headers = match headers_of(&body["headers"]) {
+                Ok(h) if !h.is_empty() => h,
+                Ok(_) => return bad("name at least one header"),
+                Err(e) => return bad(e),
+            };
+            if !arr(d, "secrets", "secrets").iter().any(|x| x["kind"] != "service" && x["scope"] == "global" && x["placeholder"] == placeholder && !placeholder.is_empty()) {
+                return bad("sbx lists no such custom secret for every sandbox");
+            }
+            eprintln!("standin: headers of a custom secret set ({} named)", headers.len());
+            Some((200, json!({ "ok": true, "note": format!("Headers named: {}.", headers.join(", ")) })))
+        }
+        (false, ["api", "settings", "plaintext-http"]) => {
+            let value = body["value"].as_str().unwrap_or("");
+            if value != "none" && value != "localhost" {
+                return bad("sbxw sets secret.allowPlaintextHTTP to none or localhost only");
+            }
+            if d["plaintext_http"].is_null() {
+                d["plaintext_http"] = json!({ "ok": true, "supported": true, "why": null });
+            }
+            if d["plaintext_http"]["supported"] != true {
+                return bad(d["plaintext_http"]["why"].as_str().unwrap_or("this sbx has no such setting").to_string());
+            }
+            d["plaintext_http"]["value"] = json!(value);
+            d["plaintext_http"]["raw"] = json!(value);
+            Some((200, json!({ "ok": true, "value": value, "note": "sbx applies most settings within about five seconds." })))
         }
         (false, ["api", "secrets", "rm"]) => {
             let name = body["name"].as_str().unwrap_or("").to_string();
