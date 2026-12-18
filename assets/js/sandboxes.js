@@ -325,7 +325,134 @@ function orderForGrouping(list, groupCounts) {
     || a.name.localeCompare(b.name));
 }
 
+// ── sbx 0.56 and 0.57: kits that wait for a recreation, unusable sandboxes ──
+// A row may carry `kits_pending` (kits its configuration names that are not
+// applied: sbx can no longer add a kit to a sandbox that exists, so they need
+// a recreation) and `unusable` with `unusable_why` (sbx lists the sandbox as
+// unusable). Every name and sentence is the daemon's data, drawn as text.
+// BEGIN sbx-057 rows rules
+// What a recreation does and loses: the daemon thread's paragraph, kept in
+// this one place.
+const RECREATE_LOSS = 'Recreating removes the sandbox and creates it again under the same name from what sbxw recorded: its workspace, its configuration and kits, the folders mounted beside the workspace, its agent, and the Remote Control and Chrome choices. The workspace folder is on your machine and is not touched. Everything else inside the sandbox is lost: installed packages, files outside the workspace and the mounted folders, the agent\'s conversations and its sign-in, running processes. Volumes stay with the name and are attached again. A snapshot, if you ask for one, is a template kept for you: nothing is restored from it.';
+// The line over the list of kits: they are read from the last bring-up.
+const KITS_PENDING_LINE = 'Kits your configuration names that are not in this sandbox, as of its last bring-up.';
+function recreateLoss() { return RECREATE_LOSS; }
+
+// The kits a row waits for. A chat sandbox is never recreated from here.
+function kitsPending(s) {
+  return s && !s.chat && Array.isArray(s.kits_pending)
+    ? s.kits_pending.filter(k => typeof k === 'string' && k) : [];
+}
+
+function recreateKitsButton(s) {
+  const kits = kitsPending(s);
+  if (!kits.length) return '';
+  return `<button class="icon-btn recreate-kits-btn" data-action="recreate-kits" data-name="${escHtml(s.name)}" title="Recreate with kits: ${escHtml(kits.join(', '))} ${kits.length > 1 ? 'are' : 'is'} in its configuration and not applied" aria-label="Recreate with kits">⟲+</button>`;
+}
+
+// sbx saves no template of a Codex sandbox: the option is not drawn for one.
+function recreateCanSnapshot(s) {
+  return !!s && String(s.agent ?? '').toLowerCase() !== 'codex';
+}
+
+function recreateKitsDialogHtml(name, kits, loss, canSave) {
+  return `
+      <div class="modal-head">
+        <h2 class="modal-title" id="recreate-kits-title">Recreate with kits</h2>
+        <button class="modal-close" data-answer="no" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-text">
+          Recreate <strong class="modal-name"><bdi>${escHtml(name)}</bdi></strong> with its kits?
+          sbx adds no kit to a sandbox that exists.
+        </p>
+        <p class="repo-note">${escHtml(KITS_PENDING_LINE)}</p>
+        <ul class="recreate-kits-list">
+          ${kits.map(k => `<li><bdi>${escHtml(k)}</bdi></li>`).join('')}
+        </ul>
+        <p class="recreate-kits-loss">${escHtml(loss)}</p>
+        ${canSave ? `<label class="recreate-kits-save"><input type="checkbox" data-field="save"> Save a template first</label>
+        <input class="field-input" data-field="tag" type="text" spellcheck="false" disabled
+               placeholder="me/base:1" aria-label="Template tag">
+        <p class="repo-note">Saving takes a minute or more. If it fails, nothing is removed.</p>` : ''}
+        <p class="modal-warn script-dialog-error" data-field="error" role="alert"></p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-cancel" data-answer="no">Cancel</button>
+        <button class="btn-danger" data-answer="yes">Recreate</button>
+      </div>`;
+}
+
+// Why the dialog cannot be confirmed yet, or null.
+function recreateKitsRefusal(save, tag) {
+  return save && !String(tag ?? '').trim() ? 'Give the template a tag, or untick “Save a template first”' : null;
+}
+
+// The body of the recreate route: a snapshot tag only when one is asked for.
+function recreateKitsBody(save, tag) {
+  return save ? { snapshot: String(tag ?? '').trim() } : {};
+}
+
+function recreateWarnings(data) {
+  return Array.isArray(data?.warnings) ? data.warnings.filter(w => typeof w === 'string' && w) : [];
+}
+
+// The line said once the sandbox is recreated: the template kept, if one
+// was, and every warning.
+function recreateDoneText(name, data) {
+  const kept = typeof data?.snapshot === 'string' && data.snapshot ? `, template ${data.snapshot} saved` : '';
+  const warnings = recreateWarnings(data);
+  return `“${name}” recreated with its kits${kept}` + (warnings.length ? `: ⚠ ${warnings.join('; ')}` : '');
+}
+
+function unusableWhy(s) {
+  return typeof s.unusable_why === 'string' && s.unusable_why.trim()
+    ? s.unusable_why.trim() : 'sbx lists this sandbox as unusable.';
+}
+
+// An unusable sandbox: its name, the daemon's sentence, and the only two
+// things left to do with it. Nothing that opens, starts or reaches it.
+function unusableItemHtml(s, groupColor, shown) {
+  return `<div class="sbx-item sbx-unusable" data-name="${escHtml(s.name)}" style="border-left-color:${groupColor || '#c9d1d9'}">
+    <div class="sbx-name"><span class="sbx-name-text" title="${escHtml(s.name)}">${escHtml(shown ?? s.name)}</span></div>
+    <p class="sbx-unusable-why">${escHtml(unusableWhy(s))}</p>
+    <div class="sbx-unusable-actions">
+      <button class="sbx-unusable-btn" data-action="save-template" data-name="${escHtml(s.name)}">Save as template</button>
+      <button class="sbx-unusable-btn sbx-unusable-rm" data-action="rm" data-name="${escHtml(s.name)}">Remove</button>
+    </div>
+  </div>`;
+}
+
+function saveTemplateDialogHtml(name) {
+  return `
+      <div class="modal-head">
+        <h2 class="modal-title" id="save-template-title">Save as template</h2>
+        <button class="modal-close" data-answer="no" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-text">
+          Save <strong class="modal-name"><bdi>${escHtml(name)}</bdi></strong> as a template, so what it holds
+          can start a new sandbox.
+        </p>
+        <input class="field-input" data-field="tag" type="text" spellcheck="false"
+               placeholder="me/base:1" aria-label="Template tag">
+        <p class="repo-note">A save takes a minute or more. When sbxw cannot do it, its answer is shown here in full.</p>
+        <p class="modal-warn script-dialog-error" data-field="error" role="alert"></p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-cancel" data-answer="no">Cancel</button>
+        <button class="btn-create" data-answer="yes">Save</button>
+      </div>`;
+}
+
+function saveTemplateBody(name, tag) { return { sandbox: name, tag: String(tag ?? '').trim() }; }
+
 function sandboxItemHtml(s, groupColor) {
+  // Unusable for sbx: none of what follows applies. On a host that cannot be
+  // reached the row stays the greyed one, since nothing can be sent there.
+  if (s.unusable && !sandboxUnreachable(s)) {
+    return unusableItemHtml(s, groupColor, sidebarByHost() ? sandboxShortName(s.name) : s.name);
+  }
   // In multi-pane mode show which pane(s) are connected to this sandbox.
   const connPanes = panes.filter((p, i) => i < paneCount && p.sandbox === s.name);
   const paneTag = paneCount > 1 && connPanes.length
@@ -357,7 +484,8 @@ function sandboxItemHtml(s, groupColor) {
   const dupBtn = `<button class="icon-btn dup-btn" data-action="duplicate" data-name="${escHtml(s.name)}" title="Duplicate (new sandbox, same workspace)">⧉</button>`
     // Made by an sbx older than 0.51: it runs, but takes no kit until recreated.
     + (s.kits_waiting ? `<button class="icon-btn approve-btn" data-action="kit-add" data-name="${escHtml(s.name)}" title="${s.kits_waiting} kit${s.kits_waiting > 1 ? 's' : ''} waiting for your approval: answer sbx's prompt in a pane">✓</button>` : '')
-    + (s.old_sbx && !s.chat ? `<button class="icon-btn recreate-btn" data-action="recreate" data-name="${escHtml(s.name)}" title="Recreate with this sbx">⟲</button>` : '');
+    + (s.old_sbx && !s.chat ? `<button class="icon-btn recreate-btn" data-action="recreate" data-name="${escHtml(s.name)}" title="Recreate with this sbx">⟲</button>` : '')
+    + recreateKitsButton(s);
   const actions = down
     ? ['▶', '⇌', '⧉', '✕'].map(icon =>
         `<button class="icon-btn" disabled title="${escHtml(down)}">${icon}</button>`).join('')
@@ -419,6 +547,7 @@ function sandboxItemHtml(s, groupColor) {
     <div class="sbx-sessions" data-sandbox="${escHtml(s.name)}" hidden></div>
   </div>`;
 }
+// END sbx-057 rows rules
 
 function renderSidebar() {
   // With remote hosts registered the list is one section per host, `local`
@@ -520,6 +649,14 @@ listEl.addEventListener('click', e => {
   if (readySandboxes.delete(name)) renderSidebar();
   const down = sandboxUnreachable(sandboxes.find(x => x.name === name));
   if (down) { showToast(down, 'error'); return; }
+  // An unusable sandbox takes its two buttons and nothing else: a click on
+  // the row connects no pane to it.
+  if (sandboxes.find(x => x.name === name)?.unusable) {
+    if (btn) e.stopPropagation();
+    if (btn?.dataset.action === 'save-template') openSaveTemplateDialog(name);
+    if (btn?.dataset.action === 'rm') openRmModal(name);
+    return;
+  }
   if (btn) {
     e.stopPropagation();
     const action = btn.dataset.action;
@@ -532,6 +669,7 @@ listEl.addEventListener('click', e => {
     if (action === 'browser')   openBrowserPanel(name);
     if (action === 'duplicate') openDupModal(name);
     if (action === 'recreate')  recreateSandbox(name);
+    if (action === 'recreate-kits') openRecreateKitsDialog(name);
     if (action === 'approvals') openApprovalsModal(name);
     // One kit per pane: sbx asks, the person answers; the next ✓ takes the next.
     if (action === 'kit-add')   connectPane(focusedPane, name, 'kit-add');
@@ -638,18 +776,116 @@ async function postBringUp(url, body) {
 // recorded. Its workspace is a host folder and survives; nothing else does.
 async function recreateSandbox(name) {
   if (!confirm(`Recreate “${name}” with this sbx?\n\nIts workspace folder is kept. Everything else in the sandbox (files outside the workspace, installed packages, unpushed commits in other folders, its thread records) is lost.`)) return;
+  const data = await runRecreate(name, {});
+  const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+  if (data.ok) showToast(warnings.length ? `“${name}” recreated: ⚠ ${warnings[warnings.length - 1]}` : `“${name}” recreated`, warnings.length ? 'error' : 'ok');
+  else showToast(`Could not recreate “${name}”: ${data.error || 'unknown error'}`, 'error');
+}
+
+// The recreate route, for the button above and for "Recreate with kits".
+// `body` is empty, or `{ snapshot: tag }`: the daemon saves a template first
+// and removes nothing when that fails. Answers the daemon's reply, or
+// `{ ok: false, error }` when none came.
+async function runRecreate(name, body) {
   addPendingSandbox(name);
   try {
-    const data = await postJson(`/api/sandboxes/${encodeURIComponent(name)}/recreate`, {});
+    const data = await postJson(`/api/sandboxes/${encodeURIComponent(name)}/recreate`, body);
     await loadSandboxes();
-    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
-    if (data.ok) showToast(warnings.length ? `“${name}” recreated: ⚠ ${warnings[warnings.length - 1]}` : `“${name}” recreated`, warnings.length ? 'error' : 'ok');
-    else showToast(`Could not recreate “${name}”: ${data.error || 'unknown error'}`, 'error');
+    return data && typeof data === 'object' ? data : { ok: false, error: 'unknown error' };
   } catch (_) {
-    showToast(`Could not recreate “${name}”: network error`, 'error');
+    return { ok: false, error: 'network error' };
   } finally {
     removePendingSandbox(name);
   }
+}
+
+// A dialog built in script (as askHostAccess is): shown, and removed once
+// closed. Escape, the backdrop and every `data-answer="no"` close it;
+// `onYes(dlg, close)` runs on `data-answer="yes"` and closes it when done.
+function scriptDialog(html, labelId, width, onYes) {
+  const dlg = document.createElement('dialog');
+  dlg.className = 'modal';
+  dlg.style.width = width;
+  dlg.setAttribute('aria-labelledby', labelId);
+  dlg.setAttribute('closedby', 'any');
+  dlg.innerHTML = html;
+  document.body.appendChild(dlg);
+  const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+  wireModal(dlg, close);
+  dlg.addEventListener('click', e => {
+    const b = e.target.closest('[data-answer]');
+    if (!b) return;
+    if (b.dataset.answer === 'yes') onYes(dlg, close); else close();
+  });
+  dlg.showModal();
+  return dlg;
+}
+
+// "Recreate with kits": the kits that wait, what is lost, an optional
+// template saved first, then the recreate route.
+function openRecreateKitsDialog(name) {
+  const row = sandboxes.find(x => x.name === name);
+  const kits = kitsPending(row);
+  if (!kits.length) return;
+  const dlg = scriptDialog(recreateKitsDialogHtml(name, kits, recreateLoss(), recreateCanSnapshot(row)), 'recreate-kits-title', '520px', async (d, close) => {
+    const asked = !!save?.checked;
+    const refusal = recreateKitsRefusal(asked, tag?.value);
+    if (refusal) { error.textContent = refusal; tag.focus(); return; }
+    error.textContent = '';
+    yes.disabled = true;
+    yes.textContent = asked ? 'Saving the template…' : 'Recreating…';
+    const data = await runRecreate(name, recreateKitsBody(asked, tag?.value));
+    yes.disabled = false;
+    yes.textContent = 'Recreate';
+    // A refusal (a snapshot that could not be saved removes nothing) is the
+    // daemon's sentence, shown whole; the dialog stays for another try.
+    if (!data.ok) {
+      const why = data.error || 'Could not recreate it';
+      // Closed while the daemon worked: the sentence still has to be seen.
+      if (d.isConnected) error.textContent = why; else showToast(`“${name}”: ${why}`, 'error');
+      return;
+    }
+    close();
+    showToast(recreateDoneText(name, data), recreateWarnings(data).length ? 'error' : 'ok');
+  });
+  const save = dlg.querySelector('[data-field="save"]');
+  const tag = dlg.querySelector('[data-field="tag"]');
+  const error = dlg.querySelector('[data-field="error"]');
+  const yes = dlg.querySelector('[data-answer="yes"]');
+  save?.addEventListener('change', () => {
+    tag.disabled = !save.checked;
+    error.textContent = '';
+    if (save.checked) tag.focus();
+  });
+  tag?.addEventListener('keydown', e => { if (isEnterKey(e)) yes.click(); });
+  dlg.querySelector('.btn-cancel').focus();
+}
+
+// "Save as template" of an unusable row: the Templates dialog's save, for
+// this one sandbox. The dialog stays open while the daemon saves.
+function openSaveTemplateDialog(name) {
+  const dlg = scriptDialog(saveTemplateDialogHtml(name), 'save-template-title', '420px', async (d, close) => {
+    const body = saveTemplateBody(name, tag.value);
+    if (!body.tag) { error.textContent = 'Give the template a tag'; tag.focus(); return; }
+    error.textContent = '';
+    yes.disabled = true;
+    yes.textContent = 'Saving…';
+    const r = await postJsonOrError('/api/templates/save', body);
+    yes.disabled = false;
+    yes.textContent = 'Save';
+    if (!r.ok) {
+      const why = r.error || 'Could not save it';
+      if (d.isConnected) error.textContent = why; else showToast(`“${name}”: ${why}`, 'error');
+      return;
+    }
+    close();
+    showToast(r.warnings?.length ? `Saved ${body.tag}: ${r.warnings.join('; ')}` : `Saved ${name} as ${body.tag}`);
+  });
+  const tag = dlg.querySelector('[data-field="tag"]');
+  const error = dlg.querySelector('[data-field="error"]');
+  const yes = dlg.querySelector('[data-answer="yes"]');
+  tag.addEventListener('keydown', e => { if (isEnterKey(e)) yes.click(); });
+  tag.focus();
 }
 
 async function loadSandboxes() {
