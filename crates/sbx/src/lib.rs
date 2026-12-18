@@ -773,6 +773,86 @@ pub fn parse_rm_json(raw: &str) -> Option<Vec<RmResult>> {
 pub const CUSTOM_SECRET_MIN_LEN: usize = 8;
 pub const CUSTOM_SECRET_MIN_LEN_SINCE: (u32, u32, u32) = (0, 55, 0);
 
+/// The release whose `secret set-custom` takes `--header` (0.55 by its
+/// release notes; the help text was seen on 0.56 and 0.57 only).
+pub const CUSTOM_SECRET_HEADER_SINCE: (u32, u32, u32) = (0, 55, 0);
+
+/// Where sbx puts a custom secret that names no header: its setting
+/// `secret.custom.defaultHeaders`, as the help of `secret set-custom` lists
+/// it (0.56 and 0.57). A constant: sbxw does not read the setting.
+pub const CUSTOM_SECRET_DEFAULT_HEADERS: [&str; 7] = ["Authorization", "X-Api-Key", "Api-Key", "X-Auth-Token", "Private-Token", "X-Goog-Api-Key", "DD-API-KEY"];
+
+/// The most header names one custom secret is given here, and a name's
+/// longest length.
+pub const CUSTOM_SECRET_MAX_HEADERS: usize = 8;
+pub const HEADER_NAME_MAX: usize = 64;
+
+/// The header names of a custom secret (`set-custom --header`), trimmed, or
+/// the sentence that refuses them: each is letters, digits, `-` and `_`
+/// starting with a letter (so never a flag), 64 characters at most, 8 names
+/// at most, none twice whatever its case. An empty list is fine here: the
+/// caller says whether one is needed.
+pub fn header_names(raw: &[String]) -> Result<Vec<String>, String> {
+    if raw.len() > CUSTOM_SECRET_MAX_HEADERS {
+        return Err(format!("name {CUSTOM_SECRET_MAX_HEADERS} headers at most"));
+    }
+    let mut names: Vec<String> = Vec::with_capacity(raw.len());
+    for name in raw.iter().map(|n| n.trim()) {
+        if name.chars().count() > HEADER_NAME_MAX {
+            return Err(format!("a header name is {HEADER_NAME_MAX} characters at most"));
+        }
+        let token = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !token {
+            return Err(format!("{name:?} is not a header name: letters, digits, - and _, starting with a letter"));
+        }
+        if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            return Err(format!("the header {name} is named twice"));
+        }
+        names.push(name.to_string());
+    }
+    Ok(names)
+}
+
+/// sbx's setting for credentials in plain-HTTP requests: `none` (the
+/// default, HTTPS only), `localhost` or `all`.
+pub const PLAINTEXT_HTTP_SETTING: &str = "secret.allowPlaintextHTTP";
+
+/// The first release seen to have [`PLAINTEXT_HTTP_SETTING`]: the person's
+/// 0.56.0 printed `none` for it, and 0.57.0 the same. Whether 0.55 has it is
+/// not known. It decides nothing: whether the key is there is what
+/// `settings get` answers, and this only words the sentence for an older sbx
+/// that refused it.
+pub const PLAINTEXT_HTTP_SINCE: (u32, u32, u32) = (0, 56, 0);
+
+/// What [`Sbx::plaintext_http`] read. `value` is one of the three words sbx
+/// documents, `None` for anything else, which is then in `raw` (bounded,
+/// no control character). `supported` false: `why` says so in a sentence.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PlaintextHttp {
+    pub supported: bool,
+    pub why: Option<String>,
+    pub value: Option<&'static str>,
+    pub raw: String,
+}
+
+/// Text sbx printed, as data to show: no control or invisible character,
+/// one line, `limit` characters at most.
+pub fn sbx_text(s: &str, limit: usize) -> String {
+    let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !is_hidden(*c)).collect();
+    cut(&flat, limit)
+}
+
+/// What `set-custom` printed, fit to show: nothing from a table on (sbx's
+/// `secret rm` repeats its table, whose `SECRET` column holds part of a
+/// value) and no line with a mask in it.
+fn without_secret_table(out: &str) -> String {
+    out.lines()
+        .take_while(|l| !l.split_whitespace().any(|w| w == "SECRET"))
+        .filter(|l| !l.contains("**"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The first release whose daemon restart cannot remove sandboxes: 0.55.0
 /// and 0.55.1 could, when legacy network allocations collided with saved
 /// subnets (fixed in 0.55.2, per its release notes).
@@ -2107,17 +2187,84 @@ impl Sbx {
     /// A global custom secret (`secret set-custom`, 0.51): the sandbox sees a
     /// placeholder in `env`, and the proxy puts the value in requests to `hosts`,
     /// which must be given (0.51 substitutes nothing without one). The value
-    /// travels on stdin.
-    pub async fn secret_set_custom(&self, hosts: &[String], env: &str, value: &str) -> Result<()> {
+    /// travels on stdin. `headers` ([`header_names`]) each become `--header`:
+    /// the only headers sbx then puts the value in; none leaves sbx's defaults
+    /// ([`CUSTOM_SECRET_DEFAULT_HEADERS`]). The caller checks the sbx takes
+    /// the flag ([`CUSTOM_SECRET_HEADER_SINCE`]).
+    pub async fn secret_set_custom(&self, hosts: &[String], env: &str, value: &str, headers: &[String]) -> Result<()> {
         if hosts.is_empty() {
             bail!("a custom secret needs at least one destination host");
         }
+        let headers = header_names(headers).map_err(|e| anyhow!(e))?;
         let mut args = s(&["secret", "set-custom"]);
         for h in hosts {
             args.extend(["--host".into(), h.clone()]);
         }
-        args.extend(["--env".into(), env.into(), "--value-stdin".into()]);
+        args.extend(["--env".into(), env.into()]);
+        for h in headers {
+            args.extend(["--header".into(), h]);
+        }
+        args.push("--value-stdin".into());
         self.checked(Invocation { args, stdin: Some(value.as_bytes().to_vec()), on_line: None }).await.map(drop)
+    }
+
+    /// Name the headers of a stored global custom secret: `secret set-custom
+    /// --placeholder P --header NAME…` and nothing else, so its hosts, variable
+    /// and value stay (sbx's help). Whether the names replace the stored ones
+    /// or are added is not known. Returns what sbx printed, fit to show
+    /// (bounded, no part of its table), empty when it printed nothing.
+    pub async fn secret_set_custom_headers(&self, placeholder: &str, headers: &[String]) -> Result<String> {
+        if placeholder.is_empty() || placeholder.starts_with('-') {
+            bail!("not a placeholder: {placeholder:?}");
+        }
+        let headers = header_names(headers).map_err(|e| anyhow!(e))?;
+        if headers.is_empty() {
+            bail!("name at least one header");
+        }
+        let mut args = s(&["secret", "set-custom", "--placeholder", placeholder]);
+        for h in headers {
+            args.extend(["--header".into(), h]);
+        }
+        let out = self.checked(Invocation::new(args)).await?;
+        let printed = if out.stdout.is_empty() { String::from_utf8_lossy(&out.stderr).into_owned() } else { out.stdout_str() };
+        Ok(sbx_text(&without_secret_table(&printed), 300))
+    }
+
+    /// Whether sbx puts credentials in plain-HTTP requests
+    /// ([`PLAINTEXT_HTTP_SETTING`]). Not supported, with the sentence, when
+    /// the read fails on an sbx older than [`PLAINTEXT_HTTP_SINCE`] or sbx's
+    /// words refuse the key; any other failure is an error, never "an older
+    /// sbx".
+    pub async fn plaintext_http(&self) -> Result<PlaintextHttp> {
+        let args = s(&["settings", "get", PLAINTEXT_HTTP_SETTING]);
+        let out = self.run(Invocation::new(args.clone())).await?;
+        if out.success() {
+            let printed = out.stdout_str();
+            let value = ["none", "localhost", "all"].into_iter().find(|v| *v == printed.trim());
+            return Ok(PlaintextHttp { supported: true, why: None, value, raw: sbx_text(&printed, 120) });
+        }
+        let unsupported = |why: String| Ok(PlaintextHttp { supported: false, why: Some(why), value: None, raw: String::new() });
+        let (a, b, _) = PLAINTEXT_HTTP_SINCE;
+        if let Some((x, y, z)) = self.version().await.ok().flatten().filter(|v| *v < PLAINTEXT_HTTP_SINCE) {
+            return unsupported(format!("sending credentials over plain HTTP is an sbx setting since {a}.{b}: this one is {x}.{y}.{z}"));
+        }
+        // sbx's own words, without the exit status [`sbx_said`] puts first.
+        let printed = if out.stderr.is_empty() { out.stdout_str() } else { String::from_utf8_lossy(&out.stderr).into_owned() };
+        let said = printed.to_lowercase();
+        if ["unknown", "not found", "no such", "invalid", "unsupported"].iter().any(|w| said.contains(w)) {
+            return unsupported(format!("this sbx does not know the setting {PLAINTEXT_HTTP_SETTING}. sbx: {}", sbx_text(&printed, 300)));
+        }
+        Err(command_error(&args, &out))
+    }
+
+    /// Set [`PLAINTEXT_HTTP_SETTING`] to `none` or `localhost`, the only two
+    /// values sbxw sets: `all` and anything else is refused before sbx runs.
+    /// Only the person's own route calls this; sbxw never does by itself.
+    pub async fn plaintext_http_set(&self, value: &str) -> Result<()> {
+        if !matches!(value, "none" | "localhost") {
+            bail!("sbxw sets this to none or localhost only");
+        }
+        self.checked(Invocation::new(s(&["settings", "set", PLAINTEXT_HTTP_SETTING, value]))).await.map(drop)
     }
 
     /// Forget the global secret for `service`.
@@ -2728,10 +2875,42 @@ mod tests {
             ("a_custom_secret_names_its_hosts_and_sends_its_value_on_stdin", Box::pin(async {
                 let fake = Fake::new(|_| Output::ok(""));
                 let sbx = Sbx::new(fake.clone());
-                sbx.secret_set_custom(&["api.example.com".into(), "*.example.io".into()], "API_KEY", "s3cret").await.unwrap();
+                sbx.secret_set_custom(&["api.example.com".into(), "*.example.io".into()], "API_KEY", "s3cret", &[]).await.unwrap();
                 assert_eq!(fake.log(), ["secret set-custom --host api.example.com --host *.example.io --env API_KEY --value-stdin"]);
                 assert_eq!(fake.stdins.lock().unwrap()[0], b"s3cret");
-                assert!(sbx.secret_set_custom(&[], "API_KEY", "x").await.is_err(), "no host, no secret: 0.51 would substitute nothing");
+                assert!(sbx.secret_set_custom(&[], "API_KEY", "x", &[]).await.is_err(), "no host, no secret: 0.51 would substitute nothing");
+                // Headers (0.55): each a `--header` word, in the order given.
+                let names = |n: &[&str]| n.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+                sbx.secret_set_custom(&["api.example.com".into()], "API_KEY", "s3cret", &names(&["X-Probe-Key", " x_other "])).await.unwrap();
+                assert_eq!(fake.log()[1], "secret set-custom --host api.example.com --env API_KEY --header X-Probe-Key --header x_other --value-stdin");
+                // The headers of a stored one: the placeholder and the names, nothing else, nothing on stdin.
+                assert_eq!(sbx.secret_set_custom_headers("sbx-cs-Fx0Fx0Fx0Fx0Fx0F", &names(&["X-Probe-Key", "Authorization"])).await.unwrap(), "");
+                assert_eq!(fake.calls.lock().unwrap()[2], ["secret", "set-custom", "--placeholder", "sbx-cs-Fx0Fx0Fx0Fx0Fx0F", "--header", "X-Probe-Key", "--header", "Authorization"]);
+                assert_eq!(fake.stdins.lock().unwrap().len(), 2, "only the two values above: this call has no stdin");
+                // A name that is no header token, too many, one twice, no name, no placeholder: nothing runs.
+                let nine = names(&["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"]);
+                let long = "X".repeat(65);
+                for (bad, why) in [
+                    (names(&["-X"]), "is not a header name"), (names(&["X Key"]), "is not a header name"), (names(&["X-Key: v"]), "is not a header name"),
+                    (names(&[""]), "is not a header name"), (names(&["9X"]), "is not a header name"), (names(&["X\nY"]), "is not a header name"),
+                    (names(&["X-K\u{e9}y"]), "is not a header name"), (names(&[&long]), "64 characters at most"), (nine, "name 8 headers at most"),
+                    (names(&["X-Key", "x-key"]), "the header x-key is named twice"),
+                ] {
+                    assert_eq!(header_names(&bad).err().is_some_and(|e| e.contains(why)), true, "{bad:?}");
+                    assert!(sbx.secret_set_custom(&["h.example".into()], "K", "v", &bad).await.is_err(), "{bad:?}");
+                    assert!(sbx.secret_set_custom_headers("sbx-cs-x", &bad).await.is_err(), "{bad:?}");
+                }
+                assert!(sbx.secret_set_custom_headers("sbx-cs-x", &[]).await.unwrap_err().to_string().contains("at least one header"));
+                assert!(sbx.secret_set_custom_headers("--force", &names(&["X-Key"])).await.is_err() && sbx.secret_set_custom_headers("", &names(&["X-Key"])).await.is_err());
+                assert_eq!(fake.log().len(), 3, "a refused name runs nothing: {:?}", fake.log());
+                assert_eq!(header_names(&names(&["X".repeat(64).as_str(), "a", "B-2_c"])).unwrap().len(), 3);
+                assert_eq!(header_names(&names(&CUSTOM_SECRET_DEFAULT_HEADERS)).unwrap(), CUSTOM_SECRET_DEFAULT_HEADERS, "sbx's own defaults pass the check");
+                // What sbx printed is shown bounded, without controls, and never from its table on
+                // (made-up words: sbx's were not seen).
+                let chatty = Sbx::new(Fake::new(|_| Output::ok("Updated headers for \x1b[1msbx-cs-x\x1b[0m\nnote gho_ab****\n  SCOPE  TARGETS  ENV  PLACEHOLDER  SECRET\n  (global)  h.example  K  sbx-cs-x  tail-of-value\n")));
+                assert_eq!(chatty.secret_set_custom_headers("sbx-cs-x", &names(&["X-Key"])).await.unwrap(), "Updated headers for [1msbx-cs-x[0m");
+                let wordy = Sbx::new(Fake::new(|_| Output::ok(&"word ".repeat(200))));
+                assert_eq!(wordy.secret_set_custom_headers("sbx-cs-x", &names(&["X-Key"])).await.unwrap().chars().count(), 301, "300 and the cut mark");
                 let list = parse_secret_ls("SCOPE      TYPE      NAME        SECRET\n(global)   service   anthropic   (oauth configured)\n(global)   custom    api-example ****\n");
                 assert_eq!(list.rows[1], SecretRow { scope: "global".into(), kind: "custom".into(), name: "api-example".into(), ..SecretRow::default() });
                 assert_eq!(list.unreadable, 0);
@@ -2876,6 +3055,35 @@ mod tests {
         assert!(new.setting_bool("claude.chrome", SINCE).await.is_err(), "0.53 knows the key: the failure is real");
         assert!(sbx.df(true).await.unwrap().contains("RECLAIMABLE"));
         assert!(fake.called("df --verbose"), "{:?}", fake.log());
+
+        // Credentials over plain HTTP: the three documented words, another
+        // one kept as text, an older sbx, an sbx that refuses the key, a
+        // real failure; and a set that takes none and localhost only.
+        let reads = |printed: &'static str| Sbx::new(Fake::new(move |a| if a[0] == "settings" { Output::ok(printed) } else { Output::ok("sbx version 0.57.0\n") }));
+        for word in ["none", "localhost", "all"] {
+            let got = reads(Box::leak(format!("{word}\n").into_boxed_str())).plaintext_http().await.unwrap();
+            assert_eq!(got, PlaintextHttp { supported: true, why: None, value: Some(word), raw: word.into() });
+        }
+        let odd = reads("Loopback\x07 only\n\u{202e}next\n").plaintext_http().await.unwrap();
+        assert_eq!(odd, PlaintextHttp { supported: true, why: None, value: None, raw: "Loopback only next".into() });
+        assert_eq!(reads(Box::leak("z".repeat(500).into_boxed_str())).plaintext_http().await.unwrap().raw.chars().count(), 121);
+        let fails = |version: &'static str, said: &'static str| Fake::new(move |a| if a[0] == "--version" { Output::ok(version) } else { Output::fail(1, said) });
+        let old = Sbx::new(fails("sbx version 0.55.2\n", "anything")).plaintext_http().await.unwrap();
+        assert_eq!((old.supported, old.value, old.raw.as_str()), (false, None, ""));
+        assert_eq!(old.why.as_deref(), Some("sending credentials over plain HTTP is an sbx setting since 0.56: this one is 0.55.2"));
+        let refused = Sbx::new(fails("sbx version 0.57.0\n", "Error: unknown setting \"secret.allowPlaintextHTTP\"")).plaintext_http().await.unwrap();
+        assert!(!refused.supported && refused.why.as_deref().is_some_and(|w| w.starts_with("this sbx does not know the setting secret.allowPlaintextHTTP. sbx: ") && w.contains("unknown setting")), "{refused:?}");
+        assert!(Sbx::new(fails("sbx version 0.57.0\n", "daemon not running")).plaintext_http().await.is_err(), "a failure is not an older sbx");
+        assert!(Sbx::new(fails("no version here\n", "daemon not running")).plaintext_http().await.is_err());
+        let fake = Fake::new(|_| Output::ok(""));
+        let sbx = Sbx::new(fake.clone());
+        for bad in ["all", "ALL", "None", "localhost ", "", "--help", "true", "none\nall"] {
+            assert_eq!(sbx.plaintext_http_set(bad).await.unwrap_err().to_string(), "sbxw sets this to none or localhost only", "{bad:?}");
+        }
+        assert!(fake.log().is_empty(), "a refused value runs nothing: {:?}", fake.log());
+        sbx.plaintext_http_set("localhost").await.unwrap();
+        sbx.plaintext_http_set("none").await.unwrap();
+        assert_eq!(fake.log(), ["settings set secret.allowPlaintextHTTP localhost", "settings set secret.allowPlaintextHTTP none"]);
     }
 
     /// sbx's own floor refuses an older sbx whole. Codex's floor refuses only
