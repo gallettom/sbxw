@@ -1641,13 +1641,51 @@
               <input id="secret-env" class="field-input" spellcheck="false" autocomplete="off" placeholder="EXAMPLE_API_KEY"></label>
             <label class="sec-field"><span>Value</span>
               <input id="secret-value" class="field-input" type="password" spellcheck="false" autocomplete="off"></label>
+            <label class="sec-field sec-field-wide"><span>Headers (optional)</span>
+              <input id="secret-headers" class="field-input" spellcheck="false" autocomplete="off" autocapitalize="off"
+                     aria-describedby="secret-headers-help" placeholder="X-Example-Key, X-Other-Header"></label>
             <button class="mac-btn" id="secret-save">Add</button>
+            <p class="mac-card-note sec-grid-note" id="secret-headers-help">Leave empty for sbx's default auth headers. A secret sent in any other header must name it here, or sbx refuses the request.</p>
+          </div>
+          <!-- sbx's setting secret.allowPlaintextHTTP, for every sandbox
+               (GET and POST /api/settings/plaintext-http): shown in words,
+               switched only between none and localhost, by the person. -->
+          <div class="sec-plain">
+            <span class="mac-card-title">Credentials over plain HTTP</span>
+            <p class="mac-card-note">Whether sbx's proxy also puts credentials in requests that are not HTTPS. An sbx setting, for every sandbox.</p>
+            <div id="plain-http"></div>
           </div>
         </div>
       </div>
       <div class="modal-foot">
         <span class="create-error hidden" id="github-error"></span>
         <button class="btn-cancel" id="github-modal-close2">Close</button>
+      </div>
+  </dialog>
+
+  <!-- ── Set headers of a stored custom secret (Setup → Secrets → Other
+       services). Sends the secret's placeholder and header names to
+       POST /api/secrets/custom/headers: never a value. sbx does not say
+       which headers a secret has, so none is shown. (/js/github.js) -->
+  <dialog class="modal" id="secret-headers-overlay" aria-labelledby="secret-headers-title" style="width:440px" closedby="any">
+      <div class="modal-head">
+        <h2 class="modal-title" id="secret-headers-title">Set headers</h2>
+        <button class="modal-close" id="secret-headers-close" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-text modal-text-lead">
+          The headers sbx sends <code id="secret-headers-label" class="modal-name"></code> in.
+        </p>
+        <p class="modal-text">This changes only the headers: the hosts and the value stay. sbxw cannot show the
+          current ones: sbx does not list them.</p>
+        <input id="secret-headers-input" class="field-input" type="text" spellcheck="false" autocomplete="off"
+               autocapitalize="off" aria-label="Header names" placeholder="Authorization, X-Example-Key">
+        <p class="modal-text">At least one name, comma or space separated, 8 at most.</p>
+        <p class="sec-plain-note sec-headers-answer hidden" id="secret-headers-answer" role="status"></p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-cancel" id="secret-headers-cancel">Close</button>
+        <button class="btn-create" id="secret-headers-save">Set headers</button>
       </div>
   </dialog>
 

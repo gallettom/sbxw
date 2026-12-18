@@ -27,6 +27,7 @@ function openGithubModal() {
   loadAccounts();
   loadGithub();
   loadCustomSecrets();
+  loadPlainHttp();
   githubToken.focus();
 }
 function closeGithubModal() {
@@ -168,45 +169,277 @@ function paintSignIns(doc, card, list, entries, svgOf, copy) {
 // END sign-in rules
 
 // ── Other services: sbx's custom secrets, names and scopes only ────────────
+//
+// A custom secret may name the headers sbx sends it in (`headers` of POST
+// /api/secrets/custom; without it sbx keeps its default auth headers, the
+// listing's constant `default_headers`). POST /api/secrets/custom/headers
+// changes only the headers of a stored global secret. No stored secret says
+// which headers it has, so a row never shows any. Beside them, sbx's setting
+// for credentials over plain HTTP (GET and POST /api/settings/plaintext-http):
+// shown in words, switched only between `none` and `localhost`, and toward
+// `localhost` only after a confirmation. Every word of the daemon is set as
+// text; no value of a secret is ever drawn or sent by these rules but the one
+// typed in the Add form.
+// BEGIN custom secret rules
+const SECRET_HEADER_MAX = 8;
+// As the daemon checks a name: letters, digits, `-`, `_`, a letter first, 64 at most.
+const SECRET_HEADER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+// The Headers field's text (comma or space separated) to { names }, or to
+// { error } with the first fault, in the daemon's order and words: more than
+// 8, longer than 64, not a token, named twice (case ignored).
+function parseSecretHeaders(text) {
+  const names = String(text ?? '').split(/[\s,]+/).filter(Boolean);
+  if (names.length > SECRET_HEADER_MAX) return { error: `Name ${SECRET_HEADER_MAX} headers at most: ${names.length} given.` };
+  const seen = new Set();
+  for (const name of names) {
+    if (name.length > 64) return { error: 'A header name is 64 characters at most.' };
+    if (!SECRET_HEADER_NAME.test(name)) return { error: `${name} is not a header name: letters, digits, - and _, starting with a letter.` };
+    const key = name.toLowerCase();
+    if (seen.has(key)) return { error: `The header ${name} is named twice.` };
+    seen.add(key);
+  }
+  return { names };
+}
+
+// The Add form to { body } for POST /api/secrets/custom, or { error }.
+// An empty Headers field sends no `headers` key: sbx keeps its defaults.
+function customSecretBody(hostsText, envText, value, headersText) {
+  const hosts = String(hostsText ?? '').split(/[\s,]+/).filter(Boolean);
+  const env = String(envText ?? '').trim();
+  if (!hosts.length || !env || !value) return { error: 'Hosts, variable and value are all needed.' };
+  const h = parseSecretHeaders(headersText);
+  if (h.error) return { error: h.error };
+  const body = { hosts, env, value };
+  if (h.names.length) body.headers = h.names;
+  return { body };
+}
+
+// The Set headers dialog to { body } for POST /api/secrets/custom/headers, or
+// { error }. A placeholder and the names, never a value.
+function setHeadersBody(placeholder, headersText) {
+  if (typeof placeholder !== 'string' || !placeholder) return { error: 'This secret has no placeholder to name it by.' };
+  const h = parseSecretHeaders(headersText);
+  if (h.error) return { error: h.error };
+  if (!h.names.length) return { error: 'Name at least one header.' };
+  return { body: { placeholder, headers: h.names } };
+}
+
+// The line under the Headers field, with the listing's `default_headers`.
+function defaultHeadersLine(defaults) {
+  const names = (Array.isArray(defaults) ? defaults : []).filter(n => typeof n === 'string' && n);
+  return `Leave empty for sbx's default auth headers${names.length ? `: ${names.join(', ')}` : ''}. `
+    + 'A secret sent in any other header must name it here, or sbx refuses the request.';
+}
+
+function secEl(doc, tag, cls, words) {
+  const n = doc.createElement(tag);
+  n.className = cls;
+  if (words !== undefined) n.textContent = words;
+  return n;
+}
+
+// One stored secret: its variable, hosts, placeholder and scope. Never a
+// value, never a header (sbx does not say them). A global secret with a
+// placeholder gets Set headers and Remove; `on.headers(x, label)` and
+// `on.remove(x, label)` take it from there.
+function secretRow(doc, x, on) {
+  const text = v => (typeof v === 'string' ? v : '');
+  const label = text(x.env) ? `$${x.env}` : text(x.name);
+  const row = secEl(doc, 'div', 'sec-item');
+  const hosts = (Array.isArray(x.hosts) ? x.hosts : []).filter(h => typeof h === 'string');
+  row.append(secEl(doc, 'code', 'sec-name', label), secEl(doc, 'span', 'sec-hosts', hosts.join(', ')));
+  const placeholder = text(x.placeholder);
+  if (placeholder) {
+    const ph = secEl(doc, 'code', 'sec-scope', placeholder);
+    ph.title = 'The placeholder: what the variable holds inside a sandbox';
+    row.append(ph);
+  }
+  row.append(secEl(doc, 'span', 'sec-scope', x.scope === 'global' ? 'every sandbox' : `only ${text(x.scope)}`));
+  if (x.scope === 'global' && placeholder) {
+    const set = secEl(doc, 'button', 'mac-btn sec-headers', 'Set headers');
+    set.type = 'button';
+    set.title = 'Change the headers sbx sends this secret in';
+    set.addEventListener('click', () => on.headers(x, label));
+    const rm = secEl(doc, 'button', 'mac-btn mac-btn-danger sec-rm', 'Remove');
+    rm.type = 'button';
+    rm.addEventListener('click', () => on.remove(x, label));
+    row.append(set, rm);
+  }
+  return row;
+}
+
+// The list for an answer of GET /api/secrets; returns how many are stored.
+function paintCustomSecrets(doc, list, r, on) {
+  if (!r || !r.ok) {
+    list.replaceChildren(secEl(doc, 'p', 'repo-note', (r && typeof r.error === 'string' && r.error) || 'Could not list the secrets'));
+    return null;
+  }
+  const custom = (Array.isArray(r.secrets) ? r.secrets : []).filter(x => x && typeof x === 'object' && x.kind !== 'service');
+  const rows = custom.map(x => secretRow(doc, x, on));
+  const unread = Number.isInteger(r.unreadable) && r.unreadable > 0 ? r.unreadable : 0;
+  if (unread) {
+    const p = secEl(doc, 'p', 'repo-note');
+    p.append(secEl(doc, 'span', '', `${unread} ${unread === 1 ? 'entry' : 'entries'} of sbx's list could not be read; run `),
+      secEl(doc, 'code', '', 'sbx secret ls'), secEl(doc, 'span', '', ' to see them.'));
+    rows.push(p);
+  }
+  list.replaceChildren(...rows);
+  return custom.length;
+}
+
+// Credentials over plain HTTP: the value in words. Closed: any other value is
+// shown as sbx's raw text.
+const PLAIN_HTTP_WORDS = { none: 'HTTPS only', localhost: 'also http://localhost', all: 'every plain-HTTP host, set outside sbxw' };
+const PLAIN_HTTP_CONFIRM = 'Let sbx put credentials in plain-HTTP requests to localhost? Anything listening on localhost in a sandbox\'s reach can then receive them. This is an sbx setting for every sandbox.';
+
+// What the block shows for an answer of GET /api/settings/plaintext-http:
+// { words, actions: [{ value, label, confirm? }] }. The switch goes only
+// between none and localhost; from `all`, or a value the page does not know,
+// only back to none. No control when sbx has no such setting or was not read.
+function plainHttpView(r) {
+  const text = v => (typeof v === 'string' ? v : '');
+  if (!r || typeof r !== 'object' || typeof r.supported !== 'boolean') {
+    const why = text(r && r.error);
+    return { words: why ? `Could not read the setting: ${why}` : 'Could not read the setting.', actions: [] };
+  }
+  if (!r.supported) return { words: text(r.why) || 'This sbx has no such setting.', actions: [] };
+  const toNone = { value: 'none', label: 'Set to none' };
+  const known = typeof r.value === 'string' && Object.hasOwn(PLAIN_HTTP_WORDS, r.value);
+  if (!known) return { words: text(r.raw) || 'not known', actions: [toNone] };
+  if (r.value === 'none') return { words: PLAIN_HTTP_WORDS.none, actions: [{ value: 'localhost', label: 'Allow http://localhost', confirm: PLAIN_HTTP_CONFIRM }] };
+  return { words: PLAIN_HTTP_WORDS[r.value], actions: [toNone] };
+}
+
+// The only bodies POST /api/settings/plaintext-http ever gets from the page.
+function plainHttpBody(value) {
+  return value === 'none' || value === 'localhost' ? { value } : null;
+}
+
+// One switch: `ask(text)` is the confirmation (only toward localhost, and
+// always there, whatever the action says), `post(body)` the request. Gives
+// the daemon's answer, or null when nothing was sent.
+async function plainHttpSwitch(value, ask, post) {
+  const body = plainHttpBody(value);
+  if (!body) return null;
+  if (body.value === 'localhost' && !ask(PLAIN_HTTP_CONFIRM)) return null;
+  return post(body);
+}
+
+// The block: the value, its controls, and `note` (the daemon's words after a
+// change, or its refusal when `failed`), all as text.
+function paintPlainHttp(doc, box, r, note, failed, act) {
+  const view = plainHttpView(r);
+  const line = secEl(doc, 'div', 'sec-plain-line');
+  line.append(secEl(doc, 'span', 'sec-plain-value', view.words));
+  for (const a of view.actions) {
+    const btn = secEl(doc, 'button', 'mac-btn sec-plain-btn', a.label);
+    btn.type = 'button';
+    btn.addEventListener('click', () => act(a.value));
+    line.append(btn);
+  }
+  const kids = [line];
+  if (typeof note === 'string' && note) kids.push(secEl(doc, 'p', failed ? 'sec-plain-note sec-plain-error' : 'sec-plain-note', note));
+  box.replaceChildren(...kids);
+}
+// END custom secret rules
+
+const secretHeaders = document.getElementById('secret-headers');
+const secretHeadersHelp = document.getElementById('secret-headers-help');
+const plainHttpBox = document.getElementById('plain-http');
+const headersOverlay = document.getElementById('secret-headers-overlay');
+const headersInput = document.getElementById('secret-headers-input');
+const headersAnswer = document.getElementById('secret-headers-answer');
+const headersSave = document.getElementById('secret-headers-save');
+let headersFor = '';       // the placeholder of the secret the dialog is open on
+let plainHttpLast = null;  // the last answer drawn in the block
+
 async function loadCustomSecrets() {
   let r;
   try { r = await (await fetch('/api/secrets')).json(); }
   catch (e) { r = { ok: false, error: e.message }; }
   paintSignIns(document, document.getElementById('signins-card'), document.getElementById('signins-list'),
     r.ok ? r.sign_ins : null, typeof accountMarkSvg === 'function' ? accountMarkSvg : null, copyField);
-  if (!r.ok) { secretList.innerHTML = `<p class="repo-note">${escHtml(r.error || 'Could not list the secrets')}</p>`; return; }
-  const custom = (r.secrets || []).filter(x => x.kind !== 'service');
-  const unread = r.unreadable || 0;
-  document.getElementById('secrets-count').innerHTML = custom.length ? secPill('ok', `${custom.length} stored`) : secPill('off', 'none');
-  secretList.innerHTML = custom.map(x => `<div class="sec-item">
-      <code class="sec-name">${escHtml(x.env ? '$' + x.env : (x.name || ''))}</code>
-      <span class="sec-hosts">${escHtml((x.hosts || []).join(', '))}</span>
-      ${x.placeholder ? `<code class="sec-scope" title="The placeholder: what the variable holds inside a sandbox">${escHtml(x.placeholder)}</code>` : ''}
-      <span class="sec-scope">${x.scope === 'global' ? 'every sandbox' : `only ${escHtml(x.scope)}`}</span>
-      ${x.scope === 'global' && x.placeholder ? `<button class="mac-btn mac-btn-danger sec-rm" data-placeholder="${escHtml(x.placeholder)}" data-label="${escHtml(x.env ? '$' + x.env : (x.name || ''))}">Remove</button>` : ''}
-    </div>`).join('')
-    + (unread ? `<p class="repo-note">${unread} ${unread === 1 ? 'entry' : 'entries'} of sbx's list could not be read; run <code>sbx secret ls</code> to see them.</p>` : '');
+  const stored = paintCustomSecrets(document, secretList, r, { headers: openSecretHeaders, remove: removeCustomSecret });
+  if (stored === null) return;
+  secretHeadersHelp.textContent = defaultHeadersLine(r.default_headers);
+  document.getElementById('secrets-count').innerHTML = stored ? secPill('ok', `${stored} stored`) : secPill('off', 'none');
 }
 
 document.getElementById('secret-save').addEventListener('click', async () => {
-  const hosts = secretHosts.value.split(/[\s,]+/).filter(Boolean);
-  const env = secretEnv.value.trim();
-  const value = secretValue.value;
-  if (!hosts.length || !env || !value) { showNote(githubError, 'Hosts, variable and value are all needed.'); return; }
+  const made = customSecretBody(secretHosts.value, secretEnv.value, secretValue.value, secretHeaders.value);
+  if (made.error) { showNote(githubError, made.error); return; }
   showNote(githubError, '');
-  const r = await postJsonOrError('/api/secrets/custom', { hosts, env, value });
+  const r = await postJsonOrError('/api/secrets/custom', made.body);
   if (!r.ok) { showNote(githubError, r.error || 'Could not store the secret.'); return; }
   secretValue.value = '';
   secretHosts.value = '';
   secretEnv.value = '';
+  secretHeaders.value = '';
   loadCustomSecrets();
 });
 
-secretList.addEventListener('click', async e => {
-  const btn = e.target.closest('[data-placeholder]');
-  if (!btn) return;
-  if (!confirm(`Remove the secret ${btn.dataset.label}? Sandboxes then send its placeholder unchanged.`)) return;
-  const r = await postJsonOrError('/api/secrets/rm', { placeholder: btn.dataset.placeholder });
+async function removeCustomSecret(x, label) {
+  if (!confirm(`Remove the secret ${label}? Sandboxes then send its placeholder unchanged.`)) return;
+  const r = await postJsonOrError('/api/secrets/rm', { placeholder: x.placeholder });
   if (!r.ok) { showNote(githubError, r.error || 'Could not remove it.'); return; }
   loadCustomSecrets();
+}
+
+// Set headers: a small dialog over the Secrets one. It sends the placeholder
+// and the names; the daemon's answer or refusal stays in it, whole.
+function showHeadersAnswer(msg, failed) {
+  headersAnswer.textContent = msg;
+  headersAnswer.classList.toggle('hidden', !msg);
+  headersAnswer.classList.toggle('sec-plain-error', !!failed);
+}
+function openSecretHeaders(x, label) {
+  headersFor = x.placeholder;
+  document.getElementById('secret-headers-label').textContent = label;
+  headersInput.value = '';
+  showHeadersAnswer('');
+  modalOpen(headersOverlay);
+  headersInput.focus();
+}
+function closeSecretHeaders() {
+  headersFor = '';
+  headersInput.value = '';
+  headersOverlay.close();
+}
+headersSave.addEventListener('click', async () => {
+  const made = setHeadersBody(headersFor, headersInput.value);
+  if (made.error) { showHeadersAnswer(made.error, true); return; }
+  showHeadersAnswer('');
+  headersSave.disabled = true;
+  const r = await postJsonOrError('/api/secrets/custom/headers', made.body);
+  headersSave.disabled = false;
+  if (!r.ok) { showHeadersAnswer(r.error || 'sbx did not set the headers.', true); return; }
+  headersInput.value = '';
+  showHeadersAnswer((typeof r.note === 'string' && r.note) || 'Headers set.');
 });
+headersInput.addEventListener('keydown', e => { if (isEnterKey(e)) headersSave.click(); });
+document.getElementById('secret-headers-close').addEventListener('click', closeSecretHeaders);
+document.getElementById('secret-headers-cancel').addEventListener('click', closeSecretHeaders);
+wireModal(headersOverlay, closeSecretHeaders);
+
+// Credentials over plain HTTP: read when the dialog opens, switched by the
+// person only.
+async function loadPlainHttp() {
+  let r;
+  try { r = await (await fetch('/api/settings/plaintext-http')).json(); }
+  catch (e) { r = { error: e.message }; }
+  plainHttpLast = r;
+  paintPlainHttp(document, plainHttpBox, r, '', false, switchPlainHttp);
+}
+async function switchPlainHttp(value) {
+  const r = await plainHttpSwitch(value, text => confirm(text), body => postJsonOrError('/api/settings/plaintext-http', body));
+  if (!r) return;
+  if (!r.ok) {
+    paintPlainHttp(document, plainHttpBox, plainHttpLast, r.error || 'sbx did not change the setting.', true, switchPlainHttp);
+    return;
+  }
+  // What sbx reads back, which may still be the old value for a few seconds:
+  // drawn as the daemon says it, never assumed to be the value asked for.
+  plainHttpLast = { supported: true, why: '', value: r.value, raw: r.raw };
+  paintPlainHttp(document, plainHttpBox, plainHttpLast, r.note, false, switchPlainHttp);
+}
