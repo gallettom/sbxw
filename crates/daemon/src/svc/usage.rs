@@ -143,7 +143,7 @@ impl App {
     pub(crate) async fn read_codex_usage(&self) -> usize {
         let local = self.sbx.ls().await.into_iter().filter(|s| s.is_running()).map(|s| (s.name, s.agent));
         let remote = self.remote_sandboxes().await.into_iter().filter(|i| {
-            let row = sbxw_sbx::SandboxInfo { name: i.name.clone(), agent: i.agent.clone(), status: i.status.clone(), created_at: None, detached: false };
+            let row = sbxw_sbx::SandboxInfo { name: i.name.clone(), agent: i.agent.clone(), status: i.status.clone(), created_at: None, detached: false, working_dir: None };
             i.unreachable_since.is_none() && row.is_running()
         });
         let asked: Vec<SandboxRef> = local

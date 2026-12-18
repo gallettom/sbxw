@@ -321,6 +321,14 @@ enum Watch {
     Measure,
 }
 
+/// Said once in a run that adds a kit to an existing sandbox, on sbx 0.56 or
+/// newer ([`sbxw_sbx::KIT_ADD_DEPRECATED_SINCE`]). The kit is applied as
+/// before; what a later sbx will answer is not known, so nothing is said of it.
+const KIT_ADD_RETIRING: &str = "sbx is retiring `sbx kit add` (deprecated since 0.56): a kit will have to be given when the sandbox is created, in sbxw.toml's `kits`";
+
+/// Said after the volumes line at creation. sbxw removes no volume itself.
+const VOLUMES_OUTLIVE: &str = "since sbx 0.56 volumes outlive `sbx rm`: `sbx volume ls` lists them, `sbx volume rm` removes them";
+
 struct Run<'a> {
     sink: &'a Sink,
     warnings: Vec<String>,
@@ -727,6 +735,7 @@ impl App {
             if !cfg.volumes.is_empty() {
                 let dir = self.store.write_volumes_kit(name, &cfg.volumes)?;
                 run.info(format!("persistent volumes: {} (kept if the sandbox is removed)", cfg.volumes.join(", ")));
+                run.info(VOLUMES_OUTLIVE);
                 own.push(dir.to_string_lossy().into_owned());
             }
             let (own_here, sent) = self.kits_on(on_host.as_deref(), &own, &run).await?;
@@ -1021,6 +1030,15 @@ impl App {
             // only costs the composition. The pane behind ✓ answers it.
             let mut awaiting: Vec<String> = Vec::new();
             let mut asked = false;
+            // sbx 0.56 deprecates `kit add`. The version is the one already
+            // read (the daemon's at its start, a remote host's when its sbx
+            // was first asked): no call is made for it, and an unknown one
+            // says nothing.
+            let sbx_at = match on_host.is_none() {
+                true => self.versions.sbx.as_deref().and_then(sbxw_sbx::parse_version),
+                false => sbx.seen_version(),
+            };
+            let retiring = sbx_at.is_some_and(|v| v >= sbxw_sbx::KIT_ADD_DEPRECATED_SINCE);
             let pending: Vec<&String> = kits_here.iter().skip(1).filter(|k| !recorded.contains(k)).collect();
             // `sbx inspect` only when sbxw's own record does not settle it.
             let present = match pending.is_empty() {
@@ -1059,6 +1077,10 @@ impl App {
                         approval_warning(name, n, kit)
                     ));
                     continue;
+                }
+                // Once per run, before the first `kit add`.
+                if retiring && !asked {
+                    run.info(KIT_ADD_RETIRING);
                 }
                 run.info(format!("applying kit {kit} (this recreates the container; state is kept)"));
                 let since = utc_rfc3339(unix_now());
@@ -2718,9 +2740,12 @@ mod tests {
             r
         };
         let adds = || fake.log().iter().filter(|c| c.starts_with("kit add")).count();
-        let w = app.provision(req(), None).await.unwrap();
+        // This sbx (0.51 in tests) is older than 0.56: `kit add` is not said to be going away.
+        let (sink, details) = details_sink();
+        let w = app.provision(req(), Some(sink)).await.unwrap();
         assert!(w.iter().any(|w| w.contains("cannot apply kit")), "{w:?}");
         assert_eq!(adds(), 1);
+        assert!(details().iter().any(|d| d.starts_with("applying kit")) && !details().contains(&KIT_ADD_RETIRING.to_string()), "{:?}", details());
         let w = app.provision(req(), None).await.unwrap();
         assert!(w.iter().any(|w| w.contains("still waits for 'myapp' to be recreated")), "still said: {w:?}");
         assert_eq!(adds(), 1, "sbx is not asked the same question again");
@@ -2729,6 +2754,59 @@ mod tests {
         app.provision(req(), None).await.unwrap();
         assert_eq!(adds(), 2);
         assert_eq!(app.store.get(&myapp).kits_refused.len(), 1, "one refusal per kit, the current one");
+    }
+
+    /// A sink that keeps the run's info lines, as a screen is sent them.
+    fn details_sink() -> (Sink, impl Fn() -> Vec<String>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let s2 = seen.clone();
+        let sink: Sink = Arc::new(move |p| {
+            if let Progress::Detail { text } = p {
+                s2.lock().unwrap().push(text);
+            }
+        });
+        (sink, move || seen.lock().unwrap().clone())
+    }
+
+    /// sbx 0.56 deprecates `sbx kit add`: on 0.56 and newer a run that adds
+    /// kits to an existing sandbox says so once, as an info line, and adds
+    /// them as before; a run that adds none says nothing.
+    #[tokio::test]
+    async fn kit_add_is_said_to_be_going_away_once_on_sbx_0_56_and_newer() {
+        for (version, said) in [("0.55.2", 0), ("0.56.0", 1), ("sbx version v0.57.1", 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = sbxw_sbx::runner::Fake::new(|a: &[String]| match a.first().map(String::as_str) {
+                Some("ls") => crate::testing::ls(&[("myapp", "running")]),
+                Some("inspect") => Output::ok(r#"{"name":"myapp","kits":[],"created_version":"v0.51.0"}"#),
+                _ => sbx_answer(a),
+            });
+            let app = crate::app::AppBuilder {
+                paths: crate::store::Paths::under(dir.path()),
+                cfg: Config::default(),
+                sbx: sbxw_sbx::Sbx::new(fake.clone()),
+                hosts: crate::hostsys::for_tests(&dir.path().join("hosts")),
+                use_api_key: true,
+                sbx_version: Some(version.into()),
+            }
+            .build();
+            let mut req = kit_bring_up(dir.path(), &app);
+            req.config.kits.push("sbxw:codemap".into());
+            let (sink, details) = details_sink();
+            app.provision(req, Some(sink)).await.unwrap();
+            let adds = fake.log().iter().filter(|c| c.starts_with("kit add myapp")).count();
+            assert_eq!(adds, 2, "{version}: both kits are still added: {:?}", fake.log());
+            let lines = details();
+            assert_eq!(lines.iter().filter(|d| **d == KIT_ADD_RETIRING).count(), said, "{version}: {lines:?}");
+            if said == 1 {
+                let at = |f: &dyn Fn(&String) -> bool| lines.iter().position(f).unwrap();
+                assert!(at(&|d| d == KIT_ADD_RETIRING) < at(&|d| d.starts_with("applying kit")), "{version}: said before the first add: {lines:?}");
+            }
+            // Both kits are recorded now: the next run adds none and says nothing.
+            let (sink, details) = details_sink();
+            app.provision(kit_bring_up(dir.path(), &app), Some(sink)).await.unwrap();
+            assert!(!details().contains(&KIT_ADD_RETIRING.to_string()), "{version}: no `kit add`, nothing said: {:?}", details());
+        }
+        assert!(KIT_ADD_RETIRING.chars().count() <= 160 && VOLUMES_OUTLIVE.chars().count() <= 160, "a detail line is cut at 160");
     }
 
     #[test]
@@ -3833,7 +3911,13 @@ mod tests {
             agent: None,
             standing_api_key: false,
         };
-        app.provision(req, None).await.unwrap();
+        let (sink, details) = details_sink();
+        app.provision(req, Some(sink)).await.unwrap();
+        // Said at creation: the volumes stay, and since sbx 0.56 how to list and remove them.
+        let lines = details();
+        assert!(lines.iter().any(|d| d.contains("/home/agent/.npm") && d.contains("kept if the sandbox is removed")), "{lines:?}");
+        assert!(lines.iter().any(|d| d.contains("`sbx volume ls`") && d.contains("`sbx volume rm`")), "{lines:?}");
+        assert!(fake.log().iter().all(|c| !c.starts_with("volume")), "sbxw runs no `sbx volume` command: {:?}", fake.log());
         let kit = app.store.paths.volumes_kit(sbxw_core::SandboxRef::parse("myapp").unwrap());
         let log = fake.log();
         let create = log.iter().find(|c| c.starts_with("create")).unwrap();

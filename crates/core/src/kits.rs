@@ -4,12 +4,16 @@
 //! * **Kit spec v3 only (sbx 0.51).** `claude` resolves to the published v3
 //!   workload `docker.io/sbx/claude:latest`, and a v1/v2 kit cannot be composed
 //!   with a v3 one. sbxw ships and writes only v3 kits, and refuses a local
-//!   v1/v2 kit in `kits` before creating anything.
+//!   v1/v2 kit in `kits` before creating anything. sbx 0.57 deprecates the
+//!   v1 and v2 formats.
 //! * **Creation is the moment to apply a kit.** `sbx kit add` on an existing
 //!   sandbox recreates its container, and refuses kits declaring credentials,
 //!   ports, volumes, generated lifecycle files or host-level denies (image
 //!   content, install/startup hooks and allow rules it takes). A refusal tells
-//!   the person to recreate; sbxw never recreates on its own.
+//!   the person to recreate; sbxw never recreates on its own. sbx 0.56
+//!   deprecates `kit add` ("In the future, you will only be able to add kits
+//!   when creating sandboxes"): it still works, sbxw still uses it, and a run
+//!   that does says the command is going away.
 //! * **sbx keeps a kit's path, not a copy.** A container swap re-resolves each
 //!   kit by its original path; a missing directory fails the swap and names the
 //!   *wrong* kit. Hence the stable directories bundled and generated kits are
@@ -268,6 +272,8 @@ pub fn host_mount_targets(spec: &str) -> Vec<String> {
 /// Is a failed `sbx kit add` the "recreate the sandbox instead" refusal? Since
 /// 0.51 that includes a sandbox created by an earlier sbx from its embedded
 /// Claude spec, and a v3 kit refused for declaring what only creation applies.
+/// `kit add` is deprecated since sbx 0.56; what an sbx without it will print
+/// has not been seen, so no sentence for it is matched here.
 pub fn add_needs_recreate(err: &str) -> bool {
     let lower = err.to_lowercase();
     ["does not yet apply", "recreate the sandbox", "must be recreated", "requires sandbox creation", "cannot be combined", "can't be combined"]
@@ -412,7 +418,9 @@ pub fn policy_is_governed(err: &str) -> bool {
 /// that storage when the sandbox is removed and reattaches it when the same
 /// name is created again *with the same kit* — so the spec is rendered the
 /// same way for the same list (sorted, deduplicated) and its directory
-/// outlives the sandbox.
+/// outlives the sandbox. Since sbx 0.56 the storage belongs to the sandbox
+/// name and survives `sbx rm`; `sbx volume ls` lists it and `sbx volume rm`
+/// removes it. sbxw runs neither.
 pub fn volumes_kit_spec(paths: &[String]) -> String {
     let mut paths: Vec<&str> = paths.iter().map(|p| p.trim_end_matches('/')).collect();
     paths.sort_unstable();
