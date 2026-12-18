@@ -199,8 +199,9 @@ fn opened(rt: &Runtime<App>) -> String {
 fn every_rail_entry_pressed_twice_puts_back_what_was_there() {
     let mut rt = window("shell/two-panes", &[]);
     let keys = ["rail-requests", "rail-network", "jarvis-toggle", "rail-board", "rail-commits", "rail-worktrees", "rail-files", "rail-mac", "rail-mcp", "rail-skills", "rail-kits"];
-    // (Settings opens a dialog whose backdrop covers the rail: a second press
-    // on the rail does not reach it; Escape, its Cancel or a press outside close it.)
+    // (Settings and Templates and disk open a dialog whose backdrop covers the
+    // rail: a second press on the rail does not reach it; Escape, its Cancel or
+    // a press outside close it.)
     let mut bad = vec![];
     let mut seen = 0;
     for k in keys {
