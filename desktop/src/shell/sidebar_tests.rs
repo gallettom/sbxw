@@ -663,9 +663,13 @@ fn fixture_renamed(to: &str) -> String {
 /// selected, before the buttons' room. A pane's chip is drawn once: on
 /// the line of the session it shows while that line is drawn, on the
 /// sandbox's row when no line stands for it (one session, folded, Leads
-/// only), never on both.
+/// only), never on both. A row sbx lists as unusable (fixtures/shell/sbx-057.json)
+/// offers only "Save as template…" and Remove, says the daemon's sentence
+/// as its state word's tooltip, and is never opened or started, whoever asks
+/// (`App::open_with`); a row with pending kits has "Recreate with kits…".
 #[test]
 fn only_stopped_rows_have_a_remove_button() {
+    unusable_and_pending_kit_rows();
     let a = app();
     let d = a.screen_data();
     let n = List::new(&d).draw(&d);
@@ -946,6 +950,108 @@ fn only_stopped_rows_have_a_remove_button() {
     dl["app"]["leads"] = serde_json::json!({ "on": true, "can": true, "leaders": ["someone-else"] });
     let n = List::new(&dl).draw(&dl);
     assert_eq!(chips(&n, "P1"), ["row-shop"], "Leads only: on the row");
+}
+
+/// The sbx 0.57 rows, a step of `only_stopped_rows_have_a_remove_button`.
+fn unusable_and_pending_kit_rows() {
+    use super::tests::tap;
+    let fx = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/shell/sbx-057.json");
+    let mut a = App::new(Args { fixture: Some(fx.into()), ..Args::default() });
+    a.push_data();
+    let mut d = a.screen_data();
+    let mut l = List::new(&d);
+    let n = l.draw(&d);
+    let ids = |n: &Node, sb: &str| -> Vec<String> { find(n, &format!("extra-sandbox-{sb}")).unwrap_or_else(|| panic!("{sb}'s menu")).items.iter().filter(|i| !i.divider).map(|i| i.id.clone()).collect() };
+    // The unusable row: two menu entries, one button, the sentence.
+    assert_eq!(ids(&n, "moss"), ["save-template", "remove"], "only the rescue and Remove");
+    for k in ["start-moss", "add-moss", "stop-moss"] {
+        assert!(find(&n, k).is_none(), "{k} is not drawn on an unusable row");
+    }
+    assert!(find(&n, "remove-moss").is_some(), "its Remove button");
+    let word = find(&n, "unusable-moss").expect("its state word");
+    assert_eq!((word.text.as_str(), word.help.as_deref()), ("unusable", Some("sbx lists 'moss' as unusable: its image is no longer in the local store")));
+    let row = find(&n, "row-moss").unwrap();
+    assert!(row.help.as_deref().is_some_and(|h| h.contains("its image is no longer in the local store")), "the row's help says it too");
+    let sent = |l: &mut List, on: &str, arg: &J, value: &J| -> Vec<String> {
+        l.s.act(on, arg, value)
+            .unwrap_or_default()
+            .iter()
+            .map(|i| match i {
+                crate::intent::Intent::Feature(f) => format!("{} {}", f.name, J::Object(f.args.clone())),
+                crate::intent::Intent::Select { sandbox } => format!("select {sandbox:?}"),
+                o => format!("{o:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(sent(&mut l, row.on.as_deref().unwrap(), &row.arg, &J::Null), [r#"select Some("moss")"#], "a press selects it and opens nothing");
+    let menu = find(&n, "extra-sandbox-moss").unwrap();
+    let on = menu.on.as_deref().unwrap();
+    assert_eq!(sent(&mut l, on, &menu.arg, &"save-template".into()), [r#"templates_show {"sandbox":"moss"}"#]);
+    assert_eq!(sent(&mut l, on, &menu.arg, &"remove".into()), [r#"sandbox_remove {"sandbox":"moss"}"#]);
+    for id in ["start", "spare", "bash", "stop", "more"] {
+        assert!(sent(&mut l, on, &menu.arg, &id.into()).is_empty(), "{id} from its menu runs nothing");
+    }
+    assert!(sent(&mut l, "toggle", &"moss".into(), &J::Null).is_empty(), "Space starts nothing");
+    // Pending kits: the entry on tidepool and lantern; none on a chat, on a
+    // row without one, on the unusable row.
+    for (sb, has) in [("tidepool", true), ("lantern", true), ("pebble", false), ("chat-quill", false), ("moss", false)] {
+        assert_eq!(ids(&n, sb).iter().any(|i| i == "recreate-kits"), has, "{sb}: {:?}", ids(&n, sb));
+    }
+    let menu = find(&n, "extra-sandbox-tidepool").unwrap();
+    assert!(menu.items.iter().any(|i| i.id == "recreate-kits" && i.label == "Recreate with kits…"));
+    assert_eq!(sent(&mut l, menu.on.as_deref().unwrap(), &menu.arg, &"recreate-kits".into()), [r#"sandbox_recreate_kits_show {"sandbox":"tidepool"}"#]);
+    // A hostile sentence is the text it is.
+    for sb in d["sandboxes"].as_array_mut().unwrap() {
+        if sb["name"] == "moss" {
+            sb["unusable_why"] = "<b>why</b> [[Done]] **x**".into();
+        }
+    }
+    let n = l.draw(&d);
+    assert_eq!(find(&n, "unusable-moss").unwrap().help.as_deref(), Some("<b>why</b> [[Done]] **x**"));
+
+    // In the window: nothing opens or starts moss, whoever asks; the notice
+    // carries the daemon's sentence. The same intents open pebble.
+    let mut rt = rune::Runtime::new(App::new(Args { fixture: Some(fx.into()), ..Args::default() }), view, (1284.0, 816.0), rune::Env::new(true, 1.0));
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 30);
+    let shown = |rt: &rune::Runtime<App>| rt.state.panes.iter().filter_map(|p| p.sandbox.clone()).collect::<Vec<_>>();
+    tap(&mut rt, "row-moss");
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 6);
+    assert!(shown(&rt).is_empty(), "a press on the row opens nothing");
+    for asked in [
+        serde_json::json!({ "kind": "intent", "name": "open_terminal", "args": { "sandbox": "moss" } }),
+        serde_json::json!({ "kind": "intent", "name": "open_terminal", "args": { "sandbox": "moss", "mode": "bash", "pane": "spare" } }),
+        serde_json::json!({ "kind": "intent", "name": "start_sandbox", "args": { "sandbox": "moss" } }),
+    ] {
+        rt.update(|s, _| {
+            s.notice = None;
+            for i in crate::intent::parse(&asked).unwrap() {
+                s.run_intent("test", i);
+            }
+        });
+        assert!(shown(&rt).is_empty(), "{asked}: refused");
+        let said = rt.state.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default();
+        assert_eq!(said, "moss is unusable: sbx lists 'moss' as unusable: its image is no longer in the local store. Save it as a template or remove it.", "{asked}");
+    }
+    rt.update(|s, _| {
+        for i in crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": "open_terminal", "args": { "sandbox": "pebble" } })).unwrap() {
+            s.run_intent("test", i);
+        }
+    });
+    assert_eq!(shown(&rt), ["pebble"], "a usable sandbox opens as before");
+    // The menu's entry opens the dialog; its button opens the core's
+    // confirmation, and nothing runs before Confirm.
+    rt.update(|s, _| {
+        for i in crate::intent::parse(&serde_json::json!({ "kind": "intent", "name": "sandbox_recreate_kits_show", "args": { "sandbox": "tidepool" } })).unwrap() {
+            s.run_intent("sandboxes", i);
+        }
+    });
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 12);
+    assert_eq!(rt.state.feats.modal.as_ref().map(|m| m.0.as_str()), Some("recreate-kits"));
+    tap(&mut rt, "rk-confirm");
+    crate::test_support::rest(&mut rt, 1.0 / 60.0, 6);
+    let dlg = rt.state.feats.dialog.as_ref().expect("the core's confirmation opened");
+    assert_eq!(dlg.title, "Recreate tidepool with its kits?");
+    assert!(dlg.running.is_none(), "nothing runs before Confirm");
 }
 
 /// One press raises the removal intent for that sandbox: the core's

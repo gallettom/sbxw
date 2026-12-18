@@ -28,6 +28,12 @@
   "disk_usage": {
    "ok": false,
    "error": "unknown command \"df\" for \"sbx\""
+  },
+  "volumes": {
+   "supported": false,
+   "why": "Volumes need sbx 0.56 or newer; this is sbx 0.55.0.",
+   "sandboxes": [],
+   "ok": true
   }
  },
  "app": {
