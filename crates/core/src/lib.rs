@@ -72,5 +72,6 @@ pub mod tooling;
 pub mod uploads;
 pub mod usage;
 pub mod voice;
+pub mod volumes;
 
 pub use names::{Effort, HostName, ModelId, SandboxName, SandboxRef, ThreadName};

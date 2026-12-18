@@ -101,6 +101,45 @@ pub const KIT_ADD_DEPRECATED_SINCE: (u32, u32, u32) = (0, 56, 0);
 /// Longest working directory kept from `sbx ls`, in characters.
 pub const WORKING_DIR_LIMIT: usize = 1024;
 
+/// The advice for a sandbox sbx lists as unusable (0.57: a local sandbox
+/// whose network is missing when sbx's daemon starts "remains listed as
+/// unusable"), as a row carries it.
+pub const UNUSABLE_WHY: &str = "sbx lists this sandbox as unusable, so sbxw does not start it: save a template of it first if you need what it holds (`sbx template save`), then remove it.";
+
+/// The refusal of anything that would start, open or bring up a sandbox sbx
+/// lists as unusable.
+pub fn unusable_refusal(name: &str) -> String {
+    format!("sbx lists '{name}' as unusable: sbxw does not start it, type into it or bring it up. Save a template of it first if you need what it holds, then remove it.")
+}
+
+/// The refusal of a template save of a sandbox sbx lists as unusable, asked
+/// on its own or before a recreation. sbxw takes a sandbox's secrets out of
+/// a template by running commands in it, which needs it started; an
+/// unusable one is never started. The person decided (2026-12-18) that
+/// sbxw then saves nothing: the command is theirs to run.
+pub fn unusable_save_refusal(name: &str, tag: &str) -> String {
+    format!(
+        "sbxw does not save a template of '{name}': sbx lists it as unusable, and sbxw cannot start it to take its secrets out first. \
+         To keep what it holds, run `sbx template save {name} {tag}` yourself, then remove it. \
+         That template holds the sandbox's sbxw token and its agent's sign-in: keep it to yourself."
+    )
+}
+
+/// `sbx volume ls -q --sandbox NAME` (0.56): the names of the local volumes
+/// that belong to a sandbox name, one per line. The only form read: the
+/// table and the JSON were never seen.
+pub fn volume_ls_args(sandbox: &SandboxName) -> Vec<String> {
+    vec!["volume".into(), "ls".into(), "-q".into(), "--sandbox".into(), sandbox.to_string()]
+}
+
+/// `sbx volume rm -f NAME...` (0.56): `-f` because sbxw answers no prompt;
+/// the person confirmed on a screen. The data cannot be recovered.
+pub fn volume_rm_args(names: &[String]) -> Vec<String> {
+    let mut a: Vec<String> = vec!["volume".into(), "rm".into(), "-f".into()];
+    a.extend(names.iter().cloned());
+    a
+}
+
 /// `sbx exec`'s status when it could not run the command (no such sandbox).
 /// A stopped sandbox is not that: `exec` starts it first, so callers that must
 /// not wake one check `is_running` first.
@@ -392,6 +431,12 @@ impl SandboxInfo {
     }
     pub fn is_stopped(&self) -> bool {
         self.state() == "stopped"
+    }
+    /// sbx's own word for a sandbox it cannot run (0.57). Only the word,
+    /// case ignored: the row's real shape was never seen, and nothing else
+    /// is read as unusable.
+    pub fn is_unusable(&self) -> bool {
+        self.status.to_ascii_lowercase().contains("unusable")
     }
     /// The first word of the status, past any state mark (`● running`).
     fn state(&self) -> String {
@@ -1879,6 +1924,26 @@ impl Sbx {
         self.checked(Invocation::new(s(&["mcp", "unload", server, "--sandbox", sandbox.as_str()]))).await.map(drop)
     }
 
+    /// The raw output of `sbx volume ls -q --sandbox NAME`: stdout only, so
+    /// a sentence on stderr is never read as names
+    /// ([`sbxw_core::volumes::parse_names`] reads it).
+    pub async fn volume_ls(&self, sandbox: &SandboxName) -> Result<String> {
+        Ok(self.checked(Invocation::new(volume_ls_args(sandbox))).await?.stdout_str())
+    }
+
+    /// Remove volumes for good ([`volume_rm_args`]). Each name is one
+    /// argument and never a flag; the caller checked that sbx lists them and
+    /// that their sandbox is gone.
+    pub async fn volume_rm(&self, names: &[String]) -> Result<()> {
+        if names.is_empty() {
+            bail!("no volume named");
+        }
+        for n in names {
+            sbxw_core::volumes::check_name(n).map_err(|e| anyhow!("{e}"))?;
+        }
+        self.checked(Invocation::new(volume_rm_args(names))).await.map(drop)
+    }
+
     /// Snapshot a sandbox with no terminal to answer a prompt: a save refused
     /// for want of one (sbx asking to stop the sandbox first) is retried
     /// after stopping it. True when it was stopped.
@@ -2430,6 +2495,15 @@ mod tests {
                 assert!(l[0].is_running());
                 assert!(!l[1].is_running() && !l[2].is_running(), "a guest that stopped answering is not running");
                 assert!(l[3].is_stopped());
+                assert!(l.iter().all(|s| !s.is_unusable()), "running, hung and stopped are not unusable");
+                // 0.57: only sbx's own word marks a sandbox unusable, whatever stands around it.
+                let with = |status: &str| SandboxInfo { name: "n".into(), agent: "claude".into(), status: status.into(), created_at: None, detached: false, working_dir: None };
+                for s in ["unusable", "Unusable (network missing)", "● UNUSABLE", "stopped, unusable"] {
+                    assert!(with(s).is_unusable() && !with(s).is_running(), "{s}");
+                }
+                for s in ["", "unknown", "error", "failed", "degraded", "unresponsive", "not responding", "created"] {
+                    assert!(!with(s).is_unusable(), "{s}");
+                }
                 assert!(parse_ls_json("SANDBOX  AGENT  STATUS\n").is_none(), "a table is not JSON");
                 assert!(l.iter().all(|s| s.working_dir.is_none()), "an sbx older than 0.57 names no working directory");
                 // 0.57: `effective_working_dir`, when the row has it as a string.
@@ -2535,6 +2609,9 @@ mod tests {
         let r = sbxw_core::accounts::Reference::parse("op://vault/item/field").unwrap();
         assert_eq!(secret_ref_args("anthropic", &sb("n"), &r), ["secret", "set", "--sandbox", "n", "anthropic", "--ref", "op://vault/item/field"]);
         assert_eq!(template_save_args(&sb("n"), "me/base:1").join(" "), "template save n me/base:1");
+        // Volumes (0.56): names only, for one sandbox name; a removal answers no prompt.
+        assert_eq!(volume_ls_args(&sb("n")), ["volume", "ls", "-q", "--sandbox", "n"]);
+        assert_eq!(volume_rm_args(&["sandbox-volume-01".into(), "sandbox-volume-02".into()]), ["volume", "rm", "-f", "sandbox-volume-01", "sandbox-volume-02"]);
         assert_eq!(prune_args(Some("168h"), false).join(" "), "prune --force --filter until=168h");
         assert_eq!(env_create_args(&["/d".into()], &sb("n"), &["p=1".into()]).join(" "), "env create /d --name n --env-arg p=1");
         // A folder added to a sandbox that exists (0.54): a read-only one at

@@ -49,6 +49,25 @@ from what sbxw recorded — workspace, config, mounts, Remote Control — after
 asking, since everything outside the workspace folder is lost. A chat is never
 recreated: its workspace goes with it.
 
+What the daemon serves for this: a row carries `kits_pending` when the
+configuration of its last bring-up names kits that sbxw's record does not hold
+as applied, and a recreation may ask for a snapshot first (a template saved
+under a tag before anything is removed; the recreation does not start when the
+save fails, and nothing is restored from it). A recreation keeps the volumes of
+the name.
+
+A row carries `unusable` when sbx's status for the sandbox holds that word
+(sbx 0.57: a local sandbox whose network is missing when sbx's daemon starts).
+sbxw does not start such a sandbox, open a session in it or bring it up, and
+it saves no template of it, because it would have to start it to take its
+secrets out: the refusal gives the command to run by hand
+(`sbx template save <name> <tag>`). It can be stopped and removed.
+
+`GET /api/volumes` lists the volumes sbx keeps under each sandbox name on this
+machine, a removed sandbox's included, and `POST /api/volumes/rm` removes the
+named ones for a sandbox that no longer exists
+([Persistent volumes](kits-and-skills.md#persistent-volumes)).
+
 **⚑ N** beside a row's age means sbx is waiting for you to decide something
 for that sandbox (`sbx policy approval`, 0.51): a host it reached that no
 rule allows, or a kit asking to publish a host port (that one lapses after

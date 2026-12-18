@@ -45,3 +45,4 @@ pub mod tracker_sync;
 pub mod timings;
 pub mod usage;
 pub mod voice;
+pub mod volumes;

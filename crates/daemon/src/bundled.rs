@@ -25,6 +25,17 @@ pub fn resolve(paths: &Paths, kits: &[String]) -> Result<Vec<String>> {
         .collect()
 }
 
+/// What [`resolve`] names each kit, without writing anything out: for the
+/// sandbox list, which only compares references with a record.
+pub fn references(paths: &Paths, kits: &[String]) -> Vec<String> {
+    kits.iter()
+        .map(|k| match bundled_name(k) {
+            None => k.clone(),
+            Some(name) => paths.kits().join(name).to_string_lossy().into_owned(),
+        })
+        .collect()
+}
+
 /// [`sbxw_core::templates::fingerprint`] of the kits `kits` resolves to: each
 /// local kit's content, else the reference itself.
 pub fn fingerprint(paths: &Paths, kits: &[String]) -> Result<String> {

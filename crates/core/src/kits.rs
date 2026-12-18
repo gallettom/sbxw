@@ -420,7 +420,7 @@ pub fn policy_is_governed(err: &str) -> bool {
 /// same way for the same list (sorted, deduplicated) and its directory
 /// outlives the sandbox. Since sbx 0.56 the storage belongs to the sandbox
 /// name and survives `sbx rm`; `sbx volume ls` lists it and `sbx volume rm`
-/// removes it. sbxw runs neither.
+/// removes it. sbxw runs both only when a person asks (`svc::volumes`).
 pub fn volumes_kit_spec(paths: &[String]) -> String {
     let mut paths: Vec<&str> = paths.iter().map(|p| p.trim_end_matches('/')).collect();
     paths.sort_unstable();
@@ -434,6 +434,30 @@ pub fn volumes_kit_spec(paths: &[String]) -> String {
         out.push_str(&format!("  - type: com.docker.sandbox/volume@1\n    config:\n      path: '{}'\n", p.replace('\'', "''")));
     }
     out
+}
+
+/// The paths a spec written by [`volumes_kit_spec`] declares, in its order:
+/// what sbxw asked storage for under a sandbox name. Empty for anything else.
+pub fn volumes_kit_paths(spec: &str) -> Vec<String> {
+    spec.lines()
+        .filter_map(|l| l.trim().strip_prefix("path: '")?.strip_suffix('\''))
+        .map(|p| p.replace("''", "'"))
+        .collect()
+}
+
+/// The kits a sandbox's configuration names that sbxw's record does not hold
+/// as applied, as the configuration names them: the bring-up's own first
+/// rule (the record settles it), without the `sbx inspect` it asks when the
+/// record does not. `wanted` and `resolved` are the same list, as written and
+/// as the references a bring-up hands to sbx. sbxw's base kit is applied at
+/// creation only and never listed.
+pub fn pending_kits(wanted: &[String], resolved: &[String], recorded: &[String]) -> Vec<String> {
+    wanted
+        .iter()
+        .zip(resolved)
+        .filter(|(w, r)| bundled_name(w) != Some(BASE) && !recorded.contains(r))
+        .map(|(w, _)| w.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -522,6 +546,21 @@ mod tests {
         assert_eq!(v["schemaVersion"], "3");
         assert_eq!(v["capabilities"][0]["type"], "com.docker.sandbox/volume@1");
         assert_eq!(v["capabilities"][0]["config"]["path"], "/home/agent/.cache/pip");
+        // The paths are read back from the spec, a quote included.
+        assert_eq!(volumes_kit_paths(&a), ["/home/agent/.cache/pip", "/home/agent/.npm"]);
+        assert_eq!(volumes_kit_paths(&volumes_kit_spec(&["/data/it's".into()])), ["/data/it's"]);
+        assert!(volumes_kit_paths("schemaVersion: \"3\"\nkind: mixin\n").is_empty());
+    }
+
+    #[test]
+    fn pending_kits_are_the_configured_ones_the_record_does_not_hold() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let wanted = v(&["sbxw:base", "sbxw:rust", "/k/mine", "docker/kit:1"]);
+        let resolved = v(&["/s/kits/base", "/s/kits/rust", "/k/mine", "docker/kit:1"]);
+        assert_eq!(pending_kits(&wanted, &resolved, &v(&["/s/kits/base", "/k/mine"])), ["sbxw:rust", "docker/kit:1"]);
+        assert_eq!(pending_kits(&wanted, &resolved, &[]), ["sbxw:rust", "/k/mine", "docker/kit:1"], "the base kit is never pending");
+        assert!(pending_kits(&wanted, &resolved, &resolved).is_empty());
+        assert!(pending_kits(&[], &[], &v(&["/k/other"])).is_empty());
     }
 
     #[test]
